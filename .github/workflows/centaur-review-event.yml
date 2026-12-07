@@ -1,0 +1,19 @@
+name: Centaur review event
+
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+# This workflow runs at a PR merge ref, including for forks. It has no secrets,
+# checkout, artifacts or write token; completion only wakes the trusted writer.
+# A PR can edit this file, but it cannot obtain the status writer's App identity:
+# branch protection binds `Centaur final LGTM` to that App, and the writer's
+# environment deploys only from the default branch.
+permissions: {}
+
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake default-branch reconciliation
+        run: 'true'

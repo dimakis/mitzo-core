@@ -1,0 +1,70 @@
+name: Judge
+
+# Judges the candidate with the judge named by the protected marker on the
+# default branch. pull_request_target always runs this file as it is on the
+# default branch, so a pull request cannot edit the judge or this workflow to
+# judge itself. The job holds no secrets, uses a read-only token, never persists
+# credentials and uses no cache, because it builds the pull request's code.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: judge-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  judge:
+    name: Judge (default branch)
+    if: >-
+      github.event_name != 'pull_request_target' ||
+      github.event.pull_request.base.ref == github.event.repository.default_branch
+    runs-on: macos-latest
+    steps:
+      - name: Check out the default branch (trusted)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the judging revision from the protected marker
+        id: marker
+        run: |
+          revision=$(bash trusted/.github/scripts/resolve-judging-revision.sh trusted)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "Judging revision: \`$revision\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check out the judge at the judging revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.marker.outputs.revision }}
+          path: judge-src
+          persist-credentials: false
+
+      - name: Check out the candidate
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Record what was judged
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          echo "Candidate: \`$CANDIDATE\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install the candidate's pinned toolchain
+        working-directory: candidate
+        run: rustup toolchain install
+
+      - name: Run the judge
+        run: bash judge-src/judge/run.sh "$GITHUB_WORKSPACE/candidate"

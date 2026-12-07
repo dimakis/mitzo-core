@@ -1,0 +1,11 @@
+# Protected judging paths. A change to any of these needs the owner's approval.
+# The branch ruleset on main requires code-owner review, so these lines are
+# enforced, not advisory. See README.md, "Protected paths".
+#
+# What judges the kernel:
+/contract/      @dimakis
+/schemas/       @dimakis
+/judge/         @dimakis
+#
+# What runs the judge and the gates, including this file:
+/.github/       @dimakis
