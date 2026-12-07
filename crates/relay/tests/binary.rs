@@ -1,0 +1,279 @@
+//! The `mitzo-relay` binary: enrolment only over a pipe, fail-closed
+//! refusals, and no secret in its output or files. No request here reaches an
+//! upstream: every one is refused before forwarding.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_mitzo-relay");
+const SECRET: &str = "binary-test-credential-value-RRRR-zz";
+
+fn stand_in() -> String {
+    mitzo_relay::StandIn::generate()
+        .unwrap()
+        .expose()
+        .to_string()
+}
+
+fn enrolment(kind: &str, expires: &str, stand_in: &str, credential: &str) -> String {
+    format!(
+        "mitzo-relay-enrolment 1\nkind {kind}\nexpires-at {expires}\nstand-in {stand_in}\ncredential {credential}\nend\n"
+    )
+}
+
+fn spawn(args: &[&str]) -> Child {
+    Command::new(BIN)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn wait(mut child: Child, limit: Duration) -> (i32, String, String) {
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            let mut out = String::new();
+            let mut err = String::new();
+            child
+                .stdout
+                .take()
+                .unwrap()
+                .read_to_string(&mut out)
+                .unwrap();
+            child
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut err)
+                .unwrap();
+            return (status.code().unwrap_or(-1), out, err);
+        }
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            panic!("mitzo-relay did not exit within {limit:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Run with an enrolment on a pipe and return the exit code and output.
+fn refused_with(args: &[&str], input: &str) -> (i32, String, String) {
+    let mut child = spawn(args);
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    wait(child, Duration::from_secs(10))
+}
+
+const ARGS: &[&str] = &[
+    "--name",
+    "bin-test",
+    "--budget",
+    "3",
+    "--model",
+    "test-model-a",
+];
+
+#[test]
+fn serves_after_a_piped_enrolment_and_stops_when_the_pipe_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("access.jsonl");
+    let si = stand_in();
+    let mut args = ARGS.to_vec();
+    let log_arg = log.to_str().unwrap().to_string();
+    args.extend(["--access-log", &log_arg]);
+    let mut child = spawn(&args);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(enrolment("oauth-bearer", "none", &si, SECRET).as_bytes())
+        .unwrap();
+    stdin.flush().unwrap();
+
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut ready = String::new();
+    stdout.read_line(&mut ready).unwrap();
+    let port: u16 = ready
+        .strip_prefix("READY ")
+        .and_then(|p| p.trim().parse().ok())
+        .expect("READY <port>");
+
+    let send = |req: String| -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    };
+    let wrong = stand_in();
+    assert!(send(format!("POST /v1/messages HTTP/1.1\r\nauthorization: Bearer {wrong}\r\ncontent-length: 0\r\n\r\n"))
+        .starts_with("HTTP/1.1 401"));
+    assert!(
+        send(format!(
+            "POST /v1/files HTTP/1.1\r\nauthorization: Bearer {si}\r\ncontent-length: 0\r\n\r\n"
+        ))
+        .starts_with("HTTP/1.1 403")
+    );
+    let other_model = r#"{"model":"test-model-b"}"#;
+    assert!(
+        send(format!(
+            "POST /v1/messages HTTP/1.1\r\nx-api-key: {si}\r\ncontent-length: {}\r\n\r\n{other_model}",
+            other_model.len()
+        ))
+        .starts_with("HTTP/1.1 403")
+    );
+    assert!(
+        send(format!(
+            "CONNECT example.com:443 HTTP/1.1\r\nauthorization: Bearer {si}\r\n\r\n"
+        ))
+        .starts_with("HTTP/1.1 405")
+    );
+
+    // Closing the pipe stops the relay.
+    drop(stdin);
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "relay outlived its pipe"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(0));
+    let mut rest = String::new();
+    stdout.read_to_string(&mut rest).unwrap();
+    let mut err = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(logged.lines().count(), 4);
+    for text in [&ready, &rest, &err, &logged] {
+        assert!(!text.contains(SECRET), "credential in output");
+        assert!(!text.contains(&si), "stand-in in output");
+        assert!(!text.contains(&wrong), "presented value in output");
+    }
+}
+
+#[test]
+fn refuses_invalid_enrolments_without_echoing_them() {
+    let si = stand_in();
+    let cases: Vec<(String, &str)> = vec![
+        (
+            enrolment("oauth-bearer", "none", &si, ""),
+            "credential_empty",
+        ),
+        (
+            enrolment("oauth-bearer", "none", &si, " "),
+            "credential_malformed",
+        ),
+        (
+            enrolment("guess", "none", &si, SECRET),
+            "credential_kind_unknown",
+        ),
+        (
+            enrolment("api-key", "none", &si, "sk-ant-oat01-mispasted-value-zz"),
+            "credential_kind_mismatch",
+        ),
+        (
+            enrolment("oauth-bearer", "1000", &si, SECRET),
+            "credential_expired",
+        ),
+        (
+            enrolment("oauth-bearer", "soon", &si, SECRET),
+            "enrolment_syntax",
+        ),
+        (
+            enrolment("oauth-bearer", "none", "not-a-stand-in", SECRET),
+            "stand_in_invalid",
+        ),
+        (
+            format!(
+                "mitzo-relay-enrolment 1\nexpires-at none\nstand-in {si}\ncredential {SECRET}\nend\n"
+            ),
+            "enrolment_syntax",
+        ),
+        (
+            format!(
+                "mitzo-relay-enrolment 1\nkind api-key\nexpires-at none\nstand-in {si}\ncredential {SECRET}\n"
+            ),
+            "enrolment_syntax",
+        ),
+        (String::new(), "enrolment_syntax"),
+    ];
+    for (input, code) in &cases {
+        let (exit, out, err) = refused_with(ARGS, input);
+        assert_eq!(exit, 2, "{code}: {err}");
+        assert!(err.contains(code), "expected {code}, got {err}");
+        assert!(out.is_empty());
+        assert!(!err.contains(SECRET) && !err.contains(&si), "{err}");
+    }
+}
+
+#[test]
+fn refuses_an_enrolment_that_is_not_on_a_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("enrolment");
+    std::fs::write(&path, enrolment("api-key", "none", &stand_in(), SECRET)).unwrap();
+    let child = Command::new(BIN)
+        .args(ARGS)
+        .stdin(std::fs::File::open(&path).unwrap())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (exit, out, err) = wait(child, Duration::from_secs(10));
+    assert_eq!(exit, 2);
+    assert!(err.contains("stdin_not_pipe"), "{err}");
+    assert!(out.is_empty());
+}
+
+#[test]
+fn takes_no_credential_in_arguments_and_requires_a_model_policy() {
+    let (exit, _, err) = refused_with(
+        &[
+            "--name",
+            "x",
+            "--budget",
+            "1",
+            "--any-model",
+            "--credential",
+            SECRET,
+        ],
+        "",
+    );
+    assert_eq!(exit, 2);
+    assert!(
+        err.contains("usage_unknown_argument") && !err.contains(SECRET),
+        "{err}"
+    );
+    let (exit, _, err) = refused_with(&["--name", "x", "--budget", "1"], "");
+    assert_eq!(exit, 2);
+    assert!(err.contains("usage_model_policy"), "{err}");
+    let (exit, _, err) = refused_with(
+        &[
+            "--name",
+            "x",
+            "--budget",
+            "1",
+            "--any-model",
+            "--model",
+            "m",
+        ],
+        "",
+    );
+    assert_eq!(exit, 2);
+    assert!(err.contains("usage_model_policy"), "{err}");
+}

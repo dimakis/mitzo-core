@@ -1,0 +1,526 @@
+//! The relay's listener and per-request policy pipeline.
+
+use crate::credential::{Clock, Credential, SystemClock};
+use crate::http::{self, DeadlineReader, ReadError};
+use crate::log::{AccessLog, AccessRecord, Outcome, method_label};
+use crate::policy::{self, ModelCheck, ModelPolicy, TargetForm};
+use crate::standin::StandIn;
+use crate::upstream::{self, Upstream};
+use std::io::{self, BufReader, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Size and time bounds. See the crate policy, section 3.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// Request line plus headers.
+    pub max_head_bytes: usize,
+    pub max_headers: usize,
+    /// Request body; larger gets 413.
+    pub max_request_body: usize,
+    /// Upstream status line plus headers.
+    pub max_response_head: usize,
+    /// Total bytes sent to the agent for one response; the stream is cut here.
+    pub max_response_bytes: u64,
+    /// Time allowed to receive the agent's whole request; then 408.
+    pub request_read_timeout: Duration,
+    /// Time allowed for each write to the agent.
+    pub client_write_timeout: Duration,
+    pub upstream_connect_timeout: Duration,
+    /// Longest silence tolerated from the upstream.
+    pub upstream_idle_timeout: Duration,
+    /// Overall time for one request, from accept to the end of the response.
+    pub request_deadline: Duration,
+    /// Concurrent connections; more get 503.
+    pub max_connections: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_head_bytes: 64 * 1024,
+            max_headers: 128,
+            max_request_body: 32 * 1024 * 1024,
+            max_response_head: 64 * 1024,
+            max_response_bytes: 256 * 1024 * 1024,
+            request_read_timeout: Duration::from_secs(60),
+            client_write_timeout: Duration::from_secs(60),
+            upstream_connect_timeout: Duration::from_secs(10),
+            upstream_idle_timeout: Duration::from_secs(300),
+            request_deadline: Duration::from_secs(30 * 60),
+            max_connections: 32,
+        }
+    }
+}
+
+/// Everything one session's relay needs.
+pub struct RelayConfig {
+    /// Session label for the access log: `[A-Za-z0-9._-]{1,64}`.
+    pub name: String,
+    pub stand_in: StandIn,
+    pub credential: Credential,
+    pub upstream: Upstream,
+    /// Maximum requests forwarded upstream for the session's lifetime.
+    pub budget: u64,
+    pub models: ModelPolicy,
+    pub limits: Limits,
+    pub clock: Arc<dyn Clock>,
+}
+
+impl RelayConfig {
+    pub fn new(
+        name: &str,
+        stand_in: StandIn,
+        credential: Credential,
+        upstream: Upstream,
+        budget: u64,
+    ) -> Self {
+        RelayConfig {
+            name: name.to_string(),
+            stand_in,
+            credential,
+            upstream,
+            budget,
+            models: ModelPolicy::Any,
+            limits: Limits::default(),
+            clock: Arc::new(SystemClock),
+        }
+    }
+}
+
+impl std::fmt::Debug for RelayConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayConfig")
+            .field("name", &self.name)
+            .field("stand_in", &self.stand_in)
+            .field("credential", &self.credential)
+            .field("upstream", &self.upstream)
+            .field("budget", &self.budget)
+            .field("models", &self.models)
+            .field("limits", &self.limits)
+            .finish()
+    }
+}
+
+struct Shared {
+    config: RelayConfig,
+    log: Arc<dyn AccessLog>,
+    forwarded: AtomicU64,
+    active: AtomicUsize,
+    stop: AtomicBool,
+}
+
+/// A bound relay that is not yet serving.
+pub struct Relay {
+    listener: TcpListener,
+    shared: Arc<Shared>,
+}
+
+fn invalid(code: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, code)
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared")
+            .field("config", &self.config)
+            .field("forwarded", &self.forwarded)
+            .field("active", &self.active)
+            .field("stop", &self.stop)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Relay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Relay")
+            .field("listener", &self.listener)
+            .field("shared", &self.shared)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for RelayHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayHandle")
+            .field("addr", &self.addr)
+            .field("shared", &self.shared)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Relay {
+    /// Bind on `127.0.0.1` and an ephemeral port. Refuses an invalid name or
+    /// a credential that has already expired.
+    pub fn bind(config: RelayConfig, log: Arc<dyn AccessLog>) -> io::Result<Relay> {
+        let name_ok = !config.name.is_empty()
+            && config.name.len() <= 64
+            && config
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        if !name_ok {
+            return Err(invalid("relay_name_invalid"));
+        }
+        if config.credential.is_expired(config.clock.now()) {
+            return Err(invalid("credential_expired"));
+        }
+        if config.limits.max_connections == 0 {
+            return Err(invalid("max_connections_zero"));
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        Ok(Relay {
+            listener,
+            shared: Arc::new(Shared {
+                config,
+                log,
+                forwarded: AtomicU64::new(0),
+                active: AtomicUsize::new(0),
+                stop: AtomicBool::new(false),
+            }),
+        })
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+
+    /// Serve on a background thread.
+    pub fn spawn(self) -> io::Result<RelayHandle> {
+        let addr = self.local_addr()?;
+        let shared = self.shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("mitzo-relay-accept".into())
+            .spawn(move || self.serve())?;
+        Ok(RelayHandle {
+            addr,
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    /// Serve on this thread until stopped.
+    pub fn serve(self) {
+        for conn in self.listener.incoming() {
+            if self.shared.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(sock) = conn else {
+                // Typically descriptor exhaustion; back off instead of spinning.
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            };
+            let shared = self.shared.clone();
+            let prior = shared.active.fetch_add(1, Ordering::SeqCst);
+            let guard = ActiveGuard(shared.clone());
+            if prior >= shared.config.limits.max_connections {
+                let mut sock = sock;
+                let mut rec = AccessRecord::new();
+                let _ = sock.set_write_timeout(Some(Duration::from_secs(1)));
+                refuse(&mut sock, &mut rec, 503, Outcome::Busy);
+                shared.log.record(&shared.config.name, &rec);
+                drop(guard);
+                // Close off the accept thread so the refusal is not lost to a
+                // reset; if no thread can be started the socket just drops.
+                let _ = std::thread::Builder::new()
+                    .name("mitzo-relay-busy".into())
+                    .spawn(move || close_gracefully(sock));
+                continue;
+            }
+            let spawned = std::thread::Builder::new()
+                .name("mitzo-relay-conn".into())
+                .spawn(move || {
+                    let _guard = guard;
+                    let mut sock = sock;
+                    let rec = handle(&mut sock, &shared);
+                    shared.log.record(&shared.config.name, &rec);
+                    close_gracefully(sock);
+                });
+            if spawned.is_err() {
+                // The closure (and its guard and socket) was dropped; the
+                // client sees a closed connection.
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+struct ActiveGuard(Arc<Shared>);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A serving relay. Dropping it stops accepting new connections.
+pub struct RelayHandle {
+    addr: SocketAddr,
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl RelayHandle {
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Requests forwarded upstream so far (budget consumed).
+    pub fn forwarded(&self) -> u64 {
+        self.shared.forwarded.load(Ordering::SeqCst)
+    }
+
+    /// Stop accepting and wait for the accept loop to end. Requests already
+    /// in progress run to their own limits.
+    pub fn shutdown(mut self) {
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        // Wake the blocking accept.
+        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1));
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for RelayHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        413 => "Content Too Large",
+        429 => "Too Many Requests",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Error",
+    }
+}
+
+fn error_type(status: u16) -> &'static str {
+    match status {
+        401 => "authentication_error",
+        403 => "permission_error",
+        408 => "timeout_error",
+        413 => "request_too_large",
+        429 => "rate_limit_error",
+        502..=504 => "api_error",
+        _ => "invalid_request_error",
+    }
+}
+
+/// Send a relay refusal. The body is a provider-shaped error naming only the
+/// fixed outcome code; `x-should-retry: false` stops SDK retries.
+fn refuse(sock: &mut TcpStream, rec: &mut AccessRecord, status: u16, outcome: Outcome) {
+    let body = serde_json::json!({
+        "type": "error",
+        "error": {"type": error_type(status), "message": format!("mitzo-relay refused the request: {}", outcome.code())},
+    })
+    .to_string();
+    let resp = format!(
+        "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nx-should-retry: false\r\nconnection: close\r\n\r\n{}",
+        status,
+        reason(status),
+        body.len(),
+        body
+    );
+    rec.status = status;
+    rec.outcome = outcome;
+    if sock
+        .write_all(resp.as_bytes())
+        .and_then(|_| sock.flush())
+        .is_ok()
+    {
+        rec.response_bytes = resp.len() as u64;
+    }
+}
+
+fn read_error(sock: &mut TcpStream, rec: &mut AccessRecord, e: ReadError, body: bool) {
+    match e {
+        ReadError::Malformed => refuse(sock, rec, 400, Outcome::BadRequest),
+        ReadError::TooLarge if body => refuse(sock, rec, 413, Outcome::RequestTooLarge),
+        ReadError::TooLarge => refuse(sock, rec, 400, Outcome::BadRequest),
+        ReadError::Timeout => refuse(sock, rec, 408, Outcome::ClientTimeout),
+        ReadError::Io => rec.outcome = Outcome::ClientError,
+    }
+}
+
+/// Check the agent's authentication headers. At least one must be present,
+/// and every one present must carry the stand-in.
+fn authenticated(head: &http::RequestHead, stand_in: &StandIn) -> bool {
+    let mut seen = 0;
+    let mut ok = true;
+    for v in head.all("authorization") {
+        seen += 1;
+        let presented = match v.split_once(' ') {
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("bearer") => rest.trim().as_bytes(),
+            _ => b"".as_slice(),
+        };
+        ok &= stand_in.matches(presented);
+    }
+    for v in head.all("x-api-key") {
+        seen += 1;
+        ok &= stand_in.matches(v.as_bytes());
+    }
+    seen > 0 && ok
+}
+
+/// Half-close and discard a bounded amount of unread request data, so a
+/// refusal sent before the body was read is not lost to a connection reset.
+fn close_gracefully(mut sock: TcpStream) {
+    use std::io::Read;
+    let _ = sock.shutdown(std::net::Shutdown::Write);
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
+    let mut sink = [0u8; 8192];
+    let mut drained = 0usize;
+    while drained < 1024 * 1024 {
+        match sock.read(&mut sink) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => drained += n,
+        }
+    }
+}
+
+fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
+    let cfg = &shared.config;
+    let limits = &cfg.limits;
+    let started = Instant::now();
+    let mut rec = AccessRecord::new();
+    let _ = sock.set_nodelay(true);
+    if sock
+        .set_write_timeout(Some(limits.client_write_timeout))
+        .is_err()
+    {
+        return rec;
+    }
+    let Ok(read_half) = sock.try_clone() else {
+        return rec;
+    };
+    let mut reader = BufReader::new(DeadlineReader {
+        sock: read_half,
+        deadline: started + limits.request_read_timeout,
+    });
+
+    let head = match http::read_head(&mut reader, limits.max_head_bytes, limits.max_headers) {
+        Ok(h) => h,
+        Err(e) => {
+            read_error(sock, &mut rec, e, false);
+            return rec;
+        }
+    };
+    rec.method = method_label(&head.method);
+    rec.request_bytes = head.bytes as u64;
+
+    if head.method == "CONNECT" {
+        refuse(sock, &mut rec, 405, Outcome::ConnectRefused);
+        return rec;
+    }
+    if policy::target_form(&head.target) == TargetForm::NotOrigin {
+        refuse(sock, &mut rec, 403, Outcome::NotOriginForm);
+        return rec;
+    }
+    if !authenticated(&head, &cfg.stand_in) {
+        refuse(sock, &mut rec, 401, Outcome::Unauthenticated);
+        return rec;
+    }
+    let Some(route) = policy::classify(&head.method, &head.target) else {
+        refuse(sock, &mut rec, 403, Outcome::NotAllowlisted);
+        return rec;
+    };
+    rec.path = route.label();
+
+    let framing = match http::framing(&head, limits.max_request_body) {
+        Ok(f) => f,
+        Err(e) => {
+            read_error(sock, &mut rec, e, true);
+            return rec;
+        }
+    };
+    // Honour `expect: 100-continue` only once the request has passed every
+    // check that does not need its body; refuse any other expectation.
+    let mut expects = head.all("expect");
+    match (expects.next(), expects.next()) {
+        (None, _) => {}
+        (Some(v), None) if v.eq_ignore_ascii_case("100-continue") => {
+            if sock.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
+                rec.outcome = Outcome::ClientError;
+                return rec;
+            }
+        }
+        _ => {
+            refuse(sock, &mut rec, 400, Outcome::BadRequest);
+            return rec;
+        }
+    }
+    let body = match http::read_body(&mut reader, framing, limits.max_request_body) {
+        Ok(b) => b,
+        Err(e) => {
+            read_error(sock, &mut rec, e, true);
+            return rec;
+        }
+    };
+    rec.request_bytes += body.len() as u64;
+
+    if route.carries_model() {
+        match policy::check_model(&cfg.models, &body) {
+            ModelCheck::Allowed => {}
+            ModelCheck::NotAllowed => {
+                refuse(sock, &mut rec, 403, Outcome::ModelNotAllowed);
+                return rec;
+            }
+            ModelCheck::Unreadable => {
+                refuse(sock, &mut rec, 400, Outcome::BadRequest);
+                return rec;
+            }
+        }
+    }
+    if cfg.credential.is_expired(cfg.clock.now()) {
+        refuse(sock, &mut rec, 503, Outcome::CredentialExpired);
+        return rec;
+    }
+    let reserved = shared
+        .forwarded
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            (n < cfg.budget).then_some(n + 1)
+        })
+        .is_ok();
+    if !reserved {
+        refuse(sock, &mut rec, 429, Outcome::BudgetExhausted);
+        return rec;
+    }
+
+    let fwd = upstream::forward(
+        sock,
+        &head,
+        &head.target,
+        &body,
+        &cfg.upstream,
+        &cfg.credential,
+        limits,
+        started,
+    );
+    rec.upstream_status = fwd.upstream_status;
+    if fwd.response_bytes == 0 && fwd.outcome != Outcome::Forwarded {
+        // Nothing reached the agent yet, so it can still get a clean refusal.
+        refuse(sock, &mut rec, fwd.status_to_agent, fwd.outcome);
+    } else {
+        rec.status = fwd.status_to_agent;
+        rec.outcome = fwd.outcome;
+        rec.response_bytes = fwd.response_bytes;
+    }
+    rec
+}

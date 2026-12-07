@@ -1,0 +1,370 @@
+//! The fixed upstream: one host and port over verified TLS.
+
+use crate::credential::{Credential, CredentialKind};
+use crate::http::RequestHead;
+use crate::log::Outcome;
+use crate::server::Limits;
+use std::io::{self, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
+
+/// The provider's OAuth beta flag, added for [`CredentialKind::OAuthBearer`].
+pub const OAUTH_BETA: &str = "oauth-2025-04-20";
+
+/// Request headers never forwarded from the agent.
+const STRIPPED: &[&str] = &[
+    "host",
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "cookie",
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
+    "expect",
+    "accept-encoding",
+    "forwarded",
+    "via",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+    "anthropic-beta",
+];
+
+/// The one provider a relay talks to, fixed when the relay is built.
+#[derive(Clone)]
+pub struct Upstream {
+    host: String,
+    port: u16,
+    tls: Arc<rustls::ClientConfig>,
+}
+
+impl std::fmt::Debug for Upstream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Upstream")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .finish()
+    }
+}
+
+impl Upstream {
+    /// `api.anthropic.com:443`, verified against the `webpki-roots` store.
+    pub fn anthropic() -> Self {
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        Self::with_roots("api.anthropic.com", 443, roots).expect("built-in upstream is valid")
+    }
+
+    /// A TLS upstream verified against `roots`. Used by the kernel's tests to
+    /// point a relay at a stub; there is no plain-text form.
+    pub fn with_roots(
+        host: &str,
+        port: u16,
+        roots: rustls::RootCertStore,
+    ) -> Result<Self, rustls::Error> {
+        rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|_| rustls::Error::General("invalid upstream host name".into()))?;
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        Ok(Upstream {
+            host: host.to_string(),
+            port,
+            tls: Arc::new(tls),
+        })
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+/// Result of one forward, for the access log.
+pub(crate) struct Forwarded {
+    pub status_to_agent: u16,
+    pub upstream_status: Option<u16>,
+    pub response_bytes: u64,
+    pub outcome: Outcome,
+}
+
+/// Build the upstream request head. It contains the credential, so it is
+/// zeroed on drop and never formatted into any message.
+fn build_head(
+    head: &RequestHead,
+    target: &str,
+    upstream: &Upstream,
+    cred: &Credential,
+    body_len: usize,
+) -> Zeroizing<Vec<u8>> {
+    let connection_named: Vec<String> = head
+        .all("connection")
+        .flat_map(|v| v.split(','))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut out = Zeroizing::new(Vec::with_capacity(1024));
+    let host = if upstream.port == 443 {
+        upstream.host.clone()
+    } else {
+        format!("{}:{}", upstream.host, upstream.port)
+    };
+    out.extend_from_slice(
+        format!("{} {} HTTP/1.1\r\nhost: {}\r\n", head.method, target, host).as_bytes(),
+    );
+    let mut betas: Vec<String> = Vec::new();
+    for v in head.all("anthropic-beta") {
+        for b in v.split(',').map(str::trim).filter(|b| !b.is_empty()) {
+            if !betas.iter().any(|x| x == b) {
+                betas.push(b.to_string());
+            }
+        }
+    }
+    for (k, v) in &head.headers {
+        if STRIPPED.contains(&k.as_str()) || connection_named.contains(k) {
+            continue;
+        }
+        out.extend_from_slice(k.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(v.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    match cred.kind() {
+        CredentialKind::OAuthBearer => {
+            out.extend_from_slice(b"authorization: Bearer ");
+            out.extend_from_slice(cred.secret().as_bytes());
+            out.extend_from_slice(b"\r\n");
+            if !betas.iter().any(|b| b.starts_with("oauth-")) {
+                betas.push(OAUTH_BETA.to_string());
+            }
+        }
+        CredentialKind::ApiKey => {
+            out.extend_from_slice(b"x-api-key: ");
+            out.extend_from_slice(cred.secret().as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+    if !betas.is_empty() {
+        out.extend_from_slice(format!("anthropic-beta: {}\r\n", betas.join(",")).as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "content-length: {}\r\naccept-encoding: identity\r\nconnection: close\r\n\r\n",
+            body_len
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn is_timeout(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    )
+}
+
+fn connect(upstream: &Upstream, timeout: Duration) -> io::Result<TcpStream> {
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
+    for addr in (upstream.host.as_str(), upstream.port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// Parse `HTTP/1.x NNN` from the start of a response head.
+fn parse_status(head: &[u8]) -> Option<u16> {
+    let rest = head
+        .strip_prefix(b"HTTP/1.1 ")
+        .or_else(|| head.strip_prefix(b"HTTP/1.0 "))?;
+    let code = rest.get(..3)?;
+    if !code.iter().all(u8::is_ascii_digit) || rest.get(3).is_some_and(|&b| b != b' ' && b != b'\r')
+    {
+        return None;
+    }
+    std::str::from_utf8(code).ok()?.parse().ok()
+}
+
+/// Forward one request and stream the response to the agent.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn forward(
+    agent: &mut TcpStream,
+    head: &RequestHead,
+    target: &str,
+    body: &[u8],
+    upstream: &Upstream,
+    cred: &Credential,
+    limits: &Limits,
+    started: Instant,
+) -> Forwarded {
+    let deadline = started + limits.request_deadline;
+    let fail = |status: u16, outcome: Outcome| Forwarded {
+        status_to_agent: status,
+        upstream_status: None,
+        response_bytes: 0,
+        outcome,
+    };
+    let sock = match connect(upstream, limits.upstream_connect_timeout) {
+        Ok(s) => s,
+        Err(e) if is_timeout(&e) => return fail(504, Outcome::UpstreamTimeout),
+        Err(_) => return fail(502, Outcome::UpstreamError),
+    };
+    let Ok(server) = rustls::pki_types::ServerName::try_from(upstream.host.clone()) else {
+        return fail(502, Outcome::UpstreamError);
+    };
+    let Ok(conn) = rustls::ClientConnection::new(upstream.tls.clone(), server) else {
+        return fail(502, Outcome::UpstreamError);
+    };
+    // The TLS handshake reads during the first write, so bound both directions.
+    let io_timeout = limits
+        .upstream_idle_timeout
+        .min(deadline.saturating_duration_since(Instant::now()));
+    if io_timeout.is_zero()
+        || sock.set_write_timeout(Some(io_timeout)).is_err()
+        || sock.set_read_timeout(Some(io_timeout)).is_err()
+    {
+        return fail(504, Outcome::UpstreamTimeout);
+    }
+    let mut tls = rustls::StreamOwned::new(conn, sock);
+
+    let request_head = build_head(head, target, upstream, cred, body.len());
+    let sent = tls
+        .write_all(&request_head)
+        .and_then(|_| tls.write_all(body))
+        .and_then(|_| tls.flush());
+    drop(request_head);
+    if let Err(e) = sent {
+        return if is_timeout(&e) {
+            fail(504, Outcome::UpstreamTimeout)
+        } else {
+            fail(502, Outcome::UpstreamError)
+        };
+    }
+
+    // Read the response head before sending anything to the agent, so a
+    // redirect or a malformed response can still be refused cleanly.
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut pending: Vec<u8> = Vec::new();
+    let head_end = loop {
+        if let Some(i) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        if pending.len() > limits.max_response_head {
+            return fail(502, Outcome::UpstreamError);
+        }
+        match read_until(&mut tls, &mut buf, deadline, limits.upstream_idle_timeout) {
+            Ok(0) => return fail(502, Outcome::UpstreamError),
+            Ok(n) => pending.extend_from_slice(&buf[..n]),
+            Err(e) if is_timeout(&e) => return fail(504, Outcome::UpstreamTimeout),
+            Err(_) => return fail(502, Outcome::UpstreamError),
+        }
+    };
+    let Some(status) = parse_status(&pending[..head_end]) else {
+        return fail(502, Outcome::UpstreamError);
+    };
+    if (300..400).contains(&status) {
+        return Forwarded {
+            status_to_agent: 502,
+            upstream_status: Some(status),
+            response_bytes: 0,
+            outcome: Outcome::UpstreamRedirectRefused,
+        };
+    }
+    if status < 200 {
+        return Forwarded {
+            status_to_agent: 502,
+            upstream_status: Some(status),
+            response_bytes: 0,
+            outcome: Outcome::UpstreamError,
+        };
+    }
+
+    // Stream the response through, up to the byte cap and the deadline.
+    let cap = limits.max_response_bytes;
+    let mut sent_bytes: u64 = 0;
+    let mut outcome = Outcome::Forwarded;
+    let mut chunk = pending;
+    loop {
+        let room = cap.saturating_sub(sent_bytes);
+        let take = (chunk.len() as u64).min(room) as usize;
+        if take > 0 {
+            if agent.write_all(&chunk[..take]).is_err() {
+                outcome = Outcome::ClientError;
+                break;
+            }
+            sent_bytes += take as u64;
+        }
+        if take < chunk.len() {
+            outcome = Outcome::ResponseTooLarge;
+            break;
+        }
+        match read_until(&mut tls, &mut buf, deadline, limits.upstream_idle_timeout) {
+            Ok(0) => break,
+            Ok(n) => chunk = buf[..n].to_vec(),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(e) if is_timeout(&e) => {
+                outcome = Outcome::UpstreamTimeout;
+                break;
+            }
+            Err(_) => {
+                outcome = Outcome::UpstreamError;
+                break;
+            }
+        }
+    }
+    let _ = agent.flush();
+    Forwarded {
+        status_to_agent: status,
+        upstream_status: Some(status),
+        response_bytes: sent_bytes,
+        outcome,
+    }
+}
+
+/// Read with a per-read idle timeout, never past the overall deadline.
+fn read_until(
+    tls: &mut rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
+    buf: &mut [u8],
+    deadline: Instant,
+    idle: Duration,
+) -> io::Result<usize> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    tls.sock.set_read_timeout(Some(remaining.min(idle)))?;
+    tls.read(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_parsing() {
+        assert_eq!(parse_status(b"HTTP/1.1 200 OK\r\n\r\n"), Some(200));
+        assert_eq!(parse_status(b"HTTP/1.1 302\r\n\r\n"), Some(302));
+        assert_eq!(parse_status(b"HTTP/1.1 2000 OK\r\n"), None);
+        assert_eq!(parse_status(b"HTTP/2 200\r\n"), None);
+        assert_eq!(parse_status(b"garbage"), None);
+    }
+}

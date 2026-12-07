@@ -1,0 +1,383 @@
+//! The enrolled model credential. See the crate policy, section 2.
+
+use std::fmt;
+use std::io::Read;
+use std::time::{Duration, SystemTime};
+use zeroize::Zeroizing;
+
+/// Shortest credential accepted. Provider tokens are far longer; this only
+/// catches stray fragments.
+pub const MIN_LEN: usize = 20;
+/// Longest credential accepted.
+pub const MAX_LEN: usize = 4096;
+/// A credential whose declared expiry is this close is treated as expired.
+pub const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
+
+const OAUTH_PREFIX: &str = "sk-ant-oat";
+const API_KEY_PREFIX: &str = "sk-ant-api";
+
+/// How the credential is presented upstream. Always declared at enrolment;
+/// never inferred from the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialKind {
+    /// `authorization: Bearer <token>`, plus the provider's OAuth beta flag.
+    OAuthBearer,
+    /// `x-api-key: <key>`.
+    ApiKey,
+}
+
+impl CredentialKind {
+    /// Parse the enrolment spelling: `oauth-bearer` or `api-key`. Nothing else.
+    pub fn parse(s: &str) -> Result<Self, EnrolError> {
+        match s {
+            "oauth-bearer" => Ok(Self::OAuthBearer),
+            "api-key" => Ok(Self::ApiKey),
+            _ => Err(EnrolError::UnknownKind),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OAuthBearer => "oauth-bearer",
+            Self::ApiKey => "api-key",
+        }
+    }
+}
+
+/// Why enrolment was refused. Messages never include the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnrolError {
+    UnknownKind,
+    Empty,
+    Malformed,
+    TooShort,
+    TooLong,
+    KindMismatch,
+    Expired,
+    Read,
+}
+
+impl EnrolError {
+    /// Stable code for diagnostics.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::UnknownKind => "credential_kind_unknown",
+            Self::Empty => "credential_empty",
+            Self::Malformed => "credential_malformed",
+            Self::TooShort => "credential_too_short",
+            Self::TooLong => "credential_too_long",
+            Self::KindMismatch => "credential_kind_mismatch",
+            Self::Expired => "credential_expired",
+            Self::Read => "credential_read_failed",
+        }
+    }
+}
+
+impl fmt::Display for EnrolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let why = match self {
+            Self::UnknownKind => "credential kind must be declared as oauth-bearer or api-key",
+            Self::Empty => "credential is empty",
+            Self::Malformed => "credential contains whitespace, control or non-ASCII bytes",
+            Self::TooShort => "credential is too short",
+            Self::TooLong => "credential is too long",
+            Self::KindMismatch => "credential's provider prefix contradicts its declared kind",
+            Self::Expired => "credential has expired or expires within the safety margin",
+            Self::Read => "credential could not be read from its pipe",
+        };
+        write!(f, "{} ({})", why, self.code())
+    }
+}
+
+impl std::error::Error for EnrolError {}
+
+/// Source of the current time, injectable for tests.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> SystemTime;
+}
+
+/// The system wall clock.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+/// A validated credential held only in this process's memory.
+pub struct Credential {
+    kind: CredentialKind,
+    secret: Zeroizing<String>,
+    expires_at: Option<SystemTime>,
+}
+
+impl Credential {
+    /// Enrol a credential of a declared kind, reading its value from `pipe`.
+    ///
+    /// Reads at most [`MAX_LEN`] + 2 bytes. One trailing `\n` or `\r\n` is
+    /// removed; nothing else is trimmed.
+    pub fn enrol(
+        kind: CredentialKind,
+        mut pipe: impl Read,
+        expires_at: Option<SystemTime>,
+        now: SystemTime,
+    ) -> Result<Self, EnrolError> {
+        let mut buf = Zeroizing::new(Vec::with_capacity(256));
+        pipe.by_ref()
+            .take((MAX_LEN + 3) as u64)
+            .read_to_end(&mut buf)
+            .map_err(|_| EnrolError::Read)?;
+        Self::enrol_bytes(kind, buf, expires_at, now)
+    }
+
+    fn enrol_bytes(
+        kind: CredentialKind,
+        mut buf: Zeroizing<Vec<u8>>,
+        expires_at: Option<SystemTime>,
+        now: SystemTime,
+    ) -> Result<Self, EnrolError> {
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+        }
+        if buf.is_empty() {
+            return Err(EnrolError::Empty);
+        }
+        if buf.len() > MAX_LEN {
+            return Err(EnrolError::TooLong);
+        }
+        if !buf.iter().all(|b| (0x21..=0x7e).contains(b)) {
+            return Err(EnrolError::Malformed);
+        }
+        if buf.len() < MIN_LEN {
+            return Err(EnrolError::TooShort);
+        }
+        // Consistency check only: refuse a contradiction, never infer a kind.
+        let contradicts = match kind {
+            CredentialKind::OAuthBearer => buf.starts_with(API_KEY_PREFIX.as_bytes()),
+            CredentialKind::ApiKey => buf.starts_with(OAUTH_PREFIX.as_bytes()),
+        };
+        if contradicts {
+            return Err(EnrolError::KindMismatch);
+        }
+        let cred = Credential {
+            kind,
+            // All bytes are printable ASCII, so this is valid UTF-8.
+            secret: Zeroizing::new(String::from_utf8_lossy(&buf).into_owned()),
+            expires_at,
+        };
+        if cred.is_expired(now) {
+            return Err(EnrolError::Expired);
+        }
+        Ok(cred)
+    }
+
+    pub fn kind(&self) -> CredentialKind {
+        self.kind
+    }
+
+    pub fn expires_at(&self) -> Option<SystemTime> {
+        self.expires_at
+    }
+
+    /// True when a declared expiry is at or within [`EXPIRY_MARGIN`] of `now`.
+    pub fn is_expired(&self, now: SystemTime) -> bool {
+        match self.expires_at {
+            None => false,
+            Some(t) => t <= now + EXPIRY_MARGIN,
+        }
+    }
+
+    pub(crate) fn secret(&self) -> &str {
+        &self.secret
+    }
+}
+
+impl fmt::Debug for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credential")
+            .field("kind", &self.kind)
+            .field("expires_at", &self.expires_at)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000)
+    }
+
+    fn enrol(
+        kind: CredentialKind,
+        v: &[u8],
+        exp: Option<SystemTime>,
+    ) -> Result<Credential, EnrolError> {
+        Credential::enrol(kind, v, exp, now())
+    }
+
+    #[test]
+    fn kind_spelling_is_exact() {
+        assert_eq!(
+            CredentialKind::parse("oauth-bearer"),
+            Ok(CredentialKind::OAuthBearer)
+        );
+        assert_eq!(CredentialKind::parse("api-key"), Ok(CredentialKind::ApiKey));
+        for bad in [
+            "",
+            "oauth",
+            "OAuth-Bearer",
+            "apikey",
+            "bearer",
+            "auto",
+            "guess",
+        ] {
+            assert_eq!(
+                CredentialKind::parse(bad).unwrap_err(),
+                EnrolError::UnknownKind,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_empty_and_blank() {
+        let k = CredentialKind::ApiKey;
+        assert_eq!(enrol(k, b"", None).unwrap_err(), EnrolError::Empty);
+        assert_eq!(enrol(k, b"\n", None).unwrap_err(), EnrolError::Empty);
+        assert_eq!(enrol(k, b"\r\n", None).unwrap_err(), EnrolError::Empty);
+        assert_eq!(enrol(k, b"   ", None).unwrap_err(), EnrolError::Malformed);
+    }
+
+    #[test]
+    fn refuses_malformed_and_out_of_range_lengths() {
+        let k = CredentialKind::OAuthBearer;
+        assert_eq!(
+            enrol(k, b"abcdefghij klmnopqrstu", None).unwrap_err(),
+            EnrolError::Malformed
+        );
+        assert_eq!(
+            enrol(k, b"abcdefghij\tklmnopqrstu", None).unwrap_err(),
+            EnrolError::Malformed
+        );
+        assert_eq!(
+            enrol(k, b"abcdefghijklmnopqrstu\n\n", None).unwrap_err(),
+            EnrolError::Malformed
+        );
+        assert_eq!(
+            enrol(k, "abcdefghijklmnopqrstué".as_bytes(), None).unwrap_err(),
+            EnrolError::Malformed
+        );
+        assert_eq!(
+            enrol(k, b"short-token", None).unwrap_err(),
+            EnrolError::TooShort
+        );
+        assert_eq!(
+            enrol(k, &vec![b'a'; MAX_LEN + 1], None).unwrap_err(),
+            EnrolError::TooLong
+        );
+        assert!(enrol(k, &vec![b'a'; MAX_LEN], None).is_ok());
+    }
+
+    #[test]
+    fn strips_exactly_one_trailing_newline() {
+        let c = enrol(
+            CredentialKind::ApiKey,
+            b"abcdefghijklmnopqrstuvwxyz\r\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(c.secret(), "abcdefghijklmnopqrstuvwxyz");
+    }
+
+    #[test]
+    fn kind_is_declared_not_inferred() {
+        // No recognised prefix: accepted as whichever kind was declared.
+        let v = b"plain-value-with-no-provider-prefix";
+        assert_eq!(
+            enrol(CredentialKind::ApiKey, v, None).unwrap().kind(),
+            CredentialKind::ApiKey
+        );
+        assert_eq!(
+            enrol(CredentialKind::OAuthBearer, v, None).unwrap().kind(),
+            CredentialKind::OAuthBearer
+        );
+        // An OAuth-looking value declared as OAuth stays OAuth, and an
+        // API-key-looking value declared as an API key stays an API key.
+        assert_eq!(
+            enrol(
+                CredentialKind::OAuthBearer,
+                b"sk-ant-oat01-xxxxxxxxxxxxxxxx",
+                None
+            )
+            .unwrap()
+            .kind(),
+            CredentialKind::OAuthBearer
+        );
+        assert_eq!(
+            enrol(
+                CredentialKind::ApiKey,
+                b"sk-ant-api03-xxxxxxxxxxxxxxxx",
+                None
+            )
+            .unwrap()
+            .kind(),
+            CredentialKind::ApiKey
+        );
+    }
+
+    #[test]
+    fn refuses_a_prefix_that_contradicts_the_declared_kind() {
+        assert_eq!(
+            enrol(
+                CredentialKind::ApiKey,
+                b"sk-ant-oat01-xxxxxxxxxxxxxxxx",
+                None
+            )
+            .unwrap_err(),
+            EnrolError::KindMismatch
+        );
+        assert_eq!(
+            enrol(
+                CredentialKind::OAuthBearer,
+                b"sk-ant-api03-xxxxxxxxxxxxxxxx",
+                None
+            )
+            .unwrap_err(),
+            EnrolError::KindMismatch
+        );
+    }
+
+    #[test]
+    fn refuses_expired_and_nearly_expired() {
+        let k = CredentialKind::OAuthBearer;
+        let v = b"abcdefghijklmnopqrstuvwxyz";
+        assert_eq!(
+            enrol(k, v, Some(now() - Duration::from_secs(1))).unwrap_err(),
+            EnrolError::Expired
+        );
+        assert_eq!(
+            enrol(k, v, Some(now() + EXPIRY_MARGIN)).unwrap_err(),
+            EnrolError::Expired
+        );
+        let c = enrol(k, v, Some(now() + EXPIRY_MARGIN + Duration::from_secs(1))).unwrap();
+        assert!(!c.is_expired(now()));
+        assert!(c.is_expired(now() + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn debug_and_errors_never_show_the_value() {
+        let secret = "sk-ant-oat01-SECRETSECRETSECRET";
+        let c = enrol(CredentialKind::OAuthBearer, secret.as_bytes(), None).unwrap();
+        assert!(!format!("{c:?}").contains("SECRET"));
+        let e = enrol(CredentialKind::ApiKey, secret.as_bytes(), None).unwrap_err();
+        assert!(!format!("{e} {e:?}").contains("SECRET"));
+    }
+}
