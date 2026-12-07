@@ -154,22 +154,29 @@
 //! access (refused regardless), and the full field set of the beta message
 //! endpoint.
 //!
-//! **Widenings.** A session's policy is widened only by a named, versioned
-//! [`Widening`] recorded from what one harness version actually sends, so a
-//! session enables exactly that set and no more. A harness upgrade that sends
-//! something new is refused, loudly, until a new widening is recorded.
-//! [`policy::CLAUDE_CODE_2_1_322`] was captured by
+//! **Profiles.** A session's policy is widened only by a named, versioned
+//! [`Profile`] recorded from what one harness version actually sends, so a
+//! session enables exactly that set and no more. A profile is a list of named
+//! [`Widening`] parts, one per feature that needed something, so each beta
+//! or field can be traced to the scenario that required it. A harness
+//! upgrade that sends something new is refused, loudly, until a new profile
+//! is recorded. [`policy::CLAUDE_CODE_2_1_322`] was captured by
 //! `tests/claude_code_capture.rs` (Claude Code 2.1.322 against a local stub,
-//! no model call): a plain turn, a `Bash` tool call, a resumed session and
-//! `/compact`, each with an API-key and a bearer-token login. It adds eight
-//! betas, the `context_management` field (Claude Code sent only the
-//! `clear_thinking` edit) and the `anthropic-dangerous-direct-browser-access`
-//! header. Claude Code sent only user-defined tools and `text`, `tool_use`
-//! and `tool_result` blocks; the same test then ran every scenario through
-//! the relay with the widening and all of them were forwarded. Not covered:
-//! the stream-json (SDK) launch mode, images, subagents, Claude Code's own
-//! web tools (server tools, refused unless enabled) and automatic compaction
-//! in a long session.
+//! no model call):
+//!
+//! - `base` (a plain turn, a `Bash` tool call, a resumed session and
+//!   `/compact`, under API-key and bearer-token logins): eight betas, the
+//!   `context_management` field (only the `clear_thinking` edit was sent)
+//!   and the `anthropic-dangerous-direct-browser-access` header;
+//! - `sdk` (the Agent SDK's stream-json control protocol): one more beta;
+//! - a subagent turn, a Sonnet main model with a tool call, and reading a
+//!   local PNG (an inline `base64` image) needed nothing more.
+//!
+//! Claude Code sent only user-defined tools and no URL or file source. The
+//! same test then ran every scenario through the relay with the profile and
+//! every request was forwarded. Not covered: Claude Code's own web tools
+//! (server tools, refused unless enabled) and automatic compaction, which a
+//! stub reporting a nearly full context did not provoke.
 //!
 //! **Refusals name the item.** A 403 for a header, beta, field, model, tool
 //! type, block type or source type tells the agent which item was refused,
@@ -214,7 +221,7 @@ mod upstream;
 
 pub use credential::{Clock, Credential, CredentialKind, EnrolError, SystemClock};
 pub use log::{AccessLog, AccessRecord, JsonLinesLog, MemoryLog, Outcome};
-pub use policy::{BodyRefusal, Refused, RequestPolicy, Route, Widening};
+pub use policy::{BodyRefusal, Profile, Refused, RequestPolicy, Route, Widening};
 pub use server::{Limits, Relay, RelayConfig, RelayHandle};
 pub use standin::StandIn;
 pub use upstream::Upstream;

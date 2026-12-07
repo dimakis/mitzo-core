@@ -257,6 +257,22 @@ fn serve<S: Read + Write>(s: &mut S, seen: &Mutex<Vec<Seen>>, mode: &Mutex<Mode>
 
 /// Text that makes the model stub answer with a `Bash` tool call.
 pub const TOOL_MARKER: &str = "CAPTURE_TOOL_TURN";
+/// Text that makes the model stub start a subagent (`Task` or `Agent`).
+pub const SUBAGENT_MARKER: &str = "CAPTURE_SUBAGENT_TURN";
+/// `CAPTURE_IMAGE_TURN=<absolute path>` makes the stub `Read` that file.
+pub const IMAGE_MARKER: &str = "CAPTURE_IMAGE_TURN=";
+/// Text that makes the stub report a nearly full context window.
+pub const HIGH_USAGE_MARKER: &str = "CAPTURE_HIGH_USAGE_TURN";
+
+/// The path written after `marker` in `text`, up to a space or quote.
+fn marked_path(text: &str, marker: &str) -> Option<String> {
+    let rest = &text[text.find(marker)? + marker.len()..];
+    let path: String = rest
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\\')
+        .collect();
+    (!path.is_empty()).then_some(path)
+}
 
 /// A minimal Messages API response for a harness under test. A message
 /// request whose newest user turn contains [`TOOL_MARKER`] (and no tool
@@ -289,12 +305,28 @@ pub fn model_reply(request_line: &str, body: &[u8]) -> Vec<u8> {
         .unwrap_or_default();
     let last_text = last_user["content"].to_string();
     let has_result = last_text.contains("tool_result");
-    let has_bash = req["tools"]
-        .as_array()
-        .is_some_and(|t| t.iter().any(|x| x["name"] == "Bash"));
-    let block = if has_bash && last_text.contains(TOOL_MARKER) && !has_result {
-        serde_json::json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
-            "input": {"command": "echo capture-tool-ok", "description": "capture probe"}})
+    let has_tool = |name: &str| {
+        req["tools"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|x| x["name"] == name))
+    };
+    let subagent_tool = ["Task", "Agent"].into_iter().find(|n| has_tool(n));
+    let tool_use = |name: &str, input: serde_json::Value| serde_json::json!({"type": "tool_use", "id": "toolu_stub_1", "name": name, "input": input});
+    let block = if has_result {
+        serde_json::json!({"type": "text", "text": "capture-ok"})
+    } else if last_text.contains(TOOL_MARKER) && has_tool("Bash") {
+        tool_use(
+            "Bash",
+            serde_json::json!({"command": "echo capture-tool-ok", "description": "capture probe"}),
+        )
+    } else if let (true, Some(task)) = (last_text.contains(SUBAGENT_MARKER), subagent_tool) {
+        tool_use(
+            task,
+            serde_json::json!({"description": "capture probe", "prompt": "Reply with one word.",
+                "subagent_type": "general-purpose"}),
+        )
+    } else if let (Some(path), true) = (marked_path(&last_text, IMAGE_MARKER), has_tool("Read")) {
+        tool_use("Read", serde_json::json!({"file_path": path}))
     } else {
         serde_json::json!({"type": "text", "text": "capture-ok"})
     };
@@ -303,7 +335,13 @@ pub fn model_reply(request_line: &str, body: &[u8]) -> Vec<u8> {
     } else {
         "end_turn"
     };
-    let usage = serde_json::json!({"input_tokens": 10, "output_tokens": 5});
+    // Report near-full context when asked, to provoke automatic compaction.
+    let input_tokens = if last_text.contains(HIGH_USAGE_MARKER) {
+        195_000
+    } else {
+        10
+    };
+    let usage = serde_json::json!({"input_tokens": input_tokens, "output_tokens": 5});
     if !req["stream"].as_bool().unwrap_or(false) {
         let b = serde_json::json!({"id": "msg_stub", "type": "message", "role": "assistant",
             "model": model, "content": [block], "stop_reason": stop, "stop_sequence": null,

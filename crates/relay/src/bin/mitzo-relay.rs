@@ -77,8 +77,8 @@ fn parse_args() -> Result<Args, &'static str> {
             }
             "--model" => policy.models.push(value()?),
             "--profile" => {
-                let w = mitzo_relay::policy::widening(&value()?).ok_or("usage_profile_unknown")?;
-                policy = policy.clone().widen(w);
+                let w = mitzo_relay::policy::profile(&value()?).ok_or("usage_profile_unknown")?;
+                policy = policy.clone().apply(w);
             }
             "--beta" => policy.betas.push(value()?),
             "--tool-type" => policy.tool_types.push(value()?),

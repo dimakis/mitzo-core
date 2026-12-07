@@ -167,9 +167,8 @@ impl RequestPolicy {
     }
 }
 
-/// A named, versioned set of additions to the default-deny policy, recorded
-/// from what one harness version actually sends. A session enables exactly
-/// one widening for the harness it runs, and nothing else.
+/// One named part of a harness profile: additions to the default-deny
+/// policy that a particular feature of one harness version was seen to need.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Widening {
     pub name: &'static str,
@@ -181,10 +180,31 @@ pub struct Widening {
     pub anthropic_headers: &'static [&'static str],
 }
 
-/// Claude Code 2.1.322, as captured by `tests/claude_code_capture.rs`
-/// against a stub. See that test for the scenarios covered.
-pub const CLAUDE_CODE_2_1_322: Widening = Widening {
-    name: "claude-code-2.1.322",
+impl Widening {
+    const EMPTY: Widening = Widening {
+        name: "",
+        betas: &[],
+        tool_types: &[],
+        fields: &[],
+        block_types: &[],
+        source_types: &[],
+        anthropic_headers: &[],
+    };
+}
+
+/// A named, versioned harness profile: the union of its parts, recorded from
+/// what one harness version actually sends. A session enables exactly one
+/// profile for the harness it runs, and nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub name: &'static str,
+    pub parts: &'static [&'static Widening],
+}
+
+/// Claude Code 2.1.322, base: a plain turn, a `Bash` tool call, a resumed
+/// session and `/compact`, under API-key and bearer-token logins.
+pub const CLAUDE_CODE_2_1_322_BASE: Widening = Widening {
+    name: "claude-code-2.1.322/base",
     betas: &[
         "advanced-tool-use-2025-11-20",
         "claude-code-20250219",
@@ -195,23 +215,42 @@ pub const CLAUDE_CODE_2_1_322: Widening = Widening {
         "per-turn-control-2026-07-01",
         "thinking-token-count-2026-05-13",
     ],
-    tool_types: &[],
     fields: &["context_management"],
-    block_types: &[],
-    source_types: &[],
     anthropic_headers: &["anthropic-dangerous-direct-browser-access"],
+    ..Widening::EMPTY
 };
 
-/// Every widening this crate knows, by name.
-pub const WIDENINGS: &[&Widening] = &[&CLAUDE_CODE_2_1_322];
+/// Claude Code 2.1.322, Agent SDK launch: the stream-json control protocol
+/// (`--input-format stream-json --output-format stream-json`), with a tool
+/// call approved through `can_use_tool`, under both logins. Adds one beta.
+pub const CLAUDE_CODE_2_1_322_SDK: Widening = Widening {
+    name: "claude-code-2.1.322/sdk",
+    betas: &["thinking-display-updates-2026-08-18"],
+    ..Widening::EMPTY
+};
 
-/// Look up a widening by its exact name.
-pub fn widening(name: &str) -> Option<&'static Widening> {
-    WIDENINGS.iter().copied().find(|w| w.name == name)
+/// Claude Code 2.1.322 as captured by `tests/claude_code_capture.rs` against
+/// a stub. Each part names the scenario that needed it. These scenarios
+/// needed nothing beyond the base part: a subagent turn; a Sonnet main model
+/// with a `Bash` call (no side call to another model was seen); reading a
+/// local PNG (an `image` block with a `base64` source, allowed by default).
+/// A turn reporting a nearly full context did not provoke automatic
+/// compaction, so that path is not captured.
+pub const CLAUDE_CODE_2_1_322: Profile = Profile {
+    name: "claude-code-2.1.322",
+    parts: &[&CLAUDE_CODE_2_1_322_BASE, &CLAUDE_CODE_2_1_322_SDK],
+};
+
+/// Every profile this crate knows, by name.
+pub const PROFILES: &[&Profile] = &[&CLAUDE_CODE_2_1_322];
+
+/// Look up a profile by its exact name.
+pub fn profile(name: &str) -> Option<&'static Profile> {
+    PROFILES.iter().copied().find(|p| p.name == name)
 }
 
 impl RequestPolicy {
-    /// Add a widening's entries to this policy.
+    /// Add one part's entries to this policy.
     pub fn widen(mut self, w: &Widening) -> Self {
         let add = |list: &mut Vec<String>, items: &[&str]| {
             for i in items {
@@ -227,6 +266,11 @@ impl RequestPolicy {
         add(&mut self.extra_source_types, w.source_types);
         add(&mut self.extra_anthropic_headers, w.anthropic_headers);
         self
+    }
+
+    /// Add every part of a profile.
+    pub fn apply(self, p: &Profile) -> Self {
+        p.parts.iter().fold(self, |pol, w| pol.widen(w))
     }
 }
 
@@ -507,9 +551,9 @@ mod tests {
 
     #[test]
     fn widenings_are_named_and_exact() {
-        assert_eq!(widening("claude-code-2.1.322"), Some(&CLAUDE_CODE_2_1_322));
-        assert_eq!(widening("claude-code"), None);
-        let pol = p().widen(&CLAUDE_CODE_2_1_322);
+        assert_eq!(profile("claude-code-2.1.322"), Some(&CLAUDE_CODE_2_1_322));
+        assert_eq!(profile("claude-code"), None);
+        let pol = p().apply(&CLAUDE_CODE_2_1_322);
         assert!(pol.betas_ok(["claude-code-20250219,context-management-2025-06-27"].into_iter()));
         assert!(!pol.betas_ok(["mcp-client-2025-11-20"].into_iter()));
         assert!(pol.anthropic_header_ok("anthropic-dangerous-direct-browser-access"));
@@ -521,15 +565,22 @@ mod tests {
             Err(BodyRefusal::FieldNotAllowed)
         );
         // Widening twice adds nothing.
-        assert_eq!(pol.clone().widen(&CLAUDE_CODE_2_1_322), pol);
+        assert_eq!(pol.clone().apply(&CLAUDE_CODE_2_1_322), pol);
         // No widening enables a server tool, URL source or MCP field.
-        for w in WIDENINGS {
+        for w in PROFILES.iter().flat_map(|p| p.parts.iter()) {
             assert!(
                 w.tool_types.is_empty() && w.source_types.is_empty(),
                 "{}",
                 w.name
             );
             assert!(!w.fields.contains(&"mcp_servers") && !w.fields.contains(&"container"));
+            assert!(
+                !w.block_types.iter().any(|b| b.starts_with("tool_")
+                    || b.starts_with("mcp_")
+                    || b.starts_with("server_")),
+                "{}",
+                w.name
+            );
             assert!(
                 !w.betas
                     .iter()
