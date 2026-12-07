@@ -1,8 +1,14 @@
 //! `mitzo-relay`: run one session's relay as a child of the kernel.
 //!
 //! ```text
-//! mitzo-relay --name NAME --budget N (--model ID ... | --any-model) [--access-log PATH]
+//! mitzo-relay --name NAME --budget N --model ID [--model ID ...] [--beta VALUE]
+//!     [--tool-type TYPE] [--field NAME] [--block-type TYPE] [--source-type TYPE]
+//!     [--anthropic-header NAME] [--access-log PATH]
 //! ```
+//!
+//! Each repeatable flag widens the default-deny request policy
+//! ([`mitzo_relay::RequestPolicy`]); with none, the relay accepts only the
+//! listed models, user-defined tools, inline content and no betas.
 //!
 //! The arguments carry no secret. The enrolment arrives on standard input,
 //! which must be a pipe or socket:
@@ -24,8 +30,8 @@
 //! messages with stable codes; they never contain an enrolled value.
 
 use mitzo_relay::{
-    Credential, CredentialKind, EnrolError, JsonLinesLog, ModelPolicy, Relay, RelayConfig, StandIn,
-    SystemClock, Upstream,
+    Credential, CredentialKind, EnrolError, JsonLinesLog, Relay, RelayConfig, RequestPolicy,
+    StandIn, SystemClock, Upstream,
 };
 use std::io::{self, BufRead, Read, Write};
 use std::os::fd::AsFd;
@@ -41,44 +47,55 @@ const MAX_ENROLMENT: u64 = 16 * 1024;
 struct Args {
     name: String,
     budget: u64,
-    models: ModelPolicy,
+    policy: RequestPolicy,
     access_log: Option<String>,
 }
 
+const USAGE: &str = "mitzo-relay --name NAME --budget N --model ID [--model ID ...] \
+[--beta VALUE] [--tool-type TYPE] [--field NAME] [--block-type TYPE] [--source-type TYPE] \
+[--anthropic-header NAME] [--access-log PATH]";
+
 fn usage(code: &str) -> ExitCode {
-    eprintln!(
-        "mitzo-relay: refused ({code}). Usage: mitzo-relay --name NAME --budget N (--model ID ... | --any-model) [--access-log PATH]"
-    );
+    eprintln!("mitzo-relay: refused ({code}). Usage: {USAGE}");
     ExitCode::from(2)
 }
 
 fn parse_args() -> Result<Args, &'static str> {
     let mut it = std::env::args().skip(1);
-    let (mut name, mut budget, mut models, mut any, mut access_log) =
-        (None, None, Vec::new(), false, None);
+    let (mut name, mut budget, mut access_log) = (None, None, None);
+    let mut policy = RequestPolicy::new(&[]);
     while let Some(a) = it.next() {
+        let mut value = || it.next().ok_or("usage_value_missing");
         match a.as_str() {
-            "--name" => name = Some(it.next().ok_or("usage_name_missing")?),
+            "--name" => name = Some(value()?),
             "--budget" => {
-                let v = it.next().ok_or("usage_budget_missing")?;
-                budget = Some(v.parse::<u64>().map_err(|_| "usage_budget_invalid")?);
+                budget = Some(
+                    value()?
+                        .parse::<u64>()
+                        .map_err(|_| "usage_budget_invalid")?,
+                )
             }
-            "--model" => models.push(it.next().ok_or("usage_model_missing")?),
-            "--any-model" => any = true,
-            "--access-log" => access_log = Some(it.next().ok_or("usage_access_log_missing")?),
+            "--model" => policy.models.push(value()?),
+            "--beta" => policy.betas.push(value()?),
+            "--tool-type" => policy.tool_types.push(value()?),
+            "--field" => policy.extra_fields.push(value()?),
+            "--block-type" => policy.extra_block_types.push(value()?),
+            "--source-type" => policy.extra_source_types.push(value()?),
+            "--anthropic-header" => policy
+                .extra_anthropic_headers
+                .push(value()?.to_ascii_lowercase()),
+            "--access-log" => access_log = Some(value()?),
             // Unknown flags, including any attempt to pass a credential, are refused.
             _ => return Err("usage_unknown_argument"),
         }
     }
-    let models = match (any, models.is_empty()) {
-        (true, true) => ModelPolicy::Any,
-        (false, false) => ModelPolicy::Only(models),
-        _ => return Err("usage_model_policy"),
-    };
+    if policy.models.is_empty() {
+        return Err("usage_model_missing");
+    }
     Ok(Args {
         name: name.ok_or("usage_name_missing")?,
         budget: budget.ok_or("usage_budget_missing")?,
-        models,
+        policy,
         access_log,
     })
 }
@@ -190,8 +207,8 @@ fn main() -> ExitCode {
         credential,
         Upstream::anthropic(),
         args.budget,
+        args.policy,
     );
-    config.models = args.models;
     config.clock = Arc::new(SystemClock);
     let relay = match Relay::bind(config, log) {
         Ok(r) => r,

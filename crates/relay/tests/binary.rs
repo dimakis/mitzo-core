@@ -241,14 +241,15 @@ fn refuses_an_enrolment_that_is_not_on_a_pipe() {
 }
 
 #[test]
-fn takes_no_credential_in_arguments_and_requires_a_model_policy() {
+fn takes_no_credential_in_arguments_and_requires_a_model_allowlist() {
     let (exit, _, err) = refused_with(
         &[
             "--name",
             "x",
             "--budget",
             "1",
-            "--any-model",
+            "--model",
+            "m",
             "--credential",
             SECRET,
         ],
@@ -259,21 +260,61 @@ fn takes_no_credential_in_arguments_and_requires_a_model_policy() {
         err.contains("usage_unknown_argument") && !err.contains(SECRET),
         "{err}"
     );
+    // There is no "any model" mode: at least one model must be listed.
     let (exit, _, err) = refused_with(&["--name", "x", "--budget", "1"], "");
     assert_eq!(exit, 2);
-    assert!(err.contains("usage_model_policy"), "{err}");
-    let (exit, _, err) = refused_with(
-        &[
-            "--name",
-            "x",
-            "--budget",
-            "1",
-            "--any-model",
-            "--model",
-            "m",
-        ],
-        "",
-    );
+    assert!(err.contains("usage_model_missing"), "{err}");
+    let (exit, _, err) = refused_with(&["--name", "x", "--budget", "1", "--any-model"], "");
     assert_eq!(exit, 2);
-    assert!(err.contains("usage_model_policy"), "{err}");
+    assert!(err.contains("usage_unknown_argument"), "{err}");
+}
+
+#[test]
+fn policy_flags_widen_the_default_deny_policy() {
+    // A beta the session did not enable is refused (403) before forwarding;
+    // after --beta, the same request passes the policy and is only refused by
+    // the model allowlist, which proves the flag took effect without any
+    // upstream call.
+    let si = stand_in();
+    let run = |extra: &[&str]| -> String {
+        let mut args = ARGS.to_vec();
+        args.extend_from_slice(extra);
+        let mut child = spawn(&args);
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(enrolment("api-key", "none", &si, SECRET).as_bytes())
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut ready = String::new();
+        stdout.read_line(&mut ready).unwrap();
+        let port: u16 = ready
+            .trim()
+            .strip_prefix("READY ")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let body = r#"{"model":"other","messages":[]}"#;
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            s,
+            "POST /v1/messages HTTP/1.1\r\nx-api-key: {si}\r\nanthropic-beta: b-1\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        drop(stdin);
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "relay outlived its pipe"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        out
+    };
+    assert!(run(&[]).contains("beta_not_allowed"));
+    assert!(run(&["--beta", "b-1"]).contains("model_not_allowed"));
 }

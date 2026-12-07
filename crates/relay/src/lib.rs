@@ -29,6 +29,10 @@
 //!   readable by sibling processes of the same user (it sits in the agent's
 //!   environment); it is protected by the network rule that stops a sibling
 //!   reaching this relay, not by secrecy.
+//! - The `mitzo-relay` binary exits when its control pipe (standard input,
+//!   which also carried the enrolment) reaches end of file, so a relay never
+//!   outlives the kernel that started it. Embedded in the kernel, a
+//!   [`RelayHandle`] stops accepting when shut down or dropped.
 //!
 //! ### 2. The credential is enrolled with an explicit kind
 //!
@@ -63,8 +67,6 @@
 //!   `GET /v1/models` and `GET /v1/models/{id}`. A query string of
 //!   `[A-Za-z0-9._~=&-]`, at most 256 bytes, is passed through (Claude Code
 //!   sends `?beta=true`). Anything else is refused with 403.
-//! - Optionally, a model allowlist ([`ModelPolicy::Only`]) refuses a message
-//!   or token-count request whose JSON `model` is not on the list (403).
 //! - `CONNECT` is refused with 405; absolute-form and asterisk-form targets
 //!   with 403. The relay is not a general proxy.
 //! - Redirects are not followed: an upstream 3xx is replaced with 502 and its
@@ -86,6 +88,73 @@
 //!   request (408), an upstream connect timeout, an upstream idle timeout and
 //!   an overall per-request deadline (504 if no response has started), and a
 //!   cap on concurrent connections (503).
+//!
+//! ### 3a. One destination: the request body
+//!
+//! A path allowlist alone does not keep content to one destination. The
+//! message endpoint accepts request fields that make the **provider** reach
+//! other network destinations on the caller's behalf. Any process holding
+//! the stand-in could use them to send data to an address of its choosing.
+//! So the relay parses every message and token-count body and applies a
+//! per-session [`RequestPolicy`], default deny and matched by type, not by a
+//! list of known names:
+//!
+//! - **Body**: must be a JSON object with a string `model` and an array
+//!   `messages`; content must be a string or an array of typed blocks.
+//!   Anything else gets 400.
+//! - **Model**: must be on the session's list, which may not be empty (403).
+//! - **Top-level fields**: only [`policy::DEFAULT_FIELDS`] plus any the
+//!   session enables. This refuses `mcp_servers` (remote MCP servers the
+//!   provider connects to), `container` (provider code-execution containers
+//!   and skills) and any field added later (403).
+//! - **Tools**: a tool with no `type`, or `type: "custom"`, is a user-defined
+//!   tool run by the client. Every other `type` is refused unless the session
+//!   enables that exact string: server tools (web search, web fetch, code
+//!   execution, advisor, tool search), `mcp_toolset`, Anthropic-schema client
+//!   tools and toolsets, and any future type (403).
+//! - **Content blocks**, wherever they appear (messages, `system`, tool
+//!   results, document content): only [`policy::DEFAULT_BLOCK_TYPES`] plus
+//!   enabled extras. This refuses `tool_addition` (which can define a server
+//!   tool or MCP toolset inside the conversation), server-tool and MCP result
+//!   blocks, and `container_upload` (403).
+//! - **Content sources**: only inline `base64`, `text` and `content`
+//!   ([`policy::DEFAULT_SOURCE_TYPES`]). `url` sources, which the provider
+//!   fetches, and `file` sources are refused (403).
+//! - **Headers**: `anthropic-beta` values must each be on the session's list
+//!   (default empty; 403), because betas switch on provider features such as
+//!   the MCP connector. Other `anthropic-` headers are refused unless
+//!   enabled; the defaults allow only `anthropic-version` and
+//!   `anthropic-beta`, so the workspace and user-profile selectors, which
+//!   change where a request runs and who pays, are refused (403).
+//!
+//! Sources, read on 2026-12-07 (Claude API documentation, API version
+//! 2026-10-21):
+//!
+//! - Tool use overview and tool reference
+//!   (<https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview>,
+//!   <https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-reference>):
+//!   server tools run on the provider's infrastructure and are selected by
+//!   `type`; client tools run in the application.
+//! - MCP connector
+//!   (<https://platform.claude.com/docs/en/agents-and-tools/mcp-connector>):
+//!   `mcp_servers` entries carry a URL and token the provider connects to,
+//!   enabled by `mcp-client-*` betas.
+//! - Mid-conversation tool changes
+//!   (<https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages>):
+//!   a `tool_addition` block in a system message can define any tool,
+//!   including a server tool or an MCP toolset, by value.
+//! - Create a Message
+//!   (<https://platform.claude.com/docs/en/api/messages/create>): the
+//!   `organization_url_fetch_disabled` error groups "URL image and document
+//!   sources, the web_fetch tool and mcp_servers" as provider URL fetches;
+//!   `container` loads skills into a provider container; the
+//!   `anthropic-workspace-id` and `anthropic-user-profile-id` headers.
+//!
+//! Not verified: whether the code-execution container has outbound network
+//! access (refused regardless); the full field set of the beta message
+//! endpoint; and which fields, blocks, betas and `anthropic-` headers a given
+//! Claude Code version sends. A session's policy must be widened to what its
+//! harness needs, and each widening is a decision to record.
 //!
 //! ### 4. A per-session request budget
 //!
@@ -125,7 +194,7 @@ mod upstream;
 
 pub use credential::{Clock, Credential, CredentialKind, EnrolError, SystemClock};
 pub use log::{AccessLog, AccessRecord, JsonLinesLog, MemoryLog, Outcome};
-pub use policy::{ModelPolicy, Route};
+pub use policy::{BodyRefusal, RequestPolicy, Route};
 pub use server::{Limits, Relay, RelayConfig, RelayHandle};
 pub use standin::StandIn;
 pub use upstream::Upstream;

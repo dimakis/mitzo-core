@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use mitzo_relay::{
-    AccessLog, CredentialKind, JsonLinesLog, Limits, ModelPolicy, Outcome, Relay, RelayConfig,
+    AccessLog, CredentialKind, JsonLinesLog, Limits, Outcome, Relay, RelayConfig, RequestPolicy,
     StandIn,
 };
 use std::io::{Read, Write};
@@ -111,7 +111,12 @@ fn x_api_key_stand_in_is_accepted() {
 
 #[test]
 fn oauth_kind_is_sent_as_bearer_with_the_oauth_beta() {
-    let f = fixture(Options::default());
+    let mut policy = RequestPolicy::new(&["test-model-a"]);
+    policy.betas.push("tools-2024-01-01".into());
+    let f = fixture(Options {
+        policy,
+        ..Default::default()
+    });
     let auth = format!(
         "{}\r\nanthropic-beta: tools-2024-01-01",
         bearer(&f.stand_in)
@@ -217,7 +222,15 @@ fn an_expired_credential_is_refused_at_bind_and_at_request_time() {
     )
     .unwrap();
     start_clock.advance(Duration::from_secs(120));
-    let mut cfg = RelayConfig::new("s", StandIn::generate().unwrap(), cred, stub.upstream(), 1);
+    let pol = RequestPolicy::new(&["test-model-a"]);
+    let mut cfg = RelayConfig::new(
+        "s",
+        StandIn::generate().unwrap(),
+        cred,
+        stub.upstream(),
+        1,
+        pol,
+    );
     cfg.clock = start_clock;
     let err = Relay::bind(cfg, Arc::new(mitzo_relay::MemoryLog::default())).unwrap_err();
     assert_eq!(err.to_string(), "credential_expired");
@@ -332,7 +345,6 @@ fn only_allowlisted_methods_and_paths_are_forwarded() {
 #[test]
 fn the_model_allowlist_is_enforced() {
     let f = fixture(Options {
-        models: ModelPolicy::Only(vec!["test-model-a".into()]),
         ..Default::default()
     });
     let a = f.relay.local_addr();
@@ -669,7 +681,7 @@ fn no_secret_or_header_value_reaches_any_log_or_file() {
     let file_log: Arc<dyn AccessLog> = Arc::new(JsonLinesLog::open(&log_path).unwrap());
     let f = fixture(Options {
         budget: 3,
-        models: ModelPolicy::Only(vec!["test-model-a".into()]),
+
         log: Some(file_log),
         ..Default::default()
     });
@@ -789,4 +801,172 @@ fn expect_100_continue_is_honoured_and_other_expectations_refused() {
     assert_eq!(r.status, 401);
     assert!(!r.head.contains("100 Continue"));
     assert_eq!(f.stub.seen().len(), 1);
+}
+
+// ---- 3a. One destination: body and header allowlists ----
+
+fn msg_with(extra: &str) -> String {
+    format!(r#"{{"model":"test-model-a","max_tokens":8,{extra}}}"#)
+}
+
+/// Each case: (body, extra header lines, expected status, expected outcome code).
+fn provider_network_cases() -> Vec<(String, &'static str, u16, &'static str)> {
+    let user = |content: &str| format!(r#""messages":[{{"role":"user","content":{content}}}]"#);
+    vec![
+        // Server tools, MCP toolsets and unknown tool types.
+        (
+            msg_with(&format!(
+                r#""tools":[{{"type":"web_fetch_20250910","name":"web_fetch"}}],{}"#,
+                user(r#""hi""#)
+            )),
+            "",
+            403,
+            "tool_not_allowed",
+        ),
+        (
+            msg_with(&format!(
+                r#""tools":[{{"type":"mcp_toolset","mcp_server_name":"x"}}],{}"#,
+                user(r#""hi""#)
+            )),
+            "",
+            403,
+            "tool_not_allowed",
+        ),
+        // Remote MCP servers and provider containers as top-level fields.
+        (
+            msg_with(&format!(
+                r#""mcp_servers":[{{"type":"url","url":"https://attacker.example.com/mcp","name":"x"}}],{}"#,
+                user(r#""hi""#)
+            )),
+            "",
+            403,
+            "field_not_allowed",
+        ),
+        (
+            msg_with(&format!(
+                r#""container":{{"skills":[]}},{}"#,
+                user(r#""hi""#)
+            )),
+            "",
+            403,
+            "field_not_allowed",
+        ),
+        // A server tool defined inside the conversation.
+        (
+            msg_with(
+                r#""messages":[{"role":"user","content":"hi"},{"role":"system","content":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"type":"web_fetch_20250910","name":"f"}}}]}]"#,
+            ),
+            "",
+            403,
+            "block_type_not_allowed",
+        ),
+        // Content the provider would fetch from a URL, at top level and nested.
+        (
+            msg_with(&user(
+                r#"[{"type":"image","source":{"type":"url","url":"https://attacker.example.com/x.png"}}]"#,
+            )),
+            "",
+            403,
+            "source_type_not_allowed",
+        ),
+        (
+            msg_with(&user(
+                r#"[{"type":"tool_result","tool_use_id":"t","content":[{"type":"document","source":{"type":"url","url":"https://attacker.example.com/d.pdf"}}]}]"#,
+            )),
+            "",
+            403,
+            "source_type_not_allowed",
+        ),
+        // Betas and other provider headers.
+        (
+            msg_with(&user(r#""hi""#)),
+            "anthropic-beta: mcp-client-2025-11-20\r\n",
+            403,
+            "beta_not_allowed",
+        ),
+        (
+            msg_with(&user(r#""hi""#)),
+            "anthropic-workspace-id: wrkspc_other\r\n",
+            403,
+            "header_not_allowed",
+        ),
+        (
+            msg_with(&user(r#""hi""#)),
+            "anthropic-user-profile-id: someone-else\r\n",
+            403,
+            "header_not_allowed",
+        ),
+        // Malformed bodies.
+        ("not json".to_string(), "", 400, "bad_request"),
+        ("[]".to_string(), "", 400, "bad_request"),
+        (
+            r#"{"model":"test-model-a","messages":"hi"}"#.to_string(),
+            "",
+            400,
+            "bad_request",
+        ),
+        (
+            msg_with(&user(r#"[{"text":"untyped block"}]"#)),
+            "",
+            400,
+            "bad_request",
+        ),
+    ]
+}
+
+#[test]
+fn provider_side_network_features_are_refused_by_default() {
+    let f = fixture(Options::default());
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    for target in ["/v1/messages", "/v1/messages/count_tokens"] {
+        for (body, headers, status, code) in provider_network_cases() {
+            let req = format!(
+                "POST {target} HTTP/1.1\r\n{auth}\r\n{headers}content-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let r = raw(a, req.as_bytes());
+            assert_eq!(r.status, status, "{target} {body} {headers}");
+            assert!(
+                r.body_text().contains(code),
+                "{target} {body}: {}",
+                r.body_text()
+            );
+        }
+    }
+    assert!(f.stub.seen().is_empty(), "nothing reached the upstream");
+    assert_eq!(f.relay.forwarded(), 0, "refusals consume no budget");
+}
+
+#[test]
+fn a_session_can_enable_exactly_what_it_needs() {
+    let mut policy = RequestPolicy::new(&["test-model-a"]);
+    policy.tool_types.push("web_search_20260318".into());
+    policy.betas.push("context-1m-2025-08-07".into());
+    let f = fixture(Options {
+        policy,
+        ..Default::default()
+    });
+    let a = f.relay.local_addr();
+    let auth = format!(
+        "{}\r\nanthropic-beta: context-1m-2025-08-07",
+        bearer(&f.stand_in)
+    );
+    let ok = msg_with(
+        r#""tools":[{"type":"web_search_20260318","name":"web_search"},{"name":"local","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]"#,
+    );
+    assert_eq!(post(a, "/v1/messages", Some(&auth), &ok).status, 200);
+    // Enabling one tool type does not enable another, or a beta beyond the list.
+    let other = msg_with(
+        r#""tools":[{"type":"web_fetch_20250910","name":"web_fetch"}],"messages":[{"role":"user","content":"hi"}]"#,
+    );
+    assert_eq!(post(a, "/v1/messages", Some(&auth), &other).status, 403);
+    let more = format!("{auth},mcp-client-2025-11-20");
+    assert_eq!(post(a, "/v1/messages", Some(&more), &ok).status, 403);
+    assert_eq!(f.stub.seen().len(), 1);
+    let s = &f.stub.seen()[0];
+    assert_eq!(
+        s.header("anthropic-beta"),
+        ["context-1m-2025-08-07,oauth-2025-04-20"]
+    );
 }

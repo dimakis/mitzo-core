@@ -3,8 +3,8 @@
 #![allow(dead_code)]
 
 use mitzo_relay::{
-    AccessLog, Clock, Credential, CredentialKind, Limits, MemoryLog, ModelPolicy, Relay,
-    RelayConfig, RelayHandle, StandIn, Upstream,
+    AccessLog, Clock, Credential, CredentialKind, Limits, MemoryLog, Relay, RelayConfig,
+    RelayHandle, RequestPolicy, StandIn, Upstream,
 };
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use std::io::{Read, Write};
@@ -225,7 +225,7 @@ pub struct Options {
     pub secret: &'static str,
     pub expires_at: Option<SystemTime>,
     pub budget: u64,
-    pub models: ModelPolicy,
+    pub policy: RequestPolicy,
     pub limits: Limits,
     pub clock: Option<Arc<dyn Clock>>,
     pub log: Option<Arc<dyn AccessLog>>,
@@ -238,7 +238,7 @@ impl Default for Options {
             secret: OAUTH_SECRET,
             expires_at: None,
             budget: 100,
-            models: ModelPolicy::Any,
+            policy: RequestPolicy::new(&["test-model-a"]),
             limits: Limits::default(),
             clock: None,
             log: None,
@@ -261,8 +261,8 @@ pub fn fixture(o: Options) -> Fixture {
         cred,
         stub.upstream(),
         o.budget,
+        o.policy,
     );
-    cfg.models = o.models;
     cfg.limits = o.limits;
     if let Some(c) = o.clock {
         cfg.clock = c;

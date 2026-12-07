@@ -1,4 +1,12 @@
-//! The method, path and model allowlists. See the crate policy, section 3.
+//! The request allowlists. See the crate policy, sections 3 and 3a.
+//!
+//! Everything here is default deny: a request is forwarded only if every
+//! method, path, header, top-level field, tool type, content-block type and
+//! content-source type it uses is on a list. Nothing is matched against a
+//! list of known-bad names, so a provider feature added later is refused
+//! until a session enables it.
+
+use serde_json::{Map, Value};
 
 /// Longest query string passed through.
 pub const MAX_QUERY_LEN: usize = 256;
@@ -29,19 +37,137 @@ impl Route {
         }
     }
 
-    /// Whether the request body names a model the model policy must check.
-    pub fn carries_model(self) -> bool {
+    /// Whether the request carries a message body the body policy inspects.
+    pub fn has_message_body(self) -> bool {
         matches!(self, Route::Messages | Route::CountTokens)
     }
 }
 
-/// Which models may be requested.
+/// Top-level fields of a message or token-count request allowed by default.
+/// None of them makes the provider reach a network destination.
+pub const DEFAULT_FIELDS: &[&str] = &[
+    "model",
+    "messages",
+    "max_tokens",
+    "system",
+    "metadata",
+    "stop_sequences",
+    "stream",
+    "temperature",
+    "top_k",
+    "top_p",
+    "thinking",
+    "tools",
+    "tool_choice",
+    "cache_control",
+    "output_config",
+    "service_tier",
+    "speed",
+    "inference_geo",
+];
+
+/// Content-block types allowed by default, wherever blocks appear: message
+/// content, the system prompt, tool results and document content.
+pub const DEFAULT_BLOCK_TYPES: &[&str] = &[
+    "text",
+    "image",
+    "document",
+    "tool_use",
+    "tool_result",
+    "thinking",
+    "redacted_thinking",
+    "search_result",
+];
+
+/// Content-source types allowed by default: inline data only. `url` (the
+/// provider fetches it) and `file` (a stored provider file) are not.
+pub const DEFAULT_SOURCE_TYPES: &[&str] = &["base64", "text", "content"];
+
+/// Request headers in the provider's `anthropic-` namespace allowed by
+/// default. Others (for example the workspace and user-profile selectors)
+/// change who is billed or where the request runs, and are refused.
+pub const DEFAULT_ANTHROPIC_HEADERS: &[&str] = &["anthropic-version", "anthropic-beta"];
+
+/// What one session may send in a request. Built per session by the kernel.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ModelPolicy {
-    /// Any model the credential can use.
-    Any,
-    /// Only these exact model identifiers.
-    Only(Vec<String>),
+pub struct RequestPolicy {
+    /// Model identifiers the session may use. Must not be empty.
+    pub models: Vec<String>,
+    /// `anthropic-beta` values the agent may send. Default: none.
+    pub betas: Vec<String>,
+    /// Tool `type` values allowed besides user-defined tools (no `type`, or
+    /// `custom`). Default: none, so every server tool, Anthropic-schema
+    /// client tool, toolset and MCP toolset is refused.
+    pub tool_types: Vec<String>,
+    /// Top-level request fields allowed in addition to [`DEFAULT_FIELDS`].
+    pub extra_fields: Vec<String>,
+    /// Content-block types allowed in addition to [`DEFAULT_BLOCK_TYPES`].
+    pub extra_block_types: Vec<String>,
+    /// Content-source types allowed in addition to [`DEFAULT_SOURCE_TYPES`].
+    pub extra_source_types: Vec<String>,
+    /// `anthropic-` headers allowed in addition to [`DEFAULT_ANTHROPIC_HEADERS`].
+    pub extra_anthropic_headers: Vec<String>,
+}
+
+impl RequestPolicy {
+    /// The default-deny policy for these models.
+    pub fn new(models: &[&str]) -> Self {
+        RequestPolicy {
+            models: models.iter().map(|m| m.to_string()).collect(),
+            betas: Vec::new(),
+            tool_types: Vec::new(),
+            extra_fields: Vec::new(),
+            extra_block_types: Vec::new(),
+            extra_source_types: Vec::new(),
+            extra_anthropic_headers: Vec::new(),
+        }
+    }
+
+    fn field_ok(&self, f: &str) -> bool {
+        DEFAULT_FIELDS.contains(&f) || self.extra_fields.iter().any(|x| x == f)
+    }
+
+    fn block_ok(&self, t: &str) -> bool {
+        DEFAULT_BLOCK_TYPES.contains(&t) || self.extra_block_types.iter().any(|x| x == t)
+    }
+
+    fn source_ok(&self, t: &str) -> bool {
+        DEFAULT_SOURCE_TYPES.contains(&t) || self.extra_source_types.iter().any(|x| x == t)
+    }
+
+    fn tool_ok(&self, t: Option<&str>) -> bool {
+        match t {
+            None | Some("custom") => true,
+            Some(t) => self.tool_types.iter().any(|x| x == t),
+        }
+    }
+
+    /// Whether an `anthropic-` request header (lower-case name) is allowed.
+    pub(crate) fn anthropic_header_ok(&self, name: &str) -> bool {
+        DEFAULT_ANTHROPIC_HEADERS.contains(&name)
+            || self.extra_anthropic_headers.iter().any(|x| x == name)
+    }
+
+    /// Whether every comma-separated `anthropic-beta` value is allowed.
+    pub(crate) fn betas_ok<'a>(&self, values: impl Iterator<Item = &'a str>) -> bool {
+        values
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .all(|b| self.betas.iter().any(|x| x == b))
+    }
+}
+
+/// Why a message body was refused. Each is a fixed code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyRefusal {
+    /// Not a JSON object, or a required field has the wrong shape (400).
+    Malformed,
+    ModelNotAllowed,
+    FieldNotAllowed,
+    ToolNotAllowed,
+    BlockNotAllowed,
+    SourceNotAllowed,
 }
 
 /// The target form of a request line.
@@ -61,7 +187,7 @@ pub(crate) fn target_form(target: &str) -> TargetForm {
     }
 }
 
-/// Match an origin-form request against the allowlist.
+/// Match an origin-form request against the method and path allowlist.
 pub(crate) fn classify(method: &str, target: &str) -> Option<Route> {
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
@@ -94,26 +220,99 @@ pub(crate) fn classify(method: &str, target: &str) -> Option<Route> {
     }
 }
 
-/// Why a body failed the model policy.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ModelCheck {
-    Allowed,
-    NotAllowed,
-    Unreadable,
+/// Check a message or token-count body against the session's policy.
+pub(crate) fn check_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), BodyRefusal> {
+    // serde_json bounds nesting depth (128), so the walk below is bounded too.
+    let v: Value = serde_json::from_slice(body).map_err(|_| BodyRefusal::Malformed)?;
+    let obj = v.as_object().ok_or(BodyRefusal::Malformed)?;
+    if obj.keys().any(|k| !policy.field_ok(k)) {
+        return Err(BodyRefusal::FieldNotAllowed);
+    }
+    let model = obj
+        .get("model")
+        .and_then(Value::as_str)
+        .ok_or(BodyRefusal::Malformed)?;
+    if !policy.models.iter().any(|m| m == model) {
+        return Err(BodyRefusal::ModelNotAllowed);
+    }
+    if let Some(tools) = obj.get("tools") {
+        for t in tools.as_array().ok_or(BodyRefusal::Malformed)? {
+            check_tool(policy, t)?;
+        }
+    }
+    if let Some(system) = obj.get("system") {
+        check_content(policy, system)?;
+    }
+    let messages = obj
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or(BodyRefusal::Malformed)?;
+    for m in messages {
+        let m = m.as_object().ok_or(BodyRefusal::Malformed)?;
+        if let Some(c) = m.get("content") {
+            check_content(policy, c)?;
+        }
+    }
+    Ok(())
 }
 
-pub(crate) fn check_model(policy: &ModelPolicy, body: &[u8]) -> ModelCheck {
-    let ModelPolicy::Only(models) = policy else {
-        return ModelCheck::Allowed;
+fn check_tool(policy: &RequestPolicy, tool: &Value) -> Result<(), BodyRefusal> {
+    let t = tool.as_object().ok_or(BodyRefusal::Malformed)?;
+    let ty = match t.get("type") {
+        None => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => return Err(BodyRefusal::Malformed),
     };
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
-        return ModelCheck::Unreadable;
-    };
-    match v.get("model").and_then(|m| m.as_str()) {
-        Some(m) if models.iter().any(|a| a == m) => ModelCheck::Allowed,
-        Some(_) => ModelCheck::NotAllowed,
-        None => ModelCheck::Unreadable,
+    if policy.tool_ok(ty) {
+        Ok(())
+    } else {
+        Err(BodyRefusal::ToolNotAllowed)
     }
+}
+
+/// Content is a string or an array of typed blocks.
+fn check_content(policy: &RequestPolicy, content: &Value) -> Result<(), BodyRefusal> {
+    match content {
+        Value::String(_) => Ok(()),
+        Value::Array(blocks) => blocks.iter().try_for_each(|b| check_block(policy, b)),
+        _ => Err(BodyRefusal::Malformed),
+    }
+}
+
+fn check_block(policy: &RequestPolicy, block: &Value) -> Result<(), BodyRefusal> {
+    let b: &Map<String, Value> = block.as_object().ok_or(BodyRefusal::Malformed)?;
+    let ty = b
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or(BodyRefusal::Malformed)?;
+    if !policy.block_ok(ty) {
+        return Err(BodyRefusal::BlockNotAllowed);
+    }
+    if let Some(source) = b.get("source") {
+        // `search_result` carries a plain-text `source` label; every other
+        // block's `source` is a typed object.
+        match source {
+            Value::String(_) if ty == "search_result" => {}
+            Value::Object(s) => {
+                let st = s
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .ok_or(BodyRefusal::Malformed)?;
+                if !policy.source_ok(st) {
+                    return Err(BodyRefusal::SourceNotAllowed);
+                }
+                if let Some(c) = s.get("content") {
+                    check_content(policy, c)?;
+                }
+            }
+            _ => return Err(BodyRefusal::Malformed),
+        }
+    }
+    // Nested blocks: tool results and search results carry content.
+    if let Some(c) = b.get("content") {
+        check_content(policy, c)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -184,25 +383,138 @@ mod tests {
         assert_eq!(target_form("api.anthropic.com:443"), TargetForm::NotOrigin);
     }
 
+    fn p() -> RequestPolicy {
+        RequestPolicy::new(&["m1"])
+    }
+
+    fn check(body: &str) -> Result<(), BodyRefusal> {
+        check_body(&p(), body.as_bytes())
+    }
+
     #[test]
-    fn model_policy() {
-        let only = ModelPolicy::Only(vec!["claude-haiku-5-5".into()]);
+    fn plain_requests_pass() {
         assert_eq!(
-            check_model(&only, br#"{"model":"claude-haiku-5-5"}"#),
-            ModelCheck::Allowed
+            check(r#"{"model":"m1","max_tokens":5,"messages":[{"role":"user","content":"hi"}]}"#),
+            Ok(())
         );
+        let full = r#"{"model":"m1","max_tokens":5,"stream":true,"system":[{"type":"text","text":"s"}],
+            "tools":[{"name":"t","input_schema":{"type":"object"}},{"type":"custom","name":"u","input_schema":{}}],
+            "messages":[{"role":"user","content":[{"type":"text","text":"a"},
+              {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}},
+              {"type":"document","source":{"type":"text","media_type":"text/plain","data":"d"}}]},
+             {"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"},{"type":"tool_use","id":"i","name":"t","input":{"url":"https://example.com"}}]},
+             {"role":"user","content":[{"type":"tool_result","tool_use_id":"i","content":[{"type":"text","text":"r"}]}]}]}"#;
+        assert_eq!(check(full), Ok(()));
+    }
+
+    #[test]
+    fn malformed_bodies() {
+        for b in [
+            "not json",
+            "[]",
+            r#"{"messages":[]}"#,
+            r#"{"model":1,"messages":[]}"#,
+            r#"{"model":"m1"}"#,
+            r#"{"model":"m1","messages":{}}"#,
+            r#"{"model":"m1","messages":["x"]}"#,
+            r#"{"model":"m1","messages":[{"content":[{"text":"no type"}]}]}"#,
+            r#"{"model":"m1","messages":[],"tools":{}}"#,
+            r#"{"model":"m1","messages":[],"tools":[{"type":7}]}"#,
+            r#"{"model":"m1","messages":[{"content":[{"type":"image","source":"https://x"}]}]}"#,
+        ] {
+            assert_eq!(check(b), Err(BodyRefusal::Malformed), "{b}");
+        }
+    }
+
+    #[test]
+    fn model_allowlist() {
         assert_eq!(
-            check_model(&only, br#"{"model":"claude-opus-5-5"}"#),
-            ModelCheck::NotAllowed
+            check(r#"{"model":"m2","messages":[]}"#),
+            Err(BodyRefusal::ModelNotAllowed)
         );
+    }
+
+    #[test]
+    fn unknown_top_level_fields_are_refused() {
+        for f in [
+            "mcp_servers",
+            "container",
+            "thread",
+            "diagnostics",
+            "anything_new",
+        ] {
+            let b = format!(r#"{{"model":"m1","messages":[],"{f}":[]}}"#);
+            assert_eq!(check(&b), Err(BodyRefusal::FieldNotAllowed), "{f}");
+        }
+        let mut pol = p();
+        pol.extra_fields.push("container".into());
         assert_eq!(
-            check_model(&only, br#"{"messages":[]}"#),
-            ModelCheck::Unreadable
+            check_body(&pol, br#"{"model":"m1","messages":[],"container":null}"#),
+            Ok(())
         );
-        assert_eq!(check_model(&only, b"not json"), ModelCheck::Unreadable);
-        assert_eq!(
-            check_model(&ModelPolicy::Any, b"not json"),
-            ModelCheck::Allowed
-        );
+    }
+
+    #[test]
+    fn typed_tools_are_refused_unless_enabled() {
+        for ty in [
+            "web_search_20260318",
+            "web_fetch_20250910",
+            "code_execution_20250825",
+            "advisor_20260301",
+            "tool_search_tool_regex",
+            "mcp_toolset",
+            "bash_20250124",
+            "browser_toolset_20260801",
+            "some_future_tool_20990101",
+        ] {
+            let b =
+                format!(r#"{{"model":"m1","messages":[],"tools":[{{"type":"{ty}","name":"x"}}]}}"#);
+            assert_eq!(check(&b), Err(BodyRefusal::ToolNotAllowed), "{ty}");
+        }
+        let mut pol = p();
+        pol.tool_types.push("web_search_20260318".into());
+        let b = r#"{"model":"m1","messages":[],"tools":[{"type":"web_search_20260318","name":"web_search"}]}"#;
+        assert_eq!(check_body(&pol, b.as_bytes()), Ok(()));
+    }
+
+    #[test]
+    fn unknown_block_types_are_refused_wherever_they_appear() {
+        let def = r#"{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"type":"web_fetch_20250910","name":"f"}}}"#;
+        for b in [
+            format!(r#"{{"model":"m1","messages":[{{"role":"system","content":[{def}]}}]}}"#),
+            r#"{"model":"m1","messages":[{"role":"assistant","content":[{"type":"server_tool_use","id":"s","name":"web_fetch","input":{}}]}]}"#.to_string(),
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"container_upload","file_id":"f"}]}]}"#.to_string(),
+            r#"{"model":"m1","system":[{"type":"mcp_tool_listing"}],"messages":[]}"#.to_string(),
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"i","content":[{"type":"mcp_tool_result"}]}]}]}"#.to_string(),
+        ] {
+            assert_eq!(check(&b), Err(BodyRefusal::BlockNotAllowed), "{b}");
+        }
+    }
+
+    #[test]
+    fn url_and_file_sources_are_refused_wherever_they_appear() {
+        for b in [
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x"}}]}]}"#,
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"document","source":{"type":"url","url":"https://x"}}]}]}"#,
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"f"}}]}]}"#,
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"i","content":[{"type":"image","source":{"type":"url","url":"https://x"}}]}]}]}"#,
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":[{"type":"image","source":{"type":"url","url":"https://x"}}]}}]}]}"#,
+        ] {
+            assert_eq!(check(b), Err(BodyRefusal::SourceNotAllowed), "{b}");
+        }
+    }
+
+    #[test]
+    fn betas_and_anthropic_headers() {
+        let mut pol = p();
+        assert!(pol.betas_ok(std::iter::empty()));
+        assert!(!pol.betas_ok(["mcp-client-2025-11-20"].into_iter()));
+        pol.betas.push("a-1".into());
+        assert!(pol.betas_ok(["a-1"].into_iter()));
+        assert!(pol.betas_ok([" a-1 , a-1"].into_iter()));
+        assert!(!pol.betas_ok(["a-1,b-2"].into_iter()));
+        assert!(pol.anthropic_header_ok("anthropic-version"));
+        assert!(!pol.anthropic_header_ok("anthropic-workspace-id"));
+        assert!(!pol.anthropic_header_ok("anthropic-user-profile-id"));
     }
 }

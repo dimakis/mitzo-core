@@ -3,7 +3,7 @@
 use crate::credential::{Clock, Credential, SystemClock};
 use crate::http::{self, DeadlineReader, ReadError};
 use crate::log::{AccessLog, AccessRecord, Outcome, method_label};
-use crate::policy::{self, ModelCheck, ModelPolicy, TargetForm};
+use crate::policy::{self, BodyRefusal, RequestPolicy, TargetForm};
 use crate::standin::StandIn;
 use crate::upstream::{self, Upstream};
 use std::io::{self, BufReader, Write};
@@ -65,7 +65,8 @@ pub struct RelayConfig {
     pub upstream: Upstream,
     /// Maximum requests forwarded upstream for the session's lifetime.
     pub budget: u64,
-    pub models: ModelPolicy,
+    /// Models, betas, tools, fields, blocks and sources the session may use.
+    pub policy: RequestPolicy,
     pub limits: Limits,
     pub clock: Arc<dyn Clock>,
 }
@@ -77,6 +78,7 @@ impl RelayConfig {
         credential: Credential,
         upstream: Upstream,
         budget: u64,
+        policy: RequestPolicy,
     ) -> Self {
         RelayConfig {
             name: name.to_string(),
@@ -84,7 +86,7 @@ impl RelayConfig {
             credential,
             upstream,
             budget,
-            models: ModelPolicy::Any,
+            policy,
             limits: Limits::default(),
             clock: Arc::new(SystemClock),
         }
@@ -99,7 +101,7 @@ impl std::fmt::Debug for RelayConfig {
             .field("credential", &self.credential)
             .field("upstream", &self.upstream)
             .field("budget", &self.budget)
-            .field("models", &self.models)
+            .field("policy", &self.policy)
             .field("limits", &self.limits)
             .finish()
     }
@@ -167,6 +169,9 @@ impl Relay {
         }
         if config.credential.is_expired(config.clock.now()) {
             return Err(invalid("credential_expired"));
+        }
+        if config.policy.models.is_empty() {
+            return Err(invalid("model_allowlist_empty"));
         }
         if config.limits.max_connections == 0 {
             return Err(invalid("max_connections_zero"));
@@ -443,6 +448,20 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     };
     rec.path = route.label();
 
+    // Header allowlists, checked before the body is read.
+    let unlisted_anthropic_header = head
+        .headers
+        .iter()
+        .any(|(n, _)| n.starts_with("anthropic-") && !cfg.policy.anthropic_header_ok(n));
+    if unlisted_anthropic_header {
+        refuse(sock, &mut rec, 403, Outcome::HeaderNotAllowed);
+        return rec;
+    }
+    if !cfg.policy.betas_ok(head.all("anthropic-beta")) {
+        refuse(sock, &mut rec, 403, Outcome::BetaNotAllowed);
+        return rec;
+    }
+
     let framing = match http::framing(&head, limits.max_request_body) {
         Ok(f) => f,
         Err(e) => {
@@ -475,18 +494,19 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     };
     rec.request_bytes += body.len() as u64;
 
-    if route.carries_model() {
-        match policy::check_model(&cfg.models, &body) {
-            ModelCheck::Allowed => {}
-            ModelCheck::NotAllowed => {
-                refuse(sock, &mut rec, 403, Outcome::ModelNotAllowed);
-                return rec;
-            }
-            ModelCheck::Unreadable => {
-                refuse(sock, &mut rec, 400, Outcome::BadRequest);
-                return rec;
-            }
-        }
+    if route.has_message_body()
+        && let Err(r) = policy::check_body(&cfg.policy, &body)
+    {
+        let (status, outcome) = match r {
+            BodyRefusal::Malformed => (400, Outcome::BadRequest),
+            BodyRefusal::ModelNotAllowed => (403, Outcome::ModelNotAllowed),
+            BodyRefusal::FieldNotAllowed => (403, Outcome::FieldNotAllowed),
+            BodyRefusal::ToolNotAllowed => (403, Outcome::ToolNotAllowed),
+            BodyRefusal::BlockNotAllowed => (403, Outcome::BlockNotAllowed),
+            BodyRefusal::SourceNotAllowed => (403, Outcome::SourceNotAllowed),
+        };
+        refuse(sock, &mut rec, status, outcome);
+        return rec;
     }
     if cfg.credential.is_expired(cfg.clock.now()) {
         refuse(sock, &mut rec, 503, Outcome::CredentialExpired);
