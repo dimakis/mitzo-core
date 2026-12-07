@@ -1,7 +1,7 @@
 //! `mitzo-relay`: run one session's relay as a child of the kernel.
 //!
 //! ```text
-//! mitzo-relay --name NAME --budget N --model ID [--model ID ...] [--beta VALUE]
+//! mitzo-relay --name NAME --budget N --model ID [--model ID ...] [--profile NAME] [--beta VALUE]
 //!     [--tool-type TYPE] [--field NAME] [--block-type TYPE] [--source-type TYPE]
 //!     [--anthropic-header NAME] [--access-log PATH]
 //! ```
@@ -51,7 +51,7 @@ struct Args {
     access_log: Option<String>,
 }
 
-const USAGE: &str = "mitzo-relay --name NAME --budget N --model ID [--model ID ...] \
+const USAGE: &str = "mitzo-relay --name NAME --budget N --model ID [--model ID ...] [--profile NAME] \
 [--beta VALUE] [--tool-type TYPE] [--field NAME] [--block-type TYPE] [--source-type TYPE] \
 [--anthropic-header NAME] [--access-log PATH]";
 
@@ -76,6 +76,10 @@ fn parse_args() -> Result<Args, &'static str> {
                 )
             }
             "--model" => policy.models.push(value()?),
+            "--profile" => {
+                let w = mitzo_relay::policy::widening(&value()?).ok_or("usage_profile_unknown")?;
+                policy = policy.clone().widen(w);
+            }
             "--beta" => policy.betas.push(value()?),
             "--tool-type" => policy.tool_types.push(value()?),
             "--field" => policy.extra_fields.push(value()?),

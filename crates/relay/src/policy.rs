@@ -149,12 +149,84 @@ impl RequestPolicy {
     }
 
     /// Whether every comma-separated `anthropic-beta` value is allowed.
+    #[cfg(test)]
     pub(crate) fn betas_ok<'a>(&self, values: impl Iterator<Item = &'a str>) -> bool {
+        self.first_unlisted_beta(values).is_none()
+    }
+
+    /// The first comma-separated `anthropic-beta` value not on the list.
+    pub(crate) fn first_unlisted_beta<'a>(
+        &self,
+        values: impl Iterator<Item = &'a str>,
+    ) -> Option<&'a str> {
         values
             .flat_map(|v| v.split(','))
             .map(str::trim)
             .filter(|b| !b.is_empty())
-            .all(|b| self.betas.iter().any(|x| x == b))
+            .find(|b| !self.betas.iter().any(|x| x == b))
+    }
+}
+
+/// A named, versioned set of additions to the default-deny policy, recorded
+/// from what one harness version actually sends. A session enables exactly
+/// one widening for the harness it runs, and nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Widening {
+    pub name: &'static str,
+    pub betas: &'static [&'static str],
+    pub tool_types: &'static [&'static str],
+    pub fields: &'static [&'static str],
+    pub block_types: &'static [&'static str],
+    pub source_types: &'static [&'static str],
+    pub anthropic_headers: &'static [&'static str],
+}
+
+/// Claude Code 2.1.322, as captured by `tests/claude_code_capture.rs`
+/// against a stub. See that test for the scenarios covered.
+pub const CLAUDE_CODE_2_1_322: Widening = Widening {
+    name: "claude-code-2.1.322",
+    betas: &[
+        "advanced-tool-use-2025-11-20",
+        "claude-code-20250219",
+        "context-management-2025-06-27",
+        "effort-2025-11-24",
+        "interleaved-thinking-2025-05-14",
+        "mid-conversation-tool-changes-2026-07-01",
+        "per-turn-control-2026-07-01",
+        "thinking-token-count-2026-05-13",
+    ],
+    tool_types: &[],
+    fields: &["context_management"],
+    block_types: &[],
+    source_types: &[],
+    anthropic_headers: &["anthropic-dangerous-direct-browser-access"],
+};
+
+/// Every widening this crate knows, by name.
+pub const WIDENINGS: &[&Widening] = &[&CLAUDE_CODE_2_1_322];
+
+/// Look up a widening by its exact name.
+pub fn widening(name: &str) -> Option<&'static Widening> {
+    WIDENINGS.iter().copied().find(|w| w.name == name)
+}
+
+impl RequestPolicy {
+    /// Add a widening's entries to this policy.
+    pub fn widen(mut self, w: &Widening) -> Self {
+        let add = |list: &mut Vec<String>, items: &[&str]| {
+            for i in items {
+                if !list.iter().any(|x| x == i) {
+                    list.push(i.to_string());
+                }
+            }
+        };
+        add(&mut self.betas, w.betas);
+        add(&mut self.tool_types, w.tool_types);
+        add(&mut self.extra_fields, w.fields);
+        add(&mut self.extra_block_types, w.block_types);
+        add(&mut self.extra_source_types, w.source_types);
+        add(&mut self.extra_anthropic_headers, w.anthropic_headers);
+        self
     }
 }
 
@@ -168,6 +240,44 @@ pub enum BodyRefusal {
     ToolNotAllowed,
     BlockNotAllowed,
     SourceNotAllowed,
+}
+
+/// A refusal and, when it is a plain identifier, the item that caused it
+/// (the field, model, tool type, block type, source type, header or beta).
+/// The item is told to the agent so a failing turn can be diagnosed; it is
+/// never written to the access log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub kind: BodyRefusal,
+    pub item: Option<String>,
+}
+
+/// Longest item echoed in a refusal.
+pub const MAX_ITEM_LEN: usize = 80;
+
+impl Refused {
+    pub(crate) fn named(kind: BodyRefusal, item: Option<&str>) -> Self {
+        Refused {
+            kind,
+            item: item.and_then(echoable),
+        }
+    }
+}
+
+impl From<BodyRefusal> for Refused {
+    fn from(kind: BodyRefusal) -> Self {
+        Refused { kind, item: None }
+    }
+}
+
+/// An item is echoed only if it is a short plain identifier.
+pub(crate) fn echoable(item: &str) -> Option<String> {
+    let ok = !item.is_empty()
+        && item.len() <= MAX_ITEM_LEN
+        && item
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b));
+    ok.then(|| item.to_string())
 }
 
 /// The target form of a request line.
@@ -221,19 +331,23 @@ pub(crate) fn classify(method: &str, target: &str) -> Option<Route> {
 }
 
 /// Check a message or token-count body against the session's policy.
-pub(crate) fn check_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), BodyRefusal> {
+pub(crate) fn check_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), Refused> {
     // serde_json bounds nesting depth (128), so the walk below is bounded too.
     let v: Value = serde_json::from_slice(body).map_err(|_| BodyRefusal::Malformed)?;
     let obj = v.as_object().ok_or(BodyRefusal::Malformed)?;
     if obj.keys().any(|k| !policy.field_ok(k)) {
-        return Err(BodyRefusal::FieldNotAllowed);
+        let f = obj.keys().find(|k| !policy.field_ok(k));
+        return Err(Refused::named(
+            BodyRefusal::FieldNotAllowed,
+            f.map(String::as_str),
+        ));
     }
     let model = obj
         .get("model")
         .and_then(Value::as_str)
         .ok_or(BodyRefusal::Malformed)?;
     if !policy.models.iter().any(|m| m == model) {
-        return Err(BodyRefusal::ModelNotAllowed);
+        return Err(Refused::named(BodyRefusal::ModelNotAllowed, Some(model)));
     }
     if let Some(tools) = obj.get("tools") {
         for t in tools.as_array().ok_or(BodyRefusal::Malformed)? {
@@ -256,37 +370,37 @@ pub(crate) fn check_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), Body
     Ok(())
 }
 
-fn check_tool(policy: &RequestPolicy, tool: &Value) -> Result<(), BodyRefusal> {
+fn check_tool(policy: &RequestPolicy, tool: &Value) -> Result<(), Refused> {
     let t = tool.as_object().ok_or(BodyRefusal::Malformed)?;
     let ty = match t.get("type") {
         None => None,
         Some(Value::String(s)) => Some(s.as_str()),
-        Some(_) => return Err(BodyRefusal::Malformed),
+        Some(_) => return Err(BodyRefusal::Malformed.into()),
     };
     if policy.tool_ok(ty) {
         Ok(())
     } else {
-        Err(BodyRefusal::ToolNotAllowed)
+        Err(Refused::named(BodyRefusal::ToolNotAllowed, ty))
     }
 }
 
 /// Content is a string or an array of typed blocks.
-fn check_content(policy: &RequestPolicy, content: &Value) -> Result<(), BodyRefusal> {
+fn check_content(policy: &RequestPolicy, content: &Value) -> Result<(), Refused> {
     match content {
         Value::String(_) => Ok(()),
         Value::Array(blocks) => blocks.iter().try_for_each(|b| check_block(policy, b)),
-        _ => Err(BodyRefusal::Malformed),
+        _ => Err(BodyRefusal::Malformed.into()),
     }
 }
 
-fn check_block(policy: &RequestPolicy, block: &Value) -> Result<(), BodyRefusal> {
+fn check_block(policy: &RequestPolicy, block: &Value) -> Result<(), Refused> {
     let b: &Map<String, Value> = block.as_object().ok_or(BodyRefusal::Malformed)?;
     let ty = b
         .get("type")
         .and_then(Value::as_str)
         .ok_or(BodyRefusal::Malformed)?;
     if !policy.block_ok(ty) {
-        return Err(BodyRefusal::BlockNotAllowed);
+        return Err(Refused::named(BodyRefusal::BlockNotAllowed, Some(ty)));
     }
     if let Some(source) = b.get("source") {
         // `search_result` carries a plain-text `source` label; every other
@@ -299,13 +413,13 @@ fn check_block(policy: &RequestPolicy, block: &Value) -> Result<(), BodyRefusal>
                     .and_then(Value::as_str)
                     .ok_or(BodyRefusal::Malformed)?;
                 if !policy.source_ok(st) {
-                    return Err(BodyRefusal::SourceNotAllowed);
+                    return Err(Refused::named(BodyRefusal::SourceNotAllowed, Some(st)));
                 }
                 if let Some(c) = s.get("content") {
                     check_content(policy, c)?;
                 }
             }
-            _ => return Err(BodyRefusal::Malformed),
+            _ => return Err(BodyRefusal::Malformed.into()),
         }
     }
     // Nested blocks: tool results and search results carry content.
@@ -388,7 +502,61 @@ mod tests {
     }
 
     fn check(body: &str) -> Result<(), BodyRefusal> {
-        check_body(&p(), body.as_bytes())
+        check_body(&p(), body.as_bytes()).map_err(|r| r.kind)
+    }
+
+    #[test]
+    fn widenings_are_named_and_exact() {
+        assert_eq!(widening("claude-code-2.1.322"), Some(&CLAUDE_CODE_2_1_322));
+        assert_eq!(widening("claude-code"), None);
+        let pol = p().widen(&CLAUDE_CODE_2_1_322);
+        assert!(pol.betas_ok(["claude-code-20250219,context-management-2025-06-27"].into_iter()));
+        assert!(!pol.betas_ok(["mcp-client-2025-11-20"].into_iter()));
+        assert!(pol.anthropic_header_ok("anthropic-dangerous-direct-browser-access"));
+        assert!(!pol.anthropic_header_ok("anthropic-workspace-id"));
+        let cm = br#"{"model":"m1","messages":[],"context_management":{"edits":[]}}"#;
+        assert_eq!(check_body(&pol, cm), Ok(()));
+        assert_eq!(
+            check_body(&p(), cm).map_err(|r| r.kind),
+            Err(BodyRefusal::FieldNotAllowed)
+        );
+        // Widening twice adds nothing.
+        assert_eq!(pol.clone().widen(&CLAUDE_CODE_2_1_322), pol);
+        // No widening enables a server tool, URL source or MCP field.
+        for w in WIDENINGS {
+            assert!(
+                w.tool_types.is_empty() && w.source_types.is_empty(),
+                "{}",
+                w.name
+            );
+            assert!(!w.fields.contains(&"mcp_servers") && !w.fields.contains(&"container"));
+            assert!(
+                !w.betas
+                    .iter()
+                    .any(|b| b.starts_with("mcp-client") || b.starts_with("inline-tools"))
+            );
+        }
+    }
+
+    #[test]
+    fn refusals_name_the_offending_item() {
+        let named = |b: &str| check_body(&p(), b.as_bytes()).unwrap_err().item;
+        assert_eq!(
+            named(r#"{"model":"m2","messages":[]}"#).as_deref(),
+            Some("m2")
+        );
+        assert_eq!(
+            named(r#"{"model":"m1","messages":[],"mcp_servers":[]}"#).as_deref(),
+            Some("mcp_servers")
+        );
+        assert_eq!(
+            named(r#"{"model":"m1","messages":[],"tools":[{"type":"web_fetch_20250910"}]}"#)
+                .as_deref(),
+            Some("web_fetch_20250910")
+        );
+        // Text that is not a plain identifier is not echoed.
+        assert_eq!(named(r#"{"model":"m 2\n<x>","messages":[]}"#), None);
+        assert_eq!(named("not json"), None);
     }
 
     #[test]

@@ -30,6 +30,10 @@ pub enum Mode {
     Stall(Duration),
     /// Send the response head, then stall.
     HeadThenStall(Duration),
+    /// Behave like the Messages API for a harness: answer `count_tokens`,
+    /// and answer a message request with text, or with one `Bash` tool call
+    /// when the conversation asks for it (see [`model_reply`]).
+    Model,
 }
 
 /// One request the stub received.
@@ -51,6 +55,16 @@ impl Seen {
             .collect()
     }
 
+    /// Lower-case names of every header.
+    pub fn header_names(&self) -> Vec<String> {
+        self.head
+            .split("\r\n")
+            .skip(1)
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, _)| k.trim().to_ascii_lowercase())
+            .collect()
+    }
+
     pub fn request_line(&self) -> &str {
         self.head.split("\r\n").next().unwrap_or("")
     }
@@ -64,7 +78,17 @@ pub struct Stub {
 }
 
 impl Stub {
+    /// A stub upstream over TLS, as the relay requires.
     pub fn start() -> Stub {
+        Self::start_with(true)
+    }
+
+    /// A plain-HTTP stub, for pointing a harness at it directly (capture only).
+    pub fn start_plain() -> Stub {
+        Self::start_with(false)
+    }
+
+    fn start_with(tls: bool) -> Stub {
         let ca_key = rcgen::KeyPair::generate().unwrap();
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -96,7 +120,19 @@ impl Stub {
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
                 let (server, seen, mode) = (server.clone(), s2.clone(), m2.clone());
-                std::thread::spawn(move || serve(conn, server, seen, mode));
+                std::thread::spawn(move || {
+                    conn.set_read_timeout(Some(Duration::from_secs(10))).ok();
+                    if tls {
+                        let c = rustls::ServerConnection::new(server).unwrap();
+                        let mut s = rustls::StreamOwned::new(c, conn);
+                        serve(&mut s, &seen, &mode);
+                        s.conn.send_close_notify();
+                        let _ = s.flush();
+                    } else {
+                        let mut s = conn;
+                        serve(&mut s, &seen, &mode);
+                    }
+                });
             }
         });
         Stub {
@@ -120,41 +156,69 @@ impl Stub {
     }
 }
 
-fn serve(
-    sock: TcpStream,
-    server: Arc<rustls::ServerConfig>,
-    seen: Arc<Mutex<Vec<Seen>>>,
-    mode: Arc<Mutex<Mode>>,
-) {
-    sock.set_read_timeout(Some(Duration::from_secs(10))).ok();
-    let conn = rustls::ServerConnection::new(server).unwrap();
-    let mut tls = rustls::StreamOwned::new(conn, sock);
+/// Read one request (content-length or chunked body) and answer per mode.
+fn serve<S: Read + Write>(s: &mut S, seen: &Mutex<Vec<Seen>>, mode: &Mutex<Mode>) {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     let head_end = loop {
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break i + 4;
         }
-        match tls.read(&mut tmp) {
+        match s.read(&mut tmp) {
             Ok(0) | Err(_) => return,
             Ok(n) => buf.extend_from_slice(&tmp[..n]),
         }
     };
     let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
-    let len: usize = head
-        .split("\r\n")
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse().ok())
-        .unwrap_or(0);
-    let mut body = buf[head_end..].to_vec();
-    while body.len() < len {
-        match tls.read(&mut tmp) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => body.extend_from_slice(&tmp[..n]),
+    let header = |name: &str| {
+        head.split("\r\n")
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim().to_ascii_lowercase())
+    };
+    let mut rest = buf[head_end..].to_vec();
+    let body = if header("transfer-encoding").is_some_and(|v| v.contains("chunked")) {
+        let mut body = Vec::new();
+        loop {
+            while !rest.windows(2).any(|w| w == b"\r\n") {
+                match s.read(&mut tmp) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => rest.extend_from_slice(&tmp[..n]),
+                }
+            }
+            let i = rest.windows(2).position(|w| w == b"\r\n").unwrap();
+            let size_line = String::from_utf8_lossy(&rest[..i]).to_string();
+            let n = usize::from_str_radix(size_line.split(';').next().unwrap_or("0").trim(), 16)
+                .unwrap_or(0);
+            while rest.len() < i + 2 + n + 2 {
+                match s.read(&mut tmp) {
+                    Ok(0) | Err(_) => return,
+                    Ok(m) => rest.extend_from_slice(&tmp[..m]),
+                }
+            }
+            body.extend_from_slice(&rest[i + 2..i + 2 + n]);
+            rest.drain(..i + 2 + n + 2);
+            if n == 0 {
+                break body;
+            }
         }
-    }
-    seen.lock().unwrap().push(Seen { head, body });
+    } else {
+        let len: usize = header("content-length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        while rest.len() < len {
+            match s.read(&mut tmp) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => rest.extend_from_slice(&tmp[..n]),
+            }
+        }
+        rest
+    };
+    let request_line = head.split("\r\n").next().unwrap_or("").to_string();
+    seen.lock().unwrap().push(Seen {
+        head,
+        body: body.clone(),
+    });
     let mode = mode.lock().unwrap().clone();
     let out: Vec<u8> = match mode {
         Mode::Ok => {
@@ -180,16 +244,117 @@ fn serve(
             return;
         }
         Mode::HeadThenStall(d) => {
-            let _ = tls.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n");
-            let _ = tls.flush();
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n");
+            let _ = s.flush();
             std::thread::sleep(d);
             return;
         }
+        Mode::Model => model_reply(&request_line, &body),
     };
-    let _ = tls.write_all(&out);
-    let _ = tls.flush();
-    tls.conn.send_close_notify();
-    let _ = tls.flush();
+    let _ = s.write_all(&out);
+    let _ = s.flush();
+}
+
+/// Text that makes the model stub answer with a `Bash` tool call.
+pub const TOOL_MARKER: &str = "CAPTURE_TOOL_TURN";
+
+/// A minimal Messages API response for a harness under test. A message
+/// request whose newest user turn contains [`TOOL_MARKER`] (and no tool
+/// result yet) gets one `Bash` tool call; anything else gets text.
+pub fn model_reply(request_line: &str, body: &[u8]) -> Vec<u8> {
+    let json = |status: &str, b: String| {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nrequest-id: req_stub\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{b}",
+            b.len()
+        )
+        .into_bytes()
+    };
+    let path = request_line.split(' ').nth(1).unwrap_or("");
+    let path = path.split('?').next().unwrap_or("");
+    if path.ends_with("/count_tokens") {
+        return json("200 OK", r#"{"input_tokens":10}"#.to_string());
+    }
+    if path != "/v1/messages" {
+        return json(
+            "404 Not Found",
+            r#"{"type":"error","error":{"type":"not_found_error","message":"stub"}}"#.to_string(),
+        );
+    }
+    let req: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let model = req["model"].as_str().unwrap_or("stub-model").to_string();
+    let last_user = req["messages"]
+        .as_array()
+        .and_then(|m| m.iter().rev().find(|m| m["role"] == "user"))
+        .cloned()
+        .unwrap_or_default();
+    let last_text = last_user["content"].to_string();
+    let has_result = last_text.contains("tool_result");
+    let has_bash = req["tools"]
+        .as_array()
+        .is_some_and(|t| t.iter().any(|x| x["name"] == "Bash"));
+    let block = if has_bash && last_text.contains(TOOL_MARKER) && !has_result {
+        serde_json::json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
+            "input": {"command": "echo capture-tool-ok", "description": "capture probe"}})
+    } else {
+        serde_json::json!({"type": "text", "text": "capture-ok"})
+    };
+    let stop = if block["type"] == "tool_use" {
+        "tool_use"
+    } else {
+        "end_turn"
+    };
+    let usage = serde_json::json!({"input_tokens": 10, "output_tokens": 5});
+    if !req["stream"].as_bool().unwrap_or(false) {
+        let b = serde_json::json!({"id": "msg_stub", "type": "message", "role": "assistant",
+            "model": model, "content": [block], "stop_reason": stop, "stop_sequence": null,
+            "usage": usage});
+        return json("200 OK", b.to_string());
+    }
+    let mut ev: Vec<(&str, serde_json::Value)> = vec![(
+        "message_start",
+        serde_json::json!({"type": "message_start", "message": {"id": "msg_stub",
+            "type": "message", "role": "assistant", "model": model, "content": [],
+            "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 10, "output_tokens": 1}}}),
+    )];
+    let (start, delta) = if block["type"] == "tool_use" {
+        let mut start = block.clone();
+        start["input"] = serde_json::json!({});
+        (
+            start,
+            serde_json::json!({"type": "input_json_delta", "partial_json": block["input"].to_string()}),
+        )
+    } else {
+        (
+            serde_json::json!({"type": "text", "text": ""}),
+            serde_json::json!({"type": "text_delta", "text": block["text"]}),
+        )
+    };
+    ev.push((
+        "content_block_start",
+        serde_json::json!({"type": "content_block_start", "index": 0, "content_block": start}),
+    ));
+    ev.push((
+        "content_block_delta",
+        serde_json::json!({"type": "content_block_delta", "index": 0, "delta": delta}),
+    ));
+    ev.push((
+        "content_block_stop",
+        serde_json::json!({"type": "content_block_stop", "index": 0}),
+    ));
+    ev.push((
+        "message_delta",
+        serde_json::json!({"type": "message_delta",
+            "delta": {"stop_reason": stop, "stop_sequence": null}, "usage": {"output_tokens": 5}}),
+    ));
+    ev.push(("message_stop", serde_json::json!({"type": "message_stop"})));
+    let mut out = String::from(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nrequest-id: req_stub\r\nconnection: close\r\n\r\n",
+    );
+    for (e, d) in ev {
+        out.push_str(&format!("event: {e}\ndata: {d}\n\n"));
+    }
+    out.into_bytes()
 }
 
 /// A clock the test moves by hand.

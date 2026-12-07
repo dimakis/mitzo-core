@@ -331,9 +331,26 @@ fn error_type(status: u16) -> &'static str {
 /// Send a relay refusal. The body is a provider-shaped error naming only the
 /// fixed outcome code; `x-should-retry: false` stops SDK retries.
 fn refuse(sock: &mut TcpStream, rec: &mut AccessRecord, status: u16, outcome: Outcome) {
+    refuse_named(sock, rec, status, outcome, None);
+}
+
+/// A refusal that also tells the agent which item caused it (an identifier
+/// already checked by [`policy::echoable`]). The item goes only to the agent
+/// that sent it; the access log keeps the fixed outcome code.
+fn refuse_named(
+    sock: &mut TcpStream,
+    rec: &mut AccessRecord,
+    status: u16,
+    outcome: Outcome,
+    item: Option<String>,
+) {
+    let message = match &item {
+        Some(i) => format!("mitzo-relay refused the request: {} ({i})", outcome.code()),
+        None => format!("mitzo-relay refused the request: {}", outcome.code()),
+    };
     let body = serde_json::json!({
         "type": "error",
-        "error": {"type": error_type(status), "message": format!("mitzo-relay refused the request: {}", outcome.code())},
+        "error": {"type": error_type(status), "message": message},
     })
     .to_string();
     let resp = format!(
@@ -452,13 +469,15 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     let unlisted_anthropic_header = head
         .headers
         .iter()
-        .any(|(n, _)| n.starts_with("anthropic-") && !cfg.policy.anthropic_header_ok(n));
-    if unlisted_anthropic_header {
-        refuse(sock, &mut rec, 403, Outcome::HeaderNotAllowed);
+        .find(|(n, _)| n.starts_with("anthropic-") && !cfg.policy.anthropic_header_ok(n));
+    if let Some((name, _)) = unlisted_anthropic_header {
+        let item = policy::echoable(name);
+        refuse_named(sock, &mut rec, 403, Outcome::HeaderNotAllowed, item);
         return rec;
     }
-    if !cfg.policy.betas_ok(head.all("anthropic-beta")) {
-        refuse(sock, &mut rec, 403, Outcome::BetaNotAllowed);
+    if let Some(beta) = cfg.policy.first_unlisted_beta(head.all("anthropic-beta")) {
+        let item = policy::echoable(beta);
+        refuse_named(sock, &mut rec, 403, Outcome::BetaNotAllowed, item);
         return rec;
     }
 
@@ -497,7 +516,7 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     if route.has_message_body()
         && let Err(r) = policy::check_body(&cfg.policy, &body)
     {
-        let (status, outcome) = match r {
+        let (status, outcome) = match r.kind {
             BodyRefusal::Malformed => (400, Outcome::BadRequest),
             BodyRefusal::ModelNotAllowed => (403, Outcome::ModelNotAllowed),
             BodyRefusal::FieldNotAllowed => (403, Outcome::FieldNotAllowed),
@@ -505,7 +524,7 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
             BodyRefusal::BlockNotAllowed => (403, Outcome::BlockNotAllowed),
             BodyRefusal::SourceNotAllowed => (403, Outcome::SourceNotAllowed),
         };
-        refuse(sock, &mut rec, status, outcome);
+        refuse_named(sock, &mut rec, status, outcome, r.item);
         return rec;
     }
     if cfg.credential.is_expired(cfg.clock.now()) {

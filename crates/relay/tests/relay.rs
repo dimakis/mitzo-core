@@ -934,6 +934,39 @@ fn provider_side_network_features_are_refused_by_default() {
             );
         }
     }
+    // Refusals name the item for the agent, but the log keeps only the code.
+    let named = [
+        ("anthropic-workspace-id: w\r\n", "(anthropic-workspace-id)"),
+        (
+            "anthropic-beta: mcp-client-2025-11-20\r\n",
+            "(mcp-client-2025-11-20)",
+        ),
+    ];
+    for (header, item) in named {
+        let body = MSG;
+        let req = format!(
+            "POST /v1/messages HTTP/1.1\r\n{auth}\r\n{header}content-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        assert!(raw(a, req.as_bytes()).body_text().contains(item), "{item}");
+    }
+    let r = post(
+        a,
+        "/v1/messages",
+        Some(&auth),
+        &MSG.replace("test-model-a", "test-model-b"),
+    );
+    assert!(
+        r.body_text().contains("model_not_allowed (test-model-b)"),
+        "{}",
+        r.body_text()
+    );
+    let logged = format!("{:?}", f.log.records());
+    assert!(
+        !logged.contains("workspace")
+            && !logged.contains("mcp-client")
+            && !logged.contains("test-model-b")
+    );
     assert!(f.stub.seen().is_empty(), "nothing reached the upstream");
     assert_eq!(f.relay.forwarded(), 0, "refusals consume no budget");
 }

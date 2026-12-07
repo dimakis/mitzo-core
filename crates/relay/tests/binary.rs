@@ -315,6 +315,23 @@ fn policy_flags_widen_the_default_deny_policy() {
         }
         out
     };
-    assert!(run(&[]).contains("beta_not_allowed"));
-    assert!(run(&["--beta", "b-1"]).contains("model_not_allowed"));
+    assert!(run(&[]).contains("beta_not_allowed (b-1)"));
+    assert!(run(&["--beta", "b-1"]).contains("model_not_allowed (other)"));
+    // A widening widens only what it lists.
+    assert!(run(&["--profile", "claude-code-2.1.322"]).contains("beta_not_allowed (b-1)"));
+    let (exit, _, err) = refused_with(
+        &[
+            "--name",
+            "x",
+            "--budget",
+            "1",
+            "--model",
+            "m",
+            "--profile",
+            "claude-code",
+        ],
+        "",
+    );
+    assert_eq!(exit, 2);
+    assert!(err.contains("usage_profile_unknown"), "{err}");
 }
