@@ -8,25 +8,50 @@ commit:
 | `CI` | `.github/workflows/ci.yml` | fmt, clippy (warnings denied) and tests on macOS and Linux, the workflow policy, the public-safety scan and the secrets scan all passed |
 | `Rust (macos-latest)` | same | the version 1 platform built and tested, named separately so it cannot be dropped from the matrix silently |
 | `Conventional commits` | `.github/workflows/conventional-commits.yml` | the title and commits are conventional; re-run whenever the title is edited |
-| `Judge (default branch)` | `.github/workflows/judge.yml` | the judge named by the protected marker accepted the candidate |
+| `Judge (default branch)` | `.github/workflows/judge.yml` (posted by the status App) | the judge named by the protected marker accepted the candidate |
 | `Centaur final LGTM` | `.github/workflows/centaur-gate.yml` | the automated reviewer posted a clean final approval, with zero findings of every kind, for this head |
 | Up to date with `main`, resolved threads, squash only | `main` ruleset | |
 | Code-owner review | `protected-paths` ruleset and `.github/CODEOWNERS` | required only when protected paths change |
 
-## Why the reviewer status is written by a dedicated App
+## Why the gate statuses are written by a dedicated App
 
-`Centaur final LGTM` is a commit status written by a dedicated GitHub App from a
-deployment environment that only the default branch may use. The ruleset binds
-the required status to that App, so a pull request cannot satisfy it by adding a
-workflow that posts a status with the same name. The review-event workflow holds
-no token or secret; it only wakes the default-branch writer, which re-reads every
-open pull request from the API and trusts nothing in the event.
+`Centaur final LGTM` and `Judge (default branch)` are commit statuses written by
+a dedicated GitHub App from a deployment environment that only the default
+branch may use. The ruleset binds both required statuses to that App, so a pull
+request cannot satisfy them by adding a workflow that posts a status with the
+same name. **Those two settings are the boundary.**
+
+`.github/scripts/check-status-writers.py` is a lint, defence in depth on top
+of that boundary. It works from an allowlist:
+- Every workflow declares its permissions, and none gives GITHUB_TOKEN
+  `statuses: write`.
+- Reusable workflows are refused, and no workflow-level key (such as `env`)
+  refers to secrets, since every job would inherit it.
+- Only the named status-writer jobs may refer to secrets in any form, set an
+  environment or call the commit-status API.
+- Those jobs use exactly the status-writer environment, only allowlisted
+  actions, no git or clone commands, and no pull-request trigger.
+
+CI runs it with fixture tests for the known variants. The Judge runs it from the
+default branch against every candidate. A lint cannot prove every possible
+workflow harmless; that is what the environment and the App binding are for.
+
+The review-event workflow holds no token or secret; it only wakes the
+default-branch writer, which re-reads every open pull request from the API and
+trusts nothing in the event.
 
 ## Why the Judge runs from the default branch
 
-See [`judge/README.md`](../judge/README.md). Because `.github/` is a protected
-path, a pull request cannot add a workflow that impersonates the Judge check
-without the owner's approval.
+See [`judge/README.md`](../judge/README.md). The Judge runs on `workflow_run`
+after a pull request's CI completes, so its definition comes from the default
+branch. The job that builds and judges the candidate has a read-only token, no
+secrets and no environment. It chooses the candidate with
+`.github/scripts/judge-candidate.sh` from the default branch: for a pull
+request run there is no fallback, so a missing head repository counts as a fork
+and a missing head commit is refused. A separate job, which checks out nothing,
+posts the status on `workflow_run.head_sha` from the judge job's result alone,
+and posts nothing for a cancelled run. Concurrency is set on the judge job after
+its event filter, so a no-op run cannot cancel the push run on `main`.
 
 The Judge builds the pull request's code in the default branch's Actions scope.
 Two rules follow: pull requests from forks are not judged automatically (a
@@ -49,10 +74,10 @@ authors a protected-path change, the owner approves it by merging with the
 `protected-paths` bypass. That bypass skips only code-owner review; the `main`
 ruleset still requires every check.
 
-`integration_id` 15368 is GitHub Actions. The `Centaur final LGTM` entry's
-`integration_id` must be set to the status App's ID when the ruleset is
-applied; it is `0` in the file because the ID is installation configuration,
-not source.
+`integration_id` 15368 is GitHub Actions. The `Judge (default branch)` and
+`Centaur final LGTM` entries' `integration_id` must be set to the status App's
+ID when the ruleset is applied; they are `0` in the file because the ID is
+installation configuration, not source.
 
 Public-safety exemptions are listed in `.github/public-safety-allowlist.tsv`, a
 protected path, each with a required reason.

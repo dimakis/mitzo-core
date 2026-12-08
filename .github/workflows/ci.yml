@@ -60,6 +60,19 @@ jobs:
       - name: No Actions cache anywhere
         run: bash .github/scripts/check-workflow-policy.sh .github/workflows
 
+      - name: Install PyYAML
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "pyyaml==6.0.2"
+
+      - name: Only trusted default-branch jobs write gate statuses
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-status-writers.py .
+          bash .github/scripts/test-check-status-writers.sh "$RUNNER_TEMP/venv/bin/python"
+
+      - name: The Judge refuses forks and missing event data
+        run: bash .github/scripts/test-judge-candidate.sh
+
   public-safety:
     name: Public safety
     runs-on: ubuntu-latest
@@ -71,7 +84,7 @@ jobs:
       - name: Scan for private information
         run: python3 .github/scripts/check-public-safety.py .
 
-  secrets:
+  secret-scan:
     name: Secrets scan
     runs-on: ubuntu-latest
     steps:
@@ -97,7 +110,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [rust, workflow-policy, public-safety, secrets]
+    needs: [rust, workflow-policy, public-safety, secret-scan]
     runs-on: ubuntu-latest
     steps:
       - name: Check all jobs

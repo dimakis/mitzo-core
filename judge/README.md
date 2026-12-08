@@ -22,10 +22,12 @@ is a **protected path**: a change needs the owner's approval (see
 - `HEAD`, meaning the default branch tip. This is the bootstrap value, used
   until the first real judge lands and the owner pins a commit.
 
-The Judge workflow (`.github/workflows/judge.yml`) runs on `pull_request_target`,
-so its definition always comes from the default branch. It reads the marker from
-the default branch, checks out `judge/` at that revision, and runs it against the
-pull request's head. The pull request's own changes to `judge/` or to the
+The Judge workflow (`.github/workflows/judge.yml`) runs on `workflow_run` when a
+pull request's CI completes, so its definition always comes from the default
+branch. It reads the marker from the default branch, checks out `judge/` at that
+revision, and runs it against the pull request's head. A separate job, which
+checks out nothing, posts the result as the `Judge (default branch)` commit
+status on that head. The pull request's own changes to `judge/` or to the
 workflow are never used to judge it. Any other marker value fails the check.
 
 Pull requests from forks are refused before any of their code runs, because the

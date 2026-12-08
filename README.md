@@ -51,7 +51,7 @@ The judge must not be weakened by the code it judges. So `contract/`,
 - `.github/CODEOWNERS` names the owner for each, and the `protected-paths`
   ruleset on `main` requires code-owner review. A change there needs the
   owner's approval, and still has to pass every check.
-- The **Judge** check runs from the default branch (`pull_request_target`). It
+- The **Judge** check runs from the default branch (`workflow_run` after CI). It
   reads the judging revision from the protected marker `judge/JUDGING_REVISION`
   on the default branch and judges the pull request with `judge/` at that
   revision. Whatever a pull request changes under `judge/`, it is judged by

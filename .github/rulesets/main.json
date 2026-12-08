@@ -33,7 +33,7 @@
           { "context": "CI", "integration_id": 15368 },
           { "context": "Rust (macos-latest)", "integration_id": 15368 },
           { "context": "Conventional commits", "integration_id": 15368 },
-          { "context": "Judge (default branch)", "integration_id": 15368 },
+          { "context": "Judge (default branch)", "integration_id": 0 },
           { "context": "Centaur final LGTM", "integration_id": 0 }
         ]
       }
