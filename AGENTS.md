@@ -21,7 +21,11 @@ the layout and the protected-path rule.
 - **Public repository.** No local file paths, conversation or account
   identifiers, private work-item IDs, personal email addresses, credentials, or
   text from private design notes. `.github/scripts/check-public-safety.py` runs in
-  CI and should run before you push.
+  CI and should run before you push. A false positive (for example a UUID test
+  fixture) is better generated at run time; otherwise it needs an entry with a
+  reason in `.github/public-safety-allowlist.tsv`, which is a protected path.
+- **No Actions caches.** The Judge builds pull-request code in the default
+  branch's scope, so no workflow may restore a cache. CI enforces this.
 - **Failures are visible.** No silently ignored errors: `unwrap` only where a
   failure is a bug, otherwise return a typed error that names the failing stage.
   Unsafe code is denied workspace-wide; an exception needs a reviewed reason.

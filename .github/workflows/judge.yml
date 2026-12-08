@@ -3,8 +3,20 @@ name: Judge
 # Judges the candidate with the judge named by the protected marker on the
 # default branch. pull_request_target always runs this file as it is on the
 # default branch, so a pull request cannot edit the judge or this workflow to
-# judge itself. The job holds no secrets, uses a read-only token, never persists
-# credentials and uses no cache, because it builds the pull request's code.
+# judge itself.
+#
+# Untrusted code. Building the candidate runs its build scripts and proc macros
+# in the default branch's Actions scope, where they can reach the runner's
+# runtime token and write cache entries. So:
+# - Pull requests from forks are refused here, before any candidate code runs.
+#   A maintainer who has read the change pushes it to a branch of this
+#   repository to have it judged.
+# - No workflow in this repository restores an Actions cache, so there is no
+#   cache to poison. CI's "Workflow policy" job enforces that.
+# - The job holds no secrets, uses a read-only token and never persists
+#   credentials.
+# The candidate still runs on the same runner as the judge. The real judge must
+# run the candidate contained, so the code under test cannot alter the verdict.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened]
@@ -27,6 +39,16 @@ jobs:
       github.event.pull_request.base.ref == github.event.repository.default_branch
     runs-on: macos-latest
     steps:
+      - name: Refuse pull requests from forks
+        if: >-
+          github.event_name == 'pull_request_target' &&
+          github.event.pull_request.head.repo.full_name != github.repository
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          echo "::error::Not judged: the head is in a fork ($HEAD_REPO). Fork code is never built in this repository's trust scope. A maintainer can push the reviewed change to a branch here."
+          exit 1
+
       - name: Check out the default branch (trusted)
         uses: actions/checkout@v7
         with:

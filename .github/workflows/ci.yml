@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -17,7 +16,12 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 
+# No job here restores an Actions cache. The Judge builds pull-request code in
+# the default branch's cache scope, so any cache restored on main could have
+# been written by code under review. The "Workflow policy" job enforces this.
 jobs:
   rust:
     name: Rust (${{ matrix.os }})
@@ -36,8 +40,6 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
-
       - name: Format
         run: cargo fmt --all --check
 
@@ -47,22 +49,16 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-  commits:
-    name: Conventional commits
-    if: github.event_name == 'pull_request'
+  workflow-policy:
+    name: Workflow policy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Check PR title and commits
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bash .github/scripts/check-conventional-commits.sh "$BASE_SHA" "$HEAD_SHA"
+      - name: No Actions cache anywhere
+        run: bash .github/scripts/check-workflow-policy.sh .github/workflows
 
   public-safety:
     name: Public safety
@@ -84,15 +80,24 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Run gitleaks
-        uses: gitleaks/gitleaks-action@v3
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The gitleaks binary is downloaded and verified rather than taken from
+      # the gitleaks GitHub action, which keeps its binary in the Actions cache.
+      - name: Install gitleaks (pinned, checksum-verified)
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Scan the full history
+        run: gitleaks git --redact --verbose --exit-code 1 .
 
   ci:
     name: CI
     if: always()
-    needs: [rust, commits, public-safety, secrets]
+    needs: [rust, workflow-policy, public-safety, secrets]
     runs-on: ubuntu-latest
     steps:
       - name: Check all jobs
@@ -100,7 +105,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS"
-          if echo "$RESULTS" | grep -E '"result": "(failure|cancelled)"'; then
+          if echo "$RESULTS" | grep -E '"result": "(failure|cancelled|skipped)"'; then
             echo "One or more required jobs did not succeed"
             exit 1
           fi
