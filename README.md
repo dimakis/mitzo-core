@@ -7,8 +7,9 @@ decided and recorded durably before it happens, each command has at most one
 effect, revocation works, sessions are contained, and after a restart the kernel
 reports what it knows and what it does not.
 
-Status: **bootstrap.** The workspace, CI and review gates are being set up; the
-kernel code is not yet here.
+Status: **early.** The workspace, CI and review gates are in place, and the
+first two crates (containment and the model relay) are here. The kernel that
+uses them is not yet.
 
 ## Version 1 scope
 
@@ -32,8 +33,9 @@ changes cannot edit.
 Cargo.toml            Rust workspace; every crate lives under crates/
 rust-toolchain.toml   pinned toolchain
 crates/
-  containment/        per-session process containment (placeholder)
-  relay/              per-session model relay (placeholder)
+  containment/        per-session process containment (macOS)
+  relay/              per-session model relay: loopback, enrolled credential,
+                      default-deny request policy, harness profiles
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenarios, reference model, checker,

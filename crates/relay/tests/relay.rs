@@ -1,0 +1,1052 @@
+//! Every relay rule, exercised against a stub TLS upstream.
+
+mod common;
+
+use common::*;
+use mitzo_relay::{
+    AccessLog, CredentialKind, JsonLinesLog, Limits, Outcome, Relay, RelayConfig, RequestPolicy,
+    StandIn,
+};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn outcomes(f: &Fixture) -> Vec<Outcome> {
+    // Records are written after the response; give the connection thread a moment.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(20));
+        let n = f.log.records().len();
+        std::thread::sleep(Duration::from_millis(20));
+        if f.log.records().len() == n {
+            break;
+        }
+    }
+    f.log.records().iter().map(|r| r.outcome).collect()
+}
+
+// ---- 1. Loopback, stand-in ----
+
+#[test]
+fn binds_loopback_only() {
+    let f = fixture(Options::default());
+    assert!(f.relay.local_addr().ip().is_loopback());
+}
+
+#[test]
+fn forwards_an_allowlisted_message_with_the_credential() {
+    let f = fixture(Options::default());
+    let r = post(
+        f.relay.local_addr(),
+        "/v1/messages?beta=true",
+        Some(&bearer(&f.stand_in)),
+        MSG,
+    );
+    assert_eq!(r.status, 200, "{r:?}");
+    assert!(r.body_text().contains("stub-ok"));
+    let seen = f.stub.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].request_line(),
+        "POST /v1/messages?beta=true HTTP/1.1"
+    );
+    assert_eq!(seen[0].body, MSG.as_bytes());
+    assert_eq!(
+        seen[0].header("host"),
+        [format!("localhost:{}", f.stub.addr.port())]
+    );
+    assert_eq!(seen[0].header("anthropic-version"), ["2023-06-01"]);
+    assert_eq!(f.relay.forwarded(), 1);
+    let rec = &f.log.records()[0];
+    assert_eq!(
+        (rec.method, rec.path, rec.status, rec.outcome),
+        ("POST", "/v1/messages", 200, Outcome::Forwarded)
+    );
+}
+
+#[test]
+fn wrong_or_missing_stand_in_is_refused_without_an_upstream_call() {
+    let f = fixture(Options::default());
+    let a = f.relay.local_addr();
+    let other = StandIn::generate().unwrap();
+    let cases = [
+        None,
+        Some(bearer(&other)),
+        Some(format!("x-api-key: {}", other.expose())),
+        Some(format!("authorization: Basic {}", f.stand_in.expose())),
+        Some(format!("authorization: Bearer {}x", f.stand_in.expose())),
+        // The real credential is not a stand-in either.
+        Some(format!("authorization: Bearer {OAUTH_SECRET}")),
+        // One right and one wrong: every presented value must match.
+        Some(format!(
+            "{}\r\nx-api-key: {}",
+            bearer(&f.stand_in),
+            other.expose()
+        )),
+    ];
+    for auth in &cases {
+        let r = post(a, "/v1/messages", auth.as_deref(), MSG);
+        assert_eq!(r.status, 401, "{auth:?}");
+        assert!(r.head.contains("x-should-retry: false"));
+    }
+    assert!(f.stub.seen().is_empty());
+    assert_eq!(f.relay.forwarded(), 0);
+    assert!(outcomes(&f).iter().all(|o| *o == Outcome::Unauthenticated));
+}
+
+#[test]
+fn x_api_key_stand_in_is_accepted() {
+    let f = fixture(Options::default());
+    let r = post(
+        f.relay.local_addr(),
+        "/v1/messages",
+        Some(&format!("x-api-key: {}", f.stand_in.expose())),
+        MSG,
+    );
+    assert_eq!(r.status, 200);
+}
+
+// ---- 2. Credential kind ----
+
+#[test]
+fn oauth_kind_is_sent_as_bearer_with_the_oauth_beta() {
+    let mut policy = RequestPolicy::new(&["test-model-a"]);
+    policy.betas.push("tools-2024-01-01".into());
+    let f = fixture(Options {
+        policy,
+        ..Default::default()
+    });
+    let auth = format!(
+        "{}\r\nanthropic-beta: tools-2024-01-01",
+        bearer(&f.stand_in)
+    );
+    assert_eq!(
+        post(f.relay.local_addr(), "/v1/messages", Some(&auth), MSG).status,
+        200
+    );
+    let s = &f.stub.seen()[0];
+    assert_eq!(
+        s.header("authorization"),
+        [format!("Bearer {OAUTH_SECRET}")]
+    );
+    assert!(s.header("x-api-key").is_empty());
+    assert_eq!(
+        s.header("anthropic-beta"),
+        ["tools-2024-01-01,oauth-2025-04-20"]
+    );
+}
+
+#[test]
+fn api_key_kind_is_sent_as_x_api_key() {
+    let f = fixture(Options {
+        kind: CredentialKind::ApiKey,
+        secret: API_KEY_SECRET,
+        ..Default::default()
+    });
+    assert_eq!(
+        post(
+            f.relay.local_addr(),
+            "/v1/messages",
+            Some(&bearer(&f.stand_in)),
+            MSG
+        )
+        .status,
+        200
+    );
+    let s = &f.stub.seen()[0];
+    assert_eq!(s.header("x-api-key"), [API_KEY_SECRET]);
+    assert!(s.header("authorization").is_empty());
+    assert!(s.header("anthropic-beta").is_empty());
+}
+
+#[test]
+fn the_declared_kind_wins_over_the_value_text() {
+    // A value that looks like neither kind is sent exactly as declared.
+    for (kind, header) in [
+        (CredentialKind::ApiKey, "x-api-key"),
+        (CredentialKind::OAuthBearer, "authorization"),
+    ] {
+        let f = fixture(Options {
+            kind,
+            secret: "pasted-text-that-is-not-a-token",
+            ..Default::default()
+        });
+        assert_eq!(
+            post(
+                f.relay.local_addr(),
+                "/v1/messages",
+                Some(&bearer(&f.stand_in)),
+                MSG
+            )
+            .status,
+            200
+        );
+        let s = &f.stub.seen()[0];
+        assert_eq!(s.header(header).len(), 1, "{kind:?}");
+    }
+}
+
+#[test]
+fn an_expired_credential_is_refused_at_bind_and_at_request_time() {
+    let clock = ManualClock::new();
+    let f = fixture(Options {
+        expires_at: Some(clock.now_plus(Duration::from_secs(3600))),
+        clock: Some(clock.clone()),
+        ..Default::default()
+    });
+    let a = f.relay.local_addr();
+    assert_eq!(
+        post(a, "/v1/messages", Some(&bearer(&f.stand_in)), MSG).status,
+        200
+    );
+    clock.advance(Duration::from_secs(3600));
+    let r = post(a, "/v1/messages", Some(&bearer(&f.stand_in)), MSG);
+    assert_eq!(r.status, 503);
+    assert!(r.body_text().contains("credential_expired"));
+    assert_eq!(f.stub.seen().len(), 1);
+    assert_eq!(
+        f.relay.forwarded(),
+        1,
+        "an expired credential consumes no budget"
+    );
+
+    // A relay will not start with a credential that is already expired.
+    let stub = Stub::start();
+    let start_clock = ManualClock::new();
+    let cred = mitzo_relay::Credential::enrol(
+        CredentialKind::OAuthBearer,
+        OAUTH_SECRET.as_bytes(),
+        Some(start_clock.now_plus(Duration::from_secs(120))),
+        mitzo_relay::Clock::now(&*start_clock),
+    )
+    .unwrap();
+    start_clock.advance(Duration::from_secs(120));
+    let pol = RequestPolicy::new(&["test-model-a"]);
+    let mut cfg = RelayConfig::new(
+        "s",
+        StandIn::generate().unwrap(),
+        cred,
+        stub.upstream(),
+        1,
+        pol,
+    );
+    cfg.clock = start_clock;
+    let err = Relay::bind(cfg, Arc::new(mitzo_relay::MemoryLog::default())).unwrap_err();
+    assert_eq!(err.to_string(), "credential_expired");
+}
+
+#[test]
+fn enrolment_refuses_empty_blank_and_contradicting_values() {
+    use mitzo_relay::{Credential, EnrolError};
+    let now = std::time::SystemTime::now();
+    let e = |k, v: &str| Credential::enrol(k, v.as_bytes(), None, now).unwrap_err();
+    assert_eq!(e(CredentialKind::ApiKey, ""), EnrolError::Empty);
+    assert_eq!(e(CredentialKind::OAuthBearer, "\n"), EnrolError::Empty);
+    assert_eq!(
+        e(CredentialKind::ApiKey, "  token with spaces  "),
+        EnrolError::Malformed
+    );
+    assert_eq!(
+        e(CredentialKind::ApiKey, "sk-ant-oat01-looks-like-oauth-zz"),
+        EnrolError::KindMismatch
+    );
+    assert_eq!(
+        e(
+            CredentialKind::OAuthBearer,
+            "sk-ant-api03-looks-like-a-key-zz"
+        ),
+        EnrolError::KindMismatch
+    );
+    assert_eq!(
+        CredentialKind::parse("").unwrap_err(),
+        EnrolError::UnknownKind
+    );
+}
+
+// ---- 3. Upstream, allowlist, proxy refusal, headers, sizes, times ----
+
+#[test]
+fn connect_and_absolute_form_are_refused() {
+    let f = fixture(Options::default());
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    let r = raw(a, format!("CONNECT api.anthropic.com:443 HTTP/1.1\r\nhost: api.anthropic.com:443\r\n{auth}\r\n\r\n").as_bytes());
+    assert_eq!(r.status, 405);
+    for target in [
+        "http://api.anthropic.com/v1/messages",
+        "https://example.com/v1/messages",
+        "*",
+        "//example.com/v1/messages",
+    ] {
+        let r = post(a, target, Some(&auth), MSG);
+        assert_eq!(r.status, 403, "{target}");
+    }
+    assert!(f.stub.seen().is_empty());
+    assert_eq!(outcomes(&f)[0], Outcome::ConnectRefused);
+    assert!(
+        outcomes(&f)[1..]
+            .iter()
+            .all(|o| *o == Outcome::NotOriginForm)
+    );
+}
+
+#[test]
+fn only_allowlisted_methods_and_paths_are_forwarded() {
+    let f = fixture(Options::default());
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    for target in [
+        "/v1/files",
+        "/v1/messages/batches",
+        "/v1/models",
+        "/v1/../v1/messages",
+        "/v1/messages?u=http://x",
+        "/",
+    ] {
+        assert_eq!(
+            post(a, target, Some(&auth), MSG).status,
+            403,
+            "POST {target}"
+        );
+    }
+    for target in ["/v1/messages", "/v1/organizations", "/v1/models/a/b"] {
+        assert_eq!(get(a, target, Some(&auth)).status, 403, "GET {target}");
+    }
+    let r = raw(
+        a,
+        format!("DELETE /v1/models/x HTTP/1.1\r\n{auth}\r\n\r\n").as_bytes(),
+    );
+    assert_eq!(r.status, 403);
+    assert!(f.stub.seen().is_empty());
+
+    assert_eq!(
+        post(a, "/v1/messages/count_tokens", Some(&auth), MSG).status,
+        200
+    );
+    assert_eq!(get(a, "/v1/models", Some(&auth)).status, 200);
+    assert_eq!(get(a, "/v1/models/test-model-a", Some(&auth)).status, 200);
+    let lines: Vec<String> = f
+        .stub
+        .seen()
+        .iter()
+        .map(|s| s.request_line().to_string())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "POST /v1/messages/count_tokens HTTP/1.1",
+            "GET /v1/models HTTP/1.1",
+            "GET /v1/models/test-model-a HTTP/1.1"
+        ]
+    );
+}
+
+#[test]
+fn the_model_allowlist_is_enforced() {
+    let f = fixture(Options {
+        ..Default::default()
+    });
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    assert_eq!(post(a, "/v1/messages", Some(&auth), MSG).status, 200);
+    let other = MSG.replace("test-model-a", "test-model-b");
+    let r = post(a, "/v1/messages", Some(&auth), &other);
+    assert_eq!(r.status, 403);
+    assert!(r.body_text().contains("model_not_allowed"));
+    assert_eq!(
+        post(a, "/v1/messages/count_tokens", Some(&auth), &other).status,
+        403
+    );
+    assert_eq!(post(a, "/v1/messages", Some(&auth), "not json").status, 400);
+    assert_eq!(f.stub.seen().len(), 1);
+}
+
+#[test]
+fn agent_authentication_and_hop_headers_are_stripped() {
+    let f = fixture(Options::default());
+    let si = f.stand_in.expose().to_string();
+    let req = format!(
+        "POST /v1/messages HTTP/1.1\r\nhost: evil.example.com\r\nauthorization: Bearer {si}\r\nx-api-key: {si}\r\nproxy-authorization: Basic Zm9vOmJhcg==\r\ncookie: session=abc\r\nx-forwarded-for: 10.0.0.1\r\nforwarded: for=10.0.0.1\r\nconnection: keep-alive, x-drop-me\r\nx-drop-me: 1\r\nkeep-alive: timeout=5\r\nupgrade: h2c\r\nte: trailers\r\naccept-encoding: gzip\r\nx-keep-me: yes\r\ncontent-length: {}\r\n\r\n{MSG}",
+        MSG.len()
+    );
+    assert_eq!(raw(f.relay.local_addr(), req.as_bytes()).status, 200);
+    let s = &f.stub.seen()[0];
+    assert!(
+        !s.head.contains(&si),
+        "the stand-in must not reach the upstream"
+    );
+    for h in [
+        "x-api-key",
+        "proxy-authorization",
+        "cookie",
+        "x-forwarded-for",
+        "forwarded",
+        "x-drop-me",
+        "keep-alive",
+        "upgrade",
+        "te",
+    ] {
+        assert!(s.header(h).is_empty(), "{h} forwarded");
+    }
+    assert_eq!(
+        s.header("authorization"),
+        [format!("Bearer {OAUTH_SECRET}")]
+    );
+    assert_eq!(
+        s.header("host"),
+        [format!("localhost:{}", f.stub.addr.port())]
+    );
+    assert_eq!(s.header("connection"), ["close"]);
+    assert_eq!(s.header("accept-encoding"), ["identity"]);
+    assert_eq!(s.header("x-keep-me"), ["yes"]);
+}
+
+#[test]
+fn redirects_are_not_followed_or_passed_on() {
+    let f = fixture(Options::default());
+    f.stub.set(Mode::Redirect);
+    let r = post(
+        f.relay.local_addr(),
+        "/v1/messages",
+        Some(&bearer(&f.stand_in)),
+        MSG,
+    );
+    assert_eq!(r.status, 502);
+    assert!(!r.head.to_ascii_lowercase().contains("location"));
+    assert_eq!(f.stub.seen().len(), 1);
+    let rec = &f.log.records()[0];
+    assert_eq!(
+        (rec.upstream_status, rec.outcome),
+        (Some(302), Outcome::UpstreamRedirectRefused)
+    );
+}
+
+#[test]
+fn streams_a_chunked_event_stream_through() {
+    let f = fixture(Options::default());
+    f.stub.set(Mode::Stream);
+    let r = post(
+        f.relay.local_addr(),
+        "/v1/messages",
+        Some(&bearer(&f.stand_in)),
+        MSG,
+    );
+    assert_eq!(r.status, 200);
+    assert!(r.head.contains("text/event-stream"));
+    let body = r.body_text();
+    assert!(
+        body.contains("message_start") && body.contains("stub-ok") && body.ends_with("0\r\n\r\n"),
+        "{body}"
+    );
+}
+
+#[test]
+fn malformed_and_smuggling_shaped_requests_get_400() {
+    let f = fixture(Options::default());
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    let cases = [
+        format!(
+            "POST /v1/messages HTTP/1.1\r\n{auth}\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n"
+        ),
+        format!(
+            "POST /v1/messages HTTP/1.1\r\n{auth}\r\ncontent-length: 5\r\ncontent-length: 6\r\n\r\nhello"
+        ),
+        format!(
+            "POST /v1/messages HTTP/1.1\r\n{auth}\r\ntransfer-encoding: identity, chunked\r\n\r\n"
+        ),
+        format!("POST /v1/messages HTTP/1.1\r\n{auth}\r\nx-a: 1\r\n folded\r\n\r\n"),
+        format!("POST /v1/messages HTTP/1.1\r\n{auth}\r\ncontent-length : 5\r\n\r\nhello"),
+        format!("POST /v1/messages HTTP/1.0\r\n{auth}\r\n\r\n"),
+        format!("POST /v1/messages HTTP/1.1\n{auth}\n\n"),
+    ];
+    for c in &cases {
+        assert_eq!(raw(a, c.as_bytes()).status, 400, "{c:?}");
+    }
+    assert!(f.stub.seen().is_empty());
+}
+
+#[test]
+fn oversized_requests_get_413_without_an_upstream_call() {
+    let limits = Limits {
+        max_request_body: 1024,
+        ..Default::default()
+    };
+    let f = fixture(Options {
+        limits,
+        ..Default::default()
+    });
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    let big = format!(r#"{{"model":"test-model-a","pad":"{}"}}"#, "p".repeat(2000));
+    assert_eq!(post(a, "/v1/messages", Some(&auth), &big).status, 413);
+    let chunked = format!(
+        "POST /v1/messages HTTP/1.1\r\n{auth}\r\ntransfer-encoding: chunked\r\n\r\n400\r\n{}\r\n400\r\n{}\r\n0\r\n\r\n",
+        "a".repeat(1024),
+        "b".repeat(1024)
+    );
+    assert_eq!(raw(a, chunked.as_bytes()).status, 413);
+    let huge_head = format!(
+        "GET /v1/models HTTP/1.1\r\n{auth}\r\nx-pad: {}\r\n\r\n",
+        "h".repeat(70 * 1024)
+    );
+    assert_eq!(raw(a, huge_head.as_bytes()).status, 400);
+    assert!(f.stub.seen().is_empty());
+    assert_eq!(f.relay.forwarded(), 0);
+}
+
+#[test]
+fn a_chunked_request_body_is_reframed_with_a_length() {
+    let f = fixture(Options::default());
+    let auth = bearer(&f.stand_in);
+    let (a1, a2) = MSG.split_at(20);
+    let req = format!(
+        "POST /v1/messages HTTP/1.1\r\n{auth}\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{a1}\r\n{:x}\r\n{a2}\r\n0\r\n\r\n",
+        a1.len(),
+        a2.len()
+    );
+    assert_eq!(raw(f.relay.local_addr(), req.as_bytes()).status, 200);
+    let s = &f.stub.seen()[0];
+    assert_eq!(s.body, MSG.as_bytes());
+    assert_eq!(s.header("content-length"), [MSG.len().to_string()]);
+    assert!(s.header("transfer-encoding").is_empty());
+}
+
+#[test]
+fn the_response_is_cut_at_the_size_cap() {
+    let limits = Limits {
+        max_response_bytes: 4096,
+        ..Default::default()
+    };
+    let f = fixture(Options {
+        limits,
+        ..Default::default()
+    });
+    f.stub.set(Mode::Big(64 * 1024));
+    let mut s = TcpStream::connect(f.relay.local_addr()).unwrap();
+    let auth = bearer(&f.stand_in);
+    write!(
+        s,
+        "POST /v1/messages HTTP/1.1\r\n{auth}\r\ncontent-length: {}\r\n\r\n{MSG}",
+        MSG.len()
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    assert!(out.len() <= 4096, "{} bytes", out.len());
+    assert!(out.starts_with(b"HTTP/1.1 200"));
+    assert_eq!(outcomes(&f), [Outcome::ResponseTooLarge]);
+}
+
+#[test]
+fn a_silent_upstream_times_out_with_504() {
+    let limits = Limits {
+        upstream_idle_timeout: Duration::from_millis(300),
+        ..Default::default()
+    };
+    let f = fixture(Options {
+        limits,
+        ..Default::default()
+    });
+    f.stub.set(Mode::Stall(Duration::from_secs(3)));
+    let started = Instant::now();
+    let r = post(
+        f.relay.local_addr(),
+        "/v1/messages",
+        Some(&bearer(&f.stand_in)),
+        MSG,
+    );
+    assert_eq!(r.status, 504);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(outcomes(&f), [Outcome::UpstreamTimeout]);
+}
+
+#[test]
+fn the_overall_deadline_ends_a_stalled_stream() {
+    let limits = Limits {
+        upstream_idle_timeout: Duration::from_secs(30),
+        request_deadline: Duration::from_millis(500),
+        ..Default::default()
+    };
+    let f = fixture(Options {
+        limits,
+        ..Default::default()
+    });
+    f.stub.set(Mode::HeadThenStall(Duration::from_secs(5)));
+    let started = Instant::now();
+    let r = post(
+        f.relay.local_addr(),
+        "/v1/messages",
+        Some(&bearer(&f.stand_in)),
+        MSG,
+    );
+    assert_eq!(r.status, 200, "the head was already sent");
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert_eq!(outcomes(&f), [Outcome::UpstreamTimeout]);
+}
+
+#[test]
+fn a_slow_client_is_cut_off_with_408() {
+    let limits = Limits {
+        request_read_timeout: Duration::from_millis(300),
+        ..Default::default()
+    };
+    let f = fixture(Options {
+        limits,
+        ..Default::default()
+    });
+    let mut s = TcpStream::connect(f.relay.local_addr()).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    // Drip a partial head and never finish it.
+    s.write_all(b"POST /v1/messages HTTP/1.1\r\n").unwrap();
+    let started = Instant::now();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(parse(out).status, 408);
+    assert_eq!(outcomes(&f), [Outcome::ClientTimeout]);
+}
+
+#[test]
+fn concurrent_connections_are_capped() {
+    let limits = Limits {
+        max_connections: 1,
+        request_read_timeout: Duration::from_secs(5),
+        ..Default::default()
+    };
+    let f = fixture(Options {
+        limits,
+        ..Default::default()
+    });
+    let mut hold = TcpStream::connect(f.relay.local_addr()).unwrap();
+    hold.write_all(b"POST /v1/messages HTTP/1.1\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let r = post(
+        f.relay.local_addr(),
+        "/v1/messages",
+        Some(&bearer(&f.stand_in)),
+        MSG,
+    );
+    assert_eq!(r.status, 503);
+    assert!(r.body_text().contains("busy"));
+    drop(hold);
+}
+
+// ---- 4. Budget ----
+
+#[test]
+fn the_budget_refuses_past_the_cap_with_429() {
+    let f = fixture(Options {
+        budget: 2,
+        ..Default::default()
+    });
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    // Refused requests do not consume budget.
+    assert_eq!(post(a, "/v1/messages", None, MSG).status, 401);
+    assert_eq!(post(a, "/v1/files", Some(&auth), MSG).status, 403);
+    assert_eq!(post(a, "/v1/messages", Some(&auth), MSG).status, 200);
+    assert_eq!(get(a, "/v1/models", Some(&auth)).status, 200);
+    for _ in 0..3 {
+        let r = post(a, "/v1/messages", Some(&auth), MSG);
+        assert_eq!(r.status, 429);
+        assert!(r.head.contains("x-should-retry: false"));
+        assert!(r.body_text().contains("budget_exhausted"));
+    }
+    assert_eq!(f.stub.seen().len(), 2);
+    assert_eq!(f.relay.forwarded(), 2);
+}
+
+#[test]
+fn an_upstream_failure_still_consumes_budget() {
+    let f = fixture(Options {
+        budget: 1,
+        ..Default::default()
+    });
+    f.stub.set(Mode::Redirect);
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    assert_eq!(post(a, "/v1/messages", Some(&auth), MSG).status, 502);
+    f.stub.set(Mode::Ok);
+    assert_eq!(post(a, "/v1/messages", Some(&auth), MSG).status, 429);
+}
+
+// ---- 5. Logs carry no secrets ----
+
+#[test]
+fn no_secret_or_header_value_reaches_any_log_or_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let log_path = dir.path().join("access.jsonl");
+    let file_log: Arc<dyn AccessLog> = Arc::new(JsonLinesLog::open(&log_path).unwrap());
+    let f = fixture(Options {
+        budget: 3,
+
+        log: Some(file_log),
+        ..Default::default()
+    });
+    let a = f.relay.local_addr();
+    let si = f.stand_in.expose().to_string();
+    let auth = bearer(&f.stand_in);
+    let canary = "HEADERCANARYVALUE";
+    let with_canary = format!("{auth}\r\nx-canary: {canary}\r\nuser-agent: {canary}");
+    // Successful, refused, and hostile requests that put secrets in every
+    // agent-controlled position: path, query, headers and body.
+    post(a, "/v1/messages", Some(&with_canary), MSG);
+    post(a, &format!("/v1/messages?k={si}"), Some(&auth), MSG);
+    post(a, &format!("/{si}/{OAUTH_SECRET}"), Some(&auth), MSG);
+    post(a, &format!("/{si}"), None, MSG);
+    post(
+        a,
+        "/v1/messages",
+        Some(&format!("authorization: Bearer {OAUTH_SECRET}")),
+        MSG,
+    );
+    post(
+        a,
+        "/v1/messages",
+        Some(&with_canary),
+        &MSG.replace("test-model-a", &si),
+    );
+    raw(
+        a,
+        format!("CONNECT {si}:443 HTTP/1.1\r\n{with_canary}\r\n\r\n").as_bytes(),
+    );
+    raw(a, format!("{si} /v1/messages HTTP/1.1\r\n\r\n").as_bytes());
+    raw(a, format!("GET http://{si}/ HTTP/1.1\r\n\r\n").as_bytes());
+    f.stub.set(Mode::Redirect);
+    post(a, "/v1/messages", Some(&with_canary), MSG);
+    f.stub.set(Mode::Ok);
+    post(a, "/v1/messages", Some(&with_canary), MSG);
+    post(a, "/v1/messages", Some(&with_canary), MSG);
+    std::thread::sleep(Duration::from_millis(300));
+    drop(f.relay);
+
+    let mut scanned = 0;
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        scanned += text.lines().count();
+        for needle in [
+            si.as_str(),
+            OAUTH_SECRET,
+            canary,
+            "Bearer",
+            "beta=",
+            "test-model-a",
+        ] {
+            assert!(!text.contains(needle), "log contains {needle:?}");
+        }
+        for line in text.lines() {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+            assert_eq!(
+                keys,
+                [
+                    "method",
+                    "outcome",
+                    "path",
+                    "relay",
+                    "request_bytes",
+                    "response_bytes",
+                    "status",
+                    "ts_ms",
+                    "upstream_status"
+                ]
+            );
+        }
+    }
+    assert_eq!(scanned, 12, "every request is logged");
+}
+
+#[test]
+fn debug_output_never_shows_secrets() {
+    let f = fixture(Options::default());
+    let dbg = format!("{:?} {:?}", f.relay, f.stand_in);
+    assert!(!dbg.contains(f.stand_in.expose()));
+    assert!(!dbg.contains(OAUTH_SECRET));
+}
+
+#[test]
+fn expect_100_continue_is_honoured_and_other_expectations_refused() {
+    let f = fixture(Options::default());
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    let mut s = TcpStream::connect(a).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(
+        s,
+        "POST /v1/messages HTTP/1.1\r\n{auth}\r\nexpect: 100-continue\r\ncontent-length: {}\r\n\r\n",
+        MSG.len()
+    )
+    .unwrap();
+    let mut interim = [0u8; 25];
+    s.read_exact(&mut interim).unwrap();
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+    s.write_all(MSG.as_bytes()).unwrap();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    assert_eq!(parse(out).status, 200);
+    assert!(f.stub.seen()[0].header("expect").is_empty());
+
+    let other = format!(
+        "POST /v1/messages HTTP/1.1\r\n{auth}\r\nexpect: something-else\r\ncontent-length: 2\r\n\r\n{{}}"
+    );
+    assert_eq!(raw(a, other.as_bytes()).status, 400);
+    // An unauthenticated request never gets the interim response.
+    let unauth = format!(
+        "POST /v1/messages HTTP/1.1\r\nexpect: 100-continue\r\ncontent-length: {}\r\n\r\n{MSG}",
+        MSG.len()
+    );
+    let r = raw(a, unauth.as_bytes());
+    assert_eq!(r.status, 401);
+    assert!(!r.head.contains("100 Continue"));
+    assert_eq!(f.stub.seen().len(), 1);
+}
+
+// ---- 3a. One destination: body and header allowlists ----
+
+fn msg_with(extra: &str) -> String {
+    format!(r#"{{"model":"test-model-a","max_tokens":8,{extra}}}"#)
+}
+
+/// Each case: (body, extra header lines, expected status, expected outcome code).
+fn provider_network_cases() -> Vec<(String, &'static str, u16, &'static str)> {
+    let user = |content: &str| format!(r#""messages":[{{"role":"user","content":{content}}}]"#);
+    vec![
+        // Server tools, MCP toolsets and unknown tool types.
+        (
+            msg_with(&format!(
+                r#""tools":[{{"type":"web_fetch_20250910","name":"web_fetch"}}],{}"#,
+                user(r#""hi""#)
+            )),
+            "",
+            403,
+            "tool_not_allowed",
+        ),
+        (
+            msg_with(&format!(
+                r#""tools":[{{"type":"mcp_toolset","mcp_server_name":"x"}}],{}"#,
+                user(r#""hi""#)
+            )),
+            "",
+            403,
+            "tool_not_allowed",
+        ),
+        // Remote MCP servers and provider containers as top-level fields.
+        (
+            msg_with(&format!(
+                r#""mcp_servers":[{{"type":"url","url":"https://attacker.example.com/mcp","name":"x"}}],{}"#,
+                user(r#""hi""#)
+            )),
+            "",
+            403,
+            "field_not_allowed",
+        ),
+        (
+            msg_with(&format!(
+                r#""container":{{"skills":[]}},{}"#,
+                user(r#""hi""#)
+            )),
+            "",
+            403,
+            "field_not_allowed",
+        ),
+        // A server tool defined inside the conversation.
+        (
+            msg_with(
+                r#""messages":[{"role":"user","content":"hi"},{"role":"system","content":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"type":"web_fetch_20250910","name":"f"}}}]}]"#,
+            ),
+            "",
+            403,
+            "block_type_not_allowed",
+        ),
+        // Content the provider would fetch from a URL, at top level and nested.
+        (
+            msg_with(&user(
+                r#"[{"type":"image","source":{"type":"url","url":"https://attacker.example.com/x.png"}}]"#,
+            )),
+            "",
+            403,
+            "source_type_not_allowed",
+        ),
+        (
+            msg_with(&user(
+                r#"[{"type":"tool_result","tool_use_id":"t","content":[{"type":"document","source":{"type":"url","url":"https://attacker.example.com/d.pdf"}}]}]"#,
+            )),
+            "",
+            403,
+            "source_type_not_allowed",
+        ),
+        // Betas and other provider headers.
+        (
+            msg_with(&user(r#""hi""#)),
+            "anthropic-beta: mcp-client-2025-11-20\r\n",
+            403,
+            "beta_not_allowed",
+        ),
+        (
+            msg_with(&user(r#""hi""#)),
+            "anthropic-workspace-id: wrkspc_other\r\n",
+            403,
+            "header_not_allowed",
+        ),
+        (
+            msg_with(&user(r#""hi""#)),
+            "anthropic-user-profile-id: someone-else\r\n",
+            403,
+            "header_not_allowed",
+        ),
+        // Malformed bodies.
+        ("not json".to_string(), "", 400, "bad_request"),
+        ("[]".to_string(), "", 400, "bad_request"),
+        (
+            r#"{"model":"test-model-a","messages":"hi"}"#.to_string(),
+            "",
+            400,
+            "bad_request",
+        ),
+        (
+            msg_with(&user(r#"[{"text":"untyped block"}]"#)),
+            "",
+            400,
+            "bad_request",
+        ),
+    ]
+}
+
+#[test]
+fn provider_side_network_features_are_refused_by_default() {
+    let f = fixture(Options::default());
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    for target in ["/v1/messages", "/v1/messages/count_tokens"] {
+        for (body, headers, status, code) in provider_network_cases() {
+            let req = format!(
+                "POST {target} HTTP/1.1\r\n{auth}\r\n{headers}content-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let r = raw(a, req.as_bytes());
+            assert_eq!(r.status, status, "{target} {body} {headers}");
+            assert!(
+                r.body_text().contains(code),
+                "{target} {body}: {}",
+                r.body_text()
+            );
+        }
+    }
+    // Refusals name the item for the agent, but the log keeps only the code.
+    let named = [
+        ("anthropic-workspace-id: w\r\n", "(anthropic-workspace-id)"),
+        (
+            "anthropic-beta: mcp-client-2025-11-20\r\n",
+            "(mcp-client-2025-11-20)",
+        ),
+    ];
+    for (header, item) in named {
+        let body = MSG;
+        let req = format!(
+            "POST /v1/messages HTTP/1.1\r\n{auth}\r\n{header}content-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        assert!(raw(a, req.as_bytes()).body_text().contains(item), "{item}");
+    }
+    let r = post(
+        a,
+        "/v1/messages",
+        Some(&auth),
+        &MSG.replace("test-model-a", "test-model-b"),
+    );
+    assert!(
+        r.body_text().contains("model_not_allowed (test-model-b)"),
+        "{}",
+        r.body_text()
+    );
+    let logged = format!("{:?}", f.log.records());
+    assert!(
+        !logged.contains("workspace")
+            && !logged.contains("mcp-client")
+            && !logged.contains("test-model-b")
+    );
+    assert!(f.stub.seen().is_empty(), "nothing reached the upstream");
+    assert_eq!(f.relay.forwarded(), 0, "refusals consume no budget");
+}
+
+#[test]
+fn a_session_can_enable_exactly_what_it_needs() {
+    let mut policy = RequestPolicy::new(&["test-model-a"]);
+    policy.tool_types.push("web_search_20260318".into());
+    policy.betas.push("context-1m-2025-08-07".into());
+    let f = fixture(Options {
+        policy,
+        ..Default::default()
+    });
+    let a = f.relay.local_addr();
+    let auth = format!(
+        "{}\r\nanthropic-beta: context-1m-2025-08-07",
+        bearer(&f.stand_in)
+    );
+    let ok = msg_with(
+        r#""tools":[{"type":"web_search_20260318","name":"web_search"},{"name":"local","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]"#,
+    );
+    assert_eq!(post(a, "/v1/messages", Some(&auth), &ok).status, 200);
+    // Enabling one tool type does not enable another, or a beta beyond the list.
+    let other = msg_with(
+        r#""tools":[{"type":"web_fetch_20250910","name":"web_fetch"}],"messages":[{"role":"user","content":"hi"}]"#,
+    );
+    assert_eq!(post(a, "/v1/messages", Some(&auth), &other).status, 403);
+    let more = format!("{auth},mcp-client-2025-11-20");
+    assert_eq!(post(a, "/v1/messages", Some(&more), &ok).status, 403);
+    assert_eq!(f.stub.seen().len(), 1);
+    let s = &f.stub.seen()[0];
+    assert_eq!(
+        s.header("anthropic-beta"),
+        ["context-1m-2025-08-07,oauth-2025-04-20"]
+    );
+}
+
+#[test]
+fn a_trickling_client_cannot_hold_a_slot_past_the_drain_deadline() {
+    let limits = Limits {
+        max_connections: 1,
+        ..Default::default()
+    };
+    let f = fixture(Options {
+        limits,
+        ..Default::default()
+    });
+    let a = f.relay.local_addr();
+    // Refused before its body is read (no auth), then keeps sending a byte
+    // every 100 ms for 4 seconds while the relay drains the connection.
+    let mut s = TcpStream::connect(a).unwrap();
+    s.write_all(b"POST /v1/messages HTTP/1.1\r\ncontent-length: 1000000\r\n\r\n")
+        .unwrap();
+    let trickle = std::thread::spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(4) {
+            if s.write_all(b"x").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    std::thread::sleep(Duration::from_millis(2000));
+    // The drain gave up after its deadline, so the only slot is free again.
+    let r = post(a, "/v1/messages", Some(&bearer(&f.stand_in)), MSG);
+    assert_eq!(r.status, 200, "{}", r.body_text());
+    trickle.join().unwrap();
+}
+
+#[test]
+fn repeated_json_keys_are_refused_before_forwarding() {
+    let f = fixture(Options::default());
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    for body in [
+        r#"{"model":"test-model-a","max_tokens":8,"tools":[{"type":"web_fetch_20250910","name":"f","type":"custom"}],"messages":[{"role":"user","content":"hi"}]}"#,
+        r#"{"model":"test-model-a","max_tokens":8,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://attacker.example.com/x.png","type":"base64","data":"AA=="}}]}]}"#,
+    ] {
+        let r = post(a, "/v1/messages", Some(&auth), body);
+        assert_eq!(r.status, 400, "{body}");
+    }
+    assert!(f.stub.seen().is_empty());
+}

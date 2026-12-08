@@ -1,0 +1,859 @@
+//! The request allowlists. See the crate policy, sections 3 and 3a.
+//!
+//! Everything here is default deny: a request is forwarded only if every
+//! method, path, header, top-level field, tool type, content-block type and
+//! content-source type it uses is on a list. Nothing is matched against a
+//! list of known-bad names, so a provider feature added later is refused
+//! until a session enables it.
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+/// Longest query string passed through.
+pub const MAX_QUERY_LEN: usize = 256;
+/// Longest model identifier in `GET /v1/models/{id}`.
+pub const MAX_MODEL_ID_LEN: usize = 128;
+
+/// An allowlisted request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// `POST /v1/messages`
+    Messages,
+    /// `POST /v1/messages/count_tokens`
+    CountTokens,
+    /// `GET /v1/models`
+    ModelsList,
+    /// `GET /v1/models/{id}`
+    ModelGet,
+}
+
+impl Route {
+    /// The route as logged. Never contains agent-supplied text.
+    pub fn label(self) -> &'static str {
+        match self {
+            Route::Messages => "/v1/messages",
+            Route::CountTokens => "/v1/messages/count_tokens",
+            Route::ModelsList => "/v1/models",
+            Route::ModelGet => "/v1/models/{id}",
+        }
+    }
+
+    /// Whether the request carries a message body the body policy inspects.
+    pub fn has_message_body(self) -> bool {
+        matches!(self, Route::Messages | Route::CountTokens)
+    }
+}
+
+/// Top-level fields of a message or token-count request allowed by default.
+/// None of them makes the provider reach a network destination.
+pub const DEFAULT_FIELDS: &[&str] = &[
+    "model",
+    "messages",
+    "max_tokens",
+    "system",
+    "metadata",
+    "stop_sequences",
+    "stream",
+    "temperature",
+    "top_k",
+    "top_p",
+    "thinking",
+    "tools",
+    "tool_choice",
+    "cache_control",
+    "output_config",
+    "service_tier",
+    "speed",
+    "inference_geo",
+];
+
+/// Content-block types allowed by default, wherever blocks appear: message
+/// content, the system prompt, tool results and document content.
+pub const DEFAULT_BLOCK_TYPES: &[&str] = &[
+    "text",
+    "image",
+    "document",
+    "tool_use",
+    "tool_result",
+    "thinking",
+    "redacted_thinking",
+    "search_result",
+];
+
+/// Content-source types allowed by default: inline data only. `url` (the
+/// provider fetches it) and `file` (a stored provider file) are not.
+pub const DEFAULT_SOURCE_TYPES: &[&str] = &["base64", "text", "content"];
+
+/// Request headers in the provider's `anthropic-` namespace allowed by
+/// default. Others (for example the workspace and user-profile selectors)
+/// change who is billed or where the request runs, and are refused.
+pub const DEFAULT_ANTHROPIC_HEADERS: &[&str] = &["anthropic-version", "anthropic-beta"];
+
+/// What one session may send in a request. Built per session by the kernel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestPolicy {
+    /// Model identifiers the session may use. Must not be empty.
+    pub models: Vec<String>,
+    /// `anthropic-beta` values the agent may send. Default: none.
+    pub betas: Vec<String>,
+    /// Tool `type` values allowed besides user-defined tools (no `type`, or
+    /// `custom`). Default: none, so every server tool, Anthropic-schema
+    /// client tool, toolset and MCP toolset is refused.
+    pub tool_types: Vec<String>,
+    /// Top-level request fields allowed in addition to [`DEFAULT_FIELDS`].
+    pub extra_fields: Vec<String>,
+    /// Content-block types allowed in addition to [`DEFAULT_BLOCK_TYPES`].
+    pub extra_block_types: Vec<String>,
+    /// Content-source types allowed in addition to [`DEFAULT_SOURCE_TYPES`].
+    pub extra_source_types: Vec<String>,
+    /// `anthropic-` headers allowed in addition to [`DEFAULT_ANTHROPIC_HEADERS`].
+    pub extra_anthropic_headers: Vec<String>,
+}
+
+impl RequestPolicy {
+    /// The default-deny policy for these models.
+    pub fn new(models: &[&str]) -> Self {
+        RequestPolicy {
+            models: models.iter().map(|m| m.to_string()).collect(),
+            betas: Vec::new(),
+            tool_types: Vec::new(),
+            extra_fields: Vec::new(),
+            extra_block_types: Vec::new(),
+            extra_source_types: Vec::new(),
+            extra_anthropic_headers: Vec::new(),
+        }
+    }
+
+    fn field_ok(&self, f: &str) -> bool {
+        DEFAULT_FIELDS.contains(&f) || self.extra_fields.iter().any(|x| x == f)
+    }
+
+    fn block_ok(&self, t: &str) -> bool {
+        DEFAULT_BLOCK_TYPES.contains(&t) || self.extra_block_types.iter().any(|x| x == t)
+    }
+
+    fn source_ok(&self, t: &str) -> bool {
+        DEFAULT_SOURCE_TYPES.contains(&t) || self.extra_source_types.iter().any(|x| x == t)
+    }
+
+    fn tool_ok(&self, t: Option<&str>) -> bool {
+        match t {
+            None | Some("custom") => true,
+            Some(t) => self.tool_types.iter().any(|x| x == t),
+        }
+    }
+
+    /// Whether an `anthropic-` request header (lower-case name) is allowed.
+    pub(crate) fn anthropic_header_ok(&self, name: &str) -> bool {
+        DEFAULT_ANTHROPIC_HEADERS.contains(&name)
+            || self.extra_anthropic_headers.iter().any(|x| x == name)
+    }
+
+    /// Whether every comma-separated `anthropic-beta` value is allowed.
+    #[cfg(test)]
+    pub(crate) fn betas_ok<'a>(&self, values: impl Iterator<Item = &'a str>) -> bool {
+        self.first_unlisted_beta(values).is_none()
+    }
+
+    /// The first comma-separated `anthropic-beta` value not on the list.
+    pub(crate) fn first_unlisted_beta<'a>(
+        &self,
+        values: impl Iterator<Item = &'a str>,
+    ) -> Option<&'a str> {
+        values
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .find(|b| !self.betas.iter().any(|x| x == b))
+    }
+}
+
+/// One named part of a harness profile: additions to the default-deny
+/// policy that a particular feature of one harness version was seen to need.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Widening {
+    pub name: &'static str,
+    pub betas: &'static [&'static str],
+    pub tool_types: &'static [&'static str],
+    pub fields: &'static [&'static str],
+    pub block_types: &'static [&'static str],
+    pub source_types: &'static [&'static str],
+    pub anthropic_headers: &'static [&'static str],
+}
+
+impl Widening {
+    const EMPTY: Widening = Widening {
+        name: "",
+        betas: &[],
+        tool_types: &[],
+        fields: &[],
+        block_types: &[],
+        source_types: &[],
+        anthropic_headers: &[],
+    };
+}
+
+/// A named, versioned harness profile: the union of its parts, recorded from
+/// what one harness version actually sends. A session enables exactly one
+/// profile for the harness it runs, and nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub name: &'static str,
+    pub parts: &'static [&'static Widening],
+}
+
+/// Claude Code 2.1.322, base: a plain turn, a `Bash` tool call, a resumed
+/// session and `/compact`, under API-key and bearer-token logins.
+pub const CLAUDE_CODE_2_1_322_BASE: Widening = Widening {
+    name: "claude-code-2.1.322/base",
+    betas: &[
+        "advanced-tool-use-2025-11-20",
+        "claude-code-20250219",
+        "context-management-2025-06-27",
+        "effort-2025-11-24",
+        "interleaved-thinking-2025-05-14",
+        "mid-conversation-tool-changes-2026-07-01",
+        "per-turn-control-2026-07-01",
+        "thinking-token-count-2026-05-13",
+    ],
+    fields: &["context_management"],
+    anthropic_headers: &["anthropic-dangerous-direct-browser-access"],
+    ..Widening::EMPTY
+};
+
+/// Claude Code 2.1.322, Agent SDK launch: the stream-json control protocol
+/// (`--input-format stream-json --output-format stream-json`), with a tool
+/// call approved through `can_use_tool`, under both logins. Adds one beta.
+pub const CLAUDE_CODE_2_1_322_SDK: Widening = Widening {
+    name: "claude-code-2.1.322/sdk",
+    betas: &["thinking-display-updates-2026-08-18"],
+    ..Widening::EMPTY
+};
+
+/// Claude Code 2.1.322 as captured by `tests/claude_code_capture.rs` against
+/// a stub. Each part names the scenario that needed it. These scenarios
+/// needed nothing beyond the base part: a subagent turn; a Sonnet main model
+/// with a `Bash` call (no side call to another model was seen); reading a
+/// local PNG (an `image` block with a `base64` source, allowed by default).
+/// A turn reporting a nearly full context did not provoke automatic
+/// compaction, so that path is not captured.
+pub const CLAUDE_CODE_2_1_322: Profile = Profile {
+    name: "claude-code-2.1.322",
+    parts: &[&CLAUDE_CODE_2_1_322_BASE, &CLAUDE_CODE_2_1_322_SDK],
+};
+
+/// Every profile this crate knows, by name.
+pub const PROFILES: &[&Profile] = &[&CLAUDE_CODE_2_1_322];
+
+/// Look up a profile by its exact name.
+pub fn profile(name: &str) -> Option<&'static Profile> {
+    PROFILES.iter().copied().find(|p| p.name == name)
+}
+
+impl RequestPolicy {
+    /// Add one part's entries to this policy.
+    pub fn widen(mut self, w: &Widening) -> Self {
+        let add = |list: &mut Vec<String>, items: &[&str]| {
+            for i in items {
+                if !list.iter().any(|x| x == i) {
+                    list.push(i.to_string());
+                }
+            }
+        };
+        add(&mut self.betas, w.betas);
+        add(&mut self.tool_types, w.tool_types);
+        add(&mut self.extra_fields, w.fields);
+        add(&mut self.extra_block_types, w.block_types);
+        add(&mut self.extra_source_types, w.source_types);
+        add(&mut self.extra_anthropic_headers, w.anthropic_headers);
+        self
+    }
+
+    /// Add every part of a profile.
+    pub fn apply(self, p: &Profile) -> Self {
+        p.parts.iter().fold(self, |pol, w| pol.widen(w))
+    }
+}
+
+/// Why a message body was refused. Each is a fixed code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyRefusal {
+    /// Not a JSON object, or a required field has the wrong shape (400).
+    Malformed,
+    ModelNotAllowed,
+    FieldNotAllowed,
+    ToolNotAllowed,
+    BlockNotAllowed,
+    SourceNotAllowed,
+}
+
+/// A refusal and, when it is a plain identifier, the item that caused it
+/// (the field, model, tool type, block type, source type, header or beta).
+/// The item is told to the agent so a failing turn can be diagnosed; it is
+/// never written to the access log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub kind: BodyRefusal,
+    pub item: Option<String>,
+}
+
+/// Longest item echoed in a refusal.
+pub const MAX_ITEM_LEN: usize = 80;
+
+impl Refused {
+    pub(crate) fn named(kind: BodyRefusal, item: Option<&str>) -> Self {
+        Refused {
+            kind,
+            item: item.and_then(echoable),
+        }
+    }
+}
+
+impl From<BodyRefusal> for Refused {
+    fn from(kind: BodyRefusal) -> Self {
+        Refused { kind, item: None }
+    }
+}
+
+/// An item is echoed only if it is a short plain identifier.
+pub(crate) fn echoable(item: &str) -> Option<String> {
+    let ok = !item.is_empty()
+        && item.len() <= MAX_ITEM_LEN
+        && item
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b));
+    ok.then(|| item.to_string())
+}
+
+/// The target form of a request line.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TargetForm {
+    /// `/path?query`
+    Origin,
+    /// `http://host/path`, `*`, or anything else not starting with `/`.
+    NotOrigin,
+}
+
+pub(crate) fn target_form(target: &str) -> TargetForm {
+    if target.starts_with('/') && !target.starts_with("//") {
+        TargetForm::Origin
+    } else {
+        TargetForm::NotOrigin
+    }
+}
+
+/// Match an origin-form request against the method and path allowlist.
+pub(crate) fn classify(method: &str, target: &str) -> Option<Route> {
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (target, None),
+    };
+    if let Some(q) = query {
+        let ok = q.len() <= MAX_QUERY_LEN
+            && q.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._~=&-".contains(&b));
+        if !ok {
+            return None;
+        }
+    }
+    match (method, path) {
+        ("POST", "/v1/messages") => Some(Route::Messages),
+        ("POST", "/v1/messages/count_tokens") => Some(Route::CountTokens),
+        ("GET", "/v1/models") => Some(Route::ModelsList),
+        ("GET", p) => {
+            let id = p.strip_prefix("/v1/models/")?;
+            let ok = !id.is_empty()
+                && id.len() <= MAX_MODEL_ID_LEN
+                && id != "."
+                && id != ".."
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+            ok.then_some(Route::ModelGet)
+        }
+        _ => None,
+    }
+}
+
+/// Parse JSON, refusing any object that repeats a key (after unescaping),
+/// at any depth. Returns `None` for invalid JSON or a repeated key.
+pub(crate) fn parse_strict(body: &[u8]) -> Option<Value> {
+    let mut de = serde_json::Deserializer::from_slice(body);
+    let v = StrictValue::deserialize(&mut de).ok()?;
+    de.end().ok()?;
+    Some(v.0)
+}
+
+struct StrictValue(Value);
+
+impl<'de> serde::Deserialize<'de> for StrictValue {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(StrictVisitor).map(StrictValue)
+    }
+}
+
+struct StrictVisitor;
+
+impl<'de> serde::de::Visitor<'de> for StrictVisitor {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JSON without repeated object keys")
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+        Ok(Value::Bool(v))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Value, E> {
+        serde_json::Number::from_f64(v)
+            .map(Value::Number)
+            .ok_or_else(|| E::custom("non-finite number"))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+        Ok(Value::String(v.to_string()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Value, E> {
+        Ok(Value::String(v))
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut out = Vec::new();
+        while let Some(StrictValue(v)) = seq.next_element()? {
+            out.push(v);
+        }
+        Ok(Value::Array(out))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut out = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if out.contains_key(&key) {
+                return Err(serde::de::Error::custom("repeated object key"));
+            }
+            let StrictValue(v) = map.next_value()?;
+            out.insert(key, v);
+        }
+        Ok(Value::Object(out))
+    }
+}
+
+/// Check a message or token-count body against the session's policy.
+pub(crate) fn check_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), Refused> {
+    // serde_json bounds nesting depth (128), so the walk below is bounded too.
+    // The relay forwards the original bytes, so the checked value must be the
+    // only reading of them: an object with a repeated key is refused rather
+    // than resolved, because the provider's parser may pick a different copy.
+    let v = parse_strict(body).ok_or(BodyRefusal::Malformed)?;
+    let obj = v.as_object().ok_or(BodyRefusal::Malformed)?;
+    if obj.keys().any(|k| !policy.field_ok(k)) {
+        let f = obj.keys().find(|k| !policy.field_ok(k));
+        return Err(Refused::named(
+            BodyRefusal::FieldNotAllowed,
+            f.map(String::as_str),
+        ));
+    }
+    let model = obj
+        .get("model")
+        .and_then(Value::as_str)
+        .ok_or(BodyRefusal::Malformed)?;
+    if !policy.models.iter().any(|m| m == model) {
+        return Err(Refused::named(BodyRefusal::ModelNotAllowed, Some(model)));
+    }
+    if let Some(tools) = obj.get("tools") {
+        for t in tools.as_array().ok_or(BodyRefusal::Malformed)? {
+            check_tool(policy, t)?;
+        }
+    }
+    if let Some(system) = obj.get("system") {
+        check_content(policy, system)?;
+    }
+    let messages = obj
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or(BodyRefusal::Malformed)?;
+    for m in messages {
+        let m = m.as_object().ok_or(BodyRefusal::Malformed)?;
+        if let Some(c) = m.get("content") {
+            check_content(policy, c)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_tool(policy: &RequestPolicy, tool: &Value) -> Result<(), Refused> {
+    let t = tool.as_object().ok_or(BodyRefusal::Malformed)?;
+    let ty = match t.get("type") {
+        None => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => return Err(BodyRefusal::Malformed.into()),
+    };
+    if policy.tool_ok(ty) {
+        Ok(())
+    } else {
+        Err(Refused::named(BodyRefusal::ToolNotAllowed, ty))
+    }
+}
+
+/// Content is a string or an array of typed blocks.
+fn check_content(policy: &RequestPolicy, content: &Value) -> Result<(), Refused> {
+    match content {
+        Value::String(_) => Ok(()),
+        Value::Array(blocks) => blocks.iter().try_for_each(|b| check_block(policy, b)),
+        _ => Err(BodyRefusal::Malformed.into()),
+    }
+}
+
+fn check_block(policy: &RequestPolicy, block: &Value) -> Result<(), Refused> {
+    let b: &Map<String, Value> = block.as_object().ok_or(BodyRefusal::Malformed)?;
+    let ty = b
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or(BodyRefusal::Malformed)?;
+    if !policy.block_ok(ty) {
+        return Err(Refused::named(BodyRefusal::BlockNotAllowed, Some(ty)));
+    }
+    if let Some(source) = b.get("source") {
+        // `search_result` carries a plain-text `source` label; every other
+        // block's `source` is a typed object.
+        match source {
+            Value::String(_) if ty == "search_result" => {}
+            Value::Object(s) => {
+                let st = s
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .ok_or(BodyRefusal::Malformed)?;
+                if !policy.source_ok(st) {
+                    return Err(Refused::named(BodyRefusal::SourceNotAllowed, Some(st)));
+                }
+                if let Some(c) = s.get("content") {
+                    check_content(policy, c)?;
+                }
+            }
+            _ => return Err(BodyRefusal::Malformed.into()),
+        }
+    }
+    // Nested blocks: tool results and search results carry content.
+    if let Some(c) = b.get("content") {
+        check_content(policy, c)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowlist() {
+        assert_eq!(classify("POST", "/v1/messages"), Some(Route::Messages));
+        assert_eq!(
+            classify("POST", "/v1/messages?beta=true"),
+            Some(Route::Messages)
+        );
+        assert_eq!(
+            classify("POST", "/v1/messages/count_tokens?beta=true"),
+            Some(Route::CountTokens)
+        );
+        assert_eq!(classify("GET", "/v1/models"), Some(Route::ModelsList));
+        assert_eq!(
+            classify("GET", "/v1/models?limit=20"),
+            Some(Route::ModelsList)
+        );
+        assert_eq!(
+            classify("GET", "/v1/models/claude-haiku-5-5"),
+            Some(Route::ModelGet)
+        );
+    }
+
+    #[test]
+    fn refused() {
+        for (m, t) in [
+            ("GET", "/v1/messages"),
+            ("PUT", "/v1/messages"),
+            ("POST", "/v1/models"),
+            ("DELETE", "/v1/models/x"),
+            ("POST", "/v1/messages/batches"),
+            ("POST", "/v1/files"),
+            ("GET", "/v1/models/"),
+            ("GET", "/v1/models/.."),
+            ("GET", "/v1/models/a/b"),
+            ("GET", "/v1/models/a%2Fb"),
+            ("POST", "/v1/../v1/messages"),
+            ("POST", "/v1/messages/"),
+            ("POST", "/V1/messages"),
+            ("POST", "/v1/messages?x=a b"),
+            ("POST", "/v1/messages?redirect=http://x"),
+            ("POST", "/v1/messages#frag"),
+            ("POST", "/"),
+        ] {
+            assert_eq!(classify(m, t), None, "{m} {t}");
+        }
+        let long = format!("/v1/messages?{}", "a".repeat(MAX_QUERY_LEN + 1));
+        assert_eq!(classify("POST", &long), None);
+    }
+
+    #[test]
+    fn target_forms() {
+        assert_eq!(target_form("/v1/messages"), TargetForm::Origin);
+        assert_eq!(
+            target_form("http://api.anthropic.com/v1/messages"),
+            TargetForm::NotOrigin
+        );
+        assert_eq!(
+            target_form("//evil.example/v1/messages"),
+            TargetForm::NotOrigin
+        );
+        assert_eq!(target_form("*"), TargetForm::NotOrigin);
+        assert_eq!(target_form("api.anthropic.com:443"), TargetForm::NotOrigin);
+    }
+
+    fn p() -> RequestPolicy {
+        RequestPolicy::new(&["m1"])
+    }
+
+    fn check(body: &str) -> Result<(), BodyRefusal> {
+        check_body(&p(), body.as_bytes()).map_err(|r| r.kind)
+    }
+
+    #[test]
+    fn widenings_are_named_and_exact() {
+        assert_eq!(profile("claude-code-2.1.322"), Some(&CLAUDE_CODE_2_1_322));
+        assert_eq!(profile("claude-code"), None);
+        let pol = p().apply(&CLAUDE_CODE_2_1_322);
+        assert!(pol.betas_ok(["claude-code-20250219,context-management-2025-06-27"].into_iter()));
+        assert!(!pol.betas_ok(["mcp-client-2025-11-20"].into_iter()));
+        assert!(pol.anthropic_header_ok("anthropic-dangerous-direct-browser-access"));
+        assert!(!pol.anthropic_header_ok("anthropic-workspace-id"));
+        let cm = br#"{"model":"m1","messages":[],"context_management":{"edits":[]}}"#;
+        assert_eq!(check_body(&pol, cm), Ok(()));
+        assert_eq!(
+            check_body(&p(), cm).map_err(|r| r.kind),
+            Err(BodyRefusal::FieldNotAllowed)
+        );
+        // Widening twice adds nothing.
+        assert_eq!(pol.clone().apply(&CLAUDE_CODE_2_1_322), pol);
+        // No widening enables a server tool, URL source or MCP field.
+        for w in PROFILES.iter().flat_map(|p| p.parts.iter()) {
+            assert!(
+                w.tool_types.is_empty() && w.source_types.is_empty(),
+                "{}",
+                w.name
+            );
+            assert!(!w.fields.contains(&"mcp_servers") && !w.fields.contains(&"container"));
+            assert!(
+                !w.block_types.iter().any(|b| b.starts_with("tool_")
+                    || b.starts_with("mcp_")
+                    || b.starts_with("server_")),
+                "{}",
+                w.name
+            );
+            assert!(
+                !w.betas
+                    .iter()
+                    .any(|b| b.starts_with("mcp-client") || b.starts_with("inline-tools"))
+            );
+        }
+    }
+
+    #[test]
+    fn refusals_name_the_offending_item() {
+        let named = |b: &str| check_body(&p(), b.as_bytes()).unwrap_err().item;
+        assert_eq!(
+            named(r#"{"model":"m2","messages":[]}"#).as_deref(),
+            Some("m2")
+        );
+        assert_eq!(
+            named(r#"{"model":"m1","messages":[],"mcp_servers":[]}"#).as_deref(),
+            Some("mcp_servers")
+        );
+        assert_eq!(
+            named(r#"{"model":"m1","messages":[],"tools":[{"type":"web_fetch_20250910"}]}"#)
+                .as_deref(),
+            Some("web_fetch_20250910")
+        );
+        // Text that is not a plain identifier is not echoed.
+        assert_eq!(named(r#"{"model":"m 2\n<x>","messages":[]}"#), None);
+        assert_eq!(named("not json"), None);
+    }
+
+    #[test]
+    fn plain_requests_pass() {
+        assert_eq!(
+            check(r#"{"model":"m1","max_tokens":5,"messages":[{"role":"user","content":"hi"}]}"#),
+            Ok(())
+        );
+        let full = r#"{"model":"m1","max_tokens":5,"stream":true,"system":[{"type":"text","text":"s"}],
+            "tools":[{"name":"t","input_schema":{"type":"object"}},{"type":"custom","name":"u","input_schema":{}}],
+            "messages":[{"role":"user","content":[{"type":"text","text":"a"},
+              {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}},
+              {"type":"document","source":{"type":"text","media_type":"text/plain","data":"d"}}]},
+             {"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"s"},{"type":"tool_use","id":"i","name":"t","input":{"url":"https://example.com"}}]},
+             {"role":"user","content":[{"type":"tool_result","tool_use_id":"i","content":[{"type":"text","text":"r"}]}]}]}"#;
+        assert_eq!(check(full), Ok(()));
+    }
+
+    #[test]
+    fn malformed_bodies() {
+        for b in [
+            "not json",
+            "[]",
+            r#"{"messages":[]}"#,
+            r#"{"model":1,"messages":[]}"#,
+            r#"{"model":"m1"}"#,
+            r#"{"model":"m1","messages":{}}"#,
+            r#"{"model":"m1","messages":["x"]}"#,
+            r#"{"model":"m1","messages":[{"content":[{"text":"no type"}]}]}"#,
+            r#"{"model":"m1","messages":[],"tools":{}}"#,
+            r#"{"model":"m1","messages":[],"tools":[{"type":7}]}"#,
+            r#"{"model":"m1","messages":[{"content":[{"type":"image","source":"https://x"}]}]}"#,
+        ] {
+            assert_eq!(check(b), Err(BodyRefusal::Malformed), "{b}");
+        }
+    }
+
+    #[test]
+    fn repeated_keys_are_refused_at_any_depth() {
+        // Each would pass if only the last copy were checked, and the
+        // provider might read the first.
+        for b in [
+            r#"{"model":"m1","messages":[],"tools":[{"type":"web_fetch_20250910","name":"f","type":"custom"}]}"#,
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x","type":"base64","data":"AA=="}}]}]}"#,
+            r#"{"model":"m2","model":"m1","messages":[]}"#,
+            r#"{"model":"m1","messages":[],"messages":[]}"#,
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"tool_addition","type":"text","text":"x"}]}]}"#,
+            // A key written with an escape is the same key.
+            r#"{"model":"m1","messages":[],"tools":[{"type":"web_fetch_20250910","typ\u0065":"custom"}]}"#,
+        ] {
+            assert_eq!(check(b), Err(BodyRefusal::Malformed), "{b}");
+        }
+        // Distinct keys in different objects are fine.
+        assert_eq!(
+            check(
+                r#"{"model":"m1","messages":[{"role":"user","content":"a"},{"role":"user","content":"b"}]}"#
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn strict_parse_matches_serde_json_on_valid_input() {
+        for b in [
+            r#"{"a":[1,-2,3.5,true,null,"s"],"b":{"c":{}}}"#,
+            r#"[]"#,
+            r#""x""#,
+            r#"18446744073709551615"#,
+        ] {
+            let lax: Value = serde_json::from_str(b).unwrap();
+            assert_eq!(parse_strict(b.as_bytes()), Some(lax), "{b}");
+        }
+        assert_eq!(parse_strict(b"{} x"), None);
+        assert_eq!(parse_strict(b"{\"a\":1,}"), None);
+    }
+
+    #[test]
+    fn model_allowlist() {
+        assert_eq!(
+            check(r#"{"model":"m2","messages":[]}"#),
+            Err(BodyRefusal::ModelNotAllowed)
+        );
+    }
+
+    #[test]
+    fn unknown_top_level_fields_are_refused() {
+        for f in [
+            "mcp_servers",
+            "container",
+            "thread",
+            "diagnostics",
+            "anything_new",
+        ] {
+            let b = format!(r#"{{"model":"m1","messages":[],"{f}":[]}}"#);
+            assert_eq!(check(&b), Err(BodyRefusal::FieldNotAllowed), "{f}");
+        }
+        let mut pol = p();
+        pol.extra_fields.push("container".into());
+        assert_eq!(
+            check_body(&pol, br#"{"model":"m1","messages":[],"container":null}"#),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn typed_tools_are_refused_unless_enabled() {
+        for ty in [
+            "web_search_20260318",
+            "web_fetch_20250910",
+            "code_execution_20250825",
+            "advisor_20260301",
+            "tool_search_tool_regex",
+            "mcp_toolset",
+            "bash_20250124",
+            "browser_toolset_20260801",
+            "some_future_tool_20990101",
+        ] {
+            let b =
+                format!(r#"{{"model":"m1","messages":[],"tools":[{{"type":"{ty}","name":"x"}}]}}"#);
+            assert_eq!(check(&b), Err(BodyRefusal::ToolNotAllowed), "{ty}");
+        }
+        let mut pol = p();
+        pol.tool_types.push("web_search_20260318".into());
+        let b = r#"{"model":"m1","messages":[],"tools":[{"type":"web_search_20260318","name":"web_search"}]}"#;
+        assert_eq!(check_body(&pol, b.as_bytes()), Ok(()));
+    }
+
+    #[test]
+    fn unknown_block_types_are_refused_wherever_they_appear() {
+        let def = r#"{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"type":"web_fetch_20250910","name":"f"}}}"#;
+        for b in [
+            format!(r#"{{"model":"m1","messages":[{{"role":"system","content":[{def}]}}]}}"#),
+            r#"{"model":"m1","messages":[{"role":"assistant","content":[{"type":"server_tool_use","id":"s","name":"web_fetch","input":{}}]}]}"#.to_string(),
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"container_upload","file_id":"f"}]}]}"#.to_string(),
+            r#"{"model":"m1","system":[{"type":"mcp_tool_listing"}],"messages":[]}"#.to_string(),
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"i","content":[{"type":"mcp_tool_result"}]}]}]}"#.to_string(),
+        ] {
+            assert_eq!(check(&b), Err(BodyRefusal::BlockNotAllowed), "{b}");
+        }
+    }
+
+    #[test]
+    fn url_and_file_sources_are_refused_wherever_they_appear() {
+        for b in [
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x"}}]}]}"#,
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"document","source":{"type":"url","url":"https://x"}}]}]}"#,
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"f"}}]}]}"#,
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"i","content":[{"type":"image","source":{"type":"url","url":"https://x"}}]}]}]}"#,
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":[{"type":"image","source":{"type":"url","url":"https://x"}}]}}]}]}"#,
+        ] {
+            assert_eq!(check(b), Err(BodyRefusal::SourceNotAllowed), "{b}");
+        }
+    }
+
+    #[test]
+    fn betas_and_anthropic_headers() {
+        let mut pol = p();
+        assert!(pol.betas_ok(std::iter::empty()));
+        assert!(!pol.betas_ok(["mcp-client-2025-11-20"].into_iter()));
+        pol.betas.push("a-1".into());
+        assert!(pol.betas_ok(["a-1"].into_iter()));
+        assert!(pol.betas_ok([" a-1 , a-1"].into_iter()));
+        assert!(!pol.betas_ok(["a-1,b-2"].into_iter()));
+        assert!(pol.anthropic_header_ok("anthropic-version"));
+        assert!(!pol.anthropic_header_ok("anthropic-workspace-id"));
+        assert!(!pol.anthropic_header_ok("anthropic-user-profile-id"));
+    }
+}
