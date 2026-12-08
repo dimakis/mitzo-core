@@ -131,6 +131,54 @@ pub fn apply_profile(text: &CStr) -> Result<(), String> {
     Err(msg)
 }
 
+/// `proc_pidinfo(PROC_PIDT_BSDINFOWITHUNIQID)`; `arg` 1 also finds zombies.
+fn bsdinfo_with_uniqid(pid: Pid, arg: u64) -> Result<ProcBsdInfoWithUniqId, HostError> {
+    // SAFETY: zeroed is a valid bit pattern for these plain C structs.
+    let mut b: ProcBsdInfoWithUniqId = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<ProcBsdInfoWithUniqId>() as c_int;
+    clear_errno();
+    // SAFETY: b is a writable buffer of `size` bytes.
+    let r = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            PROC_PIDT_BSDINFOWITHUNIQID,
+            arg,
+            &mut b as *mut _ as *mut c_void,
+            size,
+        )
+    };
+    if r > 0 && r != size {
+        // A short structure: a layout mismatch, not a missing process.
+        return Err(HostError::Failed(-1));
+    }
+    if r != size {
+        return Err(match errno() {
+            libc::ESRCH => HostError::Gone,
+            libc::EPERM | libc::EACCES => HostError::Denied(errno()),
+            e => HostError::Failed(e),
+        });
+    }
+    Ok(b)
+}
+
+/// Exit status of the caller's own child `pid`, waiting up to `limit`.
+/// `None` if it has not exited (or is not the caller's child).
+pub fn wait_own_child(pid: Pid, limit: Duration) -> Option<c_int> {
+    let start = std::time::Instant::now();
+    loop {
+        let mut st: c_int = 0;
+        // SAFETY: st is writable.
+        let r = unsafe { libc::waitpid(pid, &mut st, libc::WNOHANG) };
+        if r == pid {
+            return Some(st);
+        }
+        if r < 0 || start.elapsed() >= limit {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// The macOS [`Host`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MacHost;
@@ -179,31 +227,13 @@ impl Host for MacHost {
     }
 
     fn info(&self, pid: Pid) -> Result<ProcInfo, HostError> {
-        // SAFETY: zeroed is a valid bit pattern for these plain C structs.
-        let mut b: ProcBsdInfoWithUniqId = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of::<ProcBsdInfoWithUniqId>() as c_int;
-        clear_errno();
-        // SAFETY: b is a writable buffer of `size` bytes.
-        let r = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                PROC_PIDT_BSDINFOWITHUNIQID,
-                0,
-                &mut b as *mut _ as *mut c_void,
-                size,
-            )
+        // A live process answers with arg 0. A zombie answers only to the zombie
+        // lookup (arg 1); without it a zombie looks like a vanished process,
+        // which would keep every scan unclean for as long as its parent lives.
+        let b = match bsdinfo_with_uniqid(pid, 0) {
+            Err(HostError::Gone) => bsdinfo_with_uniqid(pid, 1)?,
+            other => other?,
         };
-        if r > 0 && r != size {
-            // A short structure: a layout mismatch, not a missing process.
-            return Err(HostError::Failed(-1));
-        }
-        if r != size {
-            return Err(match errno() {
-                libc::ESRCH => HostError::Gone,
-                libc::EPERM | libc::EACCES => HostError::Denied(errno()),
-                e => HostError::Failed(e),
-            });
-        }
         let st = b.pbsd.pbi_status;
         let state = match st {
             SSTOP => RunState::Stopped,

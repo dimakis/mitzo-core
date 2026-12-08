@@ -15,7 +15,26 @@ use std::time::Duration;
 
 use libc::{c_char, c_int, c_void};
 
-use super::sys::{MacHost, check_parts, cstrings, kill_own_child};
+use super::sys::{MacHost, check_parts, cstrings, kill_own_child, wait_own_child};
+
+/// How the gate exited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GateExit {
+    /// Exit code.
+    Code(i32),
+    /// Terminating signal.
+    Signal(i32),
+}
+
+/// Reap the gate (the caller's own child) if it has exited, within 500 ms.
+fn gate_exit(pid: Pid) -> Option<GateExit> {
+    let st = wait_own_child(pid, Duration::from_millis(500))?;
+    Some(if libc::WIFSIGNALED(st) {
+        GateExit::Signal(libc::WTERMSIG(st))
+    } else {
+        GateExit::Code(libc::WEXITSTATUS(st))
+    })
+}
 use crate::host::{Host, HostError, Pid, Verdict};
 use crate::journal::{EndRecord, JournalError, JournalRecord, LaunchJournal, ProcessIdentity};
 use crate::markers::{MarkerError, MarkerPair, MarkerStore};
@@ -126,8 +145,10 @@ pub enum LaunchFailure {
     /// The gate could not apply the profile; the text is its diagnostic.
     ProfileRejected(String),
     /// The gate exited before reporting ready (for example `sandbox-exec`
-    /// refusing the profile).
-    GateExited,
+    /// refusing the profile), with how it exited if that was observed. The gate's
+    /// own codes: 64 bad arguments, 70 profile unreadable, 71 profile rejected,
+    /// 72 status pipe unwritable.
+    GateExited(Option<GateExit>),
     /// The gate did not report ready in time.
     ReadyTimeout,
     /// The gate's membership check did not say member. Raw check answers are
@@ -346,6 +367,31 @@ fn spawn_gate(
     let status = pipe()?;
     let go = pipe()?;
     let null = c"/dev/null";
+    // File actions run in order, so a source descriptor numbered 0 to 5 could be
+    // overwritten by an earlier dup2 before it is copied. Copy every source above
+    // that range first; the copies close when this function returns.
+    let lift = |fd: RawFd| -> Result<OwnedFd, i32> {
+        // SAFETY: fd is a valid descriptor owned by the caller.
+        let n = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10) };
+        if n < 0 {
+            return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
+        }
+        // SAFETY: n is a new descriptor owned only here.
+        Ok(unsafe { OwnedFd::from_raw_fd(n) })
+    };
+    let mut lifted_stdio: Vec<Option<OwnedFd>> = Vec::with_capacity(3);
+    for s in stdio {
+        lifted_stdio.push(match s {
+            StdioSpec::Fd(fd) => Some(lift(fd.as_raw_fd())?),
+            _ => None,
+        });
+    }
+    let status_src = lift(status.w.as_raw_fd())?;
+    let go_src = lift(go.r.as_raw_fd())?;
+    let profile_src = match profile_fd {
+        Some(p) => Some(lift(p.as_raw_fd())?),
+        None => None,
+    };
     // SAFETY: the attribute and file-action objects are initialised before use
     // and destroyed on every path; all pointers passed outlive posix_spawn.
     unsafe {
@@ -356,23 +402,24 @@ fn spawn_gate(
         let mut rc = 0;
         for (i, s) in stdio.iter().enumerate() {
             let target = i as c_int;
-            rc |= match s {
-                StdioSpec::Null => libc::posix_spawn_file_actions_addopen(
+            rc |= match (s, &lifted_stdio[i]) {
+                (StdioSpec::Null, _) => libc::posix_spawn_file_actions_addopen(
                     &mut fa,
                     target,
                     null.as_ptr(),
                     libc::O_RDWR,
                     0,
                 ),
-                StdioSpec::Inherit => posix_spawn_file_actions_addinherit_np(&mut fa, target),
-                StdioSpec::Fd(fd) => {
-                    libc::posix_spawn_file_actions_adddup2(&mut fa, fd.as_raw_fd(), target)
+                (StdioSpec::Inherit, _) => posix_spawn_file_actions_addinherit_np(&mut fa, target),
+                (StdioSpec::Fd(_), Some(src)) => {
+                    libc::posix_spawn_file_actions_adddup2(&mut fa, src.as_raw_fd(), target)
                 }
+                (StdioSpec::Fd(_), None) => libc::EINVAL,
             };
         }
-        rc |= libc::posix_spawn_file_actions_adddup2(&mut fa, status.w.as_raw_fd(), 3);
-        rc |= libc::posix_spawn_file_actions_adddup2(&mut fa, go.r.as_raw_fd(), 4);
-        if let Some(p) = profile_fd {
+        rc |= libc::posix_spawn_file_actions_adddup2(&mut fa, status_src.as_raw_fd(), 3);
+        rc |= libc::posix_spawn_file_actions_adddup2(&mut fa, go_src.as_raw_fd(), 4);
+        if let Some(p) = &profile_src {
             rc |= libc::posix_spawn_file_actions_adddup2(&mut fa, p.as_raw_fd(), 5);
         }
         if let Some(c) = cwd {
@@ -663,7 +710,7 @@ impl<J: LaunchJournal> Containment<J> {
                     &pair,
                     Some(pid),
                     Boundary::Spawned,
-                    LaunchFailure::GateExited,
+                    LaunchFailure::GateExited(gate_exit(pid)),
                 ));
             }
         }
@@ -686,7 +733,7 @@ impl<J: LaunchJournal> Containment<J> {
                     &pair,
                     Some(pid),
                     Boundary::Spawned,
-                    LaunchFailure::GateExited,
+                    LaunchFailure::GateExited(gate_exit(pid)),
                 ));
             }
             ReadResult::Error(e) => {

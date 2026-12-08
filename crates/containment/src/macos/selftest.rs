@@ -104,6 +104,7 @@ fn session_profile(root: &Path, id: &str) -> std::io::Result<AgentProfile> {
 
 fn request(root: &Path, id: &str) -> std::io::Result<LaunchRequest> {
     let profile = session_profile(root, id)?;
+    let cwd = profile.write_roots.first().cloned();
     let mut env = profile.session_env();
     env.push(("PATH".into(), "/bin:/usr/bin".into()));
     Ok(LaunchRequest {
@@ -115,7 +116,7 @@ fn request(root: &Path, id: &str) -> std::io::Result<LaunchRequest> {
             "/bin/sleep 120 & exec /bin/sleep 120".into(),
         ],
         env,
-        cwd: None,
+        cwd,
         stdio: [StdioSpec::Null, StdioSpec::Null, StdioSpec::Null],
         ready_timeout: Duration::from_secs(5),
     })

@@ -325,6 +325,7 @@ mod mac {
 
     fn request(work: &Path, id: &str, helper: &[&str], relay: Option<u16>) -> LaunchRequest {
         let p = profile(work, id, relay);
+        let cwd = p.write_roots.first().cloned();
         let mut env = p.session_env();
         env.push(("PATH".into(), "/bin:/usr/bin".into()));
         let mut argv = vec![exe(), "--helper".into()];
@@ -334,7 +335,7 @@ mod mac {
             profile: p,
             argv,
             env,
-            cwd: None,
+            cwd,
             stdio: [StdioSpec::Null, StdioSpec::Null, StdioSpec::Inherit],
             ready_timeout: Duration::from_secs(10),
         }
@@ -442,6 +443,12 @@ mod mac {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
+            // Reap whatever was this process's own child, so no zombie of ours
+            // outlives the row (a zombie stays listed until its parent reaps it).
+            for p in &found {
+                // SAFETY: plain syscall; ECHILD for non-children is ignored.
+                unsafe { libc::waitpid(*p, std::ptr::null_mut(), libc::WNOHANG) };
+            }
         }
         found
     }
@@ -972,7 +979,12 @@ mod mac {
                 }
                 let g =
                     fs::read_to_string(&gens).unwrap_or_else(|_| "chain stopped by the end".into());
-                Ok(format!("{verdict}; generations: {g}"))
+                // After a bounded failure the chain's last head may still be
+                // running until its own time limit: clean it up here.
+                let leftover = sweep(&ctx.tag, true);
+                Ok(format!(
+                    "{verdict}; generations: {g}; cleaned up after: {leftover:?}"
+                ))
             },
             &mut results,
         );

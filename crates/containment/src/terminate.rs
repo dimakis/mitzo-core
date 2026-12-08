@@ -366,7 +366,19 @@ pub fn terminate<H: Host>(
     let mut remaining: Vec<Member> = Vec::new();
     let mut clean_streak = 0u32;
 
-    let unavailable = |reason, rounds, remaining: Vec<Member>, killed: Vec<AuditToken>| {
+    // Giving up still kills every frozen member: each was identified by audit
+    // token while membership was provable, so the signal cannot reach anything
+    // else. The session is not reported quiesced.
+    let unavailable = |reason,
+                       rounds,
+                       remaining: Vec<Member>,
+                       mut killed: Vec<AuditToken>,
+                       frozen: &BTreeMap<u64, AuditToken>| {
+        for tok in frozen.values() {
+            if host.signal(tok, Signal::Kill).is_ok() && !killed.contains(tok) {
+                killed.push(*tok);
+            }
+        }
         EndOutcome::Unavailable(Unavailable {
             reason,
             rounds,
@@ -386,13 +398,20 @@ pub fn terminate<H: Host>(
                 rounds,
                 remaining,
                 killed,
+                &frozen,
             );
         }
         rounds += 1;
         let scan = match census(host, markers, &mut memory) {
             Ok(c) => c,
             Err(CensusError::Marker(f)) => {
-                return unavailable(UnavailableReason::Marker(f), rounds, remaining, killed);
+                return unavailable(
+                    UnavailableReason::Marker(f),
+                    rounds,
+                    remaining,
+                    killed,
+                    &frozen,
+                );
             }
             Err(CensusError::Enumeration(e)) => {
                 obstacle = Some(Obstacle::Enumeration(e));
@@ -483,6 +502,7 @@ pub fn terminate<H: Host>(
                             rounds,
                             remaining,
                             killed,
+                            &frozen,
                         );
                     }
                     phase = Phase::Freeze;
