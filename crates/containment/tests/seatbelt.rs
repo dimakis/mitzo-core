@@ -414,6 +414,17 @@ mod mac {
 
     /// Independent of membership: every process whose arguments carry `tag`.
     /// Kills them when `kill` is set.
+    /// Live processes with an argument exactly equal to `arg`.
+    fn with_exact_arg(arg: &str) -> Vec<i32> {
+        let h = MacHost::new();
+        h.list_pids()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&pid| pid > 0 && pid != h.self_pid())
+            .filter(|&pid| procargs(pid).is_some_and(|a| a.iter().any(|x| x == arg)))
+            .collect()
+    }
+
     fn sweep(tag: &str, kill: bool) -> Vec<i32> {
         let h = MacHost::new();
         let me = h.self_pid();
@@ -502,7 +513,7 @@ mod mac {
                     // The same SIGHUP-ignoring detachment without launchd runs
                     // alongside it and must be contained either way.
                     format!(
-                        "/usr/bin/nohup {loop_cmd} >/dev/null 2>'{w}/nohup.err' & ( trap '' HUP; exec '{e}' --helper loop '{w}/hupesc' {t} ) & exec '{e}' --helper loop '{w}/root' {t}",
+                        "( /usr/bin/nohup {loop_cmd} >/dev/null 2>'{w}/nohup.err'; echo $? > '{w}/nohup.rc' ) & ( trap '' HUP; exec '{e}' --helper loop '{w}/hupesc' {t} ) & exec '{e}' --helper loop '{w}/root' {t}",
                         e = exe(),
                         w = w.display(),
                         t = ctx.tag
@@ -539,19 +550,39 @@ mod mac {
             }
             let nohup_ran = alive(&esc, Duration::from_secs(2));
             let err = fs::read_to_string(w.join("nohup.err")).unwrap_or_default();
+            let rc = fs::read_to_string(w.join("nohup.rc")).unwrap_or_default();
+            // Independent of membership: any process whose arguments name the
+            // nohup payload's witness path.
+            let esc_s = esc.display().to_string();
+            // An exact argument, not a substring: the session's `sh -c` script
+            // also contains the path.
+            let payload_procs = with_exact_arg(&esc_s);
             let q = quiesced(&ctx.c.end(s))?;
             if !dead(&hup) || (nohup_ran && !dead(&esc)) {
                 return Err(format!("{q}, but an escapee is still alive"));
             }
+            let denials = sandbox_denials(60, "nohup");
+            let evidence = format!(
+                "nohup rc={} stderr={:?}; Seatbelt denials for nohup: {denials:?}",
+                rc.trim(),
+                err.trim()
+            );
             let nohup = if nohup_ran {
-                "nohup ran and was contained".to_string()
-            } else if err.trim().is_empty() {
-                return Err("nohup neither ran nor reported an error".into());
+                format!("nohup ran and was contained ({evidence})")
             } else {
-                format!(
-                    "nohup refused under the profile: {}",
-                    err.trim().replace('\n', " ")
-                )
+                // Refused: the payload must never have executed.
+                if esc.exists() || !payload_procs.is_empty() {
+                    return Err(format!(
+                        "nohup reported refusal but its payload ran: witness exists {}, processes {payload_procs:?}; {evidence}",
+                        esc.exists()
+                    ));
+                }
+                if rc.trim().is_empty() || rc.trim() == "0" {
+                    return Err(format!(
+                        "nohup neither ran its payload nor failed: {evidence}"
+                    ));
+                }
+                format!("nohup refused under the profile, payload never executed ({evidence})")
             };
             return Ok(format!("{nohup}; SIGHUP-ignoring escapee contained; {q}"));
         }
@@ -565,6 +596,34 @@ mod mac {
             return Err(format!("{q}, but the escapee is still alive"));
         }
         Ok(q)
+    }
+
+    /// Recent Seatbelt deny lines from the unified log that mention `needle`
+    /// (at most 8). Empty when the log is unavailable; the caller reports that.
+    fn sandbox_denials(last_secs: u32, needle: &str) -> Vec<String> {
+        let out = std::process::Command::new("/usr/bin/log")
+            .args([
+                "show",
+                "--style",
+                "compact",
+                "--last",
+                &format!("{last_secs}s"),
+                "--predicate",
+                "sender == \"Sandbox\"",
+            ])
+            .output();
+        let Ok(out) = out else {
+            return vec!["log show could not run".into()];
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut lines: Vec<String> = text
+            .lines()
+            .filter(|l| l.contains(needle) && l.contains("deny"))
+            .map(|l| l.chars().take(300).collect())
+            .collect();
+        let keep = lines.len().saturating_sub(8);
+        lines.drain(..keep);
+        lines
     }
 
     fn run_mode(
