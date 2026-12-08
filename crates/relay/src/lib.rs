@@ -1,15 +1,233 @@
-//! Per-session model relay for the Mitzo kernel.
+//! # mitzo-relay: the per-session model relay
 //!
-//! Placeholder: the relay work replaces this crate's contents. It exists so the
-//! workspace layout and CI are in place before that code lands.
+//! Each agent session has no network except one relay, run by the kernel on a
+//! loopback port. The relay holds the real model credential and forwards only
+//! model requests to one fixed provider. The agent holds only a random,
+//! per-session **stand-in** value, which is worthless anywhere except at its
+//! own relay.
+//!
+//! This crate is the production form of the relay prototyped in kernel
+//! experiment 3 (CHANNEL), which completed a real Claude Code turn under
+//! macOS Seatbelt through the relay on 2026-12-07.
+//!
+//! ## Policy
+//!
+//! Every rule below is enforced in code and covered by a test against a stub
+//! upstream (`tests/`). The policy is normative: a change to it is a change
+//! to the kernel's model-connection contract.
+//!
+//! ### 1. One relay per session, on loopback, owned by the kernel
+//!
+//! - [`Relay::bind`] always binds `127.0.0.1` on an ephemeral port. The
+//!   address is not configurable. The agent's sandbox profile allows an
+//!   outbound connection to exactly this port.
+//! - The agent authenticates with the session's [`StandIn`], presented as
+//!   `authorization: Bearer <stand-in>` or `x-api-key: <stand-in>`. Every
+//!   authentication header present must match; one is required. Comparison is
+//!   constant time.
+//! - The stand-in is 32 random bytes, hex encoded. It must be treated as
+//!   readable by sibling processes of the same user (it sits in the agent's
+//!   environment); it is protected by the network rule that stops a sibling
+//!   reaching this relay, not by secrecy.
+//! - The `mitzo-relay` binary exits when its control pipe (standard input,
+//!   which also carried the enrolment) reaches end of file, so a relay never
+//!   outlives the kernel that started it. Embedded in the kernel, a
+//!   [`RelayHandle`] stops accepting when shut down or dropped.
+//!
+//! ### 2. The credential is enrolled with an explicit kind
+//!
+//! - [`Credential::enrol`] takes a [`CredentialKind`]: [`CredentialKind::OAuthBearer`]
+//!   (sent as `authorization: Bearer`, with the provider's OAuth beta flag) or
+//!   [`CredentialKind::ApiKey`] (sent as `x-api-key`). The relay **never infers
+//!   the kind from the token's text**. The prototype did, and a mis-pasted
+//!   value was sent as the wrong kind.
+//! - As a consistency check only, enrolment refuses a value whose well-known
+//!   provider prefix contradicts the declared kind (`sk-ant-oat` declared as
+//!   an API key, or `sk-ant-api` declared as OAuth). A value with no
+//!   recognised prefix is accepted and sent as the declared kind.
+//! - Fail closed: enrolment refuses an empty value, a value with whitespace,
+//!   control or non-ASCII bytes, one shorter than [`credential::MIN_LEN`] or
+//!   longer than [`credential::MAX_LEN`], and one whose declared expiry is
+//!   within [`credential::EXPIRY_MARGIN`]. An expiry is re-checked before every
+//!   forward; an expired credential is refused with 503 and no upstream call.
+//!   Version 1 does no token refresh.
+//! - The credential reaches the relay only over a pipe. The library reads it
+//!   from a reader ([`Credential::enrol`]); the `mitzo-relay` binary reads it
+//!   from its standard input and refuses to start unless that is a pipe or
+//!   socket. It never takes a credential in its arguments or environment.
+//!   The value is zeroed when dropped and redacted from `Debug`.
+//!
+//! ### 3. A fixed upstream over TLS, and a request allowlist
+//!
+//! - The upstream ([`Upstream`]) is fixed when the relay is built: one host
+//!   and port over TLS with certificate verification. There is no plain-text
+//!   mode. The binary's upstream is `api.anthropic.com:443` with the
+//!   `webpki-roots` trust store.
+//! - Allowed: `POST /v1/messages`, `POST /v1/messages/count_tokens`,
+//!   `GET /v1/models` and `GET /v1/models/{id}`. A query string of
+//!   `[A-Za-z0-9._~=&-]`, at most 256 bytes, is passed through (Claude Code
+//!   sends `?beta=true`). Anything else is refused with 403.
+//! - `CONNECT` is refused with 405; absolute-form and asterisk-form targets
+//!   with 403. The relay is not a general proxy.
+//! - Redirects are not followed: an upstream 3xx is replaced with 502 and its
+//!   `location` is not passed on. Each agent request causes at most one
+//!   upstream request.
+//! - Agent-supplied `authorization`, `x-api-key`, `proxy-authorization`,
+//!   `cookie`, forwarding and hop-by-hop headers (and any header named in
+//!   `connection`) are stripped. The relay sets `host`, `content-length`,
+//!   `accept-encoding: identity`, `connection: close` and its own credential.
+//! - Requests are strict HTTP/1.1: CRLF line endings, no obsolete line
+//!   folding, no whitespace before a header colon, not both
+//!   `content-length` and `transfer-encoding`, at most one `content-length`,
+//!   only `chunked` transfer coding. Violations get 400. `expect:
+//!   100-continue` is answered only after authentication and the allowlist
+//!   pass; any other expectation gets 400.
+//! - Sizes and times are bounded by [`Limits`]: request head, header count,
+//!   request body (413 above it), upstream response head and total response
+//!   bytes (the stream is cut at the cap), a deadline for reading the agent's
+//!   request (408), an upstream connect timeout, an upstream idle timeout and
+//!   an overall per-request deadline (504 if no response has started), and a
+//!   cap on concurrent connections (503).
+//! - Closing a connection drains unread request data for at most one second
+//!   in total, so a client trickling bytes cannot hold a connection slot.
+//!   Refusals sent because the relay is busy are drained by at most four
+//!   threads at once; beyond that the connection is simply closed.
+//!
+//! ### 3a. One destination: the request body
+//!
+//! A path allowlist alone does not keep content to one destination. The
+//! message endpoint accepts request fields that make the **provider** reach
+//! other network destinations on the caller's behalf. Any process holding
+//! the stand-in could use them to send data to an address of its choosing.
+//! So the relay parses every message and token-count body and applies a
+//! per-session [`RequestPolicy`], default deny and matched by type, not by a
+//! list of known names:
+//!
+//! - **Body**: must be a JSON object with a string `model` and an array
+//!   `messages`; content must be a string or an array of typed blocks. No
+//!   object, at any depth, may repeat a key (compared after unescaping): the
+//!   relay forwards the original bytes, so the copy it checked must be the
+//!   only copy the provider can read. Anything else gets 400.
+//! - **Model**: must be on the session's list, which may not be empty (403).
+//! - **Top-level fields**: only [`policy::DEFAULT_FIELDS`] plus any the
+//!   session enables. This refuses `mcp_servers` (remote MCP servers the
+//!   provider connects to), `container` (provider code-execution containers
+//!   and skills) and any field added later (403).
+//! - **Tools**: a tool with no `type`, or `type: "custom"`, is a user-defined
+//!   tool run by the client. Every other `type` is refused unless the session
+//!   enables that exact string: server tools (web search, web fetch, code
+//!   execution, advisor, tool search), `mcp_toolset`, Anthropic-schema client
+//!   tools and toolsets, and any future type (403).
+//! - **Content blocks**, wherever they appear (messages, `system`, tool
+//!   results, document content): only [`policy::DEFAULT_BLOCK_TYPES`] plus
+//!   enabled extras. This refuses `tool_addition` (which can define a server
+//!   tool or MCP toolset inside the conversation), server-tool and MCP result
+//!   blocks, and `container_upload` (403).
+//! - **Content sources**: only inline `base64`, `text` and `content`
+//!   ([`policy::DEFAULT_SOURCE_TYPES`]). `url` sources, which the provider
+//!   fetches, and `file` sources are refused (403).
+//! - **Headers**: `anthropic-beta` values must each be on the session's list
+//!   (default empty; 403), because betas switch on provider features such as
+//!   the MCP connector. Other `anthropic-` headers are refused unless
+//!   enabled; the defaults allow only `anthropic-version` and
+//!   `anthropic-beta`, so the workspace and user-profile selectors, which
+//!   change where a request runs and who pays, are refused (403).
+//!
+//! Sources, read on 2026-12-07 (Claude API documentation, API version
+//! 2026-10-21):
+//!
+//! - Tool use overview and tool reference
+//!   (<https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview>,
+//!   <https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-reference>):
+//!   server tools run on the provider's infrastructure and are selected by
+//!   `type`; client tools run in the application.
+//! - MCP connector
+//!   (<https://platform.claude.com/docs/en/agents-and-tools/mcp-connector>):
+//!   `mcp_servers` entries carry a URL and token the provider connects to,
+//!   enabled by `mcp-client-*` betas.
+//! - Mid-conversation tool changes
+//!   (<https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages>):
+//!   a `tool_addition` block in a system message can define any tool,
+//!   including a server tool or an MCP toolset, by value.
+//! - Create a Message
+//!   (<https://platform.claude.com/docs/en/api/messages/create>): the
+//!   `organization_url_fetch_disabled` error groups "URL image and document
+//!   sources, the web_fetch tool and mcp_servers" as provider URL fetches;
+//!   `container` loads skills into a provider container; the
+//!   `anthropic-workspace-id` and `anthropic-user-profile-id` headers.
+//!
+//! Not verified: whether the code-execution container has outbound network
+//! access (refused regardless), and the full field set of the beta message
+//! endpoint.
+//!
+//! **Profiles.** A session's policy is widened only by a named, versioned
+//! [`Profile`] recorded from what one harness version actually sends, so a
+//! session enables exactly that set and no more. A profile is a list of named
+//! [`Widening`] parts, one per feature that needed something, so each beta
+//! or field can be traced to the scenario that required it. A harness
+//! upgrade that sends something new is refused, loudly, until a new profile
+//! is recorded. [`policy::CLAUDE_CODE_2_1_322`] was captured by
+//! `tests/claude_code_capture.rs` (Claude Code 2.1.322 against a local stub,
+//! no model call):
+//!
+//! - `base` (a plain turn, a `Bash` tool call, a resumed session and
+//!   `/compact`, under API-key and bearer-token logins): eight betas, the
+//!   `context_management` field (only the `clear_thinking` edit was sent)
+//!   and the `anthropic-dangerous-direct-browser-access` header;
+//! - `sdk` (the Agent SDK's stream-json control protocol): one more beta;
+//! - a subagent turn, a Sonnet main model with a tool call, and reading a
+//!   local PNG (an inline `base64` image) needed nothing more.
+//!
+//! Claude Code sent only user-defined tools and no URL or file source. The
+//! same test then ran every scenario through the relay with the profile and
+//! every request was forwarded. Not covered: Claude Code's own web tools
+//! (server tools, refused unless enabled) and automatic compaction, which a
+//! stub reporting a nearly full context did not provoke.
+//!
+//! **Refusals name the item.** A 403 for a header, beta, field, model, tool
+//! type, block type or source type tells the agent which item was refused,
+//! when it is a short plain identifier, so a failing turn can be diagnosed.
+//! The item is never written to the access log.
+//!
+//! ### 4. A per-session request budget
+//!
+//! - The relay forwards at most [`RelayConfig::budget`] requests upstream.
+//!   A request past the cap is refused with 429 and is not forwarded. Only
+//!   requests that pass every other check consume budget; each forwarded
+//!   request consumes one unit whatever the upstream answers.
+//! - Every refusal carries `x-should-retry: false`, so provider SDKs that honour
+//!   it do not retry a policy refusal.
+//!
+//! ### 5. Logs carry no secrets
+//!
+//! - The access log ([`AccessLog`]) records only: a timestamp, the relay's
+//!   name, the method (one of the standard methods or `OTHER`), the path (the
+//!   matched allowlist route, or `-` for anything else, because a refused path
+//!   is agent-controlled text), the status, the request and response sizes,
+//!   and a fixed outcome code ([`Outcome`]).
+//! - It never records a header value, a query string, a body, the credential
+//!   or the stand-in. Errors are reduced to fixed codes before logging. The
+//!   library prints only one fixed diagnostic (`access_log_write_failed`).
+//!   Tests scan every file the relay writes, and the binary's output, for
+//!   the credential, the stand-in and header values.
+//!
+//! ### Out of scope
+//!
+//! The policy gate, the kernel event log, token refresh, and choosing or
+//! loading the credential (the kernel reads it from the Keychain and hands it
+//! over the pipe).
 
-/// Name of this crate, used by the workspace smoke test.
-pub const CRATE: &str = env!("CARGO_PKG_NAME");
+pub mod credential;
+mod http;
+pub mod log;
+pub mod policy;
+mod server;
+pub mod standin;
+mod upstream;
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn crate_name_is_stable() {
-        assert_eq!(super::CRATE, "mitzo-relay");
-    }
-}
+pub use credential::{Clock, Credential, CredentialKind, EnrolError, SystemClock};
+pub use log::{AccessLog, AccessRecord, JsonLinesLog, MemoryLog, Outcome};
+pub use policy::{BodyRefusal, Profile, Refused, RequestPolicy, Route, Widening};
+pub use server::{Limits, Relay, RelayConfig, RelayHandle};
+pub use standin::StandIn;
+pub use upstream::Upstream;
