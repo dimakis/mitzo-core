@@ -329,11 +329,15 @@ mod tests {
         let dir = p.allow().parent().unwrap().to_path_buf();
         fs::set_permissions(p.deny(), Permissions::from_mode(0o644)).unwrap();
         assert_eq!(p.verify(), Err(MarkerFault::Writable(Which::Deny)));
+        // The replacement is created while the original exists, so it cannot
+        // receive the original's inode number (ext4 reuses freed numbers at once).
+        let replacement = dir.join("replacement");
+        fs::write(&replacement, b"").unwrap();
+        fs::set_permissions(&replacement, Permissions::from_mode(0o444)).unwrap();
         fs::remove_file(p.deny()).unwrap();
         assert_eq!(p.verify(), Err(MarkerFault::Missing(Which::Deny)));
-        // Same name, new inode.
-        fs::write(p.deny(), b"").unwrap();
-        fs::set_permissions(p.deny(), Permissions::from_mode(0o444)).unwrap();
+        // Same name, different inode.
+        fs::rename(&replacement, p.deny()).unwrap();
         assert_eq!(p.verify(), Err(MarkerFault::Replaced(Which::Deny)));
         fs::remove_file(p.allow()).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), p.allow()).unwrap();
