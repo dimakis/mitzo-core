@@ -17,7 +17,10 @@ strings:
    `statuses: write` or `write-all` to GITHUB_TOKEN.
 2. Reusable workflows (job-level `uses`) are refused: they could receive
    `secrets: inherit` or an environment out of sight of this lint.
-3. Only the allowlisted status-writer jobs (STATUS_WRITERS) may
+3. Nothing outside a workflow's jobs (a workflow-level `env`, `defaults`,
+   `run-name` or `concurrency`) refers to secrets, since every job would
+   inherit it. GITHUB_TOKEN is the only exception.
+   Only the allowlisted status-writer jobs (STATUS_WRITERS) may
    - refer to `secrets` in any form (named, indexed, `toJSON(secrets)`),
    - set an `environment`,
    - call the commit-status API (`/statuses/`, `createCommitStatus`).
@@ -129,6 +132,12 @@ def check(root: Path) -> list[str]:
             problems.append(f"{name}: not valid YAML: {error}")
             continue
         events = triggers(doc)
+
+        # Workflow-level keys (env, defaults, run-name, concurrency) reach every
+        # job, so a secret there would bypass the per-job allowlist.
+        outside_jobs = json.dumps({str(k): v for k, v in doc.items() if k != "jobs"})
+        if len(SECRETS_REF.findall(outside_jobs)) > len(GITHUB_TOKEN_ONLY.findall(outside_jobs)):
+            problems.append(f"{name}: refers to secrets outside its jobs (for example a workflow-level env); every job would receive them")
 
         if "permissions" not in doc:
             problems.append(f"{name}: must declare top-level permissions (the repository default applies otherwise)")

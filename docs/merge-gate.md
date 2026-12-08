@@ -25,7 +25,8 @@ same name. **Those two settings are the boundary.**
 of that boundary. It works from an allowlist:
 - Every workflow declares its permissions, and none gives GITHUB_TOKEN
   `statuses: write`.
-- Reusable workflows are refused.
+- Reusable workflows are refused, and no workflow-level key (such as `env`)
+  refers to secrets, since every job would inherit it.
 - Only the named status-writer jobs may refer to secrets in any form, set an
   environment or call the commit-status API.
 - Those jobs use exactly the status-writer environment, only allowlisted

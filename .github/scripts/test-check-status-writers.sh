@@ -146,6 +146,20 @@ add_workflow <<'EOF'
 name: Variant
 on: push
 permissions: {}
+env:
+  K: ${{ secrets.CENTAUR_STATUS_APP_PRIVATE_KEY }}
+jobs:
+  plain:
+    runs-on: ubuntu-latest
+    steps:
+      - run: true
+EOF
+expect fail "a secret in the workflow-level env, inherited by every job"
+
+add_workflow <<'EOF'
+name: Variant
+on: push
+permissions: {}
 jobs:
   call:
     uses: ./.github/workflows/other.yml
