@@ -35,29 +35,23 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: judge-${{ github.event.workflow_run.head_sha || github.sha }}
-  cancel-in-progress: true
-
 jobs:
   judge:
     name: Judge run
     if: >-
       github.event_name != 'workflow_run' ||
       github.event.workflow_run.event == 'pull_request'
+    # Job-level, after the filter: the no-op run that CI's completion starts for
+    # a push to main is skipped before it can join this group and cancel the
+    # push run for the same commit. Keyed on the event too, so a push run and a
+    # pull-request run of one commit never cancel each other.
+    concurrency:
+      group: judge-${{ github.event_name }}-${{ github.event.workflow_run.head_sha || github.sha }}
+      cancel-in-progress: true
     runs-on: macos-latest
     permissions:
       contents: read
-    env:
-      CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-      HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name || github.repository }}
     steps:
-      - name: Refuse pull requests from forks
-        if: env.HEAD_REPO != github.repository
-        run: |
-          echo "::error::Not judged: the head is in a fork ($HEAD_REPO). Fork code is never built in this repository's trust scope. A maintainer can push the reviewed change to a branch here."
-          exit 1
-
       - name: Check out the default branch (trusted)
         uses: actions/checkout@v7
         with:
@@ -66,8 +60,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Before any candidate code is fetched. No fallbacks for workflow_run: a
+      # missing head repository counts as a fork, a missing head SHA is refused.
+      - name: Choose the candidate, refusing forks
+        id: candidate
+        env:
+          EVENT: ${{ github.event_name }}
+          THIS_REPO: ${{ github.repository }}
+          RUN_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          SHA: ${{ github.sha }}
+        run: |
+          if ! sha=$(bash trusted/.github/scripts/judge-candidate.sh "$EVENT" "$THIS_REPO" "$RUN_HEAD_REPO" "$RUN_HEAD_SHA" "$SHA"); then
+            echo "::error::Candidate refused; see the log above."
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - name: Resolve the judging revision from the protected marker
         id: marker
+        env:
+          CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
         run: |
           revision=$(bash trusted/.github/scripts/resolve-judging-revision.sh trusted)
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
@@ -87,7 +100,7 @@ jobs:
       - name: Check out the candidate
         uses: actions/checkout@v7
         with:
-          ref: ${{ env.CANDIDATE_SHA }}
+          ref: ${{ steps.candidate.outputs.sha }}
           path: candidate
           persist-credentials: false
 
@@ -138,9 +151,13 @@ jobs:
           RESULT: ${{ needs.judge.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          # A cancelled judge was superseded by a newer run for this commit,
+          # which posts its own verdict; never overwrite that with a stale one.
           case "$RESULT" in
-            success) state=success; description="The pinned judge accepted this commit" ;;
-            *)       state=failure; description="Judge result: $RESULT" ;;
+            success)   state=success; description="The pinned judge accepted this commit" ;;
+            failure)   state=failure; description="The pinned judge refused this commit" ;;
+            cancelled) echo "Judge run was cancelled; posting nothing."; exit 0 ;;
+            *)         state=failure; description="Judge result: $RESULT" ;;
           esac
           gh api --method POST "repos/$REPO/statuses/$SHA" \
             -f state="$state" \

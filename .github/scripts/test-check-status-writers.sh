@@ -23,6 +23,8 @@ expect() {
   if "$python" "$check" "$work/case" >"$work/out" 2>&1; then got=pass; else got=fail; fi
   if [[ "$got" == "$want" ]]; then
     echo "ok   $label"
+    # VERBOSE=1 shows why each case was refused.
+    if [[ -n "${VERBOSE:-}" ]]; then grep -v '^$' "$work/out" | sed 's/^/     /'; fi
   else
     echo "FAIL $label: expected $want, got $got"
     sed 's/^/     /' "$work/out"
@@ -109,6 +111,111 @@ s = s.replace("\n  workflow_run:\n", "\n  pull_request:\n  workflow_run:\n", 1)
 open(p, "w").write(s)
 EOF
 expect fail "the Judge workflow gaining a pull_request trigger"
+
+# Variants that avoid literal names: each must be refused by the allowlist.
+add_workflow() {
+  fixture
+  cat >"$work/case/.github/workflows/variant.yml"
+}
+
+add_workflow <<'EOF'
+name: Variant
+on: push
+permissions: {}
+jobs:
+  leak:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo '${{ toJSON(secrets) }}' > /dev/null
+EOF
+expect fail "toJSON(secrets) outside a status-writer job"
+
+add_workflow <<'EOF'
+name: Variant
+on: push
+permissions: {}
+jobs:
+  leak:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo '${{ secrets[format('{0}_{1}', 'CENTAUR_STATUS_APP', 'PRIVATE_KEY')] }}'
+EOF
+expect fail "an indexed, assembled secret name"
+
+add_workflow <<'EOF'
+name: Variant
+on: push
+permissions: {}
+jobs:
+  call:
+    uses: ./.github/workflows/other.yml
+    secrets: inherit
+EOF
+expect fail "a reusable workflow receiving secrets: inherit"
+
+add_workflow <<'EOF'
+name: Variant
+on: push
+permissions: {}
+jobs:
+  env:
+    runs-on: ubuntu-latest
+    environment: ${{ format('{0}-status-writer', 'centaur') }}
+    steps:
+      - run: true
+EOF
+expect fail "an environment named by an expression"
+
+add_workflow <<'EOF'
+name: Variant
+on: push
+permissions: {}
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const name = ['Judge', '(default', 'branch)'].join(' ');
+            await github.rest.repos.createCommitStatus({owner: 'o', repo: 'r', sha: 's', state: 'success', context: name});
+EOF
+expect fail "a status name split across strings, posted through the status API"
+
+add_workflow <<'EOF'
+name: Variant
+on: push
+jobs:
+  noperm:
+    runs-on: ubuntu-latest
+    steps:
+      - run: true
+EOF
+expect fail "a workflow without top-level permissions"
+
+fixture
+"$python" - "$work/case/.github/workflows/judge.yml" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+marker = "      - name: Post `Judge (default branch)` on the pull request head\n"
+assert marker in s, "report job layout changed; update this test"
+s = s.replace(marker, "      - run: git clone https://github.com/o/r candidate\n" + marker, 1)
+open(p, "w").write(s)
+EOF
+expect fail "the Judge report job cloning code with git"
+
+fixture
+"$python" - "$work/case/.github/workflows/judge.yml" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+marker = "    steps:\n      - uses: actions/create-github-app-token@v2"
+assert marker in s, "report job layout changed; update this test"
+s = s.replace(marker, "    steps:\n      - uses: some/fetch-code@v1\n      - uses: actions/create-github-app-token@v2", 1)
+open(p, "w").write(s)
+EOF
+expect fail "the Judge report job using a non-allowlisted action"
 
 if ((failed)); then
   echo "status-writer tests failed"

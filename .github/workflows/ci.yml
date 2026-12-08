@@ -70,6 +70,9 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-status-writers.py .
           bash .github/scripts/test-check-status-writers.sh "$RUNNER_TEMP/venv/bin/python"
 
+      - name: The Judge refuses forks and missing event data
+        run: bash .github/scripts/test-judge-candidate.sh
+
   public-safety:
     name: Public safety
     runs-on: ubuntu-latest
@@ -81,7 +84,7 @@ jobs:
       - name: Scan for private information
         run: python3 .github/scripts/check-public-safety.py .
 
-  secrets:
+  secret-scan:
     name: Secrets scan
     runs-on: ubuntu-latest
     steps:
@@ -107,7 +110,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [rust, workflow-policy, public-safety, secrets]
+    needs: [rust, workflow-policy, public-safety, secret-scan]
     runs-on: ubuntu-latest
     steps:
       - name: Check all jobs
