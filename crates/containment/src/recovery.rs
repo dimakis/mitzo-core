@@ -31,6 +31,9 @@ pub enum Stage {
     Released(ProcessIdentity),
     /// An earlier end found the session unavailable.
     PreviouslyUnavailable,
+    /// Its records are inconsistent, but they name a marker pair, so it is
+    /// still ended by membership.
+    Inconsistent(&'static str),
 }
 
 /// What recovery did for one session.
@@ -110,8 +113,13 @@ pub fn recover<H: Host, J: LaunchJournal>(
         let f = sessions.entry(r.session().clone()).or_default();
         match r {
             JournalRecord::Intent { allow, deny, .. } => {
+                // A session ID may be reused once its earlier lifecycle is
+                // closed (quiesced and markers removed): that starts a new fold.
+                if f.ended == Some(EndRecord::Quiesced) && f.markers_removed {
+                    *f = Fold::default();
+                }
                 if f.intent.is_some() {
-                    f.inconsistent = Some("second intent for one session");
+                    f.inconsistent = Some("second intent while a lifecycle is open");
                 }
                 f.intent = Some((allow, deny));
             }
@@ -134,13 +142,13 @@ pub fn recover<H: Host, J: LaunchJournal>(
 
     let mut report = RecoveryReport::default();
     for (session, f) in &sessions {
-        if let Some(why) = f.inconsistent {
+        if let (Some(why), None) = (f.inconsistent, &f.intent) {
             report
                 .sessions
                 .push((session.clone(), RecoveryAction::Inconsistent(why)));
             continue;
         }
-        if f.ended == Some(EndRecord::Quiesced) {
+        if f.ended == Some(EndRecord::Quiesced) && f.inconsistent.is_none() {
             if !f.markers_removed {
                 store.remove(session).map_err(RecoveryError::Markers)?;
                 journal
@@ -162,6 +170,9 @@ pub fn recover<H: Host, J: LaunchJournal>(
             continue;
         };
         let stage = match (f.ended.is_some(), f.registered, f.released) {
+            _ if f.inconsistent.is_some() => {
+                Stage::Inconsistent(f.inconsistent.unwrap_or_default())
+            }
             (true, _, _) => Stage::PreviouslyUnavailable,
             (false, Some(r), true) => Stage::Released(r),
             (false, Some(r), false) => Stage::Registered(r),
@@ -205,9 +216,22 @@ pub fn recover<H: Host, J: LaunchJournal>(
     }
 
     for dir in store.sessions_on_disk().map_err(RecoveryError::Markers)? {
-        let known = SessionId::new(dir.clone())
-            .ok()
-            .is_some_and(|s| sessions.contains_key(&s));
+        let path = store.root().join(&dir);
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            // Not a marker directory (a stray file, for example): remove it.
+            std::fs::remove_file(&path)
+                .map_err(|e| RecoveryError::Markers(MarkerError::Io("remove stray entry", e)))?;
+            report.orphan_marker_dirs.push(dir);
+            continue;
+        }
+        // Known means an open lifecycle names it. A directory for a session
+        // whose last lifecycle is closed was made by a later launch that
+        // crashed before recording its intent.
+        let known = SessionId::new(dir.clone()).ok().is_some_and(|s| {
+            sessions
+                .get(&s)
+                .is_some_and(|f| !(f.ended == Some(EndRecord::Quiesced) && f.markers_removed))
+        });
         if !known {
             if let Ok(s) = SessionId::new(dir.clone()) {
                 store.remove(&s).map_err(RecoveryError::Markers)?;
@@ -349,6 +373,84 @@ mod tests {
         let r = recover(&h, &j, &store, &policy()).unwrap();
         assert!(matches!(r.sessions[0].1, RecoveryAction::Inconsistent(_)));
         assert!(!r.all_quiesced());
+    }
+
+    #[test]
+    fn a_reused_session_id_is_recovered_as_a_new_lifecycle() {
+        let t = TempDir::new("recover");
+        let store = MarkerStore::open(t.path().join("m")).unwrap();
+        let j = MemJournal::new();
+        let h = FakeHost::new(1000);
+        let s = sid("a");
+        let root = ProcessIdentity {
+            pid: 9,
+            pidversion: 1,
+            uniqueid: 1,
+        };
+        // First lifecycle: launched, ended quiesced, markers removed.
+        let p1 = store.create(&s).unwrap();
+        j.record(&JournalRecord::intent(&s, &p1)).unwrap();
+        j.record(&JournalRecord::Ended {
+            session: s.clone(),
+            outcome: EndRecord::Quiesced,
+        })
+        .unwrap();
+        store.remove(&s).unwrap();
+        j.record(&JournalRecord::MarkersRemoved { session: s.clone() })
+            .unwrap();
+        // Second lifecycle with the same ID: registered, then the kernel crashed.
+        let p2 = store.create(&s).unwrap();
+        j.record(&JournalRecord::intent(&s, &p2)).unwrap();
+        j.record(&JournalRecord::Registered {
+            session: s.clone(),
+            root,
+        })
+        .unwrap();
+        h.spawn_member(Behaviour::Idle);
+
+        let r = recover(&h, &j, &store, &policy()).unwrap();
+        assert!(r.all_quiesced(), "{r:?}");
+        assert!(matches!(
+            r.sessions[0].1,
+            RecoveryAction::Ended(Stage::Registered(_), _)
+        ));
+        assert_eq!(h.live_members(), 0);
+        assert!(store.sessions_on_disk().unwrap().is_empty());
+        // And a third start finds nothing to do.
+        assert!(
+            recover(&h, &j, &store, &policy())
+                .unwrap()
+                .sessions
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_second_open_intent_is_still_ended_by_membership() {
+        let t = TempDir::new("recover");
+        let store = MarkerStore::open(t.path().join("m")).unwrap();
+        let j = MemJournal::new();
+        let h = FakeHost::new(1000);
+        let s = sid("a");
+        let p = store.create(&s).unwrap();
+        j.record(&JournalRecord::intent(&s, &p)).unwrap();
+        j.record(&JournalRecord::intent(&s, &p)).unwrap();
+        h.spawn_member(Behaviour::Idle);
+        let r = recover(&h, &j, &store, &policy()).unwrap();
+        assert!(
+            matches!(r.sessions[0].1, RecoveryAction::Ended(Stage::Inconsistent(_), ref o) if o.is_quiesced())
+        );
+        assert_eq!(h.live_members(), 0);
+    }
+
+    #[test]
+    fn a_stray_file_in_the_marker_root_does_not_stop_recovery() {
+        let t = TempDir::new("recover");
+        let store = MarkerStore::open(t.path().join("m")).unwrap();
+        std::fs::write(store.root().join("stray"), b"").unwrap();
+        let r = recover(&FakeHost::new(100), &MemJournal::new(), &store, &policy()).unwrap();
+        assert_eq!(r.orphan_marker_dirs, vec!["stray"]);
+        assert!(store.sessions_on_disk().unwrap().is_empty());
     }
 
     #[test]

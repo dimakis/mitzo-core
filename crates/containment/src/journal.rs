@@ -112,12 +112,26 @@ pub enum JournalError {
         /// What was wrong.
         why: &'static str,
     },
+    /// A write failed and rolling it back also failed: the record may or may
+    /// not be present. Recovery reconciles it on the next start.
+    Unknown {
+        /// The write failure.
+        write: io::Error,
+        /// The rollback failure.
+        rollback: io::Error,
+    },
 }
 
 impl fmt::Display for JournalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) => write!(f, "journal I/O failed: {e}"),
+            Self::Unknown { write, rollback } => {
+                write!(
+                    f,
+                    "journal write failed ({write}) and its rollback failed ({rollback}): outcome unknown"
+                )
+            }
             Self::Corrupt { line, why } => write!(f, "journal line {line} is corrupt: {why}"),
         }
     }
@@ -306,12 +320,34 @@ fn decode(line: &str) -> Result<JournalRecord, &'static str> {
     }
 }
 
+/// Append through `write`, and on any failure truncate the file back to its
+/// length before the append, so a failed record leaves neither a torn line
+/// (onto which the next record would be appended) nor a complete but
+/// unconfirmed line. If the rollback itself fails, the outcome is unknown and
+/// is reported as such.
+fn append_or_roll_back(
+    f: &mut File,
+    line: &[u8],
+    write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+) -> Result<(), JournalError> {
+    let before = f.metadata()?.len();
+    match write(f, line) {
+        Ok(()) => Ok(()),
+        Err(e) => match f.set_len(before).and_then(|()| f.sync_all()) {
+            Ok(()) => Err(JournalError::Io(e)),
+            Err(rollback) => Err(JournalError::Unknown { write: e, rollback }),
+        },
+    }
+}
+
 impl LaunchJournal for FileJournal {
     fn record(&self, rec: &JournalRecord) -> Result<(), JournalError> {
         let mut f = OpenOptions::new().append(true).open(&self.path)?;
-        f.write_all(format!("{}\n", encode(rec)).as_bytes())?;
-        f.sync_all()?;
-        Ok(())
+        let line = format!("{}\n", encode(rec));
+        append_or_roll_back(&mut f, line.as_bytes(), |f, b| {
+            f.write_all(b)?;
+            f.sync_all()
+        })
     }
 
     fn load(&self) -> Result<Vec<JournalRecord>, JournalError> {
@@ -413,6 +449,38 @@ mod tests {
             j.record(&r).unwrap();
         }
         assert_eq!(j.load().unwrap(), all());
+    }
+
+    #[test]
+    fn a_failed_append_is_rolled_back_in_process() {
+        let t = TempDir::new("journal");
+        let p = t.path().join("j");
+        let j = FileJournal::open(&p).unwrap();
+        j.record(&JournalRecord::Released { session: sid("a") })
+            .unwrap();
+        let mut f = OpenOptions::new().append(true).open(&p).unwrap();
+        // A torn write: half the line, then an error (as on ENOSPC).
+        let r = append_or_roll_back(&mut f, b"v1 released b\n", |f, b| {
+            f.write_all(&b[..5])?;
+            Err(io::Error::other("disk full"))
+        });
+        assert!(matches!(r, Err(JournalError::Io(_))));
+        // A complete line whose sync failed.
+        let r = append_or_roll_back(&mut f, b"v1 released c\n", |f, b| {
+            f.write_all(b)?;
+            Err(io::Error::other("sync failed"))
+        });
+        assert!(matches!(r, Err(JournalError::Io(_))));
+        // Neither left anything behind, and the next record is intact.
+        j.record(&JournalRecord::Released { session: sid("d") })
+            .unwrap();
+        assert_eq!(
+            j.load().unwrap(),
+            vec![
+                JournalRecord::Released { session: sid("a") },
+                JournalRecord::Released { session: sid("d") }
+            ]
+        );
     }
 
     #[test]

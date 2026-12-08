@@ -398,8 +398,10 @@ impl AgentProfile {
                 }
             }
             if unreadable {
+                // Both directions: the guarded path inside a read root, or a
+                // read root inside a guarded directory.
                 for r in &readable_roots {
-                    if within(path, r) {
+                    if within(path, r) || within(r, path) {
                         return Err(ProfileError::Exposed {
                             role,
                             path: path.into(),
@@ -413,7 +415,8 @@ impl AgentProfile {
                     .chain(self.read_files.iter().map(PathBuf::as_path))
                     .chain(self.executables.iter().map(PathBuf::as_path));
                 for f in files {
-                    if f == path && *f != *Path::new("/") {
+                    // A readable file that is, or is inside, the guarded path.
+                    if within(f, path) && *f != *Path::new("/") {
                         return Err(ProfileError::Exposed {
                             role,
                             path: path.into(),
@@ -717,6 +720,47 @@ mod tests {
             render(&p),
             Err(ProfileError::Exposed {
                 role: Role::Gate,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn nothing_inside_a_protected_directory_is_readable() {
+        // `/kernel/records` is a protected directory in `base()`.
+        let mut p = base();
+        p.read_roots.push("/kernel/records/sub".into());
+        assert!(matches!(
+            render(&p),
+            Err(ProfileError::Exposed {
+                role: Role::Protected,
+                ..
+            })
+        ));
+        let mut p = base();
+        p.read_files.push("/kernel/records/journal".into());
+        assert!(matches!(
+            render(&p),
+            Err(ProfileError::Exposed {
+                role: Role::Protected,
+                ..
+            })
+        ));
+        let mut p = base();
+        p.executables.push("/kernel/records/tool".into());
+        assert!(matches!(
+            render(&p),
+            Err(ProfileError::Exposed {
+                role: Role::Protected,
+                ..
+            })
+        ));
+        let mut p = base();
+        p.exec_roots.push("/kernel/records/bin".into());
+        assert!(matches!(
+            render(&p),
+            Err(ProfileError::Exposed {
+                role: Role::Protected,
                 ..
             })
         ));

@@ -314,7 +314,19 @@ mod mac {
     /// under the version 1 profile when the session has a real terminal? CI has
     /// no terminal, so there it exits 127 ("can't detach from console"). The
     /// same command also runs unsandboxed as a control.
+    fn tty_io() -> std::io::Result<fs::File> {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+    }
+
     fn nohup_with_tty(c: &Containment<FileJournal>, root: &std::path::Path) {
+        if let Err(e) = tty_io() {
+            println!("nohup with a terminal: skipped, no controlling terminal ({e})");
+            return;
+        }
+        let tty = || tty_io().map_err(|e| format!("cannot open /dev/tty: {e}"));
         let base = root.join("nohup-session");
         for d in ["work", "tmp"] {
             if fs::create_dir_all(base.join(d)).is_err() {
@@ -338,6 +350,13 @@ mod mac {
         }
         let mut env = profile.session_env();
         env.push(("PATH".into(), "/usr/bin:/bin".into()));
+        let (t0, t1, t2) = match (tty(), tty(), tty()) {
+            (Ok(a), Ok(b), Ok(c)) => (a, b, c),
+            (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => {
+                println!("nohup with a terminal: skipped, {e}");
+                return;
+            }
+        };
         let req = LaunchRequest {
             session: SessionId::new("nohup-tty").expect("id"),
             profile,
@@ -348,8 +367,13 @@ mod mac {
             ],
             env,
             cwd: Some(base.join("work")),
-            // The terminal this script runs in: a real TTY on every descriptor.
-            stdio: [StdioSpec::Inherit, StdioSpec::Inherit, StdioSpec::Inherit],
+            // The controlling terminal, opened explicitly for every descriptor:
+            // inherited stdout and stderr may be a pipe (for example `| tee`).
+            stdio: [
+                StdioSpec::Fd(t0.into()),
+                StdioSpec::Fd(t1.into()),
+                StdioSpec::Fd(t2.into()),
+            ],
             ready_timeout: Duration::from_secs(10),
         };
         let s = match c.launch(req) {
@@ -380,12 +404,20 @@ mod mac {
             }
         });
         let control_witness = base.join("control-ran");
-        let control = std::process::Command::new("/usr/bin/nohup")
-            .arg("/usr/bin/touch")
-            .arg(&control_witness)
-            .status()
-            .map(|s| format!("rc={:?} payload ran={}", s.code(), control_witness.exists()))
-            .unwrap_or_else(|e| format!("could not run: {e}"));
+        // Same terminal on every descriptor, and the session's directory as the
+        // working directory, so nohup cannot leave nohup.out in the checkout.
+        let control = (|| -> std::io::Result<std::process::ExitStatus> {
+            std::process::Command::new("/usr/bin/nohup")
+                .arg("/usr/bin/touch")
+                .arg(&control_witness)
+                .current_dir(&base)
+                .stdin(tty_io()?)
+                .stdout(tty_io()?)
+                .stderr(tty_io()?)
+                .status()
+        })()
+        .map(|s| format!("rc={:?} payload ran={}", s.code(), control_witness.exists()))
+        .unwrap_or_else(|e| format!("could not run: {e}"));
         println!(
             "nohup with a terminal under the v1 profile: rc={rc:?} payload ran={}; session quiesced={}; unsandboxed control: {control}",
             witness.exists(),

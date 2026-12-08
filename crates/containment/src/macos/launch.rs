@@ -45,7 +45,8 @@ use crate::terminate::{EndOutcome, EndPolicy, terminate};
 /// How the session profile is applied to the gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApplyMode {
-    /// `/usr/bin/sandbox-exec -p PROFILE gate …`: the mechanism run 3 proved.
+    /// `/usr/bin/sandbox-exec -p PROFILE gate …`: the profile is applied by the
+    /// system tool before the gate starts, so the gate never runs unsandboxed.
     /// The profile text is visible in `sandbox-exec`'s arguments until it execs
     /// the gate.
     SandboxExec,
@@ -620,9 +621,10 @@ impl<J: LaunchJournal> Containment<J> {
             cleanup: None,
         };
         if let Err(e) = self.journal.record(&JournalRecord::intent(&session, &pair)) {
-            // Not durable, so nothing may be spawned. A crash here leaves an
-            // orphan marker directory, which recovery removes.
-            let _ = self.markers.remove(&session);
+            // Not confirmed durable, so nothing may be spawned. The markers are
+            // kept: if the record is absent, recovery removes them as an
+            // orphan; if a write whose rollback failed left it present,
+            // recovery needs them to show the session empty.
             return Err(no_cleanup(
                 Some(Boundary::MarkersCreated),
                 LaunchFailure::Journal(Boundary::IntentRecorded, e),
