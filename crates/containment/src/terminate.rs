@@ -192,6 +192,9 @@ pub struct EndPolicy {
     pub max_closure_restarts: u32,
     /// Consecutive clean, empty scans required after the kill (at least 1).
     pub clean_scans_required: u32,
+    /// Time allowed for the kill-on-sight escalation after stage 1 fails;
+    /// zero disables it.
+    pub sweep_deadline: Duration,
 }
 
 impl Default for EndPolicy {
@@ -202,6 +205,7 @@ impl Default for EndPolicy {
             round_pause: Duration::from_millis(5),
             max_closure_restarts: 16,
             clean_scans_required: 2,
+            sweep_deadline: Duration::from_secs(10),
         }
     }
 }
@@ -259,6 +263,8 @@ pub struct Quiesced {
     pub final_foreign: (usize, usize),
     /// Time taken.
     pub elapsed: Duration,
+    /// Set when stage 1 failed and the kill-on-sight escalation ended it.
+    pub sweep: Option<SweepStats>,
 }
 
 /// A failed termination: the session must stay unavailable.
@@ -272,8 +278,10 @@ pub struct Unavailable {
     pub remaining: Vec<Member>,
     /// Members killed before giving up.
     pub killed: Vec<AuditToken>,
-    /// Time taken.
+    /// Time taken by stage 1.
     pub elapsed: Duration,
+    /// What the kill-on-sight escalation did, if it ran.
+    pub sweep: Option<SweepStats>,
 }
 
 /// Result of ending a session.
@@ -341,13 +349,182 @@ fn wait_stopped<H: Host>(host: &H, m: &Member, limit: Duration) -> StopWait {
     }
 }
 
+/// What the kill-on-sight escalation did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SweepStats {
+    /// Listings taken.
+    pub rounds: u32,
+    /// Members killed through their audit tokens.
+    pub killed: usize,
+    /// True when three consecutive listings showed no member and nothing in
+    /// doubt; quiescence still needs the clean scans that follow.
+    pub emptied: bool,
+    /// Time taken.
+    pub elapsed: Duration,
+}
+
 /// End every process of the session named by `markers`.
 ///
 /// `own_child` is the session's root when it is the caller's child, so that it
-/// is reaped. Returns [`EndOutcome::Quiesced`] only on a clean, empty scan that
-/// follows the kill of a closed frozen set; otherwise
-/// [`EndOutcome::Unavailable`] within `policy.deadline`.
+/// is reaped.
+///
+/// Stage 1 freezes members until closure, kills the frozen set, and confirms
+/// with clean scans, within `policy.deadline`. If it runs out of time or closure
+/// keeps failing (a fork-and-exit chain, for example), stage 2 escalates for up
+/// to `policy.sweep_deadline`: every member is killed through its audit token
+/// the moment it is listed, with non-members remembered so each listing checks
+/// only new processes. If that empties the session, the usual consecutive
+/// clean, empty scans are still required: a clean, empty scan proves that no
+/// member existed at its snapshot, so none can exist after it.
+///
+/// Returns [`EndOutcome::Quiesced`] only on those clean scans; otherwise
+/// [`EndOutcome::Unavailable`], and the caller must keep the session unavailable
+/// and escalate to its owner with the session and its markers.
 pub fn terminate<H: Host>(
+    host: &H,
+    markers: &MarkerPair,
+    own_child: Option<Pid>,
+    policy: &EndPolicy,
+) -> EndOutcome {
+    let first = freeze_and_kill(host, markers, own_child, policy);
+    let EndOutcome::Unavailable(mut u) = first else {
+        return first;
+    };
+    if policy.sweep_deadline.is_zero()
+        || !matches!(
+            u.reason,
+            UnavailableReason::Deadline(..) | UnavailableReason::ClosureRestarts(_)
+        )
+    {
+        return EndOutcome::Unavailable(u);
+    }
+    let start = Instant::now();
+    let stats = match kill_on_sight(host, markers, own_child, policy.sweep_deadline) {
+        Ok(s) => s,
+        Err(f) => {
+            u.reason = UnavailableReason::Marker(f);
+            return EndOutcome::Unavailable(u);
+        }
+    };
+    u.sweep = Some(stats);
+    if !stats.emptied {
+        return EndOutcome::Unavailable(u);
+    }
+    // Confirm with consecutive clean, empty scans.
+    let mut memory = ScanMemory::default();
+    let mut streak = 0u32;
+    let confirm_deadline = Instant::now() + policy.deadline.min(Duration::from_secs(5));
+    while Instant::now() < confirm_deadline {
+        if let Some(c) = own_child {
+            host.reap_child(c);
+        }
+        match census(host, markers, &mut memory) {
+            Ok(scan) if scan.is_clean_and_empty() => {
+                streak += 1;
+                if streak >= policy.clean_scans_required.max(1) {
+                    return EndOutcome::Quiesced(Quiesced {
+                        rounds: u.rounds + stats.rounds,
+                        killed: u.killed,
+                        final_listed: scan.listed,
+                        final_foreign: (scan.foreign, scan.foreign_unchecked),
+                        elapsed: u.elapsed + start.elapsed(),
+                        sweep: Some(stats),
+                    });
+                }
+            }
+            Ok(_) | Err(CensusError::Enumeration(_)) => streak = 0,
+            Err(CensusError::Marker(f)) => {
+                u.reason = UnavailableReason::Marker(f);
+                return EndOutcome::Unavailable(u);
+            }
+        }
+        host.pause(policy.round_pause);
+    }
+    EndOutcome::Unavailable(u)
+}
+
+/// Stage 2: kill every member the moment it is listed. Non-members are
+/// remembered by kernel-unique ID, so each listing checks only new processes.
+fn kill_on_sight<H: Host>(
+    host: &H,
+    markers: &MarkerPair,
+    own_child: Option<Pid>,
+    limit: Duration,
+) -> Result<SweepStats, MarkerFault> {
+    let start = Instant::now();
+    let me = host.self_pid();
+    let mut non_members: BTreeSet<u64> = BTreeSet::new();
+    let (mut rounds, mut killed, mut quiet) = (0u32, 0usize, 0u32);
+    while start.elapsed() < limit {
+        markers.verify()?;
+        rounds += 1;
+        if let Some(c) = own_child {
+            host.reap_child(c);
+        }
+        let Ok(pids) = host.list_pids() else {
+            quiet = 0;
+            continue;
+        };
+        let (mut seen, mut doubt) = (0usize, false);
+        for pid in pids {
+            if pid <= 0 || pid == me {
+                continue;
+            }
+            let i = match host.info(pid) {
+                Ok(i) => i,
+                // Another effective user (see the census).
+                Err(HostError::Denied(_)) => continue,
+                Err(_) => {
+                    doubt = true;
+                    continue;
+                }
+            };
+            if i.state == RunState::Zombie || non_members.contains(&i.uniqueid) {
+                continue;
+            }
+            let same = |host: &H| matches!(host.info(pid), Ok(j) if j.uniqueid == i.uniqueid);
+            match host.classify(pid, markers) {
+                Verdict::Member => {
+                    seen += 1;
+                    // Token taken after the check, then identity confirmed: the
+                    // token names the instance that answered.
+                    if let Ok(t) = host.token(pid)
+                        && same(host)
+                        && host.signal(&t, Signal::Kill).is_ok()
+                    {
+                        killed += 1;
+                    }
+                }
+                Verdict::NotMember if same(host) => {
+                    non_members.insert(i.uniqueid);
+                }
+                Verdict::NotMember | Verdict::Unknown(_) => doubt = true,
+            }
+        }
+        if seen == 0 && !doubt {
+            quiet += 1;
+            if quiet >= 3 {
+                return Ok(SweepStats {
+                    rounds,
+                    killed,
+                    emptied: true,
+                    elapsed: start.elapsed(),
+                });
+            }
+        } else {
+            quiet = 0;
+        }
+    }
+    Ok(SweepStats {
+        rounds,
+        killed,
+        emptied: false,
+        elapsed: start.elapsed(),
+    })
+}
+
+/// Stage 1 of [`terminate`]: freeze until closure, kill, confirm.
+fn freeze_and_kill<H: Host>(
     host: &H,
     markers: &MarkerPair,
     own_child: Option<Pid>,
@@ -385,6 +562,7 @@ pub fn terminate<H: Host>(
             remaining,
             killed,
             elapsed: start.elapsed(),
+            sweep: None,
         })
     };
 
@@ -487,6 +665,7 @@ pub fn terminate<H: Host>(
                         final_listed: scan.listed,
                         final_foreign: (scan.foreign, scan.foreign_unchecked),
                         elapsed: start.elapsed(),
+                        sweep: None,
                     });
                 }
                 if let Some(m) = scan
@@ -535,6 +714,7 @@ mod tests {
             round_pause: Duration::ZERO,
             max_closure_restarts: 16,
             clean_scans_required: 2,
+            sweep_deadline: Duration::from_millis(200),
         }
     }
 
@@ -680,17 +860,56 @@ mod tests {
     }
 
     #[test]
-    fn unstoppable_member_blocks_quiescence() {
+    fn unstoppable_member_blocks_stage_one() {
         let (_t, m) = setup();
         let h = FakeHost::new(1000);
         let r = h.spawn_member(Behaviour::Idle);
         h.ignore_stop(r);
-        match terminate(&h, &m, None, &fast()) {
+        let p = EndPolicy {
+            sweep_deadline: Duration::ZERO,
+            ..fast()
+        };
+        match terminate(&h, &m, None, &p) {
             EndOutcome::Unavailable(u) => {
                 assert!(matches!(
                     u.reason,
                     UnavailableReason::Deadline(Phase::Freeze, Some(Obstacle::NotStopped(_)))
-                ))
+                ));
+                assert_eq!(u.sweep, None);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn kill_on_sight_ends_what_stage_one_could_not_freeze() {
+        let (_t, m) = setup();
+        let h = FakeHost::new(1000);
+        let r = h.spawn_member(Behaviour::Idle);
+        h.ignore_stop(r);
+        let o = h.spawn_outsider(Behaviour::Idle);
+        match terminate(&h, &m, None, &fast()) {
+            EndOutcome::Quiesced(q) => {
+                let s = q.sweep.expect("escalation ran");
+                assert!(s.emptied && s.killed >= 1, "{s:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(h.live_members(), 0);
+        assert!(h.is_alive(o));
+        h.assert_no_outsider_signalled();
+    }
+
+    #[test]
+    fn kill_on_sight_cannot_end_an_inaccessible_member() {
+        let (_t, m) = setup();
+        let h = FakeHost::new(1000);
+        let r = h.spawn_member(Behaviour::Idle);
+        h.deny_token(r);
+        match terminate(&h, &m, None, &fast()) {
+            EndOutcome::Unavailable(u) => {
+                let s = u.sweep.expect("escalation ran");
+                assert!(!s.emptied && s.killed == 0, "{s:?}");
             }
             other => panic!("{other:?}"),
         }

@@ -73,12 +73,23 @@
 //!    by `max_closure_restarts`). Only then is the outcome
 //!    [`Quiesced`](terminate::EndOutcome::Quiesced).
 //!
-//! **Bounded failure.** The whole procedure has a deadline. On a marker fault,
-//! the deadline, or too many closure restarts it returns
-//! [`Unavailable`](terminate::EndOutcome::Unavailable) with the reason and the
+//! 5. **Escalation.** If steps 2 to 4 run out of time, or closure keeps
+//!    failing, every member is killed through its audit token the moment it is
+//!    listed, for up to `sweep_deadline`, remembering non-members so each listing
+//!    checks only new processes. If that empties the session, step 4's clean
+//!    scans are still required. A clean, empty scan is itself the proof: no
+//!    member existed at its snapshot, so none can exist after it. The freeze
+//!    exists to reach that state, not to prove it.
+//!
+//! **Bounded failure.** Both stages have deadlines. On a marker fault, or when
+//! escalation also fails, it returns
+//! [`Unavailable`](terminate::EndOutcome::Unavailable) with the reason, the
 //! last obstacle (enumeration failure, unsettled process, inaccessible member,
-//! a member that would not stop, a closure violation). The session then stays
-//! unavailable, its markers stay, and recovery retries it.
+//! a member that would not stop, a closure violation) and what escalation did.
+//! Frozen members are killed before returning. The session stays unavailable,
+//! its markers stay, and recovery retries it. *Unavailable is not a safe end
+//! state* when members may still be running: the kernel must tell the owner,
+//! naming the session and its marker directory, so that a person can act.
 //!
 //! **Inaccessible processes and enumeration failures** never count as absent.
 //! A failed or possibly truncated listing is retried until the deadline. A

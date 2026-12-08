@@ -466,14 +466,20 @@ mod mac {
     ) -> Result<String, String> {
         match o {
             Ok(EndOutcome::Quiesced(q)) => Ok(format!(
-                "quiesced in {} rounds, killed {}, final scan listed {} (other-user: {} checked, {} unchecked)",
+                "quiesced in {} rounds, killed {}, final scan listed {} (other-user: {} checked, {} unchecked){}",
                 q.rounds,
                 q.killed.len(),
                 q.final_listed,
                 q.final_foreign.0,
-                q.final_foreign.1
+                q.final_foreign.1,
+                q.sweep
+                    .map(|s| format!(", after kill-on-sight escalation {s:?}"))
+                    .unwrap_or_default()
             )),
-            Ok(EndOutcome::Unavailable(u)) => Err(format!("unavailable: {:?}", u.reason)),
+            Ok(EndOutcome::Unavailable(u)) => Err(format!(
+                "unavailable: {:?}; escalation {:?}",
+                u.reason, u.sweep
+            )),
             Err(e) => Err(format!("end not recorded: {} ({:?})", e.error, e.outcome)),
         }
     }
@@ -949,7 +955,9 @@ mod mac {
                     request(
                         &ctx.work,
                         "chain",
-                        &["chain", "12", gens.to_str().unwrap(), &ctx.tag],
+                        // Runs far longer than both termination stages, so its
+                        // own time limit cannot end it for us.
+                        &["chain", "90", gens.to_str().unwrap(), &ctx.tag],
                         None,
                     ),
                 )?;
@@ -957,33 +965,50 @@ mod mac {
                 let t = Instant::now();
                 let end = ctx.c.end(s);
                 let took = t.elapsed();
-                let live_after = sweep(&ctx.tag, false);
+                let live_now = sweep(&ctx.tag, false);
+                // Is the chain still running 5 s after the outcome?
+                std::thread::sleep(Duration::from_secs(5));
+                let live_5s = sweep(&ctx.tag, false);
                 let verdict = match &end {
-                    Ok(EndOutcome::Quiesced(_)) if live_after.is_empty() => {
-                        format!("quiesced and nothing tagged alive ({took:?})")
+                    Ok(EndOutcome::Quiesced(_)) if live_now.is_empty() && live_5s.is_empty() => {
+                        format!("quiesced and nothing tagged alive after 0 s and 5 s ({took:?})")
                     }
                     Ok(EndOutcome::Quiesced(_)) => {
-                        return Err(format!("FALSE QUIET: quiesced with {live_after:?} alive"));
+                        return Err(format!(
+                            "FALSE QUIET: quiesced with {live_now:?} alive, {live_5s:?} after 5 s"
+                        ));
                     }
                     Ok(EndOutcome::Unavailable(u))
-                        if matches!(u.reason, UnavailableReason::Deadline(..)) =>
+                        if matches!(
+                            u.reason,
+                            UnavailableReason::Deadline(..) | UnavailableReason::ClosureRestarts(_)
+                        ) =>
                     {
-                        format!("bounded failure: {:?} after {took:?}", u.reason)
+                        format!(
+                            "bounded failure: {:?} after {took:?}; tagged alive after the outcome: {}, 5 s later: {}",
+                            u.reason,
+                            live_now.len(),
+                            live_5s.len()
+                        )
                     }
                     other => return Err(format!("unexpected: {other:?}")),
                 };
-                // Let the chain end by itself, then make sure it did.
-                let deadline = Instant::now() + Duration::from_secs(20);
-                while !gens.exists() && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(200));
+                let sweep_stats = match &end {
+                    Ok(EndOutcome::Quiesced(q)) => q.sweep,
+                    Ok(EndOutcome::Unavailable(u)) => u.sweep,
+                    Err(_) => None,
+                };
+                // Clean up: chase the chain by tag (independent of membership)
+                // until it is gone, or until its own limit ends it.
+                let deadline = Instant::now() + Duration::from_secs(90);
+                let mut chased = 0;
+                while Instant::now() < deadline && !sweep(&ctx.tag, true).is_empty() {
+                    chased += 1;
                 }
                 let g =
                     fs::read_to_string(&gens).unwrap_or_else(|_| "chain stopped by the end".into());
-                // After a bounded failure the chain's last head may still be
-                // running until its own time limit: clean it up here.
-                let leftover = sweep(&ctx.tag, true);
                 Ok(format!(
-                    "{verdict}; generations: {g}; cleaned up after: {leftover:?}"
+                    "{verdict}; kill-on-sight escalation: {sweep_stats:?}; chain generations: {g}; tag-sweep rounds to clean up: {chased}"
                 ))
             },
             &mut results,
