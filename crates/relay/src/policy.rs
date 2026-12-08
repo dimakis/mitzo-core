@@ -6,6 +6,7 @@
 //! list of known-bad names, so a provider feature added later is refused
 //! until a session enables it.
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 /// Longest query string passed through.
@@ -374,10 +375,90 @@ pub(crate) fn classify(method: &str, target: &str) -> Option<Route> {
     }
 }
 
+/// Parse JSON, refusing any object that repeats a key (after unescaping),
+/// at any depth. Returns `None` for invalid JSON or a repeated key.
+pub(crate) fn parse_strict(body: &[u8]) -> Option<Value> {
+    let mut de = serde_json::Deserializer::from_slice(body);
+    let v = StrictValue::deserialize(&mut de).ok()?;
+    de.end().ok()?;
+    Some(v.0)
+}
+
+struct StrictValue(Value);
+
+impl<'de> serde::Deserialize<'de> for StrictValue {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(StrictVisitor).map(StrictValue)
+    }
+}
+
+struct StrictVisitor;
+
+impl<'de> serde::de::Visitor<'de> for StrictVisitor {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JSON without repeated object keys")
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+        Ok(Value::Bool(v))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Value, E> {
+        serde_json::Number::from_f64(v)
+            .map(Value::Number)
+            .ok_or_else(|| E::custom("non-finite number"))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+        Ok(Value::String(v.to_string()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Value, E> {
+        Ok(Value::String(v))
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut out = Vec::new();
+        while let Some(StrictValue(v)) = seq.next_element()? {
+            out.push(v);
+        }
+        Ok(Value::Array(out))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut out = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if out.contains_key(&key) {
+                return Err(serde::de::Error::custom("repeated object key"));
+            }
+            let StrictValue(v) = map.next_value()?;
+            out.insert(key, v);
+        }
+        Ok(Value::Object(out))
+    }
+}
+
 /// Check a message or token-count body against the session's policy.
 pub(crate) fn check_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), Refused> {
     // serde_json bounds nesting depth (128), so the walk below is bounded too.
-    let v: Value = serde_json::from_slice(body).map_err(|_| BodyRefusal::Malformed)?;
+    // The relay forwards the original bytes, so the checked value must be the
+    // only reading of them: an object with a repeated key is refused rather
+    // than resolved, because the provider's parser may pick a different copy.
+    let v = parse_strict(body).ok_or(BodyRefusal::Malformed)?;
     let obj = v.as_object().ok_or(BodyRefusal::Malformed)?;
     if obj.keys().any(|k| !policy.field_ok(k)) {
         let f = obj.keys().find(|k| !policy.field_ok(k));
@@ -643,6 +724,45 @@ mod tests {
         ] {
             assert_eq!(check(b), Err(BodyRefusal::Malformed), "{b}");
         }
+    }
+
+    #[test]
+    fn repeated_keys_are_refused_at_any_depth() {
+        // Each would pass if only the last copy were checked, and the
+        // provider might read the first.
+        for b in [
+            r#"{"model":"m1","messages":[],"tools":[{"type":"web_fetch_20250910","name":"f","type":"custom"}]}"#,
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x","type":"base64","data":"AA=="}}]}]}"#,
+            r#"{"model":"m2","model":"m1","messages":[]}"#,
+            r#"{"model":"m1","messages":[],"messages":[]}"#,
+            r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"tool_addition","type":"text","text":"x"}]}]}"#,
+            // A key written with an escape is the same key.
+            r#"{"model":"m1","messages":[],"tools":[{"type":"web_fetch_20250910","type":"custom"}]}"#,
+        ] {
+            assert_eq!(check(b), Err(BodyRefusal::Malformed), "{b}");
+        }
+        // Distinct keys in different objects are fine.
+        assert_eq!(
+            check(
+                r#"{"model":"m1","messages":[{"role":"user","content":"a"},{"role":"user","content":"b"}]}"#
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn strict_parse_matches_serde_json_on_valid_input() {
+        for b in [
+            r#"{"a":[1,-2,3.5,true,null,"s"],"b":{"c":{}}}"#,
+            r#"[]"#,
+            r#""x""#,
+            r#"18446744073709551615"#,
+        ] {
+            let lax: Value = serde_json::from_str(b).unwrap();
+            assert_eq!(parse_strict(b.as_bytes()), Some(lax), "{b}");
+        }
+        assert_eq!(parse_strict(b"{} x"), None);
+        assert_eq!(parse_strict(b"{\"a\":1,}"), None);
     }
 
     #[test]

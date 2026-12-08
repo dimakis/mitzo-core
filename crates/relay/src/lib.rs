@@ -88,6 +88,10 @@
 //!   request (408), an upstream connect timeout, an upstream idle timeout and
 //!   an overall per-request deadline (504 if no response has started), and a
 //!   cap on concurrent connections (503).
+//! - Closing a connection drains unread request data for at most one second
+//!   in total, so a client trickling bytes cannot hold a connection slot.
+//!   Refusals sent because the relay is busy are drained by at most four
+//!   threads at once; beyond that the connection is simply closed.
 //!
 //! ### 3a. One destination: the request body
 //!
@@ -100,8 +104,10 @@
 //! list of known names:
 //!
 //! - **Body**: must be a JSON object with a string `model` and an array
-//!   `messages`; content must be a string or an array of typed blocks.
-//!   Anything else gets 400.
+//!   `messages`; content must be a string or an array of typed blocks. No
+//!   object, at any depth, may repeat a key (compared after unescaping): the
+//!   relay forwards the original bytes, so the copy it checked must be the
+//!   only copy the provider can read. Anything else gets 400.
 //! - **Model**: must be on the session's list, which may not be empty (403).
 //! - **Top-level fields**: only [`policy::DEFAULT_FIELDS`] plus any the
 //!   session enables. This refuses `mcp_servers` (remote MCP servers the

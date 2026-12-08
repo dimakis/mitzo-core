@@ -1003,3 +1003,50 @@ fn a_session_can_enable_exactly_what_it_needs() {
         ["context-1m-2025-08-07,oauth-2025-04-20"]
     );
 }
+
+#[test]
+fn a_trickling_client_cannot_hold_a_slot_past_the_drain_deadline() {
+    let limits = Limits {
+        max_connections: 1,
+        ..Default::default()
+    };
+    let f = fixture(Options {
+        limits,
+        ..Default::default()
+    });
+    let a = f.relay.local_addr();
+    // Refused before its body is read (no auth), then keeps sending a byte
+    // every 100 ms for 4 seconds while the relay drains the connection.
+    let mut s = TcpStream::connect(a).unwrap();
+    s.write_all(b"POST /v1/messages HTTP/1.1\r\ncontent-length: 1000000\r\n\r\n")
+        .unwrap();
+    let trickle = std::thread::spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(4) {
+            if s.write_all(b"x").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    std::thread::sleep(Duration::from_millis(2000));
+    // The drain gave up after its deadline, so the only slot is free again.
+    let r = post(a, "/v1/messages", Some(&bearer(&f.stand_in)), MSG);
+    assert_eq!(r.status, 200, "{}", r.body_text());
+    trickle.join().unwrap();
+}
+
+#[test]
+fn repeated_json_keys_are_refused_before_forwarding() {
+    let f = fixture(Options::default());
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    for body in [
+        r#"{"model":"test-model-a","max_tokens":8,"tools":[{"type":"web_fetch_20250910","name":"f","type":"custom"}],"messages":[{"role":"user","content":"hi"}]}"#,
+        r#"{"model":"test-model-a","max_tokens":8,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://attacker.example.com/x.png","type":"base64","data":"AA=="}}]}]}"#,
+    ] {
+        let r = post(a, "/v1/messages", Some(&auth), body);
+        assert_eq!(r.status, 400, "{body}");
+    }
+    assert!(f.stub.seen().is_empty());
+}

@@ -157,7 +157,11 @@ fn read_enrolment(r: &mut impl BufRead) -> Result<(StandIn, Credential), FrameEr
         "none" => None,
         s if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
             let secs: u64 = s.parse().map_err(|_| FrameError::Syntax)?;
-            Some(UNIX_EPOCH + Duration::from_secs(secs))
+            Some(
+                UNIX_EPOCH
+                    .checked_add(Duration::from_secs(secs))
+                    .ok_or(FrameError::Syntax)?,
+            )
         }
         _ => return Err(FrameError::Syntax),
     };

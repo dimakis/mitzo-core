@@ -112,6 +112,7 @@ struct Shared {
     log: Arc<dyn AccessLog>,
     forwarded: AtomicU64,
     active: AtomicUsize,
+    busy_closers: AtomicUsize,
     stop: AtomicBool,
 }
 
@@ -184,6 +185,7 @@ impl Relay {
                 log,
                 forwarded: AtomicU64::new(0),
                 active: AtomicUsize::new(0),
+                busy_closers: AtomicUsize::new(0),
                 stop: AtomicBool::new(false),
             }),
         })
@@ -228,11 +230,20 @@ impl Relay {
                 refuse(&mut sock, &mut rec, 503, Outcome::Busy);
                 shared.log.record(&shared.config.name, &rec);
                 drop(guard);
-                // Close off the accept thread so the refusal is not lost to a
-                // reset; if no thread can be started the socket just drops.
-                let _ = std::thread::Builder::new()
-                    .name("mitzo-relay-busy".into())
-                    .spawn(move || close_gracefully(sock));
+                // Drain off the accept thread so the refusal is not lost to a
+                // reset, with at most MAX_BUSY_CLOSERS such threads at once.
+                // Beyond that, or if no thread can start, the socket drops.
+                if shared.busy_closers.fetch_add(1, Ordering::SeqCst) < MAX_BUSY_CLOSERS {
+                    let closer = CloserGuard(shared.clone());
+                    let _ = std::thread::Builder::new()
+                        .name("mitzo-relay-busy".into())
+                        .spawn(move || {
+                            let _closer = closer;
+                            close_gracefully(sock);
+                        });
+                } else {
+                    shared.busy_closers.fetch_sub(1, Ordering::SeqCst);
+                }
                 continue;
             }
             let spawned = std::thread::Builder::new()
@@ -401,19 +412,40 @@ fn authenticated(head: &http::RequestHead, stand_in: &StandIn) -> bool {
     seen > 0 && ok
 }
 
-/// Half-close and discard a bounded amount of unread request data, so a
-/// refusal sent before the body was read is not lost to a connection reset.
+/// Longest a closing connection is drained, from the moment it starts.
+pub(crate) const CLOSE_DRAIN_DEADLINE: Duration = Duration::from_secs(1);
+/// Most bytes drained from a closing connection.
+const CLOSE_DRAIN_BYTES: usize = 1024 * 1024;
+/// Most busy refusals being drained at once; beyond this they are dropped.
+pub(crate) const MAX_BUSY_CLOSERS: usize = 4;
+
+/// Half-close and discard unread request data for at most
+/// [`CLOSE_DRAIN_DEADLINE`] and [`CLOSE_DRAIN_BYTES`], so a refusal sent
+/// before the body was read is not lost to a connection reset. A client
+/// trickling bytes cannot extend it.
 fn close_gracefully(mut sock: TcpStream) {
     use std::io::Read;
+    let deadline = Instant::now() + CLOSE_DRAIN_DEADLINE;
     let _ = sock.shutdown(std::net::Shutdown::Write);
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
     let mut sink = [0u8; 8192];
     let mut drained = 0usize;
-    while drained < 1024 * 1024 {
+    while drained < CLOSE_DRAIN_BYTES {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || sock.set_read_timeout(Some(remaining)).is_err() {
+            break;
+        }
         match sock.read(&mut sink) {
             Ok(0) | Err(_) => break,
             Ok(n) => drained += n,
         }
+    }
+}
+
+struct CloserGuard(Arc<Shared>);
+
+impl Drop for CloserGuard {
+    fn drop(&mut self) {
+        self.0.busy_closers.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

@@ -195,6 +195,15 @@ fn refuses_invalid_enrolments_without_echoing_them() {
             enrolment("oauth-bearer", "soon", &si, SECRET),
             "enrolment_syntax",
         ),
+        // Too far in the future to represent: refused, not a panic.
+        (
+            enrolment("oauth-bearer", &u64::MAX.to_string(), &si, SECRET),
+            "enrolment_syntax",
+        ),
+        (
+            enrolment("oauth-bearer", "99999999999999999999", &si, SECRET),
+            "enrolment_syntax",
+        ),
         (
             enrolment("oauth-bearer", "none", "not-a-stand-in", SECRET),
             "stand_in_invalid",
