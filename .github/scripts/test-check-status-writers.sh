@@ -101,6 +101,37 @@ json.dump(d, open(p, "w"))
 EOF
 expect fail "the ruleset binding Judge (default branch) to GitHub Actions"
 
+# Mutate the Judge's ruleset entry: drop its integration_id, null it, or add an
+# unbound duplicate. Each lets any source satisfy the status.
+ruleset_case() {
+  fixture
+  "$python" - "$work/case/.github/rulesets/main.json" "$1" <<'EOF'
+import json, sys
+p, mode = sys.argv[1], sys.argv[2]
+d = json.load(open(p))
+for r in d["rules"]:
+    if r["type"] == "required_status_checks":
+        checks = r["parameters"]["required_status_checks"]
+        judge = next(c for c in checks if c["context"] == "Judge (default branch)")
+        if mode == "missing":
+            del judge["integration_id"]
+        elif mode == "null":
+            judge["integration_id"] = None
+        elif mode == "duplicate":
+            checks.append({"context": "Judge (default branch)"})
+json.dump(d, open(p, "w"))
+EOF
+}
+
+ruleset_case missing
+expect fail "the ruleset's Judge entry without an integration_id"
+
+ruleset_case null
+expect fail "the ruleset's Judge entry with a null integration_id"
+
+ruleset_case duplicate
+expect fail "an extra, unbound Judge entry next to the bound one"
+
 fixture
 "$python" - "$work/case/.github/workflows/judge.yml" <<'EOF'
 import sys

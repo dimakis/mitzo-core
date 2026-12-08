@@ -30,8 +30,9 @@ strings:
    and belongs to a workflow that pull-request events cannot start with
    pull-request code.
 5. Each gate status name appears (outside comments) only in its owning
-   workflow, and the `main` ruleset requires both statuses bound to an App ID
-   rather than GitHub Actions (15368). The file keeps 0 as the placeholder that
+   workflow, and the `main` ruleset requires both statuses, every entry
+   bound to an integer App ID: not missing, not null, not GitHub Actions
+   (15368). The file keeps 0 as the placeholder that
    is replaced with the App ID when the ruleset is applied.
 
 The Judge runs this from the default branch against every candidate, and CI
@@ -161,18 +162,29 @@ def check(root: Path) -> list[str]:
     if not ruleset.is_file():
         problems.append(".github/rulesets/main.json: missing")
     else:
-        checks = {}
+        checks: dict[str, list[object]] = {}
         for rule in json.loads(ruleset.read_text(encoding="utf-8")).get("rules", []):
             if rule.get("type") == "required_status_checks":
                 for item in rule.get("parameters", {}).get("required_status_checks", []):
-                    checks[item.get("context")] = item.get("integration_id")
+                    checks.setdefault(item.get("context"), []).append(item.get("integration_id"))
         for context in OWNERS:
             if context not in checks:
                 problems.append(f"rulesets/main.json: {context!r} is not a required check")
-            elif checks[context] == GITHUB_ACTIONS_APP:
-                problems.append(
-                    f"rulesets/main.json: {context!r} is bound to GitHub Actions; it must be bound to the status App"
-                )
+                continue
+            # Every entry for the status must be bound: a missing or null
+            # integration_id lets any source satisfy it, so only an integer
+            # that is not GitHub Actions passes. 0 is the documented
+            # placeholder for the status App's ID.
+            for app in checks[context]:
+                if isinstance(app, bool) or not isinstance(app, int) or app < 0:
+                    problems.append(
+                        f"rulesets/main.json: {context!r} has integration_id {app!r}; it must be the status App's ID "
+                        "(0 as the placeholder in this file)"
+                    )
+                elif app == GITHUB_ACTIONS_APP:
+                    problems.append(
+                        f"rulesets/main.json: {context!r} is bound to GitHub Actions; it must be bound to the status App"
+                    )
     return problems
 
 
