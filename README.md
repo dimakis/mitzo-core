@@ -1,0 +1,85 @@
+# mitzo-core
+
+The kernel for [Mitzo](https://github.com/dimakis/mitzo): the process that sits
+between a person and their coding-agent sessions and decides what each session
+may do. Its job is **one gate, one log and honest recovery**: every effect is
+decided and recorded durably before it happens, each command has at most one
+effect, revocation works, sessions are contained, and after a restart the kernel
+reports what it knows and what it does not.
+
+Status: **bootstrap.** The workspace, CI and review gates are being set up; the
+kernel code is not yet here.
+
+## Version 1 scope
+
+| In version 1 | Not yet |
+|---|---|
+| One fixed owner per installation | Multiple users and organisations |
+| macOS only | Linux and other platforms |
+| Claude Code only, over its stdio protocol | Other agent harnesses |
+| A fixed set of tool providers, configured at start | Providers registered at run time |
+| One grant per session, revocable | Narrower grants for sub-agents |
+| Ask, Agent and Auto permission modes | Further modes |
+| Bounded storage: at capacity, new work is refused | Retention and redaction |
+
+None of the security properties above is deferred: every caller is
+authenticated, and each of those guarantees is checked by a judge that kernel
+changes cannot edit.
+
+## Layout
+
+```
+Cargo.toml            Rust workspace; every crate lives under crates/
+rust-toolchain.toml   pinned toolchain
+crates/
+  containment/        per-session process containment (placeholder)
+  relay/              per-session model relay (placeholder)
+contract/             protected: kernel contract and transition table
+schemas/              protected: shared wire and record schemas
+judge/                protected: scenarios, reference model, checker,
+                      planted bugs, waivers, and the JUDGING_REVISION marker
+.github/              protected: CI, the Judge and the review gates
+```
+
+## Protected paths
+
+The judge must not be weakened by the code it judges. So `contract/`,
+`schemas/`, `judge/` and `.github/` are protected:
+
+- `.github/CODEOWNERS` names the owner for each, and the `protected-paths`
+  ruleset on `main` requires code-owner review. A change there needs the
+  owner's approval, and still has to pass every check.
+- The **Judge** check runs from the default branch (`pull_request_target`). It
+  reads the judging revision from the protected marker `judge/JUDGING_REVISION`
+  on the default branch and judges the pull request with `judge/` at that
+  revision. Whatever a pull request changes under `judge/`, it is judged by
+  the pinned judge, not its own. See
+  [`judge/README.md`](judge/README.md).
+
+The judge is currently a stub that checks the candidate builds.
+
+## Contributing
+
+1. Branch from `main`; never commit to `main` directly.
+2. Use [Conventional Commits](https://www.conventionalcommits.org/) for commit
+   messages and the pull request title (the squash commit uses the title).
+3. Before pushing:
+   ```sh
+   cargo fmt --all --check
+   cargo clippy --workspace --all-targets --locked -- -D warnings
+   cargo test --workspace --locked
+   python3 .github/scripts/check-public-safety.py
+   ```
+   Or install the hooks: `pre-commit install --hook-type pre-commit --hook-type commit-msg`.
+4. Keep macOS-only code behind `#[cfg(target_os = "macos")]` so the workspace
+   builds and tests on Linux too.
+5. A pull request merges when CI is green, the Judge passes, and the automated
+   reviewer has given a clean final approval for the exact head commit. See
+   [`docs/merge-gate.md`](docs/merge-gate.md).
+
+This repository is public. Do not add local paths, private identifiers or
+personal contact details; the public-safety check in CI rejects them.
+
+## Licence
+
+[MIT](LICENSE)

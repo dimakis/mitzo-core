@@ -1,0 +1,169 @@
+name: Centaur merge gate
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  # Review events run at a PR merge ref. A credential-free signal workflow
+  # wakes this default-branch writer without exposing its environment to PR code.
+  workflow_run:
+    workflows: [Centaur review event]
+    types: [completed]
+  schedule:
+    - cron: '*/5 * * * *'
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request to recheck
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  centaur:
+    if: >-
+      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request_review') &&
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
+      (github.event_name != 'pull_request_target' || github.event.pull_request.base.ref == github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    # Serializes verdict writes. GitHub keeps only one pending run per group and a
+    # newer one cancels it, so every run reconciles all open PRs (see the script).
+    # Job-level, after `if`: a filtered event must never take the pending slot,
+    # cancel a queued review wake and then skip without reconciling.
+    concurrency:
+      group: centaur-status-writer
+      cancel-in-progress: false
+    # This environment MUST allow deployment only from the default branch.
+    # Its dedicated App key must never be a repository-level secret.
+    environment: centaur-status-writer
+    steps:
+      - uses: actions/create-github-app-token@v2
+        id: status-token
+        with:
+          app-id: ${{ vars.CENTAUR_STATUS_APP_ID }}
+          private-key: ${{ secrets.CENTAUR_STATUS_APP_PRIVATE_KEY }}
+          permission-statuses: write
+          permission-pull-requests: read
+          permission-issues: read
+      # No checkout or execution of pull-request code with the status-write token.
+      - uses: actions/github-script@v9
+        env:
+          CENTAUR_STATUS_APP_LOGIN: ${{ steps.status-token.outputs.app-slug }}[bot]
+          CENTAUR_REVIEWER_LOGIN: ${{ vars.CENTAUR_REVIEWER_LOGIN || github.repository_owner }}
+        with:
+          github-token: ${{ steps.status-token.outputs.token }}
+          script: |
+            const repo = {owner: context.repo.owner, repo: context.repo.repo};
+            const target = context.payload.pull_request?.number ?? context.payload.issue?.number ??
+              Number(context.payload.inputs?.pr_number);
+            if (!Number.isNaN(target) && (!Number.isSafeInteger(target) || target <= 0))
+              throw new Error('Invalid PR');
+            // workflow_run is only a wake-up signal. Fork runs can omit PR
+            // associations; never trust their head SHA, artifacts or conclusion.
+            // Every run, targeted or not, re-fetches every open PR and authoritative
+            // report: GitHub keeps one pending run per concurrency group and a newer
+            // one cancels it, so the surviving run must cover any wake it replaced.
+            // The targeted PR goes first; unchanged verdicts publish nothing.
+            // One PR's failure (for example a commit at GitHub's 1000-status cap)
+            // must not stop every later PR; the run still fails and names it.
+            const failures = [];
+            const numbers = target > 0 ? [target] : [];
+            // A failed list must not cost the targeted wake its own status. It is
+            // reported separately: it is not a failed PR.
+            let listError = null;
+            try {
+              const candidates = await github.paginate(github.rest.pulls.list,
+                {...repo, state: 'open', per_page: 100});
+              numbers.push(...candidates.map(pr => pr.number));
+            } catch (error) {
+              listError = error?.message ?? String(error);
+            }
+            for (const number of new Set(numbers)) {
+            try { await (async () => {
+            if (!Number.isSafeInteger(number) || number <= 0) throw new Error('Invalid PR');
+            const {data: pr} = await github.rest.pulls.get({...repo, pull_number: number});
+            if (pr.state !== 'open') return;
+            const head = pr.head.sha;
+            const reviews = await github.paginate(github.rest.pulls.listReviews,
+              {...repo, pull_number: number, per_page: 100});
+            const comments = await github.paginate(github.rest.issues.listComments,
+              {...repo, issue_number: number, per_page: 100});
+            const reviewer = (process.env.CENTAUR_REVIEWER_LOGIN?.trim() || context.repo.owner).toLowerCase();
+            const reports = [...reviews, ...comments].filter(r =>
+              r.user?.login?.toLowerCase() === reviewer && r.body?.includes('## Centaur Review'));
+            const timestamp = r => {
+              const times = [r.submitted_at, r.created_at, r.updated_at]
+                .filter(value => value !== undefined && value !== null)
+                .map(value => Date.parse(value));
+              return !times.length || times.some(value => !Number.isFinite(value)) ?
+                NaN : Math.max(...times);
+            };
+            const chronologyKnown = reports.every(r => Number.isFinite(timestamp(r)));
+            reports.sort((a, b) => timestamp(a) - timestamp(b));
+            const latest = reports.at(-1);
+            const unambiguous = chronologyKnown && latest &&
+              (reports.length === 1 || timestamp(latest) !== timestamp(reports.at(-2)));
+            const body = latest?.body || '';
+            const current = /^[a-f0-9]{40}$/.test(head) &&
+              body.includes(`<!-- centaur:sha:${head} -->`) &&
+              (latest.commit_id === undefined || latest.commit_id === head);
+            const approved = unambiguous && current && latest.state !== 'DISMISSED' &&
+              new RegExp(`^<!-- centaur:sha:${head} -->\\s*## Centaur Review\\s*` +
+                // Only a clean LGTM approves: every finding, including non-blocking
+                // follow-ups, must be fixed before merge (Dimitri, 5 Dec 2026).
+                'LGTM — no issues found\\.\\s*### Convergence\\s*' +
+                '\\*\\*Recommendation:\\*\\* `merge`[^\\n]*\\n').test(body) &&
+              body.split('**Recommendation:**').length === 2 &&
+              body.split('## Centaur Review').length === 2 &&
+              body.split('<!-- centaur:sha:').length === 2 &&
+              body.split('New blocking findings:').length === 2 &&
+              body.split('Unresolved blocking findings:').length === 2 &&
+              /^- New blocking findings: 0[ \t]*$/m.test(body) &&
+              /^- Unresolved blocking findings: 0[ \t]*$/m.test(body) &&
+              // Centaur always reports these counts; each must appear exactly once
+              // with an exact zero (deferred findings are not fixed findings).
+              body.split('Non-blocking follow-ups:').length === 2 &&
+              body.split('Repeated/deferred findings:').length === 2 &&
+              /^- Non-blocking follow-ups: 0[ \t]*$/m.test(body) &&
+              /^- Repeated\/deferred findings: 0[ \t]*$/m.test(body);
+            const state = approved ? 'success' : current ? 'failure' : 'pending';
+            const appLogin = process.env.CENTAUR_STATUS_APP_LOGIN;
+            if (!appLogin) throw new Error('Missing dedicated status App identity');
+            // Octokit's method is listCommitStatusesForRef. The former
+            // `listCommitStatuses` does not exist, so this read found nothing and
+            // every run rewrote every status until commits hit GitHub's cap.
+            const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef,
+              {...repo, ref: head, per_page: 100});
+            // The API returns newest first. Ignore statuses from other identities;
+            // branch protection is bound to our dedicated App, not their statuses.
+            const previous = statuses.find(s => s.context === 'Centaur final LGTM' &&
+              s.creator?.login?.toLowerCase() === appLogin.toLowerCase());
+            if (previous?.state === state) return;
+            // A head advance must never receive a verdict computed for the old head.
+            const {data: refreshed} = await github.rest.pulls.get({...repo, pull_number: number});
+            if (refreshed.state !== 'open' || refreshed.head.sha !== head) return;
+            await github.rest.repos.createCommitStatus({...repo, sha: head,
+              context: 'Centaur final LGTM', state,
+              description: approved ? 'Final Centaur LGTM for this commit' :
+                current ? 'Centaur findings or invalid approval block merge' :
+                'Waiting for final Centaur review of this commit'});
+            })(); } catch (error) {
+              failures.push(`#${number}: ${error?.message ?? error}`);
+            }
+            }
+            const failed = failures.length ? `: ${failures.join('; ')}` : '';
+            const problem = listError !== null ?
+              'Centaur status reconciliation failed: open PR list failed ' +
+                `(${listError}); ${failures.length} PR(s) failed${failed}` :
+              failures.length ?
+                `Centaur status reconciliation failed for ${failures.length} PR(s)${failed}` : null;
+            // A targeted run's job is a check on the target PR. Only its own failure
+            // may fail that check; another PR's failure (for example a commit
+            // permanently at the status cap) must not turn every PR's check red.
+            // It stays visible as a run warning; full runs still fail on any error.
+            const targetFailed = failures.some(f => f.startsWith(`#${target}:`));
+            if (problem && target > 0 && !targetFailed) core.warning(problem);
+            else if (problem) throw new Error(problem);

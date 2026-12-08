@@ -1,0 +1,58 @@
+# Merge gate
+
+A pull request to `main` merges only when all of these hold for its exact head
+commit:
+
+| Check | Source | What it proves |
+|---|---|---|
+| `CI` | `.github/workflows/ci.yml` | fmt, clippy (warnings denied) and tests on macOS and Linux, the workflow policy, the public-safety scan and the secrets scan all passed |
+| `Rust (macos-latest)` | same | the version 1 platform built and tested, named separately so it cannot be dropped from the matrix silently |
+| `Conventional commits` | `.github/workflows/conventional-commits.yml` | the title and commits are conventional; re-run whenever the title is edited |
+| `Judge (default branch)` | `.github/workflows/judge.yml` | the judge named by the protected marker accepted the candidate |
+| `Centaur final LGTM` | `.github/workflows/centaur-gate.yml` | the automated reviewer posted a clean final approval, with zero findings of every kind, for this head |
+| Up to date with `main`, resolved threads, squash only | `main` ruleset | |
+| Code-owner review | `protected-paths` ruleset and `.github/CODEOWNERS` | required only when protected paths change |
+
+## Why the reviewer status is written by a dedicated App
+
+`Centaur final LGTM` is a commit status written by a dedicated GitHub App from a
+deployment environment that only the default branch may use. The ruleset binds
+the required status to that App, so a pull request cannot satisfy it by adding a
+workflow that posts a status with the same name. The review-event workflow holds
+no token or secret; it only wakes the default-branch writer, which re-reads every
+open pull request from the API and trusts nothing in the event.
+
+## Why the Judge runs from the default branch
+
+See [`judge/README.md`](../judge/README.md). Because `.github/` is a protected
+path, a pull request cannot add a workflow that impersonates the Judge check
+without the owner's approval.
+
+The Judge builds the pull request's code in the default branch's Actions scope.
+Two rules follow: pull requests from forks are not judged automatically (a
+maintainer pushes the reviewed change to a branch here), and no workflow
+restores an Actions cache, so code under review has no cache to poison. CI's
+`Workflow policy` job enforces the second rule.
+
+## Repository settings
+
+Two rulesets are kept as code in [`.github/rulesets/`](../.github/rulesets/):
+
+- **`main`**: pull request required, the five checks above, strict up-to-date,
+  resolved threads, squash only, linear history, no deletion or force-push. It
+  has **no bypass**, so nobody can merge without every check passing.
+- **`protected-paths`**: code-owner review. Its only bypass is the repository
+  admin role, for pull requests.
+
+GitHub does not let an author approve their own pull request. When the owner
+authors a protected-path change, the owner approves it by merging with the
+`protected-paths` bypass. That bypass skips only code-owner review; the `main`
+ruleset still requires every check.
+
+`integration_id` 15368 is GitHub Actions. The `Centaur final LGTM` entry's
+`integration_id` must be set to the status App's ID when the ruleset is
+applied; it is `0` in the file because the ID is installation configuration,
+not source.
+
+Public-safety exemptions are listed in `.github/public-safety-allowlist.tsv`, a
+protected path, each with a required reason.
