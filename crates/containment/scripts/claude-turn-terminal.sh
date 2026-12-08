@@ -16,6 +16,11 @@
 #   - "stub requests answered" is at least 1;
 #   - "session end: quiesced ...";
 #   - the last line starts with PASS.
+#
+# It also prints one observation that is not a pass condition: whether
+# /usr/bin/nohup runs its payload under the v1 profile with this terminal as
+# its TTY ("nohup with a terminal under the v1 profile: ..."), next to an
+# unsandboxed control. CI has no terminal, so only this run can answer it.
 set -u
 cd "$(dirname "$0")/../../.." || exit 1
 CLAUDE="${1:-$(command -v claude)}"

@@ -295,6 +295,7 @@ mod mac {
                 Err(e) => format!("not recorded: {}", e.error),
             }
         );
+        nohup_with_tty(&c, &root);
         let pass = exit == Some(0) && text.contains(REPLY) && requests >= 1 && quiesced;
         println!(
             "{}: Claude Code {} a turn under the generated version 1 profile",
@@ -307,5 +308,88 @@ mod mac {
         );
         let _ = fs::remove_dir_all(&root);
         if pass { 0 } else { 1 }
+    }
+
+    /// Observation, not a pass condition: does `/usr/bin/nohup` run its payload
+    /// under the version 1 profile when the session has a real terminal? CI has
+    /// no terminal, so there it exits 127 ("can't detach from console"). The
+    /// same command also runs unsandboxed as a control.
+    fn nohup_with_tty(c: &Containment<FileJournal>, root: &std::path::Path) {
+        let base = root.join("nohup-session");
+        for d in ["work", "tmp"] {
+            if fs::create_dir_all(base.join(d)).is_err() {
+                println!("nohup with a terminal: could not create session directories");
+                return;
+            }
+        }
+        let witness = base.join("work").join("nohup-ran");
+        let mut profile = AgentProfile {
+            tag: "mitzo-nohup-tty".into(),
+            exec_roots: vec!["/bin".into(), "/usr/bin".into()],
+            read_roots: vec![base.clone()],
+            write_roots: vec![base.join("work")],
+            session_tmp: base.join("tmp"),
+            protected: vec![root.join("journal")],
+            ..AgentProfile::default()
+        };
+        if let Err(e) = profile.deny_setid_executables() {
+            println!("nohup with a terminal: setid scan failed: {e}");
+            return;
+        }
+        let mut env = profile.session_env();
+        env.push(("PATH".into(), "/usr/bin:/bin".into()));
+        let req = LaunchRequest {
+            session: SessionId::new("nohup-tty").expect("id"),
+            profile,
+            argv: vec![
+                "/usr/bin/nohup".into(),
+                "/usr/bin/touch".into(),
+                witness.display().to_string(),
+            ],
+            env,
+            cwd: Some(base.join("work")),
+            // The terminal this script runs in: a real TTY on every descriptor.
+            stdio: [StdioSpec::Inherit, StdioSpec::Inherit, StdioSpec::Inherit],
+            ready_timeout: Duration::from_secs(10),
+        };
+        let s = match c.launch(req) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("nohup with a terminal: launch failed: {e}");
+                return;
+            }
+        };
+        let pid = s.root().pid;
+        let mut status = None;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            let mut st = 0;
+            // SAFETY: pid is this process's own child (the gate exec'd nohup).
+            if unsafe { libc::waitpid(pid, &mut st, libc::WNOHANG) } == pid {
+                status = Some(st);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let ended = c.end(s);
+        let rc = status.map(|st| {
+            if libc::WIFEXITED(st) {
+                libc::WEXITSTATUS(st)
+            } else {
+                -1
+            }
+        });
+        let control_witness = base.join("control-ran");
+        let control = std::process::Command::new("/usr/bin/nohup")
+            .arg("/usr/bin/touch")
+            .arg(&control_witness)
+            .status()
+            .map(|s| format!("rc={:?} payload ran={}", s.code(), control_witness.exists()))
+            .unwrap_or_else(|e| format!("could not run: {e}"));
+        println!(
+            "nohup with a terminal under the v1 profile: rc={rc:?} payload ran={}; session quiesced={}; unsandboxed control: {control}",
+            witness.exists(),
+            matches!(ended, Ok(EndOutcome::Quiesced(_)))
+        );
     }
 }
