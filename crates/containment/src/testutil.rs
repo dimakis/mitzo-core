@@ -91,6 +91,7 @@ struct State {
     fail_check: BTreeSet<u64>,
     deny_token: BTreeSet<u64>,
     ignore_stop: BTreeSet<u64>,
+    foreign: BTreeSet<u64>,
     outsider_signals: Vec<(Pid, Signal)>,
     remove_on_listing: Option<(PathBuf, u32)>,
     listings: u32,
@@ -265,6 +266,12 @@ impl FakeHost {
         self.s.borrow_mut().ignore_stop.insert(u);
     }
 
+    /// Make `pid` belong to another effective user: `info` is denied.
+    pub fn make_foreign(&self, pid: Pid) {
+        let u = self.uid_of(pid);
+        self.s.borrow_mut().foreign.insert(u);
+    }
+
     pub fn remove_on_listing(&self, path: PathBuf, listing: u32) {
         self.s.borrow_mut().remove_on_listing = Some((path, listing));
     }
@@ -333,6 +340,9 @@ impl Host for FakeHost {
     fn info(&self, pid: Pid) -> Result<ProcInfo, HostError> {
         let s = self.s.borrow();
         let p = s.procs.get(&pid).ok_or(HostError::Gone)?;
+        if s.foreign.contains(&p.uniqueid) {
+            return Err(HostError::Denied(1));
+        }
         Ok(ProcInfo {
             pid,
             ppid: p.ppid,

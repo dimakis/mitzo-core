@@ -318,7 +318,9 @@ mod mac {
 
     /// The session's work directory, where witnesses are written.
     fn wdir(work: &Path, id: &str) -> PathBuf {
-        fs::canonicalize(work.join("sessions").join(id).join("work")).unwrap()
+        let w = work.join("sessions").join(id).join("work");
+        fs::create_dir_all(&w).unwrap();
+        fs::canonicalize(w).unwrap()
     }
 
     fn request(work: &Path, id: &str, helper: &[&str], relay: Option<u16>) -> LaunchRequest {
@@ -457,9 +459,12 @@ mod mac {
     ) -> Result<String, String> {
         match o {
             Ok(EndOutcome::Quiesced(q)) => Ok(format!(
-                "quiesced in {} rounds, killed {}",
+                "quiesced in {} rounds, killed {}, final scan listed {} (other-user: {} checked, {} unchecked)",
                 q.rounds,
-                q.killed.len()
+                q.killed.len(),
+                q.final_listed,
+                q.final_foreign.0,
+                q.final_foreign.1
             )),
             Ok(EndOutcome::Unavailable(u)) => Err(format!("unavailable: {:?}", u.reason)),
             Err(e) => Err(format!("end not recorded: {} ({:?})", e.error, e.outcome)),
@@ -528,7 +533,16 @@ mod mac {
         results: &mut Vec<(String, Outcome)>,
     ) {
         let t = Instant::now();
-        let mut out = f(ctx);
+        // A panic in one row is that row's failure, not the end of the run.
+        let mut out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(ctx)))
+            .unwrap_or_else(|p| {
+                let msg = p
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                Err(format!("panicked: {msg}"))
+            });
         let left = sweep(&ctx.tag, true);
         if !left.is_empty() && out.is_ok() {
             out = Err(format!(

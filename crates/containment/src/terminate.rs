@@ -37,6 +37,9 @@ pub enum Unsettled {
     CheckFailed(Pid, i32),
     /// The process could not be inspected.
     InfoFailed(Pid, HostError),
+    /// A process the kernel may not inspect (another effective user) answered
+    /// the membership check as a member: it cannot be identified or signalled.
+    ForeignMember(Pid),
 }
 
 /// One scan of every process for a session's members.
@@ -51,6 +54,13 @@ pub struct Census {
     /// Zombies already seen as zombies by an earlier scan of the same census
     /// memory: they exited before this scan began and cannot act.
     pub old_zombies: usize,
+    /// Processes the kernel may not inspect (`EPERM`: another effective user)
+    /// that answered the membership check as non-members.
+    pub foreign: usize,
+    /// Processes the kernel may not inspect whose membership check also failed.
+    /// Counted as non-members on the stated assumption that a member cannot
+    /// gain another effective user (setuid and setgid executables are denied).
+    pub foreign_unchecked: usize,
 }
 
 impl Census {
@@ -104,6 +114,18 @@ pub fn census<H: Host>(
             Ok(i) => i,
             Err(HostError::Gone) => {
                 out.unsettled.push(Unsettled::Vanished(pid));
+                continue;
+            }
+            Err(HostError::Denied(_)) => {
+                // Another effective user: the kernel may not inspect it. Members
+                // run as the kernel's user and cannot change it (the profile
+                // denies setuid and setgid executables), so this is not a
+                // member unless the check itself says so.
+                match host.classify(pid, markers) {
+                    Verdict::Member => out.unsettled.push(Unsettled::ForeignMember(pid)),
+                    Verdict::NotMember => out.foreign += 1,
+                    Verdict::Unknown(_) => out.foreign_unchecked += 1,
+                }
                 continue;
             }
             Err(e) => {
@@ -232,6 +254,9 @@ pub struct Quiesced {
     pub killed: Vec<AuditToken>,
     /// PIDs listed by the final, clean scan.
     pub final_listed: usize,
+    /// Of those, processes of another effective user: checked non-members, and
+    /// those whose check failed (see [`Census::foreign_unchecked`]).
+    pub final_foreign: (usize, usize),
     /// Time taken.
     pub elapsed: Duration,
 }
@@ -441,6 +466,7 @@ pub fn terminate<H: Host>(
                         rounds,
                         killed,
                         final_listed: scan.listed,
+                        final_foreign: (scan.foreign, scan.foreign_unchecked),
                         elapsed: start.elapsed(),
                     });
                 }
@@ -658,6 +684,41 @@ mod tests {
         h.remove_on_listing(m.deny().to_path_buf(), 2);
         match terminate(&h, &m, None, &fast()) {
             EndOutcome::Unavailable(u) => assert!(matches!(u.reason, UnavailableReason::Marker(_))),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn uninspectable_other_user_processes_are_counted_not_blocking() {
+        let (_t, m) = setup();
+        let h = FakeHost::new(1000);
+        let a = h.spawn_outsider(Behaviour::Idle);
+        let b = h.spawn_outsider(Behaviour::Idle);
+        h.make_foreign(a);
+        h.make_foreign(b);
+        h.fail_check(b);
+        h.spawn_member(Behaviour::Idle);
+        match terminate(&h, &m, None, &fast()) {
+            EndOutcome::Quiesced(q) => assert_eq!(q.final_foreign, (1, 1)),
+            other => panic!("{other:?}"),
+        }
+        h.assert_no_outsider_signalled();
+    }
+
+    #[test]
+    fn an_uninspectable_member_blocks_quiescence() {
+        let (_t, m) = setup();
+        let h = FakeHost::new(1000);
+        let r = h.spawn_member(Behaviour::Idle);
+        h.make_foreign(r);
+        match terminate(&h, &m, None, &fast()) {
+            EndOutcome::Unavailable(u) => assert!(matches!(
+                u.reason,
+                UnavailableReason::Deadline(
+                    _,
+                    Some(Obstacle::Unsettled(_, Unsettled::ForeignMember(_)))
+                )
+            )),
             other => panic!("{other:?}"),
         }
     }

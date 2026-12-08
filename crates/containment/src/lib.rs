@@ -80,12 +80,17 @@
 //! a member that would not stop, a closure violation). The session then stays
 //! unavailable, its markers stay, and recovery retries it.
 //!
-//! **Inaccessible processes and enumeration failures** never count as absent:
-//! a listed process that cannot be inspected or checked makes the scan unclean,
-//! and a failed or possibly truncated listing is retried until the deadline.
-//! A member that cannot be signalled (for example after gaining another user's
-//! identity) prevents quiescence; the profile denies executing setuid and
-//! setgid programs to keep that from happening.
+//! **Inaccessible processes and enumeration failures** never count as absent.
+//! A failed or possibly truncated listing is retried until the deadline. A
+//! listed process of the kernel's own user that cannot be inspected or checked
+//! makes the scan unclean. Processes of *other* effective users refuse
+//! inspection (`EPERM`); a typical Mac has a couple of hundred. Members run as
+//! the kernel's user and cannot change it, because the profile denies executing
+//! setuid and setgid programs (a tested rule). So such a process is a
+//! non-member unless the membership check itself says it is a member, in which
+//! case it cannot be signalled and the scan is unclean. Other-user processes
+//! whose check also fails are counted separately and reported with the outcome.
+//! A member that cannot be signalled prevents quiescence.
 //!
 //! **Process churn.** A clean scan cannot be produced by a process that forks
 //! and exits between snapshot and check: it is listed, then vanishes, which is
