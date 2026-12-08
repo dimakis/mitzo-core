@@ -60,6 +60,16 @@ jobs:
       - name: No Actions cache anywhere
         run: bash .github/scripts/check-workflow-policy.sh .github/workflows
 
+      - name: Install PyYAML
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "pyyaml==6.0.2"
+
+      - name: Only trusted default-branch jobs write gate statuses
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-status-writers.py .
+          bash .github/scripts/test-check-status-writers.sh "$RUNNER_TEMP/venv/bin/python"
+
   public-safety:
     name: Public safety
     runs-on: ubuntu-latest

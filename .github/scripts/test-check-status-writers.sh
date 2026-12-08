@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Fixture tests for check-status-writers.py: the repository passes, and each way
+# a pull request could try to post or spoof a gate status is refused.
+# Usage: test-check-status-writers.sh [python]
+set -euo pipefail
+
+python=${1:-python3}
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+check="$here/check-status-writers.py"
+work=$(mktemp -d "${TMPDIR:-/tmp}/status-writers.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+failed=0
+
+fixture() {
+  rm -rf "$work/case"
+  mkdir -p "$work/case"
+  cp -R "$repo/.github" "$work/case/.github"
+}
+
+expect() {
+  local want=$1 label=$2 got
+  if "$python" "$check" "$work/case" >"$work/out" 2>&1; then got=pass; else got=fail; fi
+  if [[ "$got" == "$want" ]]; then
+    echo "ok   $label"
+  else
+    echo "FAIL $label: expected $want, got $got"
+    sed 's/^/     /' "$work/out"
+    failed=1
+  fi
+}
+
+fixture
+expect pass "the repository as it is"
+
+fixture
+cat >"$work/case/.github/workflows/spoof.yml" <<'EOF'
+name: Spoof
+on: pull_request
+permissions:
+  statuses: write
+jobs:
+  spoof:
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh api -X POST repos/o/r/statuses/sha -f state=success -f context="Judge (default branch)"
+EOF
+expect fail "a pull_request workflow posting Judge (default branch) with statuses: write"
+
+fixture
+cat >"$work/case/.github/workflows/spoof.yml" <<'EOF'
+name: Spoof
+on: pull_request
+jobs:
+  spoof:
+    runs-on: ubuntu-latest
+    environment: centaur-status-writer
+    steps:
+      - uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.CENTAUR_STATUS_APP_ID }}
+          private-key: ${{ secrets.CENTAUR_STATUS_APP_PRIVATE_KEY }}
+EOF
+expect fail "a pull_request workflow reaching for the status App key"
+
+fixture
+"$python" - "$work/case/.github/workflows/judge.yml" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+marker = "    steps:\n      - uses: actions/create-github-app-token@v2"
+assert marker in s, "report job layout changed; update this test"
+s = s.replace(marker, "    steps:\n      - uses: actions/checkout@v7\n      - uses: actions/create-github-app-token@v2", 1)
+open(p, "w").write(s)
+EOF
+expect fail "the Judge report job checking out code"
+
+fixture
+"$python" - "$work/case/.github/workflows/judge.yml" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace("    environment: centaur-status-writer\n", "", 1)
+open(p, "w").write(s)
+EOF
+expect fail "the Judge report job using the App key without the environment"
+
+fixture
+"$python" - "$work/case/.github/rulesets/main.json" <<'EOF'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+for r in d["rules"]:
+    if r["type"] == "required_status_checks":
+        for c in r["parameters"]["required_status_checks"]:
+            if c["context"] == "Judge (default branch)":
+                c["integration_id"] = 15368
+json.dump(d, open(p, "w"))
+EOF
+expect fail "the ruleset binding Judge (default branch) to GitHub Actions"
+
+fixture
+"$python" - "$work/case/.github/workflows/judge.yml" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+assert "\n  workflow_run:\n" in s, "Judge trigger layout changed; update this test"
+s = s.replace("\n  workflow_run:\n", "\n  pull_request:\n  workflow_run:\n", 1)
+open(p, "w").write(s)
+EOF
+expect fail "the Judge workflow gaining a pull_request trigger"
+
+if ((failed)); then
+  echo "status-writer tests failed"
+  exit 1
+fi
+echo "status-writer tests: ok"

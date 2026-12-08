@@ -1,50 +1,57 @@
 name: Judge
 
 # Judges the candidate with the judge named by the protected marker on the
-# default branch. pull_request_target always runs this file as it is on the
-# default branch, so a pull request cannot edit the judge or this workflow to
-# judge itself.
+# default branch, and posts the result as the `Judge (default branch)` commit
+# status on the pull request's head.
+#
+# Trigger. workflow_run always runs this file as it is on the default branch,
+# so a pull request cannot edit the judge or this workflow to judge itself.
+# (pull_request_target would also run from the default branch, but in this
+# public repository its runs fail at startup before any job runs.)
 #
 # Untrusted code. Building the candidate runs its build scripts and proc macros
 # in the default branch's Actions scope, where they can reach the runner's
 # runtime token and write cache entries. So:
-# - Pull requests from forks are refused here, before any candidate code runs.
-#   A maintainer who has read the change pushes it to a branch of this
-#   repository to have it judged.
+# - Pull requests from forks are refused before any candidate code runs. A
+#   maintainer who has read the change pushes it to a branch of this repository
+#   to have it judged.
 # - No workflow in this repository restores an Actions cache, so there is no
 #   cache to poison. CI's "Workflow policy" job enforces that.
-# - The job holds no secrets, uses a read-only token and never persists
-#   credentials.
+# - The job that runs candidate code has a read-only token, no secrets and no
+#   environment, and never persists credentials. Only the separate report job
+#   can write a status, through the dedicated status App; it checks out nothing
+#   and trusts only the judge job's result.
 # The candidate still runs on the same runner as the judge. The real judge must
 # run the candidate contained, so the code under test cannot alter the verdict.
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
   push:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: judge-${{ github.event.pull_request.number || github.ref }}
+  group: judge-${{ github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: true
 
 jobs:
   judge:
-    name: Judge (default branch)
+    name: Judge run
     if: >-
-      github.event_name != 'pull_request_target' ||
-      github.event.pull_request.base.ref == github.event.repository.default_branch
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.event == 'pull_request'
     runs-on: macos-latest
+    permissions:
+      contents: read
+    env:
+      CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name || github.repository }}
     steps:
       - name: Refuse pull requests from forks
-        if: >-
-          github.event_name == 'pull_request_target' &&
-          github.event.pull_request.head.repo.full_name != github.repository
-        env:
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        if: env.HEAD_REPO != github.repository
         run: |
           echo "::error::Not judged: the head is in a fork ($HEAD_REPO). Fork code is never built in this repository's trust scope. A maintainer can push the reviewed change to a branch here."
           exit 1
@@ -62,7 +69,11 @@ jobs:
         run: |
           revision=$(bash trusted/.github/scripts/resolve-judging-revision.sh trusted)
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
-          echo "Judging revision: \`$revision\`" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "Judging revision: \`$revision\`"
+            echo
+            echo "Candidate: \`$CANDIDATE_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check out the judge at the judging revision
         uses: actions/checkout@v7
@@ -74,19 +85,63 @@ jobs:
       - name: Check out the candidate
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ env.CANDIDATE_SHA }}
           path: candidate
           persist-credentials: false
-
-      - name: Record what was judged
-        env:
-          CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          echo "Candidate: \`$CANDIDATE\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install the candidate's pinned toolchain
         working-directory: candidate
         run: rustup toolchain install
 
+      # Run from the trusted checkout, so a pull request cannot edit or skip it.
+      # Installed before any candidate code runs.
+      - name: Check the candidate's status writers
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "pyyaml==6.0.2"
+          "$RUNNER_TEMP/venv/bin/python" trusted/.github/scripts/check-status-writers.py candidate
+
       - name: Run the judge
         run: bash judge-src/judge/run.sh "$GITHUB_WORKSPACE/candidate"
+
+  report:
+    name: Report Judge status
+    needs: judge
+    if: >-
+      always() &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    # The status is written by the dedicated status App, from an environment
+    # that only the default branch may use. The ruleset binds the required
+    # `Judge (default branch)` status to that App, so a pull request's own
+    # workflow cannot satisfy it with an Actions token. This job checks out
+    # nothing and runs no pull-request code; it trusts only needs.judge.result
+    # and binds the status to workflow_run.head_sha.
+    environment: centaur-status-writer
+    permissions: {}
+    steps:
+      - uses: actions/create-github-app-token@v2
+        id: status-token
+        with:
+          app-id: ${{ vars.CENTAUR_STATUS_APP_ID }}
+          private-key: ${{ secrets.CENTAUR_STATUS_APP_PRIVATE_KEY }}
+          permission-statuses: write
+
+      - name: Post `Judge (default branch)` on the pull request head
+        env:
+          GH_TOKEN: ${{ steps.status-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          RESULT: ${{ needs.judge.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case "$RESULT" in
+            success) state=success; description="The pinned judge accepted this commit" ;;
+            *)       state=failure; description="Judge result: $RESULT" ;;
+          esac
+          gh api --method POST "repos/$REPO/statuses/$SHA" \
+            -f state="$state" \
+            -f context="Judge (default branch)" \
+            -f description="$description" \
+            -f target_url="$RUN_URL"
