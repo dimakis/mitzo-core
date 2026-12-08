@@ -28,4 +28,11 @@ the default branch, checks out `judge/` at that revision, and runs it against th
 pull request's head. The pull request's own changes to `judge/` or to the
 workflow are never used to judge it. Any other marker value fails the check.
 
+Pull requests from forks are refused before any of their code runs, because the
+Judge builds the candidate in the default branch's Actions scope. A maintainer
+pushes a reviewed fork change to a branch of this repository to have it judged.
+
+The candidate still runs on the same runner as the judge. The real judge must
+run it contained, so the code under test cannot change the verdict.
+
 The stub only proves the candidate builds. It is not conformance.

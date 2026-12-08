@@ -1,0 +1,3 @@
+# Public-safety exemptions. Protected path: a change needs the owner's review.
+# One per line, tab-separated: <file path>	<exact matched text>	<reason>
+# All three fields are required. Entries that match nothing are reported as stale.

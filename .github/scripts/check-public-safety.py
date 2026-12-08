@@ -7,10 +7,16 @@ identifiers, personal email addresses, or references to the private workspace.
 
 Usage: check-public-safety.py [ROOT]
 
-Scans every file tracked by Git under ROOT (default: current directory). A line
-can be exempted only by an inline marker `public-safety: allow` together with a
-reason; this script and the files under .github/ are protected paths, so a new
-exemption needs the owner's review.
+Scans every file tracked by Git under ROOT (default: current directory).
+
+Exemptions live only in .github/public-safety-allowlist.tsv, a protected path,
+so adding one needs the owner's review. Each line is
+
+    <file path><TAB><exact matched text><TAB><reason>
+
+The reason is required. An entry exempts that exact text in that one file. An
+entry that no longer matches anything is reported, so stale exemptions do not
+linger. There is no inline exemption marker.
 """
 
 from __future__ import annotations
@@ -20,7 +26,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ALLOW_MARKER = "public-safety: allow"
+ALLOWLIST = Path(".github/public-safety-allowlist.tsv")
 
 # (name, pattern, why)
 RULES: list[tuple[str, re.Pattern[str], str]] = [
@@ -59,6 +65,8 @@ RULES: list[tuple[str, re.Pattern[str], str]] = [
     ),
 ]
 
+SKIP_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".zip", ".gz"}
+
 
 def is_public_email(address: str) -> bool:
     """No-reply and documentation addresses identify nobody."""
@@ -70,40 +78,68 @@ def is_public_email(address: str) -> bool:
     )
 
 
-SKIP_SUFFIXES ={".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".zip", ".gz"}
-
-
-def tracked_files(root: Path) -> list[Path]:
+def tracked_files(root: Path) -> list[str]:
     out = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z"],
         check=True,
         capture_output=True,
     ).stdout
-    return [root / p for p in out.decode().split("\0") if p]
+    return [p for p in out.decode().split("\0") if p]
+
+
+def load_allowlist(root: Path) -> tuple[dict[tuple[str, str], int], list[str]]:
+    """Return {(path, text): line number} and any problems with the file."""
+    entries: dict[tuple[str, str], int] = {}
+    problems: list[str] = []
+    path = root / ALLOWLIST
+    if not path.is_file():
+        return entries, problems
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 3 or not all(f.strip() for f in fields):
+            problems.append(
+                f"{ALLOWLIST}:{lineno}: an exemption needs exactly three tab-separated "
+                "fields, all non-empty: path, exact text, reason"
+            )
+            continue
+        entries[(fields[0], fields[1])] = lineno
+    return entries, problems
 
 
 def scan(root: Path) -> list[str]:
     me = Path(__file__).resolve()
-    problems: list[str] = []
-    for path in tracked_files(root):
-        if path.resolve() == me or path.suffix.lower() in SKIP_SUFFIXES or not path.is_file():
+    allowed, problems = load_allowlist(root)
+    used: set[tuple[str, str]] = set()
+    for rel in tracked_files(root):
+        path = root / rel
+        if (
+            path.resolve() == me
+            or Path(rel) == ALLOWLIST
+            or path.suffix.lower() in SKIP_SUFFIXES
+            or not path.is_file()
+        ):
             continue
         try:
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
-            problems.append(f"{path.relative_to(root)}: not UTF-8 text; cannot be scanned")
+            problems.append(f"{rel}: not UTF-8 text; cannot be scanned")
             continue
         for lineno, line in enumerate(text.splitlines(), 1):
-            if ALLOW_MARKER in line:
-                continue
             for name, pattern, why in RULES:
                 for match in pattern.finditer(line):
-                    if name == "email" and is_public_email(match.group(0)):
+                    found = match.group(0)
+                    if name == "email" and is_public_email(found):
                         continue
-                    problems.append(
-                        f"{path.relative_to(root)}:{lineno}: [{name}] {why}: {match.group(0)!r}"
-                    )
+                    if (rel, found) in allowed:
+                        used.add((rel, found))
+                        continue
+                    problems.append(f"{rel}:{lineno}: [{name}] {why}: {found!r}")
                     break
+    for key, lineno in allowed.items():
+        if key not in used:
+            problems.append(f"{ALLOWLIST}:{lineno}: stale exemption, matches nothing: {key[0]} {key[1]!r}")
     return problems
 
 
