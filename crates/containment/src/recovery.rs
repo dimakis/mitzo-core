@@ -148,7 +148,9 @@ pub fn recover<H: Host, J: LaunchJournal>(
                 .push((session.clone(), RecoveryAction::Inconsistent(why)));
             continue;
         }
-        if f.ended == Some(EndRecord::Quiesced) && f.inconsistent.is_none() {
+        // A recorded quiescence closes the lifecycle whatever else its records
+        // say: an inconsistent session that recovery ended is done.
+        if f.ended == Some(EndRecord::Quiesced) {
             if !f.markers_removed {
                 store.remove(session).map_err(RecoveryError::Markers)?;
                 journal
@@ -441,6 +443,15 @@ mod tests {
             matches!(r.sessions[0].1, RecoveryAction::Ended(Stage::Inconsistent(_), ref o) if o.is_quiesced())
         );
         assert_eq!(h.live_members(), 0);
+        // Once ended, the session is closed: later starts have nothing to do.
+        let r2 = recover(&h, &j, &store, &policy()).unwrap();
+        assert!(r2.sessions.is_empty() && r2.all_quiesced(), "{r2:?}");
+        assert!(
+            recover(&h, &j, &store, &policy())
+                .unwrap()
+                .sessions
+                .is_empty()
+        );
     }
 
     #[test]
