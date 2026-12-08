@@ -6,8 +6,10 @@ name: Judge
 #
 # Trigger. workflow_run always runs this file as it is on the default branch,
 # so a pull request cannot edit the judge or this workflow to judge itself.
-# (pull_request_target would also run from the default branch, but in this
-# public repository its runs fail at startup before any job runs.)
+# (pull_request_target would also run from the default branch, but GitHub
+# restricts it on public repositories by default since December 2026, and runs
+# fail at startup. The repository keeps that default rather than loosening its
+# Actions policy.)
 #
 # Untrusted code. Building the candidate runs its build scripts and proc macros
 # in the default branch's Actions scope, where they can reach the runner's
