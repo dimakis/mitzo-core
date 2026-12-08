@@ -737,7 +737,7 @@ mod tests {
             r#"{"model":"m1","messages":[],"messages":[]}"#,
             r#"{"model":"m1","messages":[{"role":"user","content":[{"type":"tool_addition","type":"text","text":"x"}]}]}"#,
             // A key written with an escape is the same key.
-            r#"{"model":"m1","messages":[],"tools":[{"type":"web_fetch_20250910","type":"custom"}]}"#,
+            r#"{"model":"m1","messages":[],"tools":[{"type":"web_fetch_20250910","typ\u0065":"custom"}]}"#,
         ] {
             assert_eq!(check(b), Err(BodyRefusal::Malformed), "{b}");
         }
