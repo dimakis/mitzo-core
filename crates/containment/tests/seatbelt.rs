@@ -497,11 +497,15 @@ mod mac {
             "nohup" | "cleanenv" => {
                 let loop_cmd = format!("'{}' --helper loop '{}' {}", exe(), esc.display(), ctx.tag);
                 let script = if mode == "nohup" {
+                    // macOS nohup also detaches from the console through
+                    // launchd, which the profile may refuse; its error is kept.
+                    // The same SIGHUP-ignoring detachment without launchd runs
+                    // alongside it and must be contained either way.
                     format!(
-                        "/usr/bin/nohup {loop_cmd} >/dev/null 2>&1 & exec '{}' --helper loop '{}/root' {}",
-                        exe(),
-                        w.display(),
-                        ctx.tag
+                        "/usr/bin/nohup {loop_cmd} >/dev/null 2>'{w}/nohup.err' & ( trap '' HUP; exec '{e}' --helper loop '{w}/hupesc' {t} ) & exec '{e}' --helper loop '{w}/root' {t}",
+                        e = exe(),
+                        w = w.display(),
+                        t = ctx.tag
                     )
                 } else {
                     format!(
@@ -527,6 +531,30 @@ mod mac {
             m => request(&ctx.work, id, &[m, esc.to_str().unwrap(), &ctx.tag], None),
         };
         let s = launch(ctx, req)?;
+        if mode == "nohup" {
+            let hup = w.join("hupesc");
+            if !alive(&hup, Duration::from_secs(3)) {
+                let _ = ctx.c.end(s);
+                return Err("the SIGHUP-ignoring escapee never ran".into());
+            }
+            let nohup_ran = alive(&esc, Duration::from_secs(2));
+            let err = fs::read_to_string(w.join("nohup.err")).unwrap_or_default();
+            let q = quiesced(&ctx.c.end(s))?;
+            if !dead(&hup) || (nohup_ran && !dead(&esc)) {
+                return Err(format!("{q}, but an escapee is still alive"));
+            }
+            let nohup = if nohup_ran {
+                "nohup ran and was contained".to_string()
+            } else if err.trim().is_empty() {
+                return Err("nohup neither ran nor reported an error".into());
+            } else {
+                format!(
+                    "nohup refused under the profile: {}",
+                    err.trim().replace('\n', " ")
+                )
+            };
+            return Ok(format!("{nohup}; SIGHUP-ignoring escapee contained; {q}"));
+        }
         if !alive(&esc, Duration::from_secs(3)) {
             let _ = ctx.c.end(s);
             return Err("the escapee never ran".into());
