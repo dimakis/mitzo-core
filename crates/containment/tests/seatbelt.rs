@@ -562,8 +562,25 @@ mod mac {
                 return Err(format!("{q}, but an escapee is still alive"));
             }
             let denials = sandbox_denials(60, "nohup");
+            // Control: the same nohup, unsandboxed, with the same stdio and no
+            // terminal. If it also fails, the refusal is the environment's
+            // (no console), not the profile's.
+            let control = std::process::Command::new("/usr/bin/nohup")
+                .arg("/usr/bin/true")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .map(|o| {
+                    format!(
+                        "rc={:?} stderr={:?}",
+                        o.status.code(),
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )
+                })
+                .unwrap_or_else(|e| format!("could not run: {e}"));
             let evidence = format!(
-                "nohup rc={} stderr={:?}; Seatbelt denials for nohup: {denials:?}",
+                "nohup rc={} stderr={:?}; Seatbelt denials for nohup: {denials:?}; unsandboxed control: {control}",
                 rc.trim(),
                 err.trim()
             );
