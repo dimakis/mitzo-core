@@ -1,6 +1,6 @@
 [package]
 name = "mitzo-containment"
-description = "Per-session process containment for the Mitzo kernel (placeholder)"
+description = "Per-session process containment for the Mitzo kernel: gated launch, marker-pair membership, audit-token termination, recovery and a start-up self-test"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,3 +11,18 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+libc = "0.2"
+
+# The trusted gate. The kernel spawns it inside the session profile; it reports
+# ready and runs the session's first program only when the kernel releases it.
+[[bin]]
+name = "mitzo-containment-gate"
+path = "src/bin/gate.rs"
+
+# Seatbelt integration tests. They need an unsandboxed macOS process (an agent's
+# own sandbox refuses a nested one), so they use a custom harness that skips
+# outside macOS and fails, rather than skips, under CI. See tests/seatbelt.rs.
+[[test]]
+name = "seatbelt"
+path = "tests/seatbelt.rs"
+harness = false
