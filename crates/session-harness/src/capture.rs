@@ -30,12 +30,15 @@ impl Captured {
 }
 
 /// A reader thread draining one pipe.
+/// Used by the macOS launch path; portable so its tests run everywhere.
 #[derive(Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct Collector {
     buf: Arc<Mutex<Captured>>,
     done: Arc<AtomicBool>,
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl Collector {
     pub(crate) fn spawn(mut src: impl Read + Send + 'static, limit: usize) -> Collector {
         let buf = Arc::new(Mutex::new(Captured::default()));
