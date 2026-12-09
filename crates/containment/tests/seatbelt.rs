@@ -241,52 +241,6 @@ mod mac {
                 fs::write(s(3), out).ok();
                 witness_loop(&format!("{}.w", s(3)));
             }
-            "pidinfo" => {
-                // DIAGNOSTIC (temporary): which proc_pidinfo targets the
-                // profile allows: self, a forked child (same sandbox), the
-                // parent and launchd.
-                let probe = |pid: i32| {
-                    // SAFETY: zeroed is a valid proc_bsdinfo; the buffer is
-                    // exactly the size passed.
-                    let mut b: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-                    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-                    let r = unsafe {
-                        libc::proc_pidinfo(
-                            pid,
-                            libc::PROC_PIDTBSDINFO,
-                            0,
-                            &mut b as *mut _ as *mut libc::c_void,
-                            size,
-                        )
-                    };
-                    if r == size {
-                        "ok".to_string()
-                    } else {
-                        format!(
-                            "err{}",
-                            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
-                        )
-                    }
-                };
-                let c = unsafe { libc::fork() };
-                if c == 0 {
-                    std::thread::sleep(Duration::from_secs(5));
-                    std::process::exit(0);
-                }
-                std::thread::sleep(Duration::from_millis(100));
-                let me = std::process::id() as i32;
-                let parent = unsafe { libc::getppid() };
-                println!(
-                    "self={} child={} parent={} launchd={}",
-                    probe(me),
-                    probe(c),
-                    probe(parent),
-                    probe(1)
-                );
-                unsafe { libc::kill(c, libc::SIGKILL) };
-                unsafe { libc::waitpid(c, std::ptr::null_mut(), 0) };
-                std::process::exit(0);
-            }
             "kernel" => kernel_crash(a),
             other => {
                 eprintln!("unknown helper {other}");
@@ -554,10 +508,11 @@ mod mac {
             "nohup" | "cleanenv" => {
                 let loop_cmd = format!("'{}' --helper loop '{}' {}", exe(), esc.display(), ctx.tag);
                 let script = if mode == "nohup" {
-                    // macOS nohup also detaches from the console through
-                    // launchd, which the profile may refuse; its error is kept.
-                    // The same SIGHUP-ignoring detachment without launchd runs
-                    // alongside it and must be contained either way.
+                    // macOS nohup also detaches from the console, which the
+                    // version 1 `(deny process-info*)` refuses (see the profile
+                    // module docs); its error is kept. The same SIGHUP-ignoring
+                    // detachment without nohup runs alongside it and must be
+                    // contained either way.
                     format!(
                         "( /usr/bin/nohup {loop_cmd} >/dev/null 2>'{w}/nohup.err'; echo $? > '{w}/nohup.rc' ) & ( trap '' HUP; exec '{e}' --helper loop '{w}/hupesc' {t} ) & exec '{e}' --helper loop '{w}/root' {t}",
                         e = exe(),
@@ -659,94 +614,6 @@ mod mac {
             return Err(format!("{q}, but the escapee is still alive"));
         }
         Ok(q)
-    }
-
-    /// DIAGNOSTIC (temporary): run `nohup /usr/bin/true` under `sandbox-exec`
-    /// with the rendered version 1 profile and variants of it, to isolate the
-    /// rule that refuses nohup. Always passes; the report is the evidence.
-    fn nohup_probe(ctx: &Ctx) -> Outcome {
-        let id = "nohup-probe";
-        let p = profile(&ctx.work, id, None);
-        let mdir = ctx.work.join("probe-markers");
-        fs::create_dir_all(&mdir).unwrap();
-        let mdir = fs::canonicalize(mdir).unwrap();
-        let base = p
-            .render(&mdir.join("a"), &mdir.join("b"), &gate())
-            .map_err(|e| e.to_string())?
-            .text;
-        let without_last = {
-            let mut l: Vec<&str> = base.lines().collect();
-            l.pop();
-            l.join("\n") + "\n"
-        };
-        // Round 3: round 2 showed target filters (self, same-sandbox) never
-        // match nohup's pidinfo check, and its denials all come from one
-        // long-lived kernel thread: likely a check with no target process.
-        // Allow pidinfo with no target, then deny it again for any other
-        // process; the pidinfo helper shows what that exposes.
-        let untargeted =
-            "(allow process-info-pidinfo)\n(deny process-info-pidinfo (target others))\n";
-        let notself = "(allow process-info-pidinfo)\n(deny process-info-pidinfo (require-not (target self)))\n";
-        let variants: Vec<(&str, String)> = vec![
-            ("v1", base.clone()),
-            ("no-pi-deny", without_last),
-            (
-                "pidinfo-any",
-                format!("{base}(allow process-info-pidinfo)\n"),
-            ),
-            ("untargeted-deny-others", format!("{base}{untargeted}")),
-            ("untargeted-deny-not-self", format!("{base}{notself}")),
-        ];
-        let mut report = Vec::new();
-        for (name, text) in variants {
-            let info = std::process::Command::new("/usr/bin/sandbox-exec")
-                .arg("-p")
-                .arg(&text)
-                .arg(exe())
-                .args(["--helper", "pidinfo"])
-                .stdin(std::process::Stdio::null())
-                .output()
-                .map(|o| {
-                    format!(
-                        "{} {}",
-                        String::from_utf8_lossy(&o.stdout).trim(),
-                        String::from_utf8_lossy(&o.stderr).trim()
-                    )
-                })
-                .unwrap_or_else(|e| format!("could not run: {e}"));
-            // `wait` keeps sh as nohup's parent (no exec of a last command);
-            // the first stdout line is nohup's pid.
-            let out = std::process::Command::new("/usr/bin/sandbox-exec")
-                .arg("-p")
-                .arg(&text)
-                .arg("/bin/sh")
-                .arg("-c")
-                .arg("/usr/bin/nohup /usr/bin/true & p=$!; echo $p; wait $p")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .output();
-            let line = match out {
-                Ok(o) => {
-                    let pid = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                    std::thread::sleep(Duration::from_millis(1500));
-                    let d = sandbox_denials(20, &format!("nohup({pid})"));
-                    format!(
-                        "{name}: pidinfo [{info}]; nohup rc={:?} pid={pid} stderr={:?} denials={d:?}",
-                        o.status.code(),
-                        String::from_utf8_lossy(&o.stderr).trim()
-                    )
-                }
-                Err(e) => format!("{name}: could not run: {e}"),
-            };
-            // Also as a GitHub annotation, readable without the job log.
-            println!(
-                "::notice title=nohup probe {name}::{}",
-                line.replace('%', "%25")
-            );
-            report.push(line);
-        }
-        Ok(report.join(" || "))
     }
 
     /// Recent Seatbelt deny lines from the unified log that mention `needle`
@@ -927,8 +794,6 @@ mod mac {
                 &mut results,
             );
         }
-
-        run_mode(&ctx, "DIAGNOSTIC nohup probe", nohup_probe, &mut results);
 
         for m in [
             "plain",
