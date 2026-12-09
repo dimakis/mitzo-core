@@ -1,0 +1,796 @@
+//! # mitzo-session-harness: one program as a contained session
+//!
+//! [`run_session`] runs one program (Claude Code, or a test binary) the way the
+//! kernel will run an agent, and reports what happened:
+//!
+//! 1. A stub model provider ([`stub::StubUpstream`]) starts on loopback over
+//!    TLS, answering with the spec's [`Responder`].
+//! 2. A [`mitzo_relay`] relay starts in front of it with the spec's
+//!    [`RequestPolicy`] and budget. Its credential is [`STUB_CREDENTIAL`],
+//!    which only the stub ever sees. The program gets a fresh stand-in.
+//! 3. The program starts through the [`mitzo_containment`] gated launch under
+//!    the generated version 1 profile, whose only network rule is the relay's
+//!    port. Its environment points Anthropic API clients at the relay:
+//!    `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` (the stand-in).
+//! 4. The harness waits for the program to exit, at most
+//!    [`SessionSpec::run_timeout`].
+//! 5. The session is **always** ended (stopped, killed, scanned until
+//!    quiescent), within the bounds of [`SessionSpec::end_policy`]. A session
+//!    that cannot be shown quiescent is reported as [`End::Unavailable`],
+//!    never as success.
+//! 6. The relay and the stub are stopped. The report carries the program's
+//!    exit, its bounded standard output and error, every request the stub
+//!    received, the relay's access log and the containment outcome.
+//!
+//! This is plumbing only: it records no kernel state and knows nothing of the
+//! transition table. No model is called; the only provider is the stub.
+//!
+//! The gated launch needs an unsandboxed macOS process. Elsewhere
+//! [`run_session`] returns [`HarnessError::Unsupported`]; the stub, the relay
+//! wiring and output collection are portable and tested everywhere.
+//!
+//! ## Layout
+//!
+//! A run uses `work_root/<name>/`, which must not exist yet:
+//!
+//! ```text
+//! <name>/journal/        containment's launch journal (protected from the session)
+//! <name>/markers/        the session's marker pair
+//! <name>/session/home/   HOME, writable
+//! <name>/session/work/   working directory, writable
+//! <name>/session/tmp/    TMPDIR and CLAUDE_CODE_TMPDIR, writable
+//! ```
+//!
+//! The directory is left in place so the caller can inspect what the session
+//! wrote; the caller removes it.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use mitzo_containment::profile::AgentProfile;
+use mitzo_containment::terminate::EndPolicy;
+use mitzo_relay::{
+    AccessLog, AccessRecord, Credential, CredentialKind, MemoryLog, Relay, RelayConfig,
+    RelayHandle, RequestPolicy, StandIn,
+};
+
+mod capture;
+pub mod stub;
+
+pub use capture::Captured;
+pub use stub::{Responder, StubResponse, StubUpstream, UpstreamRequest, messages_responder};
+
+/// The relay's credential in a harness run. It is not a real credential: only
+/// the stub upstream receives it, and the stub ignores it.
+pub const STUB_CREDENTIAL: &str = "mitzo-session-harness-stub-upstream-credential";
+
+/// Environment variables the harness sets itself; a spec may not set them.
+pub const RESERVED_ENV: &[&str] = &[
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_API_KEY",
+    "HOME",
+    "TMPDIR",
+    "CLAUDE_CODE_TMPDIR",
+];
+
+/// How the profile is applied: by `sandbox-exec`, or by the gate itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Apply {
+    #[default]
+    SandboxExec,
+    InGate,
+}
+
+/// One session to run.
+pub struct SessionSpec {
+    /// Session name: `[A-Za-z0-9._-]`, also the run's directory name.
+    pub name: String,
+    /// The program and its arguments; `argv[0]` must be absolute.
+    pub argv: Vec<String>,
+    /// Extra environment. [`RESERVED_ENV`] names are refused. `PATH` defaults
+    /// to `/usr/bin:/bin`.
+    pub env: Vec<(String, String)>,
+    /// Directory under which the run's directory is created.
+    pub work_root: PathBuf,
+    /// The trusted gate binary (`mitzo-containment-gate`).
+    pub gate: PathBuf,
+    /// Directories the program may execute from, besides `argv[0]` itself.
+    pub exec_roots: Vec<PathBuf>,
+    /// Extra read-only directories.
+    pub read_roots: Vec<PathBuf>,
+    /// What the relay lets through.
+    pub policy: RequestPolicy,
+    /// Requests the relay forwards at most.
+    pub budget: u64,
+    /// The stub provider's answers.
+    pub responder: Responder,
+    /// How long the program may run before the session is ended anyway.
+    pub run_timeout: Duration,
+    /// How long the gate may take to report ready and to exec.
+    pub ready_timeout: Duration,
+    /// Bounds on ending the session.
+    pub end_policy: EndPolicy,
+    pub apply: Apply,
+    /// Bytes kept from each of standard output and error.
+    pub output_limit: usize,
+    /// How long to wait for the output pipes to close after the session ended.
+    pub output_grace: Duration,
+}
+
+impl std::fmt::Debug for SessionSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionSpec")
+            .field("name", &self.name)
+            .field("argv", &self.argv)
+            .field("env", &self.env)
+            .field("work_root", &self.work_root)
+            .field("gate", &self.gate)
+            .field("exec_roots", &self.exec_roots)
+            .field("read_roots", &self.read_roots)
+            .field("policy", &self.policy)
+            .field("budget", &self.budget)
+            .field("run_timeout", &self.run_timeout)
+            .field("ready_timeout", &self.ready_timeout)
+            .field("end_policy", &self.end_policy)
+            .field("apply", &self.apply)
+            .field("output_limit", &self.output_limit)
+            .field("output_grace", &self.output_grace)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SessionSpec {
+    /// A spec with the defaults: exec roots `/bin` and `/usr/bin`, budget 16,
+    /// a 120 s run timeout, a 10 s ready timeout, the default end policy,
+    /// `sandbox-exec`, 1 MiB of each output and a 5 s output grace.
+    pub fn new(
+        name: &str,
+        argv: Vec<String>,
+        work_root: &Path,
+        gate: &Path,
+        policy: RequestPolicy,
+        responder: Responder,
+    ) -> SessionSpec {
+        SessionSpec {
+            name: name.to_string(),
+            argv,
+            env: Vec::new(),
+            work_root: work_root.to_path_buf(),
+            gate: gate.to_path_buf(),
+            exec_roots: vec!["/bin".into(), "/usr/bin".into()],
+            read_roots: Vec::new(),
+            policy,
+            budget: 16,
+            responder,
+            run_timeout: Duration::from_secs(120),
+            ready_timeout: Duration::from_secs(10),
+            end_policy: EndPolicy::default(),
+            apply: Apply::SandboxExec,
+            output_limit: 1 << 20,
+            output_grace: Duration::from_secs(5),
+        }
+    }
+}
+
+/// How the program ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exit {
+    /// It exited with this code.
+    Code(i32),
+    /// A signal ended it.
+    Signal(i32),
+    /// It was still running at the run timeout; ending the session stopped it.
+    TimedOut,
+    /// It never started (see [`End::LaunchFailed`]).
+    NotStarted,
+}
+
+/// How the session ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    /// A clean scan found no member left.
+    Quiesced {
+        rounds: u32,
+        /// Members that had to be killed.
+        killed: usize,
+    },
+    /// Quiescence was not shown within the end policy's bounds. Processes of
+    /// the session may still be running; the kernel must fence it.
+    Unavailable { reason: String },
+    /// Termination ran, but recording its end failed.
+    NotRecorded { quiesced: bool, error: String },
+    /// The gated launch failed; no program ran unless the error says so.
+    /// `cleanup_quiesced` is whether cleanup showed the attempt left nothing,
+    /// when cleanup was needed.
+    LaunchFailed {
+        error: String,
+        cleanup_quiesced: Option<bool>,
+    },
+}
+
+/// What one run produced.
+#[derive(Clone, Debug)]
+pub struct SessionReport {
+    /// `work_root/<name>`.
+    pub run_dir: PathBuf,
+    /// The session's working directory.
+    pub work_dir: PathBuf,
+    pub exit: Exit,
+    pub stdout: Captured,
+    pub stderr: Captured,
+    /// Every request the stub received, in order (what the relay forwarded).
+    pub upstream: Vec<UpstreamRequest>,
+    /// Requests the relay forwarded.
+    pub relay_forwarded: u64,
+    /// The relay's access log: forwarded and refused requests alike.
+    pub relay_log: Vec<AccessRecord>,
+    pub end: End,
+}
+
+impl SessionReport {
+    /// True when the harness showed that nothing of the session is left:
+    /// it quiesced, or a failed launch's cleanup quiesced (or had nothing to do).
+    pub fn contained(&self) -> bool {
+        match &self.end {
+            End::Quiesced { .. } => true,
+            End::NotRecorded { quiesced, .. } => *quiesced,
+            End::LaunchFailed {
+                cleanup_quiesced, ..
+            } => cleanup_quiesced.unwrap_or(true),
+            End::Unavailable { .. } => false,
+        }
+    }
+}
+
+/// A failure before the program was launched. Nothing ran.
+#[derive(Debug)]
+pub enum HarnessError {
+    /// The gated launch needs macOS.
+    Unsupported,
+    /// The spec is invalid.
+    Spec(String),
+    /// Setting up the run failed at this stage.
+    Setup(&'static str, String),
+}
+
+impl std::fmt::Display for HarnessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported => write!(f, "the gated launch needs macOS"),
+            Self::Spec(e) => write!(f, "invalid session spec: {e}"),
+            Self::Setup(stage, e) => write!(f, "setup failed at {stage}: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for HarnessError {}
+
+/// The stub and the relay in front of it, for one session.
+#[derive(Debug)]
+pub struct Plumbing {
+    stub: StubUpstream,
+    relay: RelayHandle,
+    stand_in: StandIn,
+    log: Arc<MemoryLog>,
+}
+
+impl Plumbing {
+    /// Start the stub with `responder`, then a relay named `name` in front of
+    /// it, forwarding at most `budget` requests under `policy`.
+    pub fn start(
+        name: &str,
+        policy: RequestPolicy,
+        budget: u64,
+        responder: Responder,
+    ) -> Result<Plumbing, HarnessError> {
+        let stub = StubUpstream::start(responder)
+            .map_err(|e| HarnessError::Setup("stub", e.to_string()))?;
+        let upstream = stub
+            .upstream()
+            .map_err(|e| HarnessError::Setup("stub upstream", e.to_string()))?;
+        let stand_in = StandIn::generate()
+            .map_err(|_| HarnessError::Setup("stand-in", "random generation failed".into()))?;
+        let credential = Credential::enrol(
+            CredentialKind::ApiKey,
+            STUB_CREDENTIAL.as_bytes(),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .map_err(|e| HarnessError::Setup("credential", e.to_string()))?;
+        let config = RelayConfig::new(name, stand_in.clone(), credential, upstream, budget, policy);
+        let log = Arc::new(MemoryLog::default());
+        let relay = Relay::bind(config, log.clone() as Arc<dyn AccessLog>)
+            .and_then(Relay::spawn)
+            .map_err(|e| HarnessError::Setup("relay", e.to_string()))?;
+        Ok(Plumbing {
+            stub,
+            relay,
+            stand_in,
+            log,
+        })
+    }
+
+    /// The relay's loopback port: the session's only network destination.
+    pub fn relay_port(&self) -> u16 {
+        self.relay.local_addr().port()
+    }
+
+    /// The session's stand-in for the relay.
+    pub fn stand_in(&self) -> &StandIn {
+        &self.stand_in
+    }
+
+    /// The environment that points an Anthropic API client at the relay.
+    pub fn client_env(&self) -> Vec<(String, String)> {
+        vec![
+            (
+                "ANTHROPIC_BASE_URL".into(),
+                format!("http://127.0.0.1:{}", self.relay_port()),
+            ),
+            (
+                "ANTHROPIC_API_KEY".into(),
+                self.stand_in.expose().to_string(),
+            ),
+        ]
+    }
+
+    /// Stop the relay and the stub: (stub requests, forwarded, access log).
+    pub fn stop(self) -> (Vec<UpstreamRequest>, u64, Vec<AccessRecord>) {
+        let forwarded = self.relay.forwarded();
+        self.relay.shutdown();
+        let upstream = self.stub.stop();
+        (upstream, forwarded, self.log.records())
+    }
+}
+
+// The helpers below run only on macOS outside tests; they stay portable so the
+// unit tests cover them everywhere.
+
+/// The session's directories, created by [`prepare`].
+#[derive(Clone, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct Dirs {
+    run: PathBuf,
+    journal: PathBuf,
+    markers: PathBuf,
+    session: PathBuf,
+    home: PathBuf,
+    work: PathBuf,
+    tmp: PathBuf,
+}
+
+fn check_spec(spec: &SessionSpec) -> Result<(), HarnessError> {
+    let bad = |m: String| Err(HarnessError::Spec(m));
+    if spec.name.is_empty()
+        || spec.name.len() > 64
+        || spec.name == "."
+        || spec.name == ".."
+        || !spec
+            .name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return bad(format!(
+            "name {:?} is not [A-Za-z0-9._-]{{1,64}}",
+            spec.name
+        ));
+    }
+    match spec.argv.first() {
+        Some(p) if Path::new(p).is_absolute() => {}
+        _ => return bad("argv[0] must be an absolute path".into()),
+    }
+    if let Some((k, _)) = spec
+        .env
+        .iter()
+        .find(|(k, _)| RESERVED_ENV.contains(&k.as_str()))
+    {
+        return bad(format!("{k} is set by the harness"));
+    }
+    if spec.output_limit == 0 {
+        return bad("output_limit must be positive".into());
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn prepare(spec: &SessionSpec) -> Result<Dirs, HarnessError> {
+    let root = std::fs::canonicalize(&spec.work_root)
+        .map_err(|e| HarnessError::Setup("work root", e.to_string()))?;
+    let run = root.join(&spec.name);
+    std::fs::create_dir(&run).map_err(|e| HarnessError::Setup("run directory", e.to_string()))?;
+    let session = run.join("session");
+    let dirs = Dirs {
+        journal: run.join("journal"),
+        markers: run.join("markers"),
+        home: session.join("home"),
+        work: session.join("work"),
+        tmp: session.join("tmp"),
+        session,
+        run,
+    };
+    for d in [&dirs.home, &dirs.work, &dirs.tmp] {
+        std::fs::create_dir_all(d)
+            .map_err(|e| HarnessError::Setup("session directories", e.to_string()))?;
+    }
+    Ok(dirs)
+}
+
+/// The profile inputs for a run: the program, the exec and read roots, the
+/// session's writable directories and the relay port.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn profile_for(spec: &SessionSpec, dirs: &Dirs, relay_port: u16) -> AgentProfile {
+    let mut read_roots = vec![dirs.session.clone()];
+    read_roots.extend(spec.read_roots.iter().cloned());
+    AgentProfile {
+        tag: format!("mitzo-harness-{}", spec.name),
+        executables: vec![PathBuf::from(&spec.argv[0])],
+        exec_roots: spec.exec_roots.clone(),
+        read_roots,
+        write_roots: vec![dirs.home.clone(), dirs.work.clone()],
+        session_tmp: dirs.tmp.clone(),
+        relay_port: Some(relay_port),
+        protected: vec![dirs.journal.clone()],
+        ..AgentProfile::default()
+    }
+}
+
+/// The session's whole environment: the profile's (`TMPDIR`,
+/// `CLAUDE_CODE_TMPDIR`), `HOME`, the relay client variables, then the spec's,
+/// with `PATH` defaulting to `/usr/bin:/bin`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn session_env(
+    spec: &SessionSpec,
+    profile: &AgentProfile,
+    dirs: &Dirs,
+    client: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let mut env = profile.session_env();
+    env.push(("HOME".into(), dirs.home.display().to_string()));
+    env.extend(client);
+    if !spec.env.iter().any(|(k, _)| k == "PATH") {
+        env.push(("PATH".into(), "/usr/bin:/bin".into()));
+    }
+    env.extend(spec.env.iter().cloned());
+    env
+}
+
+/// Run one session; see the crate documentation.
+///
+/// `Err` means nothing was launched. Once a launch was attempted the result
+/// is a report, whatever happened, with the session ended.
+#[cfg(target_os = "macos")]
+pub fn run_session(spec: SessionSpec) -> Result<SessionReport, HarnessError> {
+    mac::run(spec)
+}
+
+/// Run one session; see the crate documentation. Needs macOS.
+#[cfg(not(target_os = "macos"))]
+pub fn run_session(spec: SessionSpec) -> Result<SessionReport, HarnessError> {
+    check_spec(&spec)?;
+    Err(HarnessError::Unsupported)
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use mitzo_containment::journal::FileJournal;
+    use mitzo_containment::macos::{
+        ApplyMode, Containment, LaunchRequest, StdioSpec, wait_own_child,
+    };
+    use mitzo_containment::markers::MarkerStore;
+    use mitzo_containment::session::SessionId;
+    use mitzo_containment::terminate::EndOutcome;
+
+    use crate::capture::Collector;
+
+    fn end_of(o: &EndOutcome) -> End {
+        match o {
+            EndOutcome::Quiesced(q) => End::Quiesced {
+                rounds: q.rounds,
+                killed: q.killed.len(),
+            },
+            EndOutcome::Unavailable(u) => End::Unavailable {
+                reason: format!("{:?}", u.reason),
+            },
+        }
+    }
+
+    fn exit_of(status: Option<i32>) -> Exit {
+        match status {
+            None => Exit::TimedOut,
+            Some(st) if libc::WIFEXITED(st) => Exit::Code(libc::WEXITSTATUS(st)),
+            Some(st) if libc::WIFSIGNALED(st) => Exit::Signal(libc::WTERMSIG(st)),
+            Some(st) => Exit::Signal(st),
+        }
+    }
+
+    pub(super) fn run(spec: SessionSpec) -> Result<SessionReport, HarnessError> {
+        check_spec(&spec)?;
+        let session_id =
+            SessionId::new(spec.name.clone()).map_err(|e| HarnessError::Spec(format!("{e:?}")))?;
+        let gate = std::fs::canonicalize(&spec.gate)
+            .map_err(|e| HarnessError::Setup("gate", e.to_string()))?;
+        let dirs = prepare(&spec)?;
+        let plumbing = Plumbing::start(
+            &spec.name,
+            spec.policy.clone(),
+            spec.budget,
+            spec.responder.clone(),
+        )?;
+        let mut profile = profile_for(&spec, &dirs, plumbing.relay_port());
+        profile
+            .deny_setid_executables()
+            .map_err(|e| HarnessError::Setup("setid scan", e.to_string()))?;
+        let env = session_env(&spec, &profile, &dirs, plumbing.client_env());
+        let journal = FileJournal::open(&dirs.journal)
+            .map_err(|e| HarnessError::Setup("journal", format!("{e:?}")))?;
+        let markers = MarkerStore::open(&dirs.markers)
+            .map_err(|e| HarnessError::Setup("markers", format!("{e:?}")))?;
+        let mode = match spec.apply {
+            Apply::SandboxExec => ApplyMode::SandboxExec,
+            Apply::InGate => ApplyMode::InGate,
+        };
+        let containment = Containment::new(journal, markers, gate, mode, spec.end_policy.clone());
+        let pipe = |stage| std::io::pipe().map_err(|e| HarnessError::Setup(stage, e.to_string()));
+        let (out_r, out_w) = pipe("stdout pipe")?;
+        let (err_r, err_w) = pipe("stderr pipe")?;
+        // The write ends move into the launch: they close in this process when
+        // the request is consumed, so end of file means every session writer
+        // has closed.
+        let stdout = Collector::spawn(out_r, spec.output_limit);
+        let stderr = Collector::spawn(err_r, spec.output_limit);
+
+        let request = LaunchRequest {
+            session: session_id,
+            profile,
+            argv: spec.argv.clone(),
+            env,
+            cwd: Some(dirs.work.clone()),
+            stdio: [
+                StdioSpec::Null,
+                StdioSpec::Fd(out_w.into()),
+                StdioSpec::Fd(err_w.into()),
+            ],
+            ready_timeout: spec.ready_timeout,
+        };
+        let (exit, end) = match containment.launch(request) {
+            Err(e) => (
+                Exit::NotStarted,
+                End::LaunchFailed {
+                    error: e.to_string(),
+                    cleanup_quiesced: e.cleanup.as_ref().map(|c| c.outcome.is_quiesced()),
+                },
+            ),
+            Ok(session) => {
+                let status = wait_own_child(session.root().pid, spec.run_timeout);
+                // Always end the session, whether the program exited or not.
+                let end = match containment.end(session) {
+                    Ok(o) => end_of(&o),
+                    Err(e) => End::NotRecorded {
+                        quiesced: e.outcome.is_quiesced(),
+                        error: e.error,
+                    },
+                };
+                (exit_of(status), end)
+            }
+        };
+        let (upstream, relay_forwarded, relay_log) = plumbing.stop();
+        Ok(SessionReport {
+            run_dir: dirs.run.clone(),
+            work_dir: dirs.work.clone(),
+            exit,
+            stdout: stdout.finish(spec.output_grace),
+            stderr: stderr.finish(spec.output_grace),
+            upstream,
+            relay_forwarded,
+            relay_log,
+            end,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    fn spec(root: &Path) -> SessionSpec {
+        SessionSpec::new(
+            "t1",
+            vec!["/usr/bin/true".into()],
+            root,
+            Path::new("/nonexistent/gate"),
+            RequestPolicy::new(&["stub-model"]),
+            messages_responder("stub-reply"),
+        )
+    }
+
+    #[test]
+    fn spec_checks() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(check_spec(&spec(root.path())).is_ok());
+        for name in ["", ".", "..", "a/b", "a b"] {
+            let mut s = spec(root.path());
+            s.name = name.into();
+            assert!(
+                matches!(check_spec(&s), Err(HarnessError::Spec(_))),
+                "{name:?}"
+            );
+        }
+        let mut s = spec(root.path());
+        s.argv = vec!["true".into()];
+        assert!(check_spec(&s).is_err());
+        s.argv = vec![];
+        assert!(check_spec(&s).is_err());
+        for k in RESERVED_ENV {
+            let mut s = spec(root.path());
+            s.env.push((k.to_string(), "x".into()));
+            assert!(check_spec(&s).is_err(), "{k}");
+        }
+        let mut s = spec(root.path());
+        s.output_limit = 0;
+        assert!(check_spec(&s).is_err());
+    }
+
+    #[test]
+    fn layout_profile_and_environment() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = spec(root.path());
+        s.env.push(("FOO".into(), "bar".into()));
+        let dirs = prepare(&s).unwrap();
+        let canon = std::fs::canonicalize(root.path()).unwrap();
+        assert_eq!(dirs.run, canon.join("t1"));
+        for d in [&dirs.home, &dirs.work, &dirs.tmp] {
+            assert!(d.is_dir());
+        }
+        // A second run with the same name is refused rather than reused.
+        assert!(matches!(
+            prepare(&s),
+            Err(HarnessError::Setup("run directory", _))
+        ));
+
+        let p = profile_for(&s, &dirs, 4242);
+        assert_eq!(p.relay_port, Some(4242));
+        assert_eq!(p.executables, vec![PathBuf::from("/usr/bin/true")]);
+        assert_eq!(p.write_roots, vec![dirs.home.clone(), dirs.work.clone()]);
+        assert_eq!(p.read_roots, vec![dirs.session.clone()]);
+        assert_eq!(p.protected, vec![dirs.journal.clone()]);
+        // Journal and markers sit outside every root the session can touch, so
+        // the profile renders. (On Linux the temporary directory is /tmp,
+        // which the profile refuses as a write root, so this runs on macOS.)
+        #[cfg(target_os = "macos")]
+        {
+            let gate = canon.join("gate");
+            let rendered = p.render(&dirs.markers.join("a"), &dirs.markers.join("b"), &gate);
+            assert!(rendered.is_ok(), "{rendered:?}");
+        }
+
+        let env = session_env(
+            &s,
+            &p,
+            &dirs,
+            vec![("ANTHROPIC_BASE_URL".into(), "u".into())],
+        );
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("HOME"), Some(dirs.home.to_str().unwrap()));
+        assert_eq!(get("TMPDIR"), Some(dirs.tmp.to_str().unwrap()));
+        assert_eq!(get("PATH"), Some("/usr/bin:/bin"));
+        assert_eq!(get("ANTHROPIC_BASE_URL"), Some("u"));
+        assert_eq!(get("FOO"), Some("bar"));
+    }
+
+    #[test]
+    fn report_contained() {
+        let r = |end| SessionReport {
+            run_dir: PathBuf::new(),
+            work_dir: PathBuf::new(),
+            exit: Exit::NotStarted,
+            stdout: Captured::default(),
+            stderr: Captured::default(),
+            upstream: vec![],
+            relay_forwarded: 0,
+            relay_log: vec![],
+            end,
+        };
+        assert!(
+            r(End::Quiesced {
+                rounds: 2,
+                killed: 0
+            })
+            .contained()
+        );
+        assert!(!r(End::Unavailable { reason: "x".into() }).contained());
+        assert!(
+            r(End::LaunchFailed {
+                error: "x".into(),
+                cleanup_quiesced: None
+            })
+            .contained()
+        );
+        assert!(
+            !r(End::LaunchFailed {
+                error: "x".into(),
+                cleanup_quiesced: Some(false)
+            })
+            .contained()
+        );
+        assert!(
+            !r(End::NotRecorded {
+                quiesced: false,
+                error: "x".into()
+            })
+            .contained()
+        );
+    }
+
+    /// One plain HTTP/1.1 request to the relay; returns (status, body).
+    fn post(port: u16, key: &str, body: &str) -> (u16, String) {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        write!(
+            s,
+            "POST /v1/messages HTTP/1.1\r\nhost: 127.0.0.1\r\nx-api-key: {key}\r\nanthropic-version: 2023-06-01\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        let status = out.split(' ').nth(1).unwrap_or("0").parse().unwrap_or(0);
+        let body = out
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_default();
+        (status, body)
+    }
+
+    #[test]
+    fn relay_forwards_to_the_stub_with_its_own_credential() {
+        let p = Plumbing::start(
+            "plumbing",
+            RequestPolicy::new(&["stub-model"]),
+            4,
+            messages_responder("stub-reply"),
+        )
+        .unwrap();
+        let key = p.stand_in().expose().to_string();
+        let env = p.client_env();
+        assert_eq!(env[0].1, format!("http://127.0.0.1:{}", p.relay_port()));
+        assert_eq!(env[1].1, key);
+        let msg =
+            r#"{"model":"stub-model","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#;
+        let (status, body) = post(p.relay_port(), &key, msg);
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("stub-reply"));
+        // A model off the list is refused by the relay and never forwarded.
+        let (status, _) = post(
+            p.relay_port(),
+            &key,
+            r#"{"model":"other","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#,
+        );
+        assert_eq!(status, 403);
+        // A wrong stand-in is refused.
+        assert_eq!(post(p.relay_port(), "wrong", msg).0, 401);
+        let (upstream, forwarded, log) = p.stop();
+        assert_eq!(forwarded, 1);
+        assert_eq!(upstream.len(), 1);
+        let r = &upstream[0];
+        assert_eq!(r.path(), "/v1/messages");
+        assert_eq!(r.body, msg.as_bytes());
+        // The stub sees the relay's credential, never the session's stand-in.
+        assert_eq!(r.header("x-api-key"), vec![STUB_CREDENTIAL]);
+        assert!(!r.headers.iter().any(|(_, v)| v.contains(&key)));
+        assert_eq!(log.len(), 3);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn run_session_is_unsupported_off_macos() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            run_session(spec(root.path())),
+            Err(HarnessError::Unsupported)
+        ));
+    }
+}

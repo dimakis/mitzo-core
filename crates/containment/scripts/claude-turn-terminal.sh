@@ -1,19 +1,27 @@
 #!/bin/bash
 # Claude Code completes one turn under the generated version 1 agent profile.
 #
-#   bash crates/containment/scripts/claude-turn-terminal.sh [PATH-TO-CLAUDE] 2>&1 | tee claude-turn.txt
+#   bash crates/containment/scripts/claude-turn-terminal.sh [PATH-TO-CLAUDE] [--allow-model ID]... 2>&1 | tee claude-turn.txt
 #
 # Run from an ordinary macOS terminal (an agent's own sandbox cannot apply a
 # profile). PATH-TO-CLAUDE defaults to `claude` on PATH; use the pinned version.
 #
-# No model calls: Claude Code is pointed at a stub Messages API on loopback and
-# given a stand-in key, and the profile's only network rule is that stub's port.
-# No sudo. Only the session it starts is signalled.
+# The turn runs through the session harness (crates/session-harness): the gated
+# launch under the v1 profile, the model relay in front of a stub provider, and
+# an always-quiesced end. No model calls: the relay's only upstream is the stub
+# on loopback, Claude Code holds only the session's stand-in, and the profile's
+# only network rule is the relay's port. No sudo. Only the session it starts is
+# signalled.
+#
+# The relay applies the recorded Claude Code 2.1.322 request profile. Another
+# Claude Code version may send something that profile does not allow; the
+# relay then refuses it, and the "refused" line names the route and outcome.
+# --allow-model adds a model to the session's list if the turn asks for one.
 #
 # PASS conditions (all printed):
 #   - "claude exit status: Some(0)";
 #   - "claude stdout" contains mitzo-containment-turn-ok;
-#   - "stub requests answered" is at least 1;
+#   - "stub requests answered" is at least 1 (each one came through the relay);
 #   - "session end: quiesced ...";
 #   - the last line starts with PASS.
 #
@@ -25,11 +33,13 @@ set -u
 cd "$(dirname "$0")/../../.." || exit 1
 CLAUDE="${1:-$(command -v claude)}"
 [ -n "$CLAUDE" ] || { echo "claude not found; pass its path"; exit 2; }
+shift || true
 sw_vers | tr '\n' ' '
 echo
 echo "claude version: $("$CLAUDE" --version 2>&1 | head -1)"
-cargo build -p mitzo-containment --locked --bins --examples || exit 1
-cargo run -q -p mitzo-containment --locked --example claude_turn -- --claude "$CLAUDE"
+cargo build -p mitzo-containment --locked --bins || exit 1
+cargo build -p mitzo-session-harness --locked --examples || exit 1
+cargo run -q -p mitzo-session-harness --locked --example claude_turn -- --claude "$CLAUDE" "$@"
 rc=$?
 echo "exit status: $rc (0 = every condition above held)"
 exit "$rc"
