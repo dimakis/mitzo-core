@@ -36,6 +36,27 @@ struct ProcBsdInfoWithUniqId {
     p_uniqidentifier: ProcUniqIdentifierInfo,
 }
 
+/// `struct proc_bsdshortinfo` (XNU `sys/proc_info.h`; `MAXCOMLEN` is 16).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ProcBsdShortInfo {
+    pbsi_pid: u32,
+    pbsi_ppid: u32,
+    pbsi_pgid: u32,
+    pbsi_status: u32,
+    pbsi_comm: [c_char; 16],
+    pbsi_flags: u32,
+    pbsi_uid: u32,
+    pbsi_gid: u32,
+    pbsi_ruid: u32,
+    pbsi_rgid: u32,
+    pbsi_svuid: u32,
+    pbsi_svgid: u32,
+    pbsi_rfu: u32,
+}
+
+const PROC_PIDT_SHORTBSDINFO: c_int = 13;
+const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
 const PROC_PIDT_BSDINFOWITHUNIQID: c_int = 18;
 const SANDBOX_FILTER_PATH: c_int = 1;
 const SANDBOX_CHECK_NO_REPORT: c_int = 0x4000_0000;
@@ -131,22 +152,16 @@ pub fn apply_profile(text: &CStr) -> Result<(), String> {
     Err(msg)
 }
 
-/// `proc_pidinfo(PROC_PIDT_BSDINFOWITHUNIQID)`; `arg` 1 also finds zombies.
-fn bsdinfo_with_uniqid(pid: Pid, arg: u64) -> Result<ProcBsdInfoWithUniqId, HostError> {
-    // SAFETY: zeroed is a valid bit pattern for these plain C structs.
-    let mut b: ProcBsdInfoWithUniqId = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<ProcBsdInfoWithUniqId>() as c_int;
+/// One `proc_pidinfo` query of a plain C structure `T`; `arg` 1 also finds
+/// zombies for the flavours that support it.
+fn pidinfo<T: Copy>(pid: Pid, flavor: c_int, arg: u64) -> Result<T, HostError> {
+    // SAFETY: every T used here is a plain C struct, for which zeroed is a
+    // valid bit pattern.
+    let mut b: T = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<T>() as c_int;
     clear_errno();
     // SAFETY: b is a writable buffer of `size` bytes.
-    let r = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            PROC_PIDT_BSDINFOWITHUNIQID,
-            arg,
-            &mut b as *mut _ as *mut c_void,
-            size,
-        )
-    };
+    let r = unsafe { libc::proc_pidinfo(pid, flavor, arg, &mut b as *mut T as *mut c_void, size) };
     if r > 0 && r != size {
         // A short structure: a layout mismatch, not a missing process.
         return Err(HostError::Failed(-1));
@@ -159,6 +174,24 @@ fn bsdinfo_with_uniqid(pid: Pid, arg: u64) -> Result<ProcBsdInfoWithUniqId, Host
         });
     }
     Ok(b)
+}
+
+/// `pidinfo` for a live process, then (when it is gone) for a zombie: a zombie
+/// answers only to the zombie lookup, and without it would look vanished,
+/// keeping every scan unclean for as long as its parent lives.
+fn pidinfo_or_zombie<T: Copy>(pid: Pid, flavor: c_int) -> Result<T, HostError> {
+    match pidinfo(pid, flavor, 0) {
+        Err(HostError::Gone) => pidinfo(pid, flavor, 1),
+        other => other,
+    }
+}
+
+fn run_state(status: u32) -> RunState {
+    match status {
+        SSTOP => RunState::Stopped,
+        SZOMB => RunState::Zombie,
+        _ => RunState::Running,
+    }
 }
 
 /// Exit status of the caller's own child `pid`, waiting up to `limit`.
@@ -227,26 +260,43 @@ impl Host for MacHost {
     }
 
     fn info(&self, pid: Pid) -> Result<ProcInfo, HostError> {
-        // A live process answers with arg 0. A zombie answers only to the zombie
-        // lookup (arg 1); without it a zombie looks like a vanished process,
-        // which would keep every scan unclean for as long as its parent lives.
-        let b = match bsdinfo_with_uniqid(pid, 0) {
-            Err(HostError::Gone) => bsdinfo_with_uniqid(pid, 1)?,
-            other => other?,
-        };
-        let st = b.pbsd.pbi_status;
-        let state = match st {
-            SSTOP => RunState::Stopped,
-            SZOMB => RunState::Zombie,
-            _ => RunState::Running,
-        };
+        let b: ProcBsdInfoWithUniqId = pidinfo_or_zombie(pid, PROC_PIDT_BSDINFOWITHUNIQID)?;
+        let started = b
+            .pbsd
+            .pbi_start_tvsec
+            .saturating_mul(1_000_000)
+            .saturating_add(b.pbsd.pbi_start_tvusec);
         Ok(ProcInfo {
             pid,
             ppid: b.pbsd.pbi_ppid as Pid,
             uniqueid: b.p_uniqidentifier.p_uniqueid,
-            state,
+            state: run_state(b.pbsd.pbi_status),
             uids: [b.pbsd.pbi_uid, b.pbsd.pbi_ruid, b.pbsd.pbi_svuid],
+            started_us: Some(started),
         })
+    }
+
+    fn foreign_info(&self, pid: Pid) -> Result<ProcInfo, HostError> {
+        // XNU lets any user make these two queries (no same-user check). The
+        // unique ID is read first: see `Host::foreign_info`.
+        let u: ProcUniqIdentifierInfo = pidinfo_or_zombie(pid, PROC_PIDUNIQIDENTIFIERINFO)?;
+        let s: ProcBsdShortInfo = pidinfo_or_zombie(pid, PROC_PIDT_SHORTBSDINFO)?;
+        Ok(ProcInfo {
+            pid,
+            ppid: s.pbsi_ppid as Pid,
+            uniqueid: u.p_uniqueid,
+            state: run_state(s.pbsi_status),
+            uids: [s.pbsi_uid, s.pbsi_ruid, s.pbsi_svuid],
+            started_us: None,
+        })
+    }
+
+    fn clock_us(&self) -> u64 {
+        // The clock `pbi_start_tv*` is read on: wall-clock time since the epoch.
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
+            .unwrap_or(0)
     }
 
     fn classify(&self, pid: Pid, markers: &MarkerPair) -> Verdict {

@@ -18,17 +18,52 @@
 //! a member read `proc_pidinfo` of unsandboxed processes of the same user, so
 //! rule 3 is kept. A session can still ignore SIGHUP itself (`trap '' HUP`).
 //!
+//! # The base
+//!
+//! The base grants only what no session can use to reach another session, an
+//! unsandboxed program or a credential: creating processes, its own process
+//! information and signals, file metadata, preference reads (the preference
+//! daemon itself is not reachable), I/O Kit properties, a fixed list of
+//! hardware and kernel-version sysctls, `ioctl` on `/dev/null`, and the Mach
+//! services in [`MACH_SERVICES`] (logging, directory lookups, fonts, the
+//! LaunchServices map and power management).
+//!
+//! Manifest version 2 removed these version 1 base allowances. Each is a
+//! channel between sessions, to unsandboxed programs or to credentials, and
+//! nothing the containment rows run needs it:
+//!
+//! - named POSIX shared memory and semaphores (`ipc-posix-shm`,
+//!   `ipc-posix-sem`, unscoped);
+//! - the distributed notification and notification centre services;
+//! - `launchservicesd`, through which a session could launch an application;
+//! - reading and `ioctl` on `/dev/tty`;
+//! - reading `/opt/homebrew/etc`, `/private/etc` and `/Library/Preferences`;
+//! - the `kern.proc.*` sysctls, which list every process on the machine.
+//!
+//! The sibling probes in `tests/seatbelt.rs` check that a session can use none
+//! of them. CI does not run Claude Code: `scripts/claude-turn-terminal.sh` is
+//! the check that it still completes a turn under this base.
+//!
 //! Network is a single rule: outbound to the session's relay port on localhost.
 //! `TMPDIR` and `CLAUDE_CODE_TMPDIR` both point at the session's own temporary
 //! directory ([`AgentProfile::session_env`]); no write root may be, contain or
-//! sit inside a shared temporary directory such as `/tmp`.
+//! sit inside a shared temporary directory such as `/tmp`, nor be or contain a
+//! per-user temporary directory under [`PER_USER_TMP_ROOT`].
 //!
 //! Executables with the setuid or setgid bit under an exec root are denied by
 //! name ([`AgentProfile::deny_setid_executables`]): a member that gained another
-//! user's identity could not be signalled, and might not be inspectable.
+//! user's identity could not be signalled, and might not be inspectable. The
+//! gated launch always runs that scan; a caller cannot skip it.
 //!
 //! Marker files and kernel records ([`AgentProfile::protected`]) must sit outside
-//! every read and write root, so a session can neither write nor read them.
+//! every read and write root, so a session can neither write nor read them. The
+//! gated launch always adds the kernel's records and its marker root.
+//!
+//! The gate executable must sit outside every write root, so a session cannot
+//! replace it. It is deliberately not kept out of the read roots: with
+//! `ApplyMode::SandboxExec`, `sandbox-exec` applies the profile and then
+//! executes the gate, so the profile itself must let the session read and
+//! execute it. The gate holds no secret.
 //!
 //! [`render`](AgentProfile::render) only checks paths lexically, so its inputs
 //! must already be canonical (resolved, absolute): Seatbelt matches resolved
@@ -42,11 +77,27 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 /// Version of the profile manifest this builder produces. A change to the base
-/// rules, the version 1 rules or their order is a new version.
-pub const PROFILE_MANIFEST_VERSION: u32 = 1;
+/// rules, the version 1 rules or their order is a new version. Version 2
+/// removed the base allowances listed in the module documentation.
+pub const PROFILE_MANIFEST_VERSION: u32 = 2;
 
 /// Shared temporary directories a session may never write.
 pub const SHARED_TMP: &[&str] = &["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"];
+
+/// Root of the per-user temporary and cache directories
+/// (`/private/var/folders/XX/YYYY/{T,C,0}`). Every program of the user reads
+/// and writes there, so no write root may be or contain one of them, or any
+/// directory above them. A directory the kernel creates *inside* one (for
+/// example under `$TMPDIR`) is not shared: only the user's own processes can
+/// reach the per-user directory, so no other user can take the name first.
+pub const PER_USER_TMP_ROOT: &str = "/private/var/folders";
+
+/// The same root through the `/var` symlink, refused as well.
+const PER_USER_TMP_ALIAS: &str = "/var/folders";
+
+/// Components below [`PER_USER_TMP_ROOT`] down to a per-user directory
+/// (`XX`, `YYYY`, then `T`, `C` or `0`).
+const PER_USER_TMP_DEPTH: usize = 3;
 
 /// System read roots in every version 1 profile.
 pub const SYSTEM_READ_ROOTS: &[&str] = &[
@@ -55,11 +106,8 @@ pub const SYSTEM_READ_ROOTS: &[&str] = &[
     "/sbin",
     "/System",
     "/Library/Apple",
-    "/Library/Preferences",
     "/private/var/db/dyld",
     "/private/var/db/timezone",
-    "/private/etc",
-    "/opt/homebrew/etc",
 ];
 
 /// Single files readable in every version 1 profile.
@@ -70,7 +118,6 @@ pub const SYSTEM_READ_FILES: &[&str] = &[
     "/dev/random",
     "/dev/urandom",
     "/dev/dtracehelper",
-    "/dev/tty",
 ];
 
 const SYSCTLS: &[&str] = &[
@@ -109,30 +156,22 @@ const SYSCTLS: &[&str] = &[
     "vm.loadavg",
 ];
 
-const SYSCTL_PREFIXES: &[&str] = &[
-    "hw.optional.",
-    "hw.perflevel",
-    "kern.proc.all",
-    "kern.proc.pgrp.",
-    "kern.proc.pid.",
-    "machdep.cpu.",
-];
+const SYSCTL_PREFIXES: &[&str] = &["hw.optional.", "hw.perflevel", "machdep.cpu."];
 
-/// Logging, locale, directory and font services. Keychain, DNS and launchd job
-/// submission are deliberately absent.
-const MACH_SERVICES: &[&str] = &[
+/// Logging, directory, font, LaunchServices map and power services. Keychain,
+/// DNS, launchd job submission, `launchservicesd` (launching applications) and
+/// the notification services (a channel between sessions) are deliberately
+/// absent.
+pub const MACH_SERVICES: &[&str] = &[
     "com.apple.logd",
     "com.apple.system.logger",
-    "com.apple.system.notification_center",
     "com.apple.system.opendirectoryd.libinfo",
     "com.apple.bsd.dirhelper",
     "com.apple.system.opendirectoryd.membership",
     "com.apple.FontObjectsServer",
     "com.apple.fonts",
     "com.apple.lsd.mapdb",
-    "com.apple.coreservices.launchservicesd",
     "com.apple.PowerManagement.control",
-    "com.apple.distributed_notifications@Uv3",
 ];
 
 /// The inputs of one session's profile. Every path must be canonical.
@@ -293,6 +332,18 @@ fn within(inner: &Path, outer: &Path) -> bool {
     inner.starts_with(outer)
 }
 
+/// `w` is, or contains, a per-user temporary or cache directory: it is
+/// [`PER_USER_TMP_ROOT`] (or its `/var` alias), a directory above it, or a
+/// directory at most [`PER_USER_TMP_DEPTH`] levels below it.
+fn exposes_per_user_tmp(w: &Path) -> bool {
+    [PER_USER_TMP_ROOT, PER_USER_TMP_ALIAS].iter().any(|root| {
+        let root = Path::new(root);
+        within(root, w)
+            || w.strip_prefix(root)
+                .is_ok_and(|rest| rest.components().count() <= PER_USER_TMP_DEPTH)
+    })
+}
+
 impl AgentProfile {
     /// Environment the session's processes need: `TMPDIR` and
     /// `CLAUDE_CODE_TMPDIR` both set to the session's temporary directory.
@@ -304,8 +355,10 @@ impl AgentProfile {
         ]
     }
 
-    /// Fill [`AgentProfile::setid_denied`] with every setuid or setgid file under
-    /// the exec roots, and refuse a named executable that is setid.
+    /// Add every setuid or setgid file under the exec roots to
+    /// [`AgentProfile::setid_denied`] (keeping entries already there), and
+    /// refuse a named executable that is setid. The gated launch always calls
+    /// this.
     pub fn deny_setid_executables(&mut self) -> Result<(), SetidScanError> {
         for e in &self.executables {
             let meta = fs::metadata(e).map_err(|err| SetidScanError::Io(e.clone(), err))?;
@@ -315,7 +368,10 @@ impl AgentProfile {
                 )));
             }
         }
-        self.setid_denied = find_setid_executables(&self.exec_roots)?;
+        self.setid_denied
+            .extend(find_setid_executables(&self.exec_roots)?);
+        self.setid_denied.sort();
+        self.setid_denied.dedup();
         Ok(())
     }
 
@@ -366,6 +422,9 @@ impl AgentProfile {
                 if within(w, t) || within(t, w) {
                     return Err(ProfileError::SharedTmp(*role, w.to_path_buf()));
                 }
+            }
+            if exposes_per_user_tmp(w) {
+                return Err(ProfileError::SharedTmp(*role, w.to_path_buf()));
             }
         }
         // Read and write roots are stated separately; every write root must
@@ -445,10 +504,8 @@ impl AgentProfile {
             "(allow signal (target self))".into(),
             "(allow file-read-metadata)".into(),
             "(allow user-preference-read)".into(),
-            "(allow ipc-posix-shm)".into(),
-            "(allow ipc-posix-sem)".into(),
             "(allow iokit-get-properties)".into(),
-            "(allow file-ioctl (literal \"/dev/null\") (literal \"/dev/tty\"))".into(),
+            "(allow file-ioctl (literal \"/dev/null\"))".into(),
         ];
         let mut sys = String::from("(allow sysctl-read");
         for n in SYSCTLS {
@@ -673,6 +730,86 @@ mod tests {
     }
 
     #[test]
+    fn per_user_tmp_cannot_be_a_write_root() {
+        // The per-user directories themselves, anything above them, and the
+        // `/var` alias are refused, as a write root and as the session tmp.
+        for bad in [
+            "/private/var/folders",
+            "/private/var/folders/xy",
+            "/private/var/folders/xy/abc123",
+            "/private/var/folders/xy/abc123/T",
+            "/private/var/folders/xy/abc123/C",
+            "/private/var/folders/xy/abc123/0",
+            "/private/var",
+            "/var/folders/xy/abc123/T",
+        ] {
+            let mut p = base();
+            p.read_roots.push(bad.into());
+            p.write_roots.push(bad.into());
+            assert!(
+                matches!(render(&p), Err(ProfileError::SharedTmp(Role::WriteRoot, _))),
+                "{bad}"
+            );
+            let mut p = base();
+            p.session_tmp = bad.into();
+            assert!(
+                matches!(
+                    render(&p),
+                    Err(ProfileError::SharedTmp(Role::SessionTmp, _))
+                ),
+                "{bad}"
+            );
+        }
+        // A directory the kernel created inside the per-user temporary
+        // directory is the session's own.
+        let mut p = base();
+        let own = "/private/var/folders/xy/abc123/T/mitzo-s1";
+        p.read_roots.push(own.into());
+        p.write_roots.push(format!("{own}/work").into());
+        p.session_tmp = format!("{own}/tmp").into();
+        assert!(render(&p).is_ok());
+    }
+
+    #[test]
+    fn base_has_no_cross_session_allowances() {
+        let text = render(&base()).unwrap().text;
+        for gone in [
+            "ipc-posix",
+            "/dev/tty",
+            "kern.proc",
+            "launchservicesd",
+            "notification_center",
+            "distributed_notifications",
+            "/opt/homebrew/etc",
+            "\"/private/etc\"",
+            "/Library/Preferences",
+        ] {
+            assert!(!text.contains(gone), "{gone} is in the base");
+        }
+        assert!(text.contains("(allow file-ioctl (literal \"/dev/null\"))\n"));
+        assert_eq!(PROFILE_MANIFEST_VERSION, 2);
+    }
+
+    #[test]
+    fn the_gate_is_readable_but_never_writable() {
+        // The session must read and execute the gate (sandbox-exec execs it
+        // under the profile), so a read root may contain it ...
+        let mut p = base();
+        p.read_roots.push("/kernel/bin".into());
+        let l = lines(&p);
+        assert!(l[pos(&l, "(allow file-read* ")].contains("(literal \"/kernel/bin/gate\")"));
+        // ... but no write root may.
+        p.write_roots.push("/kernel/bin".into());
+        assert!(matches!(
+            render(&p),
+            Err(ProfileError::Exposed {
+                role: Role::Gate,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn write_root_must_be_readable() {
         let mut p = base();
         p.write_roots.push("/elsewhere".into());
@@ -713,7 +850,7 @@ mod tests {
             })
         ));
         let mut p = base();
-        p.protected.push("/private/etc/mitzo".into());
+        p.protected.push("/usr/local/mitzo".into());
         assert!(matches!(
             render(&p),
             Err(ProfileError::Exposed {
@@ -834,6 +971,15 @@ mod tests {
         }
         let found = find_setid_executables(std::slice::from_ref(&d)).unwrap();
         assert_eq!(found, vec![d.join("sg"), d.join("sub/su")]);
+        // The scan keeps entries the caller named and adds what it finds.
+        let mut p = base();
+        p.exec_roots = vec![d.clone()];
+        p.executables = vec![d.join("plain")];
+        p.setid_denied = vec!["/elsewhere/su".into()];
+        p.deny_setid_executables().unwrap();
+        let mut want = vec![d.join("sg"), d.join("sub/su"), "/elsewhere/su".into()];
+        want.sort();
+        assert_eq!(p.setid_denied, want);
         let mut p = base();
         p.exec_roots = vec![d.clone()];
         p.executables = vec![d.join("sg")];

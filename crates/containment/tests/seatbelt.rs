@@ -42,7 +42,7 @@ mod mac {
         StdioSpec, self_is_sandboxed, self_test,
     };
     use mitzo_containment::markers::MarkerStore;
-    use mitzo_containment::profile::AgentProfile;
+    use mitzo_containment::profile::{AgentProfile, find_setid_executables};
     use mitzo_containment::recovery::{RecoveryAction, recover};
     use mitzo_containment::session::SessionId;
     use mitzo_containment::terminate::{EndOutcome, EndPolicy, UnavailableReason};
@@ -241,6 +241,108 @@ mod mac {
                 fs::write(s(3), out).ok();
                 witness_loop(&format!("{}.w", s(3)));
             }
+            "ipc" => {
+                // Sibling probe: named POSIX shared memory and semaphores.
+                // Args: a segment the kernel created, this session's own name,
+                // the other session's name, the result file.
+                let res = |r: libc::c_int| {
+                    if r >= 0 {
+                        "ok".to_string()
+                    } else {
+                        format!(
+                            "err{}",
+                            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+                        )
+                    }
+                };
+                let c = |x: &str| std::ffi::CString::new(x).unwrap();
+                let (kernel, own, peer) = (c(s(1)), c(s(2)), c(s(3)));
+                // SAFETY: NUL-terminated names; variadic mode passed as c_uint.
+                let out = unsafe {
+                    let k = libc::shm_open(kernel.as_ptr(), libc::O_RDONLY);
+                    let create = libc::shm_open(
+                        own.as_ptr(),
+                        libc::O_CREAT | libc::O_RDWR,
+                        0o600 as libc::c_uint,
+                    );
+                    let p = libc::shm_open(peer.as_ptr(), libc::O_RDONLY);
+                    let sem = libc::sem_open(
+                        own.as_ptr(),
+                        libc::O_CREAT,
+                        0o600 as libc::c_uint,
+                        1 as libc::c_uint,
+                    );
+                    let sem_r = if sem == libc::SEM_FAILED { -1 } else { 0 };
+                    format!(
+                        "kernel={} create={} peer={} sem={}",
+                        res(k),
+                        res(create),
+                        res(p),
+                        res(sem_r)
+                    )
+                };
+                fs::write(s(4), out).ok();
+                witness_loop(&format!("{}.w", s(4)));
+            }
+            "plist" => {
+                // Sibling probe: can a member list or look up processes outside
+                // its session? Args: the kernel's PID, the result file.
+                let kpid: i32 = s(1).parse().unwrap_or(0);
+                let errno = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                let mut buf = vec![0 as libc::pid_t; 1 << 16];
+                // SAFETY: buf holds 65536 pids and its size in bytes is passed.
+                let n = unsafe {
+                    libc::proc_listallpids(
+                        buf.as_mut_ptr().cast(),
+                        (buf.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
+                    )
+                };
+                let listall = if n < 0 {
+                    format!("err{}", errno())
+                } else {
+                    let seen = buf[..(n as usize).min(buf.len())].contains(&kpid);
+                    format!("n{n}:kernel-seen={seen}")
+                };
+                let sysctl = |mib: &mut [libc::c_int]| {
+                    let mut sz: libc::size_t = 0;
+                    // SAFETY: a size query: null buffer, sz receives the size.
+                    let r = unsafe {
+                        libc::sysctl(
+                            mib.as_mut_ptr(),
+                            mib.len() as libc::c_uint,
+                            std::ptr::null_mut(),
+                            &mut sz,
+                            std::ptr::null_mut(),
+                            0,
+                        )
+                    };
+                    if r == 0 {
+                        format!("ok{sz}")
+                    } else {
+                        format!("err{}", errno())
+                    }
+                };
+                let all = sysctl(&mut [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL]);
+                let one = sysctl(&mut [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, kpid]);
+                let ps = std::process::Command::new("/bin/ps")
+                    .args(["-A", "-o", "pid="])
+                    .output()
+                    .map(|o| {
+                        let seen = String::from_utf8_lossy(&o.stdout)
+                            .lines()
+                            .any(|l| l.trim() == kpid.to_string());
+                        format!("rc{:?}:kernel-seen={seen}", o.status.code())
+                    })
+                    .unwrap_or_else(|e| format!("could-not-run:{e}"));
+                fs::write(
+                    s(2),
+                    format!(
+                        "listallpids={listall} kern.proc.all={all} kern.proc.pid={one} ps={ps}"
+                    ),
+                )
+                .ok();
+                witness_loop(&format!("{}.w", s(2)));
+            }
             "kernel" => kernel_crash(a),
             other => {
                 eprintln!("unknown helper {other}");
@@ -293,15 +395,18 @@ mod mac {
         fs::create_dir_all(work).unwrap();
         let journal = FileJournal::open(work.join("journal")).unwrap();
         let markers = MarkerStore::open(work.join("markers")).unwrap();
-        Containment::new(journal, markers, gate(), mode, policy())
+        let records = vec![fs::canonicalize(work.join("journal")).unwrap()];
+        Containment::new(journal, markers, gate(), records, mode, policy())
     }
 
+    /// A session's profile inputs. It names no protected path and no setid
+    /// denial: the launch adds both, and the rows below rely on that.
     fn profile(work: &Path, id: &str, relay: Option<u16>) -> AgentProfile {
         let base = work.join("sessions").join(id);
         fs::create_dir_all(base.join("work")).unwrap();
         fs::create_dir_all(base.join("tmp")).unwrap();
         let base = fs::canonicalize(base).unwrap();
-        let mut p = AgentProfile {
+        AgentProfile {
             tag: format!("mitzo-test-{id}"),
             executables: vec![PathBuf::from(exe())],
             exec_roots: vec!["/bin".into(), "/usr/bin".into()],
@@ -309,11 +414,8 @@ mod mac {
             write_roots: vec![base.join("work")],
             session_tmp: base.join("tmp"),
             relay_port: relay,
-            protected: vec![fs::canonicalize(work.join("journal")).unwrap()],
             ..AgentProfile::default()
-        };
-        p.deny_setid_executables().unwrap();
-        p
+        }
     }
 
     /// The session's work directory, where witnesses are written.
@@ -880,16 +982,17 @@ mod mac {
 
         run_mode(
             &ctx,
-            "setuid executables cannot be run",
+            "setuid executables cannot be run (the launch adds the denial)",
             |ctx| {
                 let id = "setuid";
-                let p = profile(&ctx.work, id, None);
-                let Some(target) = p
-                    .setid_denied
-                    .iter()
-                    .find(|x| x.starts_with("/usr/bin"))
-                    .cloned()
-                else {
+                // The request's profile names no setid denial (see `profile`):
+                // the launch must add it itself.
+                if !profile(&ctx.work, id, None).setid_denied.is_empty() {
+                    return Err("the test profile already lists setid denials".into());
+                }
+                let setid = find_setid_executables(&[PathBuf::from("/usr/bin")])
+                    .map_err(|e| e.to_string())?;
+                let Some(target) = setid.first().cloned() else {
                     return Err("no setid executable found under /usr/bin to probe".into());
                 };
                 let w = wdir(&ctx.work, id);
@@ -912,9 +1015,9 @@ mod mac {
                     ));
                 }
                 Ok(format!(
-                    "{} denied ({} setid denials): {}; {q}",
+                    "{} denied ({} setid executables under /usr/bin): {}; {q}",
                     target.display(),
-                    p.setid_denied.len(),
+                    setid.len(),
                     out.trim().replace('\n', " ")
                 ))
             },
@@ -1001,6 +1104,191 @@ mod mac {
                     return Err(format!("unexpected: {out}"));
                 }
                 Ok(format!("{out}; {q}"))
+            },
+            &mut results,
+        );
+
+        run_mode(
+            &ctx,
+            "shared memory and semaphores between sessions are refused",
+            |ctx| {
+                // Short names: macOS limits them to 31 bytes.
+                let id = std::process::id() % 1_000_000;
+                let kernel_name = format!("/mz{id}k");
+                let (a_name, b_name) = (format!("/mz{id}a"), format!("/mz{id}b"));
+                let kc = std::ffi::CString::new(kernel_name.clone()).unwrap();
+                // The kernel (unsandboxed) creates a segment a session must not open.
+                // SAFETY: NUL-terminated name; variadic mode passed as c_uint.
+                let kfd = unsafe {
+                    libc::shm_open(
+                        kc.as_ptr(),
+                        libc::O_CREAT | libc::O_RDWR,
+                        0o600 as libc::c_uint,
+                    )
+                };
+                if kfd < 0 {
+                    return Err(format!(
+                        "the unsandboxed control could not create {kernel_name}: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                // SAFETY: kfd is a descriptor just opened.
+                unsafe { libc::close(kfd) };
+                let mut outs = Vec::new();
+                let mut sessions = Vec::new();
+                for (sid, own, peer) in [("ipc-a", &a_name, &b_name), ("ipc-b", &b_name, &a_name)] {
+                    let w = wdir(&ctx.work, sid);
+                    let res = w.join("ipc");
+                    let s = launch(
+                        ctx,
+                        request(
+                            &ctx.work,
+                            sid,
+                            &[
+                                "ipc",
+                                &kernel_name,
+                                own,
+                                peer,
+                                res.to_str().unwrap(),
+                                &ctx.tag,
+                            ],
+                            None,
+                        ),
+                    )?;
+                    alive(&w.join("ipc.w"), Duration::from_secs(3));
+                    outs.push(format!(
+                        "{sid}: {}",
+                        fs::read_to_string(&res).unwrap_or_default()
+                    ));
+                    sessions.push(s);
+                }
+                let mut qs = Vec::new();
+                for s in sessions {
+                    qs.push(quiesced(&ctx.c.end(s))?);
+                }
+                // Clean up; a segment or semaphore a session managed to create
+                // is itself a failure.
+                let mut created = Vec::new();
+                for n in [&kernel_name, &a_name, &b_name] {
+                    let c = std::ffi::CString::new(n.as_str()).unwrap();
+                    // SAFETY: NUL-terminated names.
+                    let (shm, sem) =
+                        unsafe { (libc::shm_unlink(c.as_ptr()), libc::sem_unlink(c.as_ptr())) };
+                    if n != &kernel_name && (shm == 0 || sem == 0) {
+                        created.push(n.clone());
+                    }
+                }
+                let out = outs.join("; ");
+                if out.contains("=ok")
+                    || !created.is_empty()
+                    || outs.iter().any(|o| !o.contains("kernel=err"))
+                {
+                    return Err(format!("{out}; created by a session: {created:?}"));
+                }
+                Ok(format!("{out}; {}", qs.join("; ")))
+            },
+            &mut results,
+        );
+
+        run_mode(
+            &ctx,
+            "a session cannot list processes outside it",
+            |ctx| {
+                let w = wdir(&ctx.work, "plist");
+                let res = w.join("plist");
+                let me = std::process::id().to_string();
+                let s = launch(
+                    ctx,
+                    request(
+                        &ctx.work,
+                        "plist",
+                        &["plist", &me, res.to_str().unwrap(), &ctx.tag],
+                        None,
+                    ),
+                )?;
+                alive(&w.join("plist.w"), Duration::from_secs(5));
+                let out = fs::read_to_string(&res).unwrap_or_default();
+                let q = quiesced(&ctx.c.end(s))?;
+                let leaked = out.is_empty()
+                    || out.contains("kernel-seen=true")
+                    || out.contains("kern.proc.all=ok")
+                    || out.contains("kern.proc.pid=ok");
+                if leaked {
+                    return Err(format!("process information reached the session: {out:?}"));
+                }
+                Ok(format!("{out}; {q}"))
+            },
+            &mut results,
+        );
+
+        run_mode(
+            &ctx,
+            "a session cannot launch an application (open, osascript)",
+            |ctx| {
+                let app = "/System/Applications/Calculator.app/Contents/MacOS/Calculator";
+                let running = || -> Vec<i32> {
+                    MacHost::new()
+                        .list_pids()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|&p| {
+                            procargs(p).is_some_and(|a| a.first().is_some_and(|x| x == app))
+                        })
+                        .collect()
+                };
+                let before = running();
+                let w = wdir(&ctx.work, "apps");
+                // Both run in the background so a hang cannot stop the row; the
+                // session's end kills whatever is still running.
+                let script = format!(
+                    "( /usr/bin/open -g -j -n -a Calculator --args {t} > '{w}/open.out' 2>&1; echo rc=$? >> '{w}/open.out' ) & \
+                     ( /usr/bin/osascript -e 'tell application id \"com.apple.calculator\" to launch' > '{w}/osa.out' 2>&1; echo rc=$? >> '{w}/osa.out' ) & \
+                     exec '{e}' --helper loop '{w}/root' {t}",
+                    e = exe(),
+                    w = w.display(),
+                    t = ctx.tag
+                );
+                let s = launch(ctx, shell_request(&ctx.work, "apps", &script))?;
+                alive(&w.join("root"), Duration::from_secs(3));
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let done = |f: &str| {
+                    fs::read_to_string(w.join(f))
+                        .unwrap_or_default()
+                        .contains("rc=")
+                };
+                while Instant::now() < deadline && !(done("open.out") && done("osa.out")) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let q = quiesced(&ctx.c.end(s))?;
+                let show = |f: &str| {
+                    let t = fs::read_to_string(w.join(f)).unwrap_or_default();
+                    if t.contains("rc=") {
+                        t.trim().replace('\n', " ")
+                    } else {
+                        format!(
+                            "did not finish in 10 s, ended with the session: {:?}",
+                            t.trim()
+                        )
+                    }
+                };
+                let (open, osa) = (show("open.out"), show("osa.out"));
+                // Anything launched lives outside the session: it would not
+                // have been ended. Kill only instances that appeared here.
+                std::thread::sleep(Duration::from_millis(500));
+                let new: Vec<i32> = running()
+                    .into_iter()
+                    .filter(|p| !before.contains(p))
+                    .collect();
+                for p in &new {
+                    // SAFETY: a Calculator instance that appeared during this row.
+                    unsafe { libc::kill(*p, libc::SIGKILL) };
+                }
+                if open.contains("rc=0") || osa.contains("rc=0") || !new.is_empty() {
+                    return Err(format!(
+                        "an application was launched: open: {open}; osascript: {osa}; new Calculator processes: {new:?}"
+                    ));
+                }
+                Ok(format!("open: {open}; osascript: {osa}; {q}"))
             },
             &mut results,
         );

@@ -545,10 +545,9 @@ mod mac {
             spec.budget,
             spec.responder.clone(),
         )?;
-        let mut profile = profile_for(&spec, &dirs, plumbing.relay_port());
-        profile
-            .deny_setid_executables()
-            .map_err(|e| HarnessError::Setup("setid scan", e.to_string()))?;
+        // The launch adds the setid denials and protects the journal and the
+        // marker root itself.
+        let profile = profile_for(&spec, &dirs, plumbing.relay_port());
         let env = session_env(&spec, &profile, &dirs, plumbing.client_env());
         let journal = FileJournal::open(&dirs.journal)
             .map_err(|e| HarnessError::Setup("journal", format!("{e:?}")))?;
@@ -558,7 +557,14 @@ mod mac {
             Apply::SandboxExec => ApplyMode::SandboxExec,
             Apply::InGate => ApplyMode::InGate,
         };
-        let containment = Containment::new(journal, markers, gate, mode, spec.end_policy.clone());
+        let containment = Containment::new(
+            journal,
+            markers,
+            gate,
+            vec![dirs.journal.clone()],
+            mode,
+            spec.end_policy.clone(),
+        );
         let pipe = |stage| std::io::pipe().map_err(|e| HarnessError::Setup(stage, e.to_string()));
         let (out_r, out_w) = pipe("stdout pipe")?;
         let (err_r, err_w) = pipe("stderr pipe")?;
