@@ -346,12 +346,19 @@ fn exposes_per_user_tmp(w: &Path) -> bool {
 
 impl AgentProfile {
     /// Environment the session's processes need: `TMPDIR` and
-    /// `CLAUDE_CODE_TMPDIR` both set to the session's temporary directory.
+    /// `CLAUDE_CODE_TMPDIR` both set to the session's temporary directory, and
+    /// `GIT_CONFIG_NOSYSTEM=1` and `GIT_ATTR_NOSYSTEM=1`. Git's system
+    /// configuration and attributes (Homebrew's are under `/opt/homebrew/etc`)
+    /// sit outside every session root; git refuses to run when the system
+    /// config exists but cannot be read, so sessions skip both rather than
+    /// being granted the directory.
     pub fn session_env(&self) -> Vec<(String, String)> {
         let t = self.session_tmp.to_string_lossy().into_owned();
         vec![
             ("TMPDIR".into(), t.clone()),
             ("CLAUDE_CODE_TMPDIR".into(), t),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("GIT_ATTR_NOSYSTEM".into(), "1".into()),
         ]
     }
 
@@ -705,7 +712,9 @@ mod tests {
             base().session_env(),
             vec![
                 ("TMPDIR".into(), "/work/tmp-s1".into()),
-                ("CLAUDE_CODE_TMPDIR".into(), "/work/tmp-s1".into())
+                ("CLAUDE_CODE_TMPDIR".into(), "/work/tmp-s1".into()),
+                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+                ("GIT_ATTR_NOSYSTEM".into(), "1".into())
             ]
         );
     }

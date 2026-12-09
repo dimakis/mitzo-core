@@ -72,6 +72,8 @@ pub const RESERVED_ENV: &[&str] = &[
     "HOME",
     "TMPDIR",
     "CLAUDE_CODE_TMPDIR",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_ATTR_NOSYSTEM",
 ];
 
 /// How the profile is applied: by `sandbox-exec`, or by the gate itself.
@@ -462,7 +464,9 @@ fn profile_for(spec: &SessionSpec, dirs: &Dirs, relay_port: u16) -> AgentProfile
 }
 
 /// The session's whole environment: the profile's (`TMPDIR`,
-/// `CLAUDE_CODE_TMPDIR`), `HOME`, the relay client variables, then the spec's,
+/// `CLAUDE_CODE_TMPDIR`, `GIT_CONFIG_NOSYSTEM`, `GIT_ATTR_NOSYSTEM`), `HOME`,
+/// the relay client
+/// variables, then the spec's,
 /// with `PATH` defaulting to `/usr/bin:/bin`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn session_env(
@@ -736,6 +740,7 @@ mod tests {
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("HOME"), Some(dirs.home.to_str().unwrap()));
         assert_eq!(get("TMPDIR"), Some(dirs.tmp.to_str().unwrap()));
+        assert_eq!(get("GIT_CONFIG_NOSYSTEM"), Some("1"));
         assert_eq!(get("PATH"), Some("/usr/bin:/bin"));
         assert_eq!(get("ANTHROPIC_BASE_URL"), Some("u"));
         assert_eq!(get("FOO"), Some("bar"));

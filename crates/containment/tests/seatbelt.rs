@@ -835,6 +835,127 @@ mod mac {
         ))
     }
 
+    /// Real git binaries on this machine, each with the installation prefix
+    /// that holds its helpers and templates (two levels above `bin/git`): the
+    /// developer-tools git `xcrun` names, then Homebrew's.
+    fn git_candidates() -> Vec<(PathBuf, PathBuf)> {
+        let mut found: Vec<PathBuf> = Vec::new();
+        if let Ok(o) = std::process::Command::new("/usr/bin/xcrun")
+            .args(["--find", "git"])
+            .output()
+            && o.status.success()
+        {
+            found.push(PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+        }
+        found.push("/opt/homebrew/bin/git".into());
+        let mut out: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for g in found {
+            let Ok(g) = fs::canonicalize(&g) else {
+                continue;
+            };
+            let Some(prefix) = g.parent().and_then(Path::parent) else {
+                continue;
+            };
+            if !out.iter().any(|(x, _)| *x == g) {
+                out.push((g.clone(), prefix.to_path_buf()));
+            }
+        }
+        out
+    }
+
+    /// Git refuses to run when its system config exists but cannot be read.
+    /// Sessions cannot read Homebrew's (`/opt/homebrew/etc` is outside every
+    /// root), so the session environment sets `GIT_CONFIG_NOSYSTEM=1`. The
+    /// row points `GIT_CONFIG_SYSTEM` at a file outside the session's roots,
+    /// so the hazard reproduces on any machine without touching the real one.
+    /// Each git is run without the variable (an observation) and with the
+    /// session environment (the pass condition: init, commit and status
+    /// succeed for at least one git).
+    fn git_row(ctx: &Ctx) -> Outcome {
+        let gits = git_candidates();
+        if gits.is_empty() {
+            return Err("no git found (xcrun --find git, /opt/homebrew/bin/git)".into());
+        }
+        // Outside the session's read roots (they are under sessions/git).
+        let sys = ctx.work.join("git-system-config");
+        fs::write(&sys, "[core]\n\tautocrlf = false\n").map_err(|e| e.to_string())?;
+        let w = wdir(&ctx.work, "git");
+        let mut script = String::new();
+        for (i, (git, _)) in gits.iter().enumerate() {
+            for (mode, prefix) in [
+                (
+                    "off",
+                    format!(
+                        "/usr/bin/env -u GIT_CONFIG_NOSYSTEM GIT_CONFIG_SYSTEM='{}' HOME='{}'",
+                        sys.display(),
+                        w.display()
+                    ),
+                ),
+                (
+                    "on",
+                    format!(
+                        "/usr/bin/env GIT_CONFIG_SYSTEM='{}' HOME='{}'",
+                        sys.display(),
+                        w.display()
+                    ),
+                ),
+            ] {
+                let g = format!("{prefix} '{}'", git.display());
+                script.push_str(&format!(
+                    "( cd '{w}' && {g} init -q r{i}{mode} && cd r{i}{mode} && {g} -c user.name=t -c user.email=t commit -q --allow-empty -m x && {g} status --porcelain; echo rc=$? ) > '{w}/{i}{mode}.out' 2>&1; ",
+                    w = w.display()
+                ));
+            }
+        }
+        script.push_str(&format!(
+            "exec '{}' --helper loop '{}/root' {}",
+            exe(),
+            w.display(),
+            ctx.tag
+        ));
+        let mut req = shell_request(&ctx.work, "git", &script);
+        req.profile
+            .exec_roots
+            .extend(gits.iter().map(|(_, prefix)| prefix.clone()));
+        if !req
+            .env
+            .iter()
+            .any(|(k, v)| k == "GIT_CONFIG_NOSYSTEM" && v == "1")
+        {
+            return Err("the session environment does not set GIT_CONFIG_NOSYSTEM=1".into());
+        }
+        let s = launch(ctx, req)?;
+        alive(&w.join("root"), Duration::from_secs(20));
+        let q = quiesced(&ctx.c.end(s))?;
+        let read = |f: String| {
+            fs::read_to_string(w.join(f))
+                .unwrap_or_else(|_| "no output".into())
+                .trim()
+                .replace('\n', " ")
+        };
+        let mut report = Vec::new();
+        let mut worked = false;
+        for (i, (git, _)) in gits.iter().enumerate() {
+            let (off, on) = (read(format!("{i}off.out")), read(format!("{i}on.out")));
+            worked |= on.ends_with("rc=0");
+            report.push(format!(
+                "{}: without NOSYSTEM [{off}]; with the session env [{on}]",
+                git.display()
+            ));
+        }
+        let homebrew = Path::new("/opt/homebrew/etc/gitconfig").exists();
+        let report = format!(
+            "{}; /opt/homebrew/etc/gitconfig exists here: {homebrew}",
+            report.join("; ")
+        );
+        if !worked {
+            return Err(format!(
+                "no git completed init, commit and status: {report}"
+            ));
+        }
+        Ok(format!("{report}; {q}"))
+    }
+
     pub fn run() -> i32 {
         match self_is_sandboxed() {
             Ok(false) => {}
@@ -1218,6 +1339,13 @@ mod mac {
                 }
                 Ok(format!("{out}; {q}"))
             },
+            &mut results,
+        );
+
+        run_mode(
+            &ctx,
+            "git runs with an unreadable system config (GIT_CONFIG_NOSYSTEM)",
+            git_row,
             &mut results,
         );
 
