@@ -94,20 +94,30 @@ scripts/admin/provision.sh                                  # read-only: print w
 scripts/admin/provision.sh --apply --private-key-file KEY   # change, then verify every step
 ```
 
-Read-only mode changes nothing and exits 2 when something differs. `--apply`
-copies `CENTAUR_STATUS_APP_ID` and `CENTAUR_STATUS_APP_LOGIN` from
-`dimakis/mitzo`, limits the `centaur-status-writer` environment to the default
-branch, sets its `CENTAUR_STATUS_APP_PRIVATE_KEY` secret from the key file,
-applies the rulesets in `.github/rulesets/` with both gate statuses bound to
-the App's ID, and allows squash merges only. It then reruns the checks. The key
-is passed to `gh secret set` on standard input; it is never printed or written
-anywhere. Once the secret is set, later runs need no key file.
+**First install the status App on this repository** with `statuses: write`,
+by hand from the App's page (read-only mode prints the link).
 
-Installing the App on this repository, with `statuses: write`, is done by
-hand from the App's page. A user token cannot list App installations, so the
-script checks it end to end instead. The gate workflow's App-token step
-succeeds only when the App is installed and the key matches. `--apply`
-dispatches the gate for an open pull request to produce that evidence.
+Read-only mode changes nothing and exits 2 when something differs. `--apply`
+does the following:
+
+1. Copies `CENTAUR_STATUS_APP_ID` and `CENTAUR_STATUS_APP_LOGIN` from
+   `dimakis/mitzo`.
+2. Limits the `centaur-status-writer` environment to the default branch.
+3. Sets its `CENTAUR_STATUS_APP_PRIVATE_KEY` secret from the key file. The key
+   is passed to `gh secret set` on standard input and is never printed or
+   written anywhere. Once the secret is set, later runs need no key file.
+4. Allows squash merges only.
+5. Checks that the App can post. A user token cannot list App installations,
+   so this is checked end to end: the gate workflow's App-token step succeeds
+   only when the App is installed with `statuses: write` and the key matches.
+   When the variables or the key changed, `--apply` dispatches the gate and
+   accepts only that new run.
+6. Applies the rulesets in `.github/rulesets/`, with both gate statuses bound to
+   the App's ID, **only if step 5 passed and nothing failed**. Bound to an App
+   that cannot post, they would block every merge.
+
+It then reruns the checks. `scripts/admin/test-provision.sh` tests the ruleset
+rendering and matching offline; CI runs it.
 
 ## Licence
 

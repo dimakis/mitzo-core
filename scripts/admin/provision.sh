@@ -17,13 +17,15 @@
 #   3. The environment secret CENTAUR_STATUS_APP_PRIVATE_KEY, read from
 #      --private-key-file. Never printed or stored; the GitHub CLI encrypts it
 #      locally. Without the file, an existing secret is kept as it is.
-#   4. The rulesets in .github/rulesets/, with the gate statuses bound to the
-#      App's integration ID.
-#   5. Squash merges only.
-#   6. The status App is installed on the repository with statuses: write.
-#      Installing it is a manual step; this checks it end to end through the
-#      gate workflow's App-token step, and --apply dispatches the gate for an
-#      open pull request to produce that evidence.
+#   4. Squash merges only.
+#   5. The status App can post: it is installed on the repository with
+#      statuses: write and the key matches. Installing it is a manual step. This
+#      is checked end to end through the gate workflow's App-token step; when
+#      --apply changed the variables or the key, it dispatches the gate and
+#      accepts only that new run.
+#   6. The rulesets in .github/rulesets/, with the gate statuses bound to the
+#      App's integration ID. --apply binds them only after step 5 passes and
+#      nothing failed: bound to an App that cannot post, they block every merge.
 #
 # Exit codes: 0 everything matches, 1 error or failed verification,
 # 2 (read-only mode) changes are pending.
@@ -35,21 +37,25 @@ SOURCE_REPO=dimakis/mitzo
 ENVIRONMENT=centaur-status-writer
 SECRET=CENTAUR_STATUS_APP_PRIVATE_KEY
 VARIABLES=(CENTAUR_STATUS_APP_ID CENTAUR_STATUS_APP_LOGIN)
-GATE_CONTEXTS='["Judge (default branch)", "Centaur final LGTM"]'
 APPLY=0
 VERIFY=0
+SINCE=
 KEY_FILE=
 APP_ID=
 APP_LOGIN=
+AUTH_CHANGED=0 # this run changed the App ID, login or key
+APP_OK=0       # step 5 passed
 
 # The header comment above, without its marks.
-usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while (($#)); do
   case $1 in
     --apply) APPLY=1 ;;
-    --verify) VERIFY=1 ;; # internal: the check run after --apply
-
+    # Internal, for the check run after --apply: accept App-token evidence
+    # only from gate runs created at or after this UTC time.
+    --verify) VERIFY=1 ;;
+    --since) SINCE=${2-}; shift ;;
     --private-key-file) KEY_FILE=${2:?--private-key-file needs a path}; shift ;;
     --repo) REPO=${2:?--repo needs OWNER/REPO}; shift ;;
     --source-repo) SOURCE_REPO=${2:?--source-repo needs OWNER/REPO}; shift ;;
@@ -61,6 +67,8 @@ done
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 RULESETS_DIR=$(cd "$here/../../.github/rulesets" && pwd)
+# shellcheck source=rulesets.sh
+. "$here/rulesets.sh"
 
 pending=0
 failed=0
@@ -72,6 +80,7 @@ step() { printf '\n%s\n' "$*"; }
 # Run the command only with --apply. Always succeeds otherwise, so it is safe as
 # the last command of a function under `set -e`.
 when_apply() { if [[ $APPLY == 1 ]]; then "$@"; fi; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 # gh api that prints the body on success and nothing (status 1) on any error,
 # such as a 404 for a setting that does not exist yet.
@@ -100,8 +109,6 @@ if [[ -n $KEY_FILE ]]; then
   fi
 elif [[ $APPLY == 1 ]] &&
   ! get "repos/$REPO/environments/$ENVIRONMENT/secrets" --jq '.secrets[].name' | grep -Fx "$SECRET" >/dev/null; then
-  # Binding the gate statuses to the App before it can post would block every
-  # merge, so --apply needs the key when the secret is not set yet.
   echo "$SECRET is not set yet: pass --private-key-file PATH with --apply" >&2
   exit 1
 fi
@@ -122,10 +129,12 @@ for name in "${VARIABLES[@]}"; do
       ok "$name = $want"
     else
       change "$name: $have -> $want"
+      AUTH_CHANGED=1
       when_apply send --method PATCH "repos/$REPO/actions/variables/$name" -f name="$name" -f value="$want"
     fi
   else
     change "$name: create = $want"
+    AUTH_CHANGED=1
     when_apply send --method POST "repos/$REPO/actions/variables" -f name="$name" -f value="$want"
   fi
 done
@@ -185,6 +194,7 @@ if env_secrets=$(get "repos/$REPO/environments/$ENVIRONMENT/secrets" --jq '[.sec
   present=$(jq --arg s "$SECRET" 'index($s) != null' <<<"$env_secrets")
   if [[ -n $KEY_FILE ]]; then
     change "$SECRET: $([[ $present == true ]] && echo replace || echo set) from --private-key-file"
+    AUTH_CHANGED=1
     # gh encrypts the value locally with the environment's public key.
     when_apply gh secret set "$SECRET" --repo "$REPO" --env "$ENVIRONMENT" <"$KEY_FILE" >/dev/null
   elif [[ $present == true ]]; then
@@ -197,52 +207,8 @@ elif [[ -n ${env_json:-} ]]; then
   fail "cannot list the secrets of $ENVIRONMENT"
 fi
 
-# ------------------------------------------------------------------- 4. rulesets
-step "4. Rulesets from .github/rulesets/, gate statuses bound to App $APP_ID"
-# desired: the file with the gate contexts' placeholder 0 replaced by the App ID.
-render() {
-  jq --argjson app "$APP_ID" --argjson gates "$GATE_CONTEXTS" '
-    (.rules[]? | select(.type == "required_status_checks") | .parameters.required_status_checks[])
-      |= (if (.context as $c | $gates | index($c)) != null and .integration_id == 0
-          then .integration_id = $app else . end)' "$1"
-}
-# Is every field of $want present with the same value in the live ruleset?
-# Arrays match element for element in any order; GitHub may add defaults.
-SUBSET='def within($b):
-  if type == "object" then ($b | type) == "object" and (to_entries | all(.[]; . as $e | ($b | has($e.key)) and ($e.value | within($b[$e.key]))))
-  elif type == "array" then ($b | type) == "array" and length == ($b | length) and all(.[]; . as $e | any($b[]; . as $x | $e | within($x)))
-  else . == $b end;'
-existing=$(get "repos/$REPO/rulesets" --paginate --jq '[.[] | {name, id}]' | jq -s 'add // []') || {
-  fail "cannot list rulesets"
-  existing='[]'
-}
-for file in "$RULESETS_DIR"/*.json; do
-  want=$(render "$file")
-  name=$(jq -r '.name' <<<"$want")
-  if [[ $(jq '[.. | objects | select(has("integration_id")) | select(.integration_id == 0)] | length' <<<"$want") != 0 ]]; then
-    fail "$name: an integration_id 0 remains outside the gate statuses"
-    continue
-  fi
-  body=$(jq '{name, target, enforcement, conditions, bypass_actors, rules}' <<<"$want")
-  id=$(jq -r --arg n "$name" 'first(.[] | select(.name == $n) | .id) // empty' <<<"$existing")
-  if [[ -z $id ]]; then
-    change "ruleset $name: create"
-    when_apply send --method POST "repos/$REPO/rulesets" --input - <<<"$body"
-    continue
-  fi
-  live=$(get "repos/$REPO/rulesets/$id") || { fail "ruleset $name: cannot read ruleset $id"; continue; }
-  if jq -e --argjson live "$live" "$SUBSET . | within(\$live)" <<<"$body" >/dev/null; then
-    ok "ruleset $name (id $id) matches"
-  else
-    change "ruleset $name (id $id): update"
-    diff <(jq -S '{name, target, enforcement, conditions, bypass_actors, rules}' <<<"$live") <(jq -S . <<<"$body") |
-      sed 's/^/            /' || true
-    when_apply send --method PUT "repos/$REPO/rulesets/$id" --input - <<<"$body"
-  fi
-done
-
-# ------------------------------------------------------------- 5. merge methods
-step "5. Squash merges only"
+# ------------------------------------------------------------- 4. merge methods
+step "4. Squash merges only"
 want_merge='{"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false}'
 have_merge=$(jq -c '{allow_squash_merge, allow_merge_commit, allow_rebase_merge}' <<<"$repo_json")
 if [[ $have_merge == "$want_merge" ]]; then
@@ -252,65 +218,137 @@ else
   when_apply send --method PATCH "repos/$REPO" --input - <<<"$want_merge"
 fi
 
-# ----------------------------------------------------- 6. App installation, end to end
+# ---------------------------------------------------- 5. the App can post, end to end
 # A user token cannot list App installations, so this is checked end to end: the
 # gate workflow's App-token step succeeds only when the App is installed on the
 # repository with the permissions it requests (statuses: write) and the
 # environment holds a matching key.
-step "6. Status App installed on $REPO with statuses: write (end to end)"
-token_step() { # "<conclusion> <run id>" of the newest default-branch gate run that reached the step
+step "5. Status App can post on $REPO (installed, statuses: write, key matches)"
+INSTALL_HINT="install https://github.com/apps/${APP_LOGIN%\[bot\]} on $REPO with statuses: write"
+token_conclusion() { # token_conclusion RUN: the App-token step's conclusion, or empty
+  get "repos/$REPO/actions/runs/$1/jobs" \
+    --jq '[.jobs[].steps[]? | select(.name | test("create-github-app-token")) | .conclusion] | first // empty' || true
+}
+latest_token_step() { # "<conclusion> <run id>" of the newest default-branch gate run since $SINCE
   local run c
   for run in $(get "repos/$REPO/actions/workflows/centaur-gate.yml/runs?branch=$DEFAULT_BRANCH&status=completed&per_page=10" \
-    --jq '.workflow_runs[].id'); do
-    c=$(get "repos/$REPO/actions/runs/$run/jobs" \
-      --jq '[.jobs[].steps[]? | select(.name | test("create-github-app-token")) | .conclusion] | first // empty') || continue
+    --jq "[.workflow_runs[] | select(.created_at >= \"$SINCE\") | .id] | .[]"); do
+    c=$(token_conclusion "$run")
     if [[ -n $c ]]; then
       echo "$c $run"
       return
     fi
   done
 }
-dispatch_gate() { # run the gate for one open pull request and wait for it
-  local pr start run
+dispatch_gate() { # dispatch_gate START: run the gate once, wait, print "<conclusion> <run id>"
+  local pr run
+  # Any pull request will do: the App-token step runs before the PR is read.
   pr=$(get "repos/$REPO/pulls?state=open&per_page=1" --jq '.[0].number // empty') || pr=
+  [[ -n $pr ]] || pr=$(get "repos/$REPO/pulls?state=all&per_page=1" --jq '.[0].number // empty') || pr=
   if [[ -z $pr ]]; then
-    note "no open pull request to dispatch the gate for; the next pull request's gate run verifies this step"
+    echo "no-pull-request -"
     return
   fi
-  start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  note "dispatching the gate for #$pr and waiting up to 5 minutes"
-  gh workflow run centaur-gate.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr_number="$pr" >/dev/null
+  note "dispatching the gate for #$pr and waiting up to 5 minutes" >&2
+  if ! gh workflow run centaur-gate.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f pr_number="$pr" >/dev/null; then
+    echo "dispatch-failed -"
+    return
+  fi
   for _ in $(seq 30); do
     sleep 10
     run=$(get "repos/$REPO/actions/workflows/centaur-gate.yml/runs?event=workflow_dispatch&per_page=5" \
-      --jq "[.workflow_runs[] | select(.created_at >= \"$start\" and .status == \"completed\") | .id] | first // empty") || run=
+      --jq "[.workflow_runs[] | select(.created_at >= \"$1\" and .status == \"completed\") | .id] | first // empty") || run=
     if [[ -n $run ]]; then
+      echo "$(token_conclusion "$run") $run"
       return
     fi
   done
-  note "the dispatched gate run did not finish within 5 minutes"
+  echo "timed-out -"
 }
-read -r token_conclusion token_run <<<"$(token_step || true)" || true
-if [[ ${token_conclusion:-} == success ]]; then
-  ok "gate run $token_run minted the App token (installed, statuses: write, key valid)"
-else
-  missing="the gate's App-token step ${token_conclusion:-has not run} (latest run ${token_run:-none}). Install https://github.com/apps/${APP_LOGIN%\[bot\]} on $REPO with statuses: write"
-  if ((VERIFY)); then
-    fail "$missing"
+
+if [[ $APPLY == 1 && $failed == 1 ]]; then
+  fail "skipped: an earlier step failed"
+elif [[ $APPLY == 1 && $AUTH_CHANGED == 1 ]]; then
+  # Earlier runs used the old key or App ID; only a run started now counts.
+  SINCE=$(now)
+  read -r conclusion run <<<"$(dispatch_gate "$SINCE")"
+  if [[ $conclusion == success ]]; then
+    ok "gate run $run minted the App token"
+    APP_OK=1
   else
-    change "$missing; --apply then dispatches the gate to verify"
-    if [[ $APPLY == 1 && $failed == 0 ]]; then
-      dispatch_gate
+    fail "the dispatched gate run's App-token step: ${conclusion:-did not run} (run ${run}); $INSTALL_HINT and check the key"
+  fi
+else
+  read -r conclusion run <<<"$(latest_token_step || true)" || true
+  since_note=${SINCE:+ since $SINCE}
+  if [[ ${conclusion:-} == success ]]; then
+    ok "gate run $run minted the App token"
+    APP_OK=1
+  elif ((VERIFY)); then
+    fail "no gate run$since_note minted the App token (latest: ${conclusion:-none} ${run:-}); $INSTALL_HINT"
+  elif [[ $APPLY == 1 ]]; then
+    SINCE=$(now)
+    read -r conclusion run <<<"$(dispatch_gate "$SINCE")"
+    if [[ $conclusion == success ]]; then
+      ok "gate run $run minted the App token"
+      APP_OK=1
+    else
+      fail "the dispatched gate run's App-token step: ${conclusion:-did not run} (run ${run}); $INSTALL_HINT"
     fi
+  else
+    change "the latest gate run's App-token step: ${conclusion:-none} (run ${run:-none}); $INSTALL_HINT, then --apply dispatches the gate to check it"
   fi
 fi
 
+# ------------------------------------------------------------------- 6. rulesets
+step "6. Rulesets from .github/rulesets/, gate statuses bound to App $APP_ID"
+existing=$(get "repos/$REPO/rulesets" --paginate --jq '[.[] | {name, id}]' | jq -s 'add // []') || {
+  fail "cannot list rulesets"
+  existing='[]'
+}
+# Applies one ruleset change, unless it would bind the gate statuses to an App
+# that has not shown it can post (or an earlier step failed).
+apply_ruleset() { # apply_ruleset BODY METHOD PATH
+  if [[ $APPLY != 1 ]]; then
+    return
+  fi
+  if ruleset_binds_gates "$1" && [[ $APP_OK != 1 || $failed == 1 ]]; then
+    fail "not applied: it binds the gate statuses to App $APP_ID, and step 5 has not passed"
+    return
+  fi
+  send --method "$2" "$3" --input - <<<"$1"
+}
+for file in "$RULESETS_DIR"/*.json; do
+  body=$(render_ruleset "$file" "$APP_ID")
+  name=$(jq -r '.name' <<<"$body")
+  if ruleset_unbound "$body"; then
+    fail "$name: an integration_id 0 remains outside the gate statuses"
+    continue
+  fi
+  id=$(jq -r --arg n "$name" 'first(.[] | select(.name == $n) | .id) // empty' <<<"$existing")
+  if [[ -z $id ]]; then
+    change "ruleset $name: create"
+    apply_ruleset "$body" POST "repos/$REPO/rulesets"
+    continue
+  fi
+  live=$(get "repos/$REPO/rulesets/$id") || { fail "ruleset $name: cannot read ruleset $id"; continue; }
+  if ruleset_matches "$body" "$live"; then
+    ok "ruleset $name (id $id) matches"
+  else
+    change "ruleset $name (id $id): update"
+    diff <(jq -S '{name, target, enforcement, conditions, bypass_actors, rules}' <<<"$live") <(jq -S . <<<"$body") |
+      sed 's/^/            /' || true
+    apply_ruleset "$body" PUT "repos/$REPO/rulesets/$id"
+  fi
+done
+
 # ----------------------------------------------------------------------- result
 if [[ $APPLY == 1 && $failed == 0 && $pending == 1 ]]; then
-  # Verify by running the read-only check again; the key is not passed, so the
-  # secret is only checked for presence.
+  # Verify by running the read-only check again. The key is not passed, so the
+  # secret is checked for presence, and App-token evidence must be from a gate
+  # run created at or after this run's dispatch.
   printf '\nVerifying\n'
-  exec "$0" --verify --repo "$REPO" --source-repo "$SOURCE_REPO"
+  exec "$0" --verify --since "$SINCE" --repo "$REPO" --source-repo "$SOURCE_REPO"
 fi
 echo
 if ((failed)); then

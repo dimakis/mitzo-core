@@ -73,6 +73,9 @@ jobs:
       - name: The Judge refuses forks and missing event data
         run: bash .github/scripts/test-judge-candidate.sh
 
+      - name: The admin script binds the gate statuses to the status App
+        run: bash scripts/admin/test-provision.sh
+
   public-safety:
     name: Public safety
     runs-on: ubuntu-latest
