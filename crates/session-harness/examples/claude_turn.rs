@@ -69,21 +69,27 @@ mod mac {
             }
         };
         // Examples build into target/<profile>/examples/, the gate into target/<profile>/.
+        // Both paths are resolved: Seatbelt matches resolved paths, and the
+        // nohup observation below builds its profile from them directly.
         let Some(gate) = std::env::current_exe()
             .ok()
             .and_then(|e| Some(e.parent()?.parent()?.join("mitzo-containment-gate")))
-            .filter(|g| g.exists())
+            .and_then(|g| fs::canonicalize(g).ok())
         else {
             println!(
                 "FAIL: gate binary not found; run `cargo build -p mitzo-containment --bins` first"
             );
             return 1;
         };
+        // On macOS the temporary directory is under /var, a symlink to /private/var.
         let root = std::env::temp_dir().join(format!("mitzo-claude-turn-{}", std::process::id()));
-        if let Err(e) = fs::create_dir_all(&root) {
-            println!("FAIL: work root: {e}");
-            return 1;
-        }
+        let root = match fs::create_dir_all(&root).and_then(|()| fs::canonicalize(&root)) {
+            Ok(r) => r,
+            Err(e) => {
+                println!("FAIL: work root: {e}");
+                return 1;
+            }
+        };
 
         let model_refs: Vec<&str> = models.iter().map(String::as_str).collect();
         let request_policy = RequestPolicy::new(&model_refs).apply(&policy::CLAUDE_CODE_2_1_322);
