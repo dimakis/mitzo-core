@@ -9,4 +9,4 @@ pub use launch::{
     LaunchFailure, LaunchRequest, Session, StdioSpec,
 };
 pub use selftest::{Check, SelfTestConfig, SelfTestReport, self_test};
-pub use sys::{MacHost, apply_profile, check_parts, self_is_sandboxed};
+pub use sys::{MacHost, apply_profile, check_parts, self_is_sandboxed, wait_own_child};

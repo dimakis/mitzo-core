@@ -127,6 +127,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-session-harness"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "mitzo-containment",
+ "mitzo-relay",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

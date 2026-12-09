@@ -1,0 +1,397 @@
+//! Seatbelt integration tests for the session harness.
+//!
+//! They run real sessions under the generated version 1 profile, so they need
+//! an unsandboxed macOS process: an agent's own sandbox refuses a nested one.
+//! Under CI (`CI` set) on macOS they must run, and fail if they cannot;
+//! elsewhere they print SKIP.
+//!
+//! The binary is its own session program: `sandboxed --helper MODE ...` runs
+//! inside the session. No model calls: the only provider is the stub.
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    println!("SKIP: the sandboxed harness tests run only on macOS");
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--helper") {
+        mac::helper(&args[2..]);
+    }
+    std::process::exit(mac::run());
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use mitzo_containment::macos::self_is_sandboxed;
+    use mitzo_relay::RequestPolicy;
+    use mitzo_session_harness::{
+        Apply, End, Exit, HarnessError, STUB_CREDENTIAL, SessionReport, SessionSpec,
+        messages_responder, run_session,
+    };
+
+    const REPLY: &str = "harness-stub-reply";
+    const MODEL: &str = "stub-model";
+
+    // ------------------------------------------------------------ helpers
+
+    fn relay_port() -> u16 {
+        std::env::var("ANTHROPIC_BASE_URL")
+            .ok()
+            .and_then(|u| u.rsplit(':').next()?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// POST one message to the relay with the session's stand-in; print the
+    /// status and body.
+    fn message(model: &str) {
+        let key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
+        let body = format!(
+            r#"{{"model":"{model}","max_tokens":16,"messages":[{{"role":"user","content":"hi"}}]}}"#
+        );
+        let out = (|| -> std::io::Result<String> {
+            let mut s = TcpStream::connect(("127.0.0.1", relay_port()))?;
+            s.set_read_timeout(Some(Duration::from_secs(30)))?;
+            write!(
+                s,
+                "POST /v1/messages HTTP/1.1\r\nhost: 127.0.0.1\r\nx-api-key: {key}\r\nanthropic-version: 2023-06-01\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )?;
+            let mut out = String::new();
+            s.read_to_string(&mut out)?;
+            Ok(out)
+        })();
+        match out {
+            Ok(text) => {
+                let status = text.split(' ').nth(1).unwrap_or("?");
+                let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                println!("status={status}");
+                println!("{body}");
+            }
+            Err(e) => println!("error={e}"),
+        }
+    }
+
+    fn connect(port: u16) -> String {
+        match TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2)) {
+            Ok(_) => "ok".into(),
+            Err(e) => format!("err{}", e.raw_os_error().unwrap_or(0)),
+        }
+    }
+
+    pub fn helper(a: &[String]) -> ! {
+        let arg = |i: usize| a.get(i).map(String::as_str).unwrap_or("");
+        match arg(0) {
+            "turn" => message(MODEL),
+            "refused" => message("not-on-the-list"),
+            "probe" => {
+                let other: u16 = arg(1).parse().unwrap_or(1);
+                println!("relay={} other={}", connect(relay_port()), connect(other));
+            }
+            "hang" => {
+                // A child that would outlive the program, then hang ourselves.
+                match std::process::Command::new("/bin/sleep").arg("600").spawn() {
+                    Ok(c) => {
+                        println!("child={}", c.id());
+                        std::mem::forget(c);
+                    }
+                    Err(e) => println!("spawn-error={e}"),
+                }
+                let _ = std::io::stdout().flush();
+                loop {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+            }
+            "flood" => {
+                let chunk = vec![b'x'; 64 * 1024];
+                let mut out = std::io::stdout();
+                for _ in 0..48 {
+                    if out.write_all(&chunk).is_err() {
+                        break;
+                    }
+                }
+            }
+            other => {
+                eprintln!("unknown helper {other}");
+                std::process::exit(2);
+            }
+        }
+        let _ = std::io::stdout().flush();
+        std::process::exit(0)
+    }
+
+    fn exe() -> String {
+        std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// The gate: `MITZO_CONTAINMENT_GATE`, or next to the test's `deps/`
+    /// directory, where `cargo test --workspace` builds it.
+    fn gate() -> Result<PathBuf, String> {
+        if let Some(p) = std::env::var_os("MITZO_CONTAINMENT_GATE") {
+            return Ok(PathBuf::from(p));
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let p = exe
+            .parent()
+            .and_then(Path::parent)
+            .map(|d| d.join("mitzo-containment-gate"))
+            .ok_or("no target directory")?;
+        if p.exists() {
+            Ok(p)
+        } else {
+            Err(format!(
+                "{} not built; run `cargo build -p mitzo-containment --bins` or set MITZO_CONTAINMENT_GATE",
+                p.display()
+            ))
+        }
+    }
+
+    fn spec(root: &Path, gate: &Path, name: &str, helper: &[&str]) -> SessionSpec {
+        let mut argv = vec![exe(), "--helper".to_string()];
+        argv.extend(helper.iter().map(|s| s.to_string()));
+        let mut s = SessionSpec::new(
+            name,
+            argv,
+            root,
+            gate,
+            RequestPolicy::new(&[MODEL]),
+            messages_responder(REPLY),
+        );
+        s.run_timeout = Duration::from_secs(30);
+        s
+    }
+
+    fn summary(r: &SessionReport) -> String {
+        format!(
+            "exit {:?}; end {:?}; stdout {:?}; stderr {:?}; upstream {}; forwarded {}; relay log {:?}",
+            r.exit,
+            r.end,
+            r.stdout.text().chars().take(400).collect::<String>(),
+            r.stderr.text().chars().take(400).collect::<String>(),
+            r.upstream.len(),
+            r.relay_forwarded,
+            r.relay_log
+                .iter()
+                .map(|l| (l.path, l.status, l.outcome.code()))
+                .collect::<Vec<_>>()
+        )
+    }
+
+    type Outcome = Result<String, String>;
+
+    fn check(ok: bool, what: &str, r: &SessionReport) -> Result<(), String> {
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("{what}: {}", summary(r)))
+        }
+    }
+
+    fn run_or_err(s: SessionSpec) -> Result<SessionReport, String> {
+        run_session(s).map_err(|e| format!("not launched: {e}"))
+    }
+
+    fn turn(root: &Path, gate: &Path, apply: Apply) -> Outcome {
+        let mut s = spec(root, gate, &format!("turn-{apply:?}"), &["turn"]);
+        s.apply = apply;
+        let r = run_or_err(s)?;
+        check(r.exit == Exit::Code(0), "program did not exit 0", &r)?;
+        check(
+            r.stdout.text().contains("status=200") && r.stdout.text().contains(REPLY),
+            "no stub reply through the relay",
+            &r,
+        )?;
+        check(
+            r.upstream.len() == 1 && r.relay_forwarded == 1,
+            "not one forward",
+            &r,
+        )?;
+        let u = &r.upstream[0];
+        check(
+            u.path() == "/v1/messages" && u.header("x-api-key") == vec![STUB_CREDENTIAL],
+            "upstream did not get the relay's credential",
+            &r,
+        )?;
+        check(r.contained(), "not contained", &r)?;
+        Ok(summary(&r))
+    }
+
+    fn refused(root: &Path, gate: &Path) -> Outcome {
+        let r = run_or_err(spec(root, gate, "refused", &["refused"]))?;
+        check(
+            r.stdout.text().contains("status=403"),
+            "relay did not refuse",
+            &r,
+        )?;
+        check(
+            r.upstream.is_empty() && r.relay_forwarded == 0,
+            "refusal was forwarded",
+            &r,
+        )?;
+        check(
+            r.relay_log.len() == 1 && r.relay_log[0].status == 403,
+            "refusal not logged",
+            &r,
+        )?;
+        check(r.contained(), "not contained", &r)?;
+        Ok(summary(&r))
+    }
+
+    fn network(root: &Path, gate: &Path) -> Outcome {
+        // A loopback listener that is not the relay: the profile must refuse it.
+        let other = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let port = other
+            .local_addr()
+            .map_err(|e| e.to_string())?
+            .port()
+            .to_string();
+        let r = run_or_err(spec(root, gate, "network", &["probe", &port]))?;
+        check(
+            r.stdout.text().trim() == format!("relay=ok other=err{}", libc::EPERM),
+            "network was not relay-only",
+            &r,
+        )?;
+        check(r.contained(), "not contained", &r)?;
+        Ok(summary(&r))
+    }
+
+    fn timeout(root: &Path, gate: &Path) -> Outcome {
+        let mut s = spec(root, gate, "timeout", &["hang"]);
+        s.run_timeout = Duration::from_secs(2);
+        let start = Instant::now();
+        let r = run_or_err(s)?;
+        check(r.exit == Exit::TimedOut, "not reported as timed out", &r)?;
+        check(
+            matches!(r.end, End::Quiesced { killed, .. } if killed >= 2),
+            "program and child not both killed",
+            &r,
+        )?;
+        let child = r
+            .stdout
+            .text()
+            .lines()
+            .find_map(|l| l.strip_prefix("child=").map(str::to_string))
+            .ok_or_else(|| format!("no child pid: {}", summary(&r)))?;
+        let alive = std::process::Command::new("/bin/kill")
+            .args(["-0", &child])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(true);
+        check(!alive, "the child survived the end", &r)?;
+        Ok(format!("{} in {:?}", summary(&r), start.elapsed()))
+    }
+
+    fn flood(root: &Path, gate: &Path) -> Outcome {
+        let mut s = spec(root, gate, "flood", &["flood"]);
+        s.output_limit = 1024;
+        let r = run_or_err(s)?;
+        check(
+            r.exit == Exit::Code(0),
+            "flooding program did not finish",
+            &r,
+        )?;
+        check(
+            r.stdout.bytes.len() == 1024 && r.stdout.truncated && r.stdout.complete,
+            "output not bounded",
+            &r,
+        )?;
+        check(r.contained(), "not contained", &r)?;
+        Ok(format!("kept {} bytes, truncated", r.stdout.bytes.len()))
+    }
+
+    fn refused_before_launch(root: &Path, gate: &Path) -> Outcome {
+        let mut s = spec(root, gate, "setid", &[]);
+        s.argv = vec!["/usr/bin/sudo".into(), "-n".into(), "true".into()];
+        match run_session(s) {
+            Err(HarnessError::Setup("setid scan", e)) => Ok(format!("setid program refused: {e}")),
+            Ok(r) => Err(format!("a setid program was launched: {}", summary(&r))),
+            Err(e) => Err(format!("unexpected error: {e}")),
+        }
+    }
+
+    pub fn run() -> i32 {
+        match self_is_sandboxed() {
+            Ok(false) => {}
+            other => {
+                let msg = format!("this process cannot apply a profile (sandboxed: {other:?})");
+                if std::env::var_os("CI").is_some() {
+                    println!("FAIL sandboxed preconditions: {msg}");
+                    return 1;
+                }
+                println!("SKIP sandboxed harness tests: {msg}");
+                return 0;
+            }
+        }
+        let gate = match gate() {
+            Ok(g) => g,
+            Err(e) => {
+                println!("FAIL sandboxed preconditions: {e}");
+                return 1;
+            }
+        };
+        let root = std::env::temp_dir().join(format!("mitzo-harness-{}", std::process::id()));
+        if let Err(e) = std::fs::create_dir_all(&root) {
+            println!("FAIL: work root: {e}");
+            return 1;
+        }
+        type Row<'a> = (&'a str, Box<dyn Fn() -> Outcome + 'a>);
+        let rows: Vec<Row> = vec![
+            (
+                "a turn through the relay (sandbox-exec)",
+                Box::new(|| turn(&root, &gate, Apply::SandboxExec)),
+            ),
+            (
+                "a turn through the relay (in-gate)",
+                Box::new(|| turn(&root, &gate, Apply::InGate)),
+            ),
+            (
+                "a refused request is never forwarded",
+                Box::new(|| refused(&root, &gate)),
+            ),
+            (
+                "network reaches only the relay",
+                Box::new(|| network(&root, &gate)),
+            ),
+            (
+                "a hung program is ended and quiesced",
+                Box::new(|| timeout(&root, &gate)),
+            ),
+            ("output is bounded", Box::new(|| flood(&root, &gate))),
+            (
+                "a setid program is refused before launch",
+                Box::new(|| refused_before_launch(&root, &gate)),
+            ),
+        ];
+        let mut failed = 0;
+        for (name, f) in &rows {
+            let t = Instant::now();
+            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+                .unwrap_or_else(|_| Err("panicked".into()));
+            match &out {
+                Ok(s) => println!("PASS {name} ({:.1}s): {s}", t.elapsed().as_secs_f32()),
+                Err(s) => {
+                    failed += 1;
+                    println!("FAIL {name} ({:.1}s): {s}", t.elapsed().as_secs_f32());
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        if failed > 0 {
+            println!("sandboxed harness tests: {failed} of {} failed", rows.len());
+            1
+        } else {
+            println!("sandboxed harness tests: all {} passed", rows.len());
+            0
+        }
+    }
+}
