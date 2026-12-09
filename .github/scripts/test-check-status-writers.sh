@@ -143,6 +143,18 @@ open(p, "w").write(s)
 EOF
 expect fail "the Judge workflow gaining a pull_request trigger"
 
+# PR events reach the Centaur writer only through the review-event signal.
+fixture
+"$python" - "$work/case/.github/workflows/centaur-gate.yml" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+assert "\n  workflow_run:\n" in s, "Centaur gate trigger layout changed; update this test"
+s = s.replace("\n  workflow_run:\n", "\n  pull_request_target:\n    types: [opened, synchronize, reopened]\n  workflow_run:\n", 1)
+open(p, "w").write(s)
+EOF
+expect fail "the Centaur gate regaining pull_request_target"
+
 # Variants that avoid literal names: each must be refused by the allowlist.
 add_workflow() {
   fixture
