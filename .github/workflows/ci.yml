@@ -3,6 +3,9 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    # ready_for_review runs the macOS job and then the Judge when a draft is
+    # marked ready, without needing another push.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -22,16 +25,20 @@ env:
 # No job here restores an Actions cache. The Judge builds pull-request code in
 # the default branch's cache scope, so any cache restored on main could have
 # been written by code under review. The "Workflow policy" job enforces this.
+#
+# macOS runners are the scarce resource, and every macOS build is cold. So the
+# Linux job runs first, on every pull-request event, and stops a format, lint
+# or test failure there. The macOS job runs only after Linux is green, only
+# for pull requests that are not drafts, and on pushes to main. Its check name
+# `Rust (macos-latest)` is required by the main ruleset and must not change.
+# A skipped macOS job can never let a head through: the `CI` job below fails
+# on any skipped job and, explicitly, on every draft, and the Judge judges
+# only heads whose CI succeeded.
 jobs:
-  rust:
-    name: Rust (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # Version 1 runs on macOS only, so macOS is the platform that matters.
-        # Linux keeps the portable crates portable; macOS-only code is cfg-gated.
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+  rust-linux:
+    # Linux keeps the portable crates portable; macOS-only code is cfg-gated.
+    name: Rust (ubuntu-latest)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,6 +50,27 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+  rust-macos:
+    # Version 1 runs on macOS only, so macOS is the platform that matters.
+    name: Rust (macos-latest)
+    needs: rust-linux
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      # Formatting does not depend on the platform; Linux has checked it.
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -69,6 +97,11 @@ jobs:
         run: |
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-status-writers.py .
           bash .github/scripts/test-check-status-writers.sh "$RUNNER_TEMP/venv/bin/python"
+
+      - name: macOS and the Judge run only for heads that can still merge
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-runner-economy.py .
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/test-runner-economy.py
 
       - name: The Judge refuses forks and missing event data
         run: bash .github/scripts/test-judge-candidate.sh
@@ -113,14 +146,22 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [rust, workflow-policy, public-safety, secret-scan]
+    needs: [rust-linux, rust-macos, workflow-policy, public-safety, secret-scan]
     runs-on: ubuntu-latest
     steps:
+      # A draft fails here on purpose. That keeps it from satisfying `CI`, and,
+      # because the Judge judges only green CI, from starting a macOS Judge run.
+      # Marking the pull request ready runs CI again, macOS included.
       - name: Check all jobs
         env:
           RESULTS: ${{ toJSON(needs) }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
           echo "$RESULTS"
+          if [[ "$DRAFT" == "true" ]]; then
+            echo "Draft pull request: Linux checks ran; macOS and the Judge run when it is marked ready for review"
+            exit 1
+          fi
           if echo "$RESULTS" | grep -E '"result": "(failure|cancelled|skipped)"'; then
             echo "One or more required jobs did not succeed"
             exit 1
