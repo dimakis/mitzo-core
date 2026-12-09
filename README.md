@@ -82,6 +82,43 @@ The judge is currently a stub that checks the candidate builds.
 This repository is public. Do not add local paths, private identifiers or
 personal contact details; the public-safety check in CI rejects them.
 
+## Admin setup
+
+The merge gate needs repository settings that code cannot carry: the status
+App's variables and key, its environment, the rulesets and the merge method.
+[`scripts/admin/provision.sh`](scripts/admin/provision.sh) sets them, run by a
+repository admin with the GitHub CLI signed in (`gh` and `jq` required):
+
+```sh
+scripts/admin/provision.sh                                  # read-only: print what would change
+scripts/admin/provision.sh --apply --private-key-file KEY   # change, then verify every step
+```
+
+**First install the status App on this repository** with `statuses: write`,
+by hand from the App's page (read-only mode prints the link).
+
+Read-only mode changes nothing and exits 2 when something differs. `--apply`
+does the following:
+
+1. Copies `CENTAUR_STATUS_APP_ID` and `CENTAUR_STATUS_APP_LOGIN` from
+   `dimakis/mitzo`.
+2. Limits the `centaur-status-writer` environment to the default branch.
+3. Sets its `CENTAUR_STATUS_APP_PRIVATE_KEY` secret from the key file. The key
+   is passed to `gh secret set` on standard input and is never printed or
+   written anywhere. Once the secret is set, later runs need no key file.
+4. Allows squash merges only.
+5. Checks that the App can post. A user token cannot list App installations,
+   so this is checked end to end: the gate workflow's App-token step succeeds
+   only when the App is installed with `statuses: write` and the key matches.
+   When the variables or the key changed, `--apply` dispatches the gate and
+   accepts only that new run.
+6. Applies the rulesets in `.github/rulesets/`, with both gate statuses bound to
+   the App's ID, **only if step 5 passed and nothing failed**. Bound to an App
+   that cannot post, they would block every merge.
+
+It then reruns the checks. `scripts/admin/test-provision.sh` tests the ruleset
+rendering and matching offline; CI runs it.
+
 ## Licence
 
 [MIT](LICENSE)

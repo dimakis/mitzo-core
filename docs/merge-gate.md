@@ -85,6 +85,9 @@ ruleset still requires every check.
 `Centaur final LGTM` entries' `integration_id` must be set to the status App's
 ID when the ruleset is applied; they are `0` in the file because the ID is
 installation configuration, not source.
+[`scripts/admin/provision.sh`](../scripts/admin/provision.sh) applies both
+rulesets with the ID filled in, along with the App's variables, environment
+and key (see the README, "Admin setup").
 
 Public-safety exemptions are listed in `.github/public-safety-allowlist.tsv`, a
 protected path, each with a required reason.
