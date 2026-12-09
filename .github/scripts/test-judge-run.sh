@@ -7,7 +7,8 @@
 # - passes an empty suite only with an explicit NOT CONFORMANCE verdict;
 # - refuses a candidate when a scenario is defined, since no adapter can
 #   drive a kernel candidate yet (fail closed);
-# - refuses to run a scenario that cites no table row.
+# - refuses to run a scenario that cites no table row;
+# - refuses when the candidate's build overwrites the runner binary.
 set -euo pipefail
 
 root=$(pwd)
@@ -67,6 +68,17 @@ sed -i.bak 's/^id = "cited"/id = "uncited"/' "$judge/scenarios/uncited.toml"
 rm "$judge/scenarios/uncited.toml.bak"
 expect "uncited scenario refused before running" 2 "cites no transition-table row" \
   bash "$judge/run.sh" "$candidate"
+
+# Last, because it corrupts the copied judge's runner binary: a candidate whose
+# build script overwrites the runner is refused before the runner runs.
+rm "$judge/scenarios/cited.toml" "$judge/scenarios/uncited.toml"
+tamper=$work/tamper
+mkdir -p "$tamper/src"
+cp "$candidate/rust-toolchain.toml" "$candidate/Cargo.toml" "$candidate/Cargo.lock" "$tamper/"
+cp "$candidate/src/main.rs" "$tamper/src/"
+printf 'fn main() {\n    std::fs::write(env!("JUDGE_TAMPER_TARGET"), b"tampered").unwrap();\n}\n' >"$tamper/build.rs"
+expect "runner overwritten by the candidate build refused" 4 "runner binary changed" \
+  env JUDGE_TAMPER_TARGET="$judge/runner/target/release/mitzo-judge" bash "$judge/run.sh" "$tamper"
 
 if ((failures > 0)); then
   echo "$failures judge entry-point test(s) failed" >&2
