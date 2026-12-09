@@ -20,17 +20,43 @@
 # same user as the judge, so until the candidate build is contained they can
 # change anything the judge can, including the runner binary and this file.
 # Two partial measures follow, and neither is a guarantee: the whole script is
-# parsed before anything runs (main is called on the last line), and the
-# runner's digest is recorded before the candidate builds and checked again
-# just before it runs. Do not rely on build order for the verdict's integrity.
+# parsed before anything runs (main is called on the last line), and a digest
+# of every judging input the runner reads (the runner binary, table-rows.txt,
+# and every entry under scenarios/, by name, type and content) is recorded
+# before the candidate builds and checked again just before the runner runs.
+# Do not rely on build order for the verdict's integrity.
 set -euo pipefail
 
+# sha256 [FILE]: hex digest of FILE, or of standard input without one.
 sha256() {
   if command -v sha256sum >/dev/null; then
-    sha256sum "$1" | cut -d' ' -f1
+    sha256sum "$@" | cut -d' ' -f1
   else
-    shasum -a 256 "$1" | cut -d' ' -f1
+    shasum -a 256 "$@" | cut -d' ' -f1
   fi
+}
+
+# inputs_digest RUNNER JUDGE_DIR: one digest over everything that decides the
+# verdict. A file added, removed, renamed, retyped or rewritten under
+# scenarios/ changes it, as does any change to the rows file or the runner.
+inputs_digest() {
+  local runner=$1 judge_dir=$2 entry path
+  {
+    printf 'runner %s\n' "$(sha256 "$runner")"
+    printf 'rows %s\n' "$(sha256 "$judge_dir/table-rows.txt")"
+    while IFS= read -r entry; do
+      path=$judge_dir/$entry
+      if [[ -L "$path" ]]; then
+        printf 'link %s %s\n' "$entry" "$(readlink "$path")"
+      elif [[ -f "$path" ]]; then
+        printf 'file %s %s\n' "$entry" "$(sha256 "$path")"
+      elif [[ -d "$path" ]]; then
+        printf 'dir %s\n' "$entry"
+      else
+        printf 'other %s\n' "$entry"
+      fi
+    done < <(cd "$judge_dir" && find scenarios -print | LC_ALL=C sort)
+  } | sha256
 }
 
 main() {
@@ -39,6 +65,10 @@ main() {
   judge_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   runner_dir=$judge_dir/runner
 
+  if [[ ! -f "$judge_dir/table-rows.txt" || ! -d "$judge_dir/scenarios" ]]; then
+    echo "judge: the judge has no table-rows.txt or scenarios/ at $judge_dir" >&2
+    return 2
+  fi
   if [[ ! -f "$candidate/Cargo.toml" ]]; then
     echo "judge: candidate has no Cargo.toml at $candidate" >&2
     return 2
@@ -55,14 +85,14 @@ main() {
     cargo build --locked --release --target-dir "$runner_dir/target"
   )
   runner=$runner_dir/target/release/mitzo-judge
-  digest=$(sha256 "$runner")
-  echo "judge: runner sha256 $digest"
+  digest=$(inputs_digest "$runner" "$judge_dir")
+  echo "judge: judging inputs sha256 $digest"
 
   echo "judge: building candidate workspace"
   (cd "$candidate" && cargo build --workspace --locked)
 
-  if [[ "$(sha256 "$runner")" != "$digest" ]]; then
-    echo "judge: the runner binary changed while the candidate was built; refusing" >&2
+  if [[ "$(inputs_digest "$runner" "$judge_dir")" != "$digest" ]]; then
+    echo "judge: the judging inputs (runner, rows or scenarios) changed while the candidate was built; refusing" >&2
     return 4
   fi
 
