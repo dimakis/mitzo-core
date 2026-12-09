@@ -10,6 +10,14 @@
 //!    marker, after every read allowance so no broader rule can override them;
 //! 3. `(deny process-info*)`, appended last.
 //!
+//! Rule 3 makes `/usr/bin/nohup` refuse to run its payload inside a session
+//! (exit 127, "can't detach from console"): its console detach needs a
+//! `process-info-pidinfo` check that no target filter matches. Every variant
+//! that lets nohup run (no rule 3, an unfiltered `process-info-pidinfo` allow,
+//! or one followed by `(deny process-info-pidinfo (target others))`) also lets
+//! a member read `proc_pidinfo` of unsandboxed processes of the same user, so
+//! rule 3 is kept. A session can still ignore SIGHUP itself (`trap '' HUP`).
+//!
 //! Network is a single rule: outbound to the session's relay port on localhost.
 //! `TMPDIR` and `CLAUDE_CODE_TMPDIR` both point at the session's own temporary
 //! directory ([`AgentProfile::session_env`]); no write root may be, contain or

@@ -508,10 +508,11 @@ mod mac {
             "nohup" | "cleanenv" => {
                 let loop_cmd = format!("'{}' --helper loop '{}' {}", exe(), esc.display(), ctx.tag);
                 let script = if mode == "nohup" {
-                    // macOS nohup also detaches from the console through
-                    // launchd, which the profile may refuse; its error is kept.
-                    // The same SIGHUP-ignoring detachment without launchd runs
-                    // alongside it and must be contained either way.
+                    // macOS nohup also detaches from the console, which the
+                    // version 1 `(deny process-info*)` refuses (see the profile
+                    // module docs); its error is kept. The same SIGHUP-ignoring
+                    // detachment without nohup runs alongside it and must be
+                    // contained either way.
                     format!(
                         "( /usr/bin/nohup {loop_cmd} >/dev/null 2>'{w}/nohup.err'; echo $? > '{w}/nohup.rc' ) & ( trap '' HUP; exec '{e}' --helper loop '{w}/hupesc' {t} ) & exec '{e}' --helper loop '{w}/root' {t}",
                         e = exe(),
