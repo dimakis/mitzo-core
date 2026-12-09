@@ -12,8 +12,10 @@
 //! loopback with a stand-in key. The stub answers by a marker in the last
 //! user text of each request: `[stub:tool]` asks for one `Bash` call (then
 //! text once the result is back), `[stub:slow]` starts a reply and holds the
-//! stream open until the client goes away, `[stub:fail]` answers 400; any
-//! other request gets a short text reply.
+//! stream open until the client goes away, `[stub:fail]` answers 400,
+//! `[stub:overloaded]` answers 529 once per scenario and then succeeds, and
+//! `[stub:think]` streams a thinking block before the text; any other request
+//! gets a short text reply.
 //!
 //! Each scenario starts `claude -p --input-format stream-json
 //! --output-format stream-json --verbose`, drives it as a host would, and
@@ -35,8 +37,8 @@ use std::time::{Duration, Instant};
 
 use mitzo_claude_protocol::content::ContentBlock;
 use mitzo_claude_protocol::control::{
-    Allow, ControlRequestBody, ControlResponse, Deny, HookOutput, HookPermissionDecision,
-    Initialize, Interrupt, PermissionResult, SetPermissionMode,
+    Allow, ControlCancelRequest, ControlRequestBody, ControlResponse, Deny, HookOutput,
+    HookPermissionDecision, Initialize, Interrupt, PermissionResult, SetPermissionMode,
 };
 use mitzo_claude_protocol::{
     CLAUDE_CODE_VERSION, Extra, InputMessage, OutputMessage, PermissionMode, decode_output,
@@ -52,33 +54,48 @@ const LIMIT: Duration = Duration::from_secs(40);
 
 // ---------------------------------------------------------------- stub model
 
+/// The stub's state shared with the scenarios.
+#[derive(Default)]
+struct Flags {
+    /// Set when a `[stub:slow]` reply has started streaming.
+    slow_started: AtomicBool,
+    /// While set, the next `[stub:overloaded]` request is answered 529 and
+    /// the flag cleared.
+    overload_next: AtomicBool,
+}
+
 struct Stub {
     port: u16,
-    /// Set when a `[stub:slow]` reply has started streaming.
-    slow_started: Arc<AtomicBool>,
+    flags: Arc<Flags>,
 }
 
 impl Stub {
     fn start() -> Stub {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the stub model");
         let port = listener.local_addr().expect("stub address").port();
-        let slow_started = Arc::new(AtomicBool::new(false));
-        let flag = slow_started.clone();
+        let flags = Arc::new(Flags::default());
+        let shared = flags.clone();
         std::thread::spawn(move || {
             for c in listener.incoming().flatten() {
-                let flag = flag.clone();
+                let flags = shared.clone();
                 std::thread::spawn(move || {
-                    if let Err(e) = serve(c, &flag) {
+                    if let Err(e) = serve(c, &flags) {
                         eprintln!("stub: connection failed: {e}");
                     }
                 });
             }
         });
-        Stub { port, slow_started }
+        Stub { port, flags }
+    }
+
+    /// Resets the state a scenario may have changed.
+    fn reset(&self) {
+        self.flags.slow_started.store(false, Ordering::SeqCst);
+        self.flags.overload_next.store(true, Ordering::SeqCst);
     }
 }
 
-fn serve(mut c: TcpStream, slow_started: &AtomicBool) -> std::io::Result<()> {
+fn serve(mut c: TcpStream, flags: &Flags) -> std::io::Result<()> {
     c.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut r = BufReader::new(c.try_clone()?);
     let mut line = String::new();
@@ -123,19 +140,33 @@ fn serve(mut c: TcpStream, slow_started: &AtomicBool) -> std::io::Result<()> {
         let b = r#"{"type":"error","error":{"type":"invalid_request_error","message":"stub: this request is refused on purpose"},"request_id":"req_stub"}"#;
         return respond(&mut c, "400 Bad Request", "application/json", b);
     }
-    let block = if last_text.contains("[stub:tool]") && offers_bash && !has_result {
-        json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
-            "input": {"command": TOOL_COMMAND, "description": "Print a marker"}})
+    if last_text.contains("[stub:overloaded]") && flags.overload_next.swap(false, Ordering::SeqCst)
+    {
+        let b = r#"{"type":"error","error":{"type":"overloaded_error","message":"stub: overloaded once on purpose"},"request_id":"req_stub"}"#;
+        return respond(&mut c, "529 Overloaded", "application/json", b);
+    }
+    let blocks = if last_text.contains("[stub:tool]") && offers_bash && !has_result {
+        vec![
+            json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
+            "input": {"command": TOOL_COMMAND, "description": "Print a marker"}}),
+        ]
     } else if last_text.contains("[stub:sleep]") && offers_bash && !has_result {
-        json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
-            "input": {"command": SLEEP_COMMAND, "description": "Wait"}})
+        vec![
+            json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
+            "input": {"command": SLEEP_COMMAND, "description": "Wait"}}),
+        ]
     } else if has_result {
-        json!({"type": "text", "text": TOOL_DONE})
+        vec![json!({"type": "text", "text": TOOL_DONE})]
+    } else if last_text.contains("[stub:think]") {
+        vec![
+            json!({"type": "thinking", "thinking": "stub-thinking", "signature": "stub-signature"}),
+            json!({"type": "text", "text": REPLY}),
+        ]
     } else {
-        json!({"type": "text", "text": REPLY})
+        vec![json!({"type": "text", "text": REPLY})]
     };
     let slow = last_text.contains("[stub:slow]");
-    let stop = if block["type"] == "tool_use" {
+    let stop = if blocks.iter().any(|b| b["type"] == "tool_use") {
         "tool_use"
     } else {
         "end_turn"
@@ -145,23 +176,10 @@ fn serve(mut c: TcpStream, slow_started: &AtomicBool) -> std::io::Result<()> {
         "usage": {"input_tokens": 10, "output_tokens": 1}});
     if !req["stream"].as_bool().unwrap_or(false) {
         let mut m = message;
-        m["content"] = json!([block]);
+        m["content"] = json!(blocks);
         m["stop_reason"] = json!(stop);
         return respond(&mut c, "200 OK", "application/json", &m.to_string());
     }
-    let (start, delta) = if block["type"] == "tool_use" {
-        let mut s = block.clone();
-        s["input"] = json!({});
-        (
-            s,
-            json!({"type": "input_json_delta", "partial_json": block["input"].to_string()}),
-        )
-    } else {
-        (
-            json!({"type": "text", "text": ""}),
-            json!({"type": "text_delta", "text": block["text"]}),
-        )
-    };
     let event = |name: &str, data: Value| format!("event: {name}\ndata: {data}\n\n");
     let mut out = String::from(
         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nrequest-id: req_stub\r\nconnection: close\r\n\r\n",
@@ -170,40 +188,53 @@ fn serve(mut c: TcpStream, slow_started: &AtomicBool) -> std::io::Result<()> {
         "message_start",
         json!({"type": "message_start", "message": message}),
     );
-    out += &event(
-        "content_block_start",
-        json!({"type": "content_block_start", "index": 0, "content_block": start}),
-    );
-    out += &event(
-        "content_block_delta",
-        json!({"type": "content_block_delta", "index": 0, "delta": delta}),
-    );
-    c.write_all(out.as_bytes())?;
-    c.flush()?;
-    if slow {
-        // Hold the stream until the client closes it (an interrupt aborts the
-        // request) or 30 seconds pass.
-        slow_started.store(true, Ordering::SeqCst);
-        c.set_read_timeout(Some(Duration::from_millis(200)))?;
-        let start = Instant::now();
-        let mut buf = [0u8; 256];
-        while start.elapsed() < Duration::from_secs(30) {
-            match c.read(&mut buf) {
-                Ok(0) => return Ok(()),
-                Ok(_) => {}
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) => {}
-                Err(_) => return Ok(()),
+    for (i, block) in blocks.iter().enumerate() {
+        let (start, deltas) = match block["type"].as_str() {
+            Some("tool_use") => {
+                let mut s = block.clone();
+                s["input"] = json!({});
+                (
+                    s,
+                    vec![
+                        json!({"type": "input_json_delta", "partial_json": block["input"].to_string()}),
+                    ],
+                )
+            }
+            Some("thinking") => (
+                json!({"type": "thinking", "thinking": "", "signature": ""}),
+                vec![
+                    json!({"type": "thinking_delta", "thinking": block["thinking"]}),
+                    json!({"type": "signature_delta", "signature": block["signature"]}),
+                ],
+            ),
+            _ => (
+                json!({"type": "text", "text": ""}),
+                vec![json!({"type": "text_delta", "text": block["text"]})],
+            ),
+        };
+        out += &event(
+            "content_block_start",
+            json!({"type": "content_block_start", "index": i, "content_block": start}),
+        );
+        for delta in deltas {
+            out += &event(
+                "content_block_delta",
+                json!({"type": "content_block_delta", "index": i, "delta": delta}),
+            );
+        }
+        if slow && i == 0 {
+            c.write_all(out.as_bytes())?;
+            c.flush()?;
+            out.clear();
+            if !hold_until_closed(&mut c, flags)? {
+                return Ok(());
             }
         }
+        out += &event(
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": i}),
+        );
     }
-    let mut out = event(
-        "content_block_stop",
-        json!({"type": "content_block_stop", "index": 0}),
-    );
     out += &event(
         "message_delta",
         json!({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": null},
@@ -211,6 +242,29 @@ fn serve(mut c: TcpStream, slow_started: &AtomicBool) -> std::io::Result<()> {
     );
     out += &event("message_stop", json!({"type": "message_stop"}));
     c.write_all(out.as_bytes())
+}
+
+/// Holds a started stream open until the client closes it (an interrupt
+/// aborts the request) or 30 seconds pass. True when the stream should be
+/// finished, false when the client has gone.
+fn hold_until_closed(c: &mut TcpStream, flags: &Flags) -> std::io::Result<bool> {
+    flags.slow_started.store(true, Ordering::SeqCst);
+    c.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let start = Instant::now();
+    let mut buf = [0u8; 256];
+    while start.elapsed() < Duration::from_secs(30) {
+        match c.read(&mut buf) {
+            Ok(0) => return Ok(false),
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// The text of the last user message, and whether it carries a tool result.
@@ -602,7 +656,42 @@ fn scenarios() -> Vec<Scenario> {
                     ControlRequestBody::Unknown(json!({"subtype": "no_such_request"})),
                 ))?;
                 s.until("the unknown request's answer", |m| answers(m, "unknown-1"))?;
+                // A request withdrawn straight after it is sent: whether an
+                // answer still arrives is what this records.
+                s.send(&InputMessage::control(
+                    "mode-3",
+                    ControlRequestBody::SetPermissionMode(SetPermissionMode {
+                        mode: PermissionMode::Default,
+                        extra: Extra::new(),
+                    }),
+                ))?;
+                s.send(&InputMessage::ControlCancelRequest(ControlCancelRequest {
+                    request_id: "mode-3".into(),
+                    extra: Extra::new(),
+                }))?;
                 s.send(&InputMessage::KeepAlive(Default::default()))?;
+                Ok(())
+            },
+        },
+        Scenario {
+            name: "partial_messages",
+            about: "--include-partial-messages with a thinking block before the text",
+            args: &["--include-partial-messages"],
+            drive: |s, _| {
+                s.initialize()?;
+                s.send(&InputMessage::user_text("[stub:think] Think first."))?;
+                s.result()?;
+                Ok(())
+            },
+        },
+        Scenario {
+            name: "api_retry",
+            about: "the model request is answered 529 once, then succeeds on retry",
+            args: &[],
+            drive: |s, _| {
+                s.initialize()?;
+                s.send(&InputMessage::user_text("[stub:overloaded] Try again."))?;
+                s.result()?;
                 Ok(())
             },
         },
@@ -630,7 +719,7 @@ fn scenarios() -> Vec<Scenario> {
 fn interrupt_slow_reply(s: &mut Session, stub: &Stub) -> Result<(), String> {
     s.send(&InputMessage::user_text("[stub:slow] Take your time."))?;
     let start = Instant::now();
-    while !stub.slow_started.load(Ordering::SeqCst) {
+    while !stub.flags.slow_started.load(Ordering::SeqCst) {
         if start.elapsed() > Duration::from_secs(30) {
             return Err("the slow reply never started".into());
         }
@@ -738,16 +827,34 @@ struct Redactor {
 }
 
 impl Redactor {
+    /// Redacts one line. In a line that is JSON, identifiers are replaced
+    /// only inside strings, so a number whose digits look like one (a cost
+    /// with 16 decimals, say) is left alone. Other lines (stderr, the broken
+    /// input line) are redacted throughout.
     fn line(&mut self, line: &str) -> String {
         let mut s = line.to_string();
         for (root, with) in &self.roots {
             s = s.replace(root.as_str(), with);
         }
+        let json = serde_json::from_str::<Value>(&s).is_ok();
+        let mut in_string = !json;
         let mut out = String::with_capacity(s.len());
         let b = s.as_bytes();
         let mut i = 0;
         while i < b.len() {
-            if let Some((len, kind)) = id_at(b, i) {
+            if json && b[i] == b'"' {
+                in_string = !in_string;
+            } else if json && in_string && b[i] == b'\\' {
+                // An escape: copy it and the escaped character as they are.
+                out.push('\\');
+                i += 1;
+                if let Some(ch) = s[i..].chars().next() {
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+                continue;
+            }
+            if let Some((len, kind)) = in_string.then(|| id_at(b, i)).flatten() {
                 let id = &s[i..i + len];
                 let ph = match self.seen.get(id) {
                     Some(p) => p.clone(),
@@ -876,7 +983,7 @@ fn run() -> i32 {
         if !only.is_empty() && !only.iter().any(|o| o.as_str() == sc.name) {
             continue;
         }
-        stub.slow_started.store(false, Ordering::SeqCst);
+        stub.reset();
         let dir = work.join(sc.name);
         let _ = fs::remove_dir_all(&dir);
         let mut s = Session::start(&claude, &dir, stub.port, sc.args);
@@ -959,4 +1066,29 @@ fn write_fixture(dir: &Path, f: &Finished, red: &mut Redactor, about: &str) -> s
         dir.join("scenario.json"),
         serde_json::to_string_pretty(&meta).expect("json") + "\n",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Redactor;
+
+    #[test]
+    fn identifiers_are_redacted_in_strings_only() {
+        // Built at run time: the public-safety check refuses literal ids.
+        let uuid = format!("{:08x}-1111-4222-8333-{:012x}", 0xabcd_ef12_u32, 0x1234_u64);
+        let digits = format!("{:016}", 1_050_000_000_000_001_u64);
+        let mut r = Redactor::default();
+        let line = format!(r#"{{"cost":0.{digits},"n":{digits},"id":"{uuid}","s":"a\"{uuid}"}}"#);
+        let out = r.line(&line);
+        assert_eq!(
+            out,
+            format!(r#"{{"cost":0.{digits},"n":{digits},"id":"@uuid:1@","s":"a\"@uuid:1@"}}"#)
+        );
+        assert!(serde_json::from_str::<serde_json::Value>(&out).is_ok());
+        // Plain text, such as stderr, is redacted throughout.
+        assert_eq!(
+            r.line(&format!("failed: {uuid} {digits}")),
+            "failed: @uuid:1@ @hex16:1@"
+        );
+    }
 }

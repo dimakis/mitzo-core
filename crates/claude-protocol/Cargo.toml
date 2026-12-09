@@ -19,3 +19,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
 fastrand = "2"
+
+# The capture driver's own unit tests (redaction) run with `cargo test`.
+[[example]]
+name = "capture"
+test = true

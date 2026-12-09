@@ -42,4 +42,8 @@ if [ $# -eq 0 ]; then
 fi
 cargo run -q -p mitzo-claude-protocol --locked --example capture -- \
   --claude "$CLAUDE" --work "$TMP/work" --out "$OUT" "$@"
+# The safety check scans tracked files only. Record the new fixtures with
+# intent-to-add (nothing is staged) so it scans them too, and so deleted
+# fixture paths drop out of the index rather than being skipped.
+git add --all --intent-to-add "$OUT"
 python3 .github/scripts/check-public-safety.py .
