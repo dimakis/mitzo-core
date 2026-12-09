@@ -38,8 +38,9 @@ crates/
                       default-deny request policy, harness profiles
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
-judge/                protected: scenarios, reference model, checker,
-                      planted bugs, waivers, and the JUDGING_REVISION marker
+judge/                protected: scenario runner, scenarios, reference model,
+                      checker, planted bugs, waivers, and the
+                      JUDGING_REVISION marker
 .github/              protected: CI, the Judge and the review gates
 ```
 
@@ -58,7 +59,9 @@ The judge must not be weakened by the code it judges. So `contract/`,
   the pinned judge, not its own. See
   [`judge/README.md`](judge/README.md).
 
-The judge is currently a stub that checks the candidate builds.
+The judge's runner is in place, but no scenarios are defined yet, so the judge
+only checks that the candidate builds and says plainly that this is not
+conformance.
 
 ## Contributing
 
