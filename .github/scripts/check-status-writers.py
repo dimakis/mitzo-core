@@ -27,8 +27,11 @@ strings:
    Other jobs may use only `secrets.GITHUB_TOKEN`.
 4. A status-writer job uses exactly the literal `centaur-status-writer`
    environment, uses only allowlisted actions, runs no git or clone command,
-   and belongs to a workflow that pull-request events cannot start with
-   pull-request code.
+   and belongs to a workflow that no pull-request event starts: neither one
+   that runs pull-request code nor `pull_request_target`, which GitHub's
+   default policy blocks in public repositories. Pull-request events reach
+   the writers only through the credential-free review-event signal
+   (`workflow_run`).
 5. Each gate status name appears (outside comments) only in its owning
    workflow, and the `main` ruleset requires both statuses, every entry
    bound to an integer App ID: not missing, not null, not GitHub Actions
@@ -57,7 +60,11 @@ OWNERS = {
     "Judge (default branch)": "judge.yml",
     "Centaur final LGTM": "centaur-gate.yml",
 }
-PR_CODE_TRIGGERS = {"pull_request", "pull_request_review", "pull_request_review_comment"}
+# Events a status-writer workflow may not listen to. The first three run
+# pull-request code; pull_request_target is blocked by default in public
+# repositories, and a run a pull request starts must never hold the writer's
+# environment.
+PR_TRIGGERS = {"pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_target"}
 
 SECRETS_REF = re.compile(r"\bsecrets\b")
 GITHUB_TOKEN_ONLY = re.compile(r"\bsecrets\.GITHUB_TOKEN\b")
@@ -114,9 +121,9 @@ def check_job(name: str, job_id: str, job: dict, events: set[str]) -> list[str]:
             problems.append(f"{where}: status-writer job uses a non-allowlisted action {uses!r}")
         if "run" in step and GIT_FETCH.search(str(step["run"])):
             problems.append(f"{where}: status-writer job must not fetch or check out code")
-    if events & PR_CODE_TRIGGERS:
+    if events & PR_TRIGGERS:
         problems.append(
-            f"{where}: status-writer job in a workflow started by {sorted(events & PR_CODE_TRIGGERS)}"
+            f"{where}: status-writer job in a workflow started by {sorted(events & PR_TRIGGERS)}"
         )
     return problems
 

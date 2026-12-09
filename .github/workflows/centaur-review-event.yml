@@ -3,6 +3,13 @@ name: Centaur review event
 on:
   pull_request_review:
     types: [submitted, edited, dismissed]
+  # PR pushes wake the writer here. GitHub's default Actions policy (enforced
+  # 2 Dec 2026) blocks pull_request_target in public repositories, so the writer
+  # can no longer listen for PR events itself. Stacked PRs (base other than
+  # main) do not wake it.
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
 
 # This workflow runs at a PR merge ref, including for forks. It has no secrets,
 # checkout, artifacts or write token; completion only wakes the trusted writer.
