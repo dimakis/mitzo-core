@@ -241,7 +241,7 @@ latest_token_step() { # "<conclusion> <run id>" of the newest default-branch gat
   done
 }
 dispatch_gate() { # dispatch_gate START: run the gate once, wait, print "<conclusion> <run id>"
-  local pr run
+  local pr run c
   # Any pull request will do: the App-token step runs before the PR is read.
   pr=$(get "repos/$REPO/pulls?state=open&per_page=1" --jq '.[0].number // empty') || pr=
   [[ -n $pr ]] || pr=$(get "repos/$REPO/pulls?state=all&per_page=1" --jq '.[0].number // empty') || pr=
@@ -259,7 +259,10 @@ dispatch_gate() { # dispatch_gate START: run the gate once, wait, print "<conclu
     run=$(get "repos/$REPO/actions/workflows/centaur-gate.yml/runs?event=workflow_dispatch&per_page=5" \
       --jq "[.workflow_runs[] | select(.created_at >= \"$1\" and .status == \"completed\") | .id] | first // empty") || run=
     if [[ -n $run ]]; then
-      echo "$(token_conclusion "$run") $run"
+      # A run cancelled before its steps has no step conclusion; keep both
+      # fields non-empty so `read` does not shift the run ID into the first.
+      c=$(token_conclusion "$run")
+      echo "${c:-not-reached} $run"
       return
     fi
   done
