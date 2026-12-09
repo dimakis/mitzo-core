@@ -1,10 +1,10 @@
 name: Centaur merge gate
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
-  # Review events run at a PR merge ref. A credential-free signal workflow
-  # wakes this default-branch writer without exposing its environment to PR code.
+  # PR and review events run at a PR merge ref. A credential-free signal
+  # workflow wakes this default-branch writer without exposing its environment
+  # to PR code. pull_request_target is not used: GitHub's default Actions policy
+  # blocks it in public repositories (every run ended in startup_failure).
   workflow_run:
     workflows: [Centaur review event]
     types: [completed]
@@ -25,9 +25,9 @@ permissions:
 jobs:
   centaur:
     if: >-
-      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request_review') &&
-      (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
-      (github.event_name != 'pull_request_target' || github.event.pull_request.base.ref == github.event.repository.default_branch)
+      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request_review' ||
+        github.event.workflow_run.event == 'pull_request') &&
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request)
     runs-on: ubuntu-latest
     # Serializes verdict writes. GitHub keeps only one pending run per group and a
     # newer one cancels it, so every run reconciles all open PRs (see the script).
@@ -40,7 +40,7 @@ jobs:
     # Its dedicated App key must never be a repository-level secret.
     environment: centaur-status-writer
     steps:
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@v3
         id: status-token
         with:
           app-id: ${{ vars.CENTAUR_STATUS_APP_ID }}

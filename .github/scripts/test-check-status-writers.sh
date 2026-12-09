@@ -58,23 +58,30 @@ jobs:
     runs-on: ubuntu-latest
     environment: centaur-status-writer
     steps:
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ vars.CENTAUR_STATUS_APP_ID }}
           private-key: ${{ secrets.CENTAUR_STATUS_APP_PRIVATE_KEY }}
 EOF
 expect fail "a pull_request workflow reaching for the status App key"
 
-fixture
-"$python" - "$work/case/.github/workflows/judge.yml" <<'EOF'
-import sys
-p = sys.argv[1]
+# Insert the step "$1" into the Judge report job, ahead of its App-token step.
+# That step must open the job's steps exactly once, at any major version, so a
+# Dependabot bump of the action does not break the fixture.
+before_app_token() {
+  fixture
+  "$python" - "$work/case/.github/workflows/judge.yml" "$1" <<'EOF'
+import re, sys
+p, step = sys.argv[1], sys.argv[2]
 s = open(p).read()
-marker = "    steps:\n      - uses: actions/create-github-app-token@v2"
-assert marker in s, "report job layout changed; update this test"
-s = s.replace(marker, "    steps:\n      - uses: actions/checkout@v7\n      - uses: actions/create-github-app-token@v2", 1)
+token = re.compile(r"(    steps:\n)(      - uses: actions/create-github-app-token@v\d+\n)")
+assert len(token.findall(s)) == 1, "report job layout changed; update this test"
+s = token.sub(lambda m: m.group(1) + f"      - uses: {step}\n" + m.group(2), s)
 open(p, "w").write(s)
 EOF
+}
+
+before_app_token actions/checkout@v7
 expect fail "the Judge report job checking out code"
 
 fixture
@@ -142,6 +149,18 @@ s = s.replace("\n  workflow_run:\n", "\n  pull_request:\n  workflow_run:\n", 1)
 open(p, "w").write(s)
 EOF
 expect fail "the Judge workflow gaining a pull_request trigger"
+
+# PR events reach the Centaur writer only through the review-event signal.
+fixture
+"$python" - "$work/case/.github/workflows/centaur-gate.yml" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+assert "\n  workflow_run:\n" in s, "Centaur gate trigger layout changed; update this test"
+s = s.replace("\n  workflow_run:\n", "\n  pull_request_target:\n    types: [opened, synchronize, reopened]\n  workflow_run:\n", 1)
+open(p, "w").write(s)
+EOF
+expect fail "the Centaur gate regaining pull_request_target"
 
 # Variants that avoid literal names: each must be refused by the allowlist.
 add_workflow() {
@@ -250,16 +269,7 @@ open(p, "w").write(s)
 EOF
 expect fail "the Judge report job cloning code with git"
 
-fixture
-"$python" - "$work/case/.github/workflows/judge.yml" <<'EOF'
-import sys
-p = sys.argv[1]
-s = open(p).read()
-marker = "    steps:\n      - uses: actions/create-github-app-token@v2"
-assert marker in s, "report job layout changed; update this test"
-s = s.replace(marker, "    steps:\n      - uses: some/fetch-code@v1\n      - uses: actions/create-github-app-token@v2", 1)
-open(p, "w").write(s)
-EOF
+before_app_token some/fetch-code@v1
 expect fail "the Judge report job using a non-allowlisted action"
 
 if ((failed)); then

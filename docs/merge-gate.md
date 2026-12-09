@@ -30,15 +30,22 @@ of that boundary. It works from an allowlist:
 - Only the named status-writer jobs may refer to secrets in any form, set an
   environment or call the commit-status API.
 - Those jobs use exactly the status-writer environment, only allowlisted
-  actions, no git or clone commands, and no pull-request trigger.
+  actions, no git or clone commands, and no pull-request trigger, including
+  `pull_request_target`.
 
 CI runs it with fixture tests for the known variants. The Judge runs it from the
 default branch against every candidate. A lint cannot prove every possible
 workflow harmless; that is what the environment and the App binding are for.
 
-The review-event workflow holds no token or secret; it only wakes the
-default-branch writer, which re-reads every open pull request from the API and
-trusts nothing in the event.
+Pull request opens, pushes and reopens targeting `main`, and review
+submissions, edits and dismissals, run the `Centaur review event` workflow
+(`pull_request` and `pull_request_review`). It holds no token or secret; its
+completion only wakes the default-branch writer through `workflow_run`. The
+writer re-reads every open pull request from the API and trusts nothing in the
+event. Review comments, manual dispatches and a five-minute schedule also wake
+it; GitHub does not guarantee the schedule's interval. The writer does not use
+`pull_request_target`: GitHub's default Actions policy blocks it in public
+repositories. Stacked pull requests (base other than `main`) do not wake it.
 
 ## Why the Judge runs from the default branch
 
