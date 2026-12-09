@@ -8,8 +8,8 @@ effect, revocation works, sessions are contained, and after a restart the kernel
 reports what it knows and what it does not.
 
 Status: **early.** The workspace, CI and review gates are in place, and the
-first two crates (containment and the model relay) are here. The kernel that
-uses them is not yet.
+first crates (containment, the model relay and the Claude Code protocol codec)
+are here. The kernel that uses them is not yet.
 
 ## Version 1 scope
 
@@ -36,6 +36,8 @@ crates/
   containment/        per-session process containment (macOS)
   relay/              per-session model relay: loopback, enrolled credential,
                       default-deny request policy, harness profiles
+  claude-protocol/    typed codec for Claude Code's stdio stream-json
+                      protocol, with fixtures captured from the pinned version
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenarios, reference model, checker,
