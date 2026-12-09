@@ -32,8 +32,8 @@ mod mac {
     use mitzo_containment::macos::self_is_sandboxed;
     use mitzo_relay::RequestPolicy;
     use mitzo_session_harness::{
-        Apply, End, Exit, HarnessError, STUB_CREDENTIAL, SessionReport, SessionSpec,
-        messages_responder, run_session,
+        Apply, End, Exit, STUB_CREDENTIAL, SessionReport, SessionSpec, messages_responder,
+        run_session,
     };
 
     const REPLY: &str = "harness-stub-reply";
@@ -312,9 +312,25 @@ mod mac {
     fn refused_before_launch(root: &Path, gate: &Path) -> Outcome {
         let mut s = spec(root, gate, "setid", &[]);
         s.argv = vec!["/usr/bin/sudo".into(), "-n".into(), "true".into()];
+        // The gated launch itself refuses it (its setid scan is mandatory),
+        // before creating markers or spawning anything.
         match run_session(s) {
-            Err(HarnessError::Setup("setid scan", e)) => Ok(format!("setid program refused: {e}")),
-            Ok(r) => Err(format!("a setid program was launched: {}", summary(&r))),
+            Ok(r) => match &r.end {
+                End::LaunchFailed {
+                    error,
+                    cleanup_quiesced: None,
+                } if r.exit == Exit::NotStarted
+                    && error.contains("Setid(Profile(SetidExecutable(")
+                    && r.upstream.is_empty()
+                    && r.relay_forwarded == 0 =>
+                {
+                    Ok(format!("setid program refused by the launch: {error}"))
+                }
+                _ => Err(format!(
+                    "a setid program was not refused before launch: {}",
+                    summary(&r)
+                )),
+            },
             Err(e) => Err(format!("unexpected error: {e}")),
         }
     }
