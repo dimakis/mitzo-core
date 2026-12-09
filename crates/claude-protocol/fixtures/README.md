@@ -48,7 +48,9 @@ table):
 | `interrupt_pending_permission` | interrupts while a `can_use_tool` is unanswered | `control_cancel_request` |
 | `api_error` | the stub answers HTTP 400 | a synthetic assistant message with `error`, a success result with `is_error` |
 | `max_turns` | `--max-turns 1` and a tool call | `error_max_turns` |
-| `control` | `set_permission_mode` valid and invalid, an unknown subtype, `keep_alive` | control success and error answers, `system/status` |
+| `control` | `set_permission_mode` valid and invalid, an unknown subtype, a request withdrawn with `control_cancel_request`, `keep_alive` | control success and error answers, `system/status`, host cancels |
+| `partial_messages` | `--include-partial-messages`, a reply with a thinking block then text | `stream_event`, `thinking` blocks |
+| `api_retry` | the stub answers 529 once, then succeeds | `system/api_retry` |
 | `malformed_input` | writes a line that is not JSON | what Claude Code does with it |
 
 ## What 2.1.322 did
@@ -75,3 +77,20 @@ Observations from these runs, asserted by `observed_behaviour_of_2_1_322` in
 - After stdin closes, the exit code is 1 when the last turn ended in an error
   and 0 otherwise.
 - The `initialize` answer carries `hook_on_failure_supported: true`.
+- A `set_permission_mode` that the host withdraws with `control_cancel_request`
+  straight after sending it is still answered with success and applied.
+- An overloaded (529) model request is retried after a `system/api_retry`,
+  and the turn then succeeds.
+- With `--include-partial-messages`, a block's `stream_event` lines come
+  before the `assistant` message for that block.
+
+Output `keep_alive` does not occur in these runs (Claude Code sends it during
+long control requests); a unit test in `src/codec.rs` covers its shape.
+
+## Redaction
+
+Identifiers are replaced only inside JSON strings, so numbers are never
+touched. Lines that are not JSON (stderr, the broken input line) are redacted
+throughout. The capture script marks the new fixtures with
+`git add --intent-to-add` before running the public-safety check, which scans
+tracked files only.

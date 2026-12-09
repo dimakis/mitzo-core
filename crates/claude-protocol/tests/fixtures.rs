@@ -179,8 +179,11 @@ fn the_fixtures_cover_the_typed_protocol_surface() {
     }
     for want in [
         "system/init",
+        "system/api_retry",
         "system/unknown",
+        "stream_event",
         "assistant/text",
+        "assistant/thinking",
         "assistant/tool_use",
         "assistant/error",
         "user/tool_result",
@@ -197,6 +200,7 @@ fn the_fixtures_cover_the_typed_protocol_surface() {
         "input/user",
         "input/control_request",
         "input/control_response",
+        "input/control_cancel_request",
         "input/keep_alive",
     ] {
         assert!(
@@ -371,4 +375,36 @@ fn observed_behaviour_of_2_1_322() {
         })
         .count();
     assert_eq!(errors, 2);
+
+    // A set_permission_mode withdrawn straight after it was sent is still
+    // answered with success and applied (a system/status reports the mode).
+    let withdrawn = control.iter().any(|m| {
+        matches!(m, OutputMessage::ControlResponse(r)
+            if matches!(&r.response, ControlResponseBody::Success(s) if s.request_id == "mode-3"))
+    });
+    assert!(withdrawn);
+
+    // An overloaded model request is retried after a system/api_retry, and
+    // the turn then succeeds.
+    let (ms, exit) = out("api_retry");
+    assert!(
+        ms.iter()
+            .any(|m| matches!(m, OutputMessage::System(SystemMessage::ApiRetry(_))))
+    );
+    assert_eq!(results(&ms), vec![(ResultSubtype::Success, false)]);
+    assert_eq!(exit, Some(0));
+
+    // With --include-partial-messages, each block's stream events come
+    // before the assistant message for that block.
+    let (ms, _) = out("partial_messages");
+    let first_stream = ms
+        .iter()
+        .position(|m| matches!(m, OutputMessage::StreamEvent(_)));
+    let first_assistant = ms
+        .iter()
+        .position(|m| matches!(m, OutputMessage::Assistant(_)));
+    assert!(
+        first_stream < first_assistant,
+        "{first_stream:?} {first_assistant:?}"
+    );
 }

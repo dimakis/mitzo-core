@@ -146,6 +146,21 @@ mod tests {
         assert!(e.to_string().contains("malformed `user` message"), "{e}");
     }
 
+    /// Claude Code writes keep_alive only while a long control request runs,
+    /// or with a startup mark for the Agent SDK's prewarm; the fixtures have
+    /// none, so its documented shapes are checked here.
+    #[test]
+    fn output_keep_alive_decodes_with_and_without_members() {
+        for line in [
+            r#"{"type":"keep_alive"}"#,
+            r#"{"type":"keep_alive","startup_mark":"cli_entry"}"#,
+        ] {
+            let m = decode_output(line).unwrap();
+            assert!(matches!(m, OutputMessage::KeepAlive(_)), "{line}");
+            assert_eq!(m.to_value(), serde_json::from_str::<Value>(line).unwrap());
+        }
+    }
+
     #[test]
     fn unknown_types_are_kept_whole() {
         let line = r#"{"type":"from_the_future","z":1,"a":[true,null]}"#;
