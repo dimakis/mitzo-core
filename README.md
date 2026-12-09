@@ -36,6 +36,9 @@ crates/
   containment/        per-session process containment (macOS)
   relay/              per-session model relay: loopback, enrolled credential,
                       default-deny request policy, harness profiles
+  session-harness/    runs one program as a contained session: gated launch,
+                      relay in front of a stub provider, bounded output,
+                      always-quiesced end (used by tests and the Judge runner)
   claude-protocol/    typed codec for Claude Code's stdio stream-json
                       protocol, with fixtures captured from the pinned version
 contract/             protected: kernel contract and transition table
