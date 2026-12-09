@@ -84,10 +84,46 @@ pub const DEFAULT_BLOCK_TYPES: &[&str] = &[
 /// provider fetches it) and `file` (a stored provider file) are not.
 pub const DEFAULT_SOURCE_TYPES: &[&str] = &["base64", "text", "content"];
 
-/// Request headers in the provider's `anthropic-` namespace allowed by
-/// default. Others (for example the workspace and user-profile selectors)
-/// change who is billed or where the request runs, and are refused.
-pub const DEFAULT_ANTHROPIC_HEADERS: &[&str] = &["anthropic-version", "anthropic-beta"];
+/// Request headers the agent may send that are forwarded, allowed by default.
+/// Every other header is refused unless the session's profile lists it, or the
+/// relay consumes it itself ([`CONSUMED_HEADERS`]). In particular, other
+/// `anthropic-` headers (for example the workspace and user-profile
+/// selectors) change who is billed or where the request runs.
+pub const DEFAULT_HEADERS: &[&str] = &[
+    "accept",
+    "anthropic-beta",
+    "anthropic-version",
+    "content-type",
+    "user-agent",
+];
+
+/// Request headers the relay accepts from the agent but never forwards: it
+/// checks the agent's authentication, frames the request itself and drops
+/// cookies, proxy credentials and forwarding metadata. `anthropic-beta` is
+/// not here: it is checked against the policy and sent again, merged.
+pub const CONSUMED_HEADERS: &[&str] = &[
+    "host",
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "cookie",
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
+    "expect",
+    "accept-encoding",
+    "forwarded",
+    "via",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+];
 
 /// What one session may send in a request. Built per session by the kernel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,8 +142,9 @@ pub struct RequestPolicy {
     pub extra_block_types: Vec<String>,
     /// Content-source types allowed in addition to [`DEFAULT_SOURCE_TYPES`].
     pub extra_source_types: Vec<String>,
-    /// `anthropic-` headers allowed in addition to [`DEFAULT_ANTHROPIC_HEADERS`].
-    pub extra_anthropic_headers: Vec<String>,
+    /// Request headers (lower-case names) forwarded in addition to
+    /// [`DEFAULT_HEADERS`].
+    pub extra_headers: Vec<String>,
 }
 
 impl RequestPolicy {
@@ -120,7 +157,7 @@ impl RequestPolicy {
             extra_fields: Vec::new(),
             extra_block_types: Vec::new(),
             extra_source_types: Vec::new(),
-            extra_anthropic_headers: Vec::new(),
+            extra_headers: Vec::new(),
         }
     }
 
@@ -143,10 +180,12 @@ impl RequestPolicy {
         }
     }
 
-    /// Whether an `anthropic-` request header (lower-case name) is allowed.
-    pub(crate) fn anthropic_header_ok(&self, name: &str) -> bool {
-        DEFAULT_ANTHROPIC_HEADERS.contains(&name)
-            || self.extra_anthropic_headers.iter().any(|x| x == name)
+    /// Whether the agent may send a request header (lower-case name): the
+    /// relay consumes it, or the policy forwards it. Default deny.
+    pub fn header_ok(&self, name: &str) -> bool {
+        CONSUMED_HEADERS.contains(&name)
+            || DEFAULT_HEADERS.contains(&name)
+            || self.extra_headers.iter().any(|x| x == name)
     }
 
     /// Whether every comma-separated `anthropic-beta` value is allowed.
@@ -178,7 +217,8 @@ pub struct Widening {
     pub fields: &'static [&'static str],
     pub block_types: &'static [&'static str],
     pub source_types: &'static [&'static str],
-    pub anthropic_headers: &'static [&'static str],
+    /// Request headers forwarded, beyond [`DEFAULT_HEADERS`].
+    pub headers: &'static [&'static str],
 }
 
 impl Widening {
@@ -189,7 +229,7 @@ impl Widening {
         fields: &[],
         block_types: &[],
         source_types: &[],
-        anthropic_headers: &[],
+        headers: &[],
     };
 }
 
@@ -217,7 +257,19 @@ pub const CLAUDE_CODE_2_1_322_BASE: Widening = Widening {
         "thinking-token-count-2026-05-13",
     ],
     fields: &["context_management"],
-    anthropic_headers: &["anthropic-dangerous-direct-browser-access"],
+    headers: &[
+        "anthropic-dangerous-direct-browser-access",
+        "x-app",
+        "x-claude-code-session-id",
+        "x-stainless-arch",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-retry-count",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-timeout",
+    ],
     ..Widening::EMPTY
 };
 
@@ -230,16 +282,30 @@ pub const CLAUDE_CODE_2_1_322_SDK: Widening = Widening {
     ..Widening::EMPTY
 };
 
+/// Claude Code 2.1.322, a turn that starts a subagent: its requests name the
+/// subagent in one more header.
+pub const CLAUDE_CODE_2_1_322_SUBAGENT: Widening = Widening {
+    name: "claude-code-2.1.322/subagent",
+    headers: &["x-claude-code-agent-id"],
+    ..Widening::EMPTY
+};
+
 /// Claude Code 2.1.322 as captured by `tests/claude_code_capture.rs` against
-/// a stub. Each part names the scenario that needed it. These scenarios
-/// needed nothing beyond the base part: a subagent turn; a Sonnet main model
-/// with a `Bash` call (no side call to another model was seen); reading a
-/// local PNG (an `image` block with a `base64` source, allowed by default).
-/// A turn reporting a nearly full context did not provoke automatic
-/// compaction, so that path is not captured.
+/// a stub; the captured shape is recorded in
+/// `tests/fixtures/claude-code-2.1.322.json` and checked on every test run.
+/// Each part names the scenario that needed it. These scenarios needed
+/// nothing beyond the base part: a Sonnet main model with a `Bash` call (no
+/// side call to another model was seen); reading a local PNG (an `image`
+/// block with a `base64` source, allowed by default). A turn reporting a
+/// nearly full context did not provoke automatic compaction, so that path is
+/// not captured.
 pub const CLAUDE_CODE_2_1_322: Profile = Profile {
     name: "claude-code-2.1.322",
-    parts: &[&CLAUDE_CODE_2_1_322_BASE, &CLAUDE_CODE_2_1_322_SDK],
+    parts: &[
+        &CLAUDE_CODE_2_1_322_BASE,
+        &CLAUDE_CODE_2_1_322_SDK,
+        &CLAUDE_CODE_2_1_322_SUBAGENT,
+    ],
 };
 
 /// Every profile this crate knows, by name.
@@ -265,7 +331,7 @@ impl RequestPolicy {
         add(&mut self.extra_fields, w.fields);
         add(&mut self.extra_block_types, w.block_types);
         add(&mut self.extra_source_types, w.source_types);
-        add(&mut self.extra_anthropic_headers, w.anthropic_headers);
+        add(&mut self.extra_headers, w.headers);
         self
     }
 
@@ -637,8 +703,9 @@ mod tests {
         let pol = p().apply(&CLAUDE_CODE_2_1_322);
         assert!(pol.betas_ok(["claude-code-20250219,context-management-2025-06-27"].into_iter()));
         assert!(!pol.betas_ok(["mcp-client-2025-11-20"].into_iter()));
-        assert!(pol.anthropic_header_ok("anthropic-dangerous-direct-browser-access"));
-        assert!(!pol.anthropic_header_ok("anthropic-workspace-id"));
+        assert!(pol.header_ok("anthropic-dangerous-direct-browser-access"));
+        assert!(pol.header_ok("x-claude-code-agent-id"));
+        assert!(!pol.header_ok("anthropic-workspace-id"));
         let cm = br#"{"model":"m1","messages":[],"context_management":{"edits":[]}}"#;
         assert_eq!(check_body(&pol, cm), Ok(()));
         assert_eq!(
@@ -844,7 +911,7 @@ mod tests {
     }
 
     #[test]
-    fn betas_and_anthropic_headers() {
+    fn betas_and_headers() {
         let mut pol = p();
         assert!(pol.betas_ok(std::iter::empty()));
         assert!(!pol.betas_ok(["mcp-client-2025-11-20"].into_iter()));
@@ -852,8 +919,27 @@ mod tests {
         assert!(pol.betas_ok(["a-1"].into_iter()));
         assert!(pol.betas_ok([" a-1 , a-1"].into_iter()));
         assert!(!pol.betas_ok(["a-1,b-2"].into_iter()));
-        assert!(pol.anthropic_header_ok("anthropic-version"));
-        assert!(!pol.anthropic_header_ok("anthropic-workspace-id"));
-        assert!(!pol.anthropic_header_ok("anthropic-user-profile-id"));
+        // Headers are an allowlist: defaults, headers the relay consumes, and
+        // what the policy adds. Nothing else, in any namespace.
+        for ok in [
+            "anthropic-version",
+            "content-type",
+            "user-agent",
+            "x-api-key",
+            "cookie",
+        ] {
+            assert!(pol.header_ok(ok), "{ok}");
+        }
+        for refused in [
+            "anthropic-workspace-id",
+            "anthropic-user-profile-id",
+            "x-stainless-os",
+            "openai-organization",
+            "x-anything",
+        ] {
+            assert!(!pol.header_ok(refused), "{refused}");
+        }
+        pol.extra_headers.push("x-stainless-os".into());
+        assert!(pol.header_ok("x-stainless-os"));
     }
 }

@@ -1,14 +1,16 @@
 //! `mitzo-relay`: run one session's relay as a child of the kernel.
 //!
 //! ```text
-//! mitzo-relay --name NAME --budget N --model ID [--model ID ...] [--profile NAME] [--beta VALUE]
-//!     [--tool-type TYPE] [--field NAME] [--block-type TYPE] [--source-type TYPE]
-//!     [--anthropic-header NAME] [--access-log PATH]
+//! mitzo-relay --name NAME --budget N --model ID [--model ID ...] [--profile NAME]
+//!     [--access-log PATH]
 //! ```
 //!
-//! Each repeatable flag widens the default-deny request policy
-//! ([`mitzo_relay::RequestPolicy`]); with none, the relay accepts only the
-//! listed models, user-defined tools, inline content and no betas.
+//! The request policy ([`mitzo_relay::RequestPolicy`]) is default deny: the
+//! relay accepts only the listed models, user-defined tools, inline content,
+//! the default headers and no betas. It is widened only by one named, versioned
+//! profile compiled into the relay ([`mitzo_relay::policy::PROFILES`]), never
+//! by individual betas, fields, types or headers on the command line: those
+//! would let a launch widen the policy outside any reviewed profile.
 //!
 //! The arguments carry no secret. The enrolment arrives on standard input,
 //! which must be a pipe or socket:
@@ -52,8 +54,7 @@ struct Args {
 }
 
 const USAGE: &str = "mitzo-relay --name NAME --budget N --model ID [--model ID ...] [--profile NAME] \
-[--beta VALUE] [--tool-type TYPE] [--field NAME] [--block-type TYPE] [--source-type TYPE] \
-[--anthropic-header NAME] [--access-log PATH]";
+[--access-log PATH]";
 
 fn usage(code: &str) -> ExitCode {
     eprintln!("mitzo-relay: refused ({code}). Usage: {USAGE}");
@@ -64,6 +65,7 @@ fn parse_args() -> Result<Args, &'static str> {
     let mut it = std::env::args().skip(1);
     let (mut name, mut budget, mut access_log) = (None, None, None);
     let mut policy = RequestPolicy::new(&[]);
+    let mut profile_set = false;
     while let Some(a) = it.next() {
         let mut value = || it.next().ok_or("usage_value_missing");
         match a.as_str() {
@@ -77,19 +79,18 @@ fn parse_args() -> Result<Args, &'static str> {
             }
             "--model" => policy.models.push(value()?),
             "--profile" => {
+                // One profile per session: a session runs one harness version.
+                if profile_set {
+                    return Err("usage_profile_repeated");
+                }
+                profile_set = true;
                 let w = mitzo_relay::policy::profile(&value()?).ok_or("usage_profile_unknown")?;
                 policy = policy.clone().apply(w);
             }
-            "--beta" => policy.betas.push(value()?),
-            "--tool-type" => policy.tool_types.push(value()?),
-            "--field" => policy.extra_fields.push(value()?),
-            "--block-type" => policy.extra_block_types.push(value()?),
-            "--source-type" => policy.extra_source_types.push(value()?),
-            "--anthropic-header" => policy
-                .extra_anthropic_headers
-                .push(value()?.to_ascii_lowercase()),
             "--access-log" => access_log = Some(value()?),
-            // Unknown flags, including any attempt to pass a credential, are refused.
+            // Unknown flags are refused: any attempt to pass a credential, and
+            // the former free-form widening flags (--beta, --tool-type,
+            // --field, --block-type, --source-type, --anthropic-header).
             _ => return Err("usage_unknown_argument"),
         }
     }
