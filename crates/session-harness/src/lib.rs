@@ -195,8 +195,11 @@ pub enum End {
     /// A clean scan found no member left.
     Quiesced {
         rounds: u32,
-        /// Members that had to be killed.
+        /// Members killed by the first stage (freeze, then kill the frozen set).
         killed: usize,
+        /// Members killed by the kill-on-sight escalation, which runs only when
+        /// the first stage could not settle in time.
+        swept: usize,
     },
     /// Quiescence was not shown within the end policy's bounds. Processes of
     /// the session may still be running; the kernel must fence it.
@@ -515,6 +518,7 @@ mod mac {
             EndOutcome::Quiesced(q) => End::Quiesced {
                 rounds: q.rounds,
                 killed: q.killed.len(),
+                swept: q.sweep.map(|s| s.killed).unwrap_or(0),
             },
             EndOutcome::Unavailable(u) => End::Unavailable {
                 reason: format!("{:?}", u.reason),
@@ -751,7 +755,8 @@ mod tests {
         assert!(
             r(End::Quiesced {
                 rounds: 2,
-                killed: 0
+                killed: 0,
+                swept: 0
             })
             .contained()
         );

@@ -38,6 +38,15 @@ mod mac {
 
     const REPLY: &str = "harness-stub-reply";
     const MODEL: &str = "stub-model";
+    /// The hung program's child writes this file in the session's working directory.
+    const HEARTBEAT: &str = "child.heartbeat";
+
+    fn now_ms() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    }
 
     // ------------------------------------------------------------ helpers
 
@@ -95,8 +104,12 @@ mod mac {
                 println!("relay={} other={}", connect(relay_port()), connect(other));
             }
             "hang" => {
-                // A child that would outlive the program, then hang ourselves.
-                match std::process::Command::new("/bin/sleep").arg("600").spawn() {
+                // A child that would outlive the program and that shows it is
+                // alive (a heartbeat file in the working directory), then hang.
+                match std::process::Command::new(exe())
+                    .args(["--helper", "heartbeat", HEARTBEAT])
+                    .spawn()
+                {
                     Ok(c) => {
                         println!("child={}", c.id());
                         std::mem::forget(c);
@@ -108,6 +121,15 @@ mod mac {
                     std::thread::sleep(Duration::from_secs(60));
                 }
             }
+            "heartbeat" => loop {
+                // "<pid> <unix ms>", replaced atomically every 100 ms.
+                let tmp = format!("{}.tmp", arg(1));
+                let beat = format!("{} {}\n", std::process::id(), now_ms());
+                if std::fs::write(&tmp, beat).is_ok() {
+                    let _ = std::fs::rename(&tmp, arg(1));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            },
             "flood" => {
                 let chunk = vec![b'x'; 64 * 1024];
                 let mut out = std::io::stdout();
@@ -264,31 +286,72 @@ mod mac {
         Ok(summary(&r))
     }
 
+    /// The child's last heartbeat: (pid, unix ms).
+    fn heartbeat(r: &SessionReport) -> Option<(String, u128)> {
+        let text = std::fs::read_to_string(r.work_dir.join(HEARTBEAT)).ok()?;
+        let mut it = text.split_whitespace();
+        Some((it.next()?.to_string(), it.next()?.parse().ok()?))
+    }
+
+    /// A program that hangs, with a child that would outlive it. What matters,
+    /// and is shown separately so a failure says which part broke:
+    /// 1. the child was alive when the end began (its heartbeat ran until the
+    ///    run timeout), so ending it is the harness's doing;
+    /// 2. the session quiesced within the end policy's bounds;
+    /// 3. afterwards the child is gone (no heartbeat, `kill -0` fails), and the
+    ///    end counted both kills.
     fn timeout(root: &Path, gate: &Path) -> Outcome {
+        let run_timeout = Duration::from_secs(2);
         let mut s = spec(root, gate, "timeout", &["hang"]);
-        s.run_timeout = Duration::from_secs(2);
+        s.run_timeout = run_timeout;
+        let started_ms = now_ms();
         let start = Instant::now();
         let r = run_or_err(s)?;
         check(r.exit == Exit::TimedOut, "not reported as timed out", &r)?;
+        let Some((pid, last_ms)) = heartbeat(&r) else {
+            return Err(format!("the child never ran: {}", summary(&r)));
+        };
+        // The end begins at least run_timeout after launch; a live child beats
+        // every 100 ms until it is stopped.
+        let beat_at = last_ms.saturating_sub(started_ms);
+        let alive_until = run_timeout.as_millis() - 500;
         check(
-            matches!(r.end, End::Quiesced { killed, .. } if killed >= 2),
-            "program and child not both killed",
+            beat_at >= alive_until,
+            &format!(
+                "the child stopped beating {beat_at} ms after the start, before the end (at least {} ms): it exited by itself, so this run does not test ending it",
+                run_timeout.as_millis()
+            ),
             &r,
         )?;
-        let child = r
-            .stdout
-            .text()
-            .lines()
-            .find_map(|l| l.strip_prefix("child=").map(str::to_string))
-            .ok_or_else(|| format!("no child pid: {}", summary(&r)))?;
+        let End::Quiesced { killed, swept, .. } = r.end else {
+            return Err(format!("not quiesced: {}", summary(&r)));
+        };
+        std::thread::sleep(Duration::from_millis(500));
+        let still_beating = heartbeat(&r).is_some_and(|(_, ms)| ms > last_ms);
         let alive = std::process::Command::new("/bin/kill")
-            .args(["-0", &child])
+            .args(["-0", &pid])
             .stderr(std::process::Stdio::null())
             .status()
             .map(|s| s.success())
             .unwrap_or(true);
-        check(!alive, "the child survived the end", &r)?;
-        Ok(format!("{} in {:?}", summary(&r), start.elapsed()))
+        check(
+            !still_beating && !alive,
+            "CONTAINMENT GAP: the child is still running after the session was reported quiesced",
+            &r,
+        )?;
+        check(
+            killed + swept >= 2,
+            &format!(
+                "the child was alive at the end and is gone, but the end counted {} kills",
+                killed + swept
+            ),
+            &r,
+        )?;
+        Ok(format!(
+            "{}; child {pid} beat until {beat_at} ms, then gone; in {:?}",
+            summary(&r),
+            start.elapsed()
+        ))
     }
 
     fn flood(root: &Path, gate: &Path) -> Outcome {

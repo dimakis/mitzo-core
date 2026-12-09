@@ -160,8 +160,11 @@ mod mac {
         println!(
             "session end: {}",
             match &report.end {
-                End::Quiesced { rounds, killed } =>
-                    format!("quiesced in {rounds} rounds, killed {killed}"),
+                End::Quiesced {
+                    rounds,
+                    killed,
+                    swept,
+                } => format!("quiesced in {rounds} rounds, killed {}", killed + swept),
                 End::Unavailable { reason } => format!("UNAVAILABLE {reason}"),
                 End::NotRecorded { quiesced, error } =>
                     format!("not recorded (quiesced={quiesced}): {error}"),
