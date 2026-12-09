@@ -633,59 +633,57 @@ mod mac {
             l.pop();
             l.join("\n") + "\n"
         };
-        let sysctls = "(allow sysctl-read (sysctl-name \"kern.bootargs\") (sysctl-name \"kern.iossupportversion\"))\n(allow file-write-data (literal \"/dev/dtracehelper\"))\n";
+        // Round 2: nohup's parent is a sandboxed shell, as inside a session.
+        // If allowing process-info on the same sandbox then lets nohup run, the
+        // process it queries is its parent (or another member), not launchd.
         let variants: Vec<(&str, String)> = vec![
-            ("v1", base.clone()),
+            ("sh-v1", base.clone()),
+            ("sh-no-pi-deny", without_last),
             (
-                "pi-self",
-                format!("{base}(allow process-info* (target self))\n"),
-            ),
-            (
-                "pidinfo-self",
+                "sh-pidinfo-self",
                 format!("{base}(allow process-info-pidinfo (target self))\n"),
             ),
             (
-                "pidinfo-any",
-                format!("{base}(allow process-info-pidinfo)\n"),
-            ),
-            (
-                "pi-same-sandbox",
+                "sh-pi-same-sandbox",
                 format!("{base}(allow process-info* (target same-sandbox))\n"),
             ),
-            ("sysctl-dtrace", format!("{base}{sysctls}")),
-            ("no-pi-deny", without_last),
             (
-                "pidinfo-any+sysctl-dtrace",
-                format!("{base}(allow process-info-pidinfo)\n{sysctls}"),
+                "sh-pidinfo-same-sandbox",
+                format!("{base}(allow process-info-pidinfo (target same-sandbox))\n"),
             ),
         ];
         let mut report = Vec::new();
         for (name, text) in variants {
+            // `wait` keeps sh as nohup's parent (no exec of a last command);
+            // the first stdout line is nohup's pid.
             let out = std::process::Command::new("/usr/bin/sandbox-exec")
                 .arg("-p")
                 .arg(&text)
-                .arg("/usr/bin/nohup")
-                .arg("/usr/bin/true")
+                .arg("/bin/sh")
+                .arg("-c")
+                .arg("/usr/bin/nohup /usr/bin/true & p=$!; echo $p; wait $p")
                 .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
-                .spawn()
-                .and_then(|c| {
-                    let pid = c.id();
-                    c.wait_with_output().map(|o| (pid, o))
-                });
+                .output();
             let line = match out {
-                Ok((pid, o)) => {
+                Ok(o) => {
+                    let pid = String::from_utf8_lossy(&o.stdout).trim().to_string();
                     std::thread::sleep(Duration::from_millis(1500));
-                    let d = sandbox_denials(20, &format!("({pid})"));
+                    let d = sandbox_denials(20, &format!("nohup({pid})"));
                     format!(
-                        "{name}: rc={:?} stderr={:?} denials={d:?}",
+                        "{name}: rc={:?} nohup pid={pid} stderr={:?} denials={d:?}",
                         o.status.code(),
                         String::from_utf8_lossy(&o.stderr).trim()
                     )
                 }
                 Err(e) => format!("{name}: could not run: {e}"),
             };
+            // Also as a GitHub annotation, readable without the job log.
+            println!(
+                "::notice title=nohup probe {name}::{}",
+                line.replace('%', "%25")
+            );
             report.push(line);
         }
         Ok(report.join(" || "))
