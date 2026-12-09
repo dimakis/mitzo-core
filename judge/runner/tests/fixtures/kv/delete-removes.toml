@@ -1,0 +1,18 @@
+format = 1
+id = "delete-removes"
+row = "K3"
+title = "A deleted key is gone"
+
+[[step]]
+action = "put"
+input = { key = "a", value = "1" }
+
+[[step]]
+action = "delete"
+input = { key = "a" }
+expect = { existed = true }
+
+[[step]]
+action = "get"
+input = { key = "a" }
+expect = { found = false }

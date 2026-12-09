@@ -1,0 +1,17 @@
+format = 1
+id = "overwrite"
+row = "K2"
+title = "A second put replaces the value"
+
+[[step]]
+action = "put"
+input = { key = "a", value = "1" }
+
+[[step]]
+action = "put"
+input = { key = "a", value = "2" }
+
+[[step]]
+action = "get"
+input = { key = "a" }
+expect = { found = true, value = "2" }
