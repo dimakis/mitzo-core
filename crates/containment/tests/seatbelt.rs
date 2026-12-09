@@ -615,6 +615,82 @@ mod mac {
         Ok(q)
     }
 
+    /// DIAGNOSTIC (temporary): run `nohup /usr/bin/true` under `sandbox-exec`
+    /// with the rendered version 1 profile and variants of it, to isolate the
+    /// rule that refuses nohup. Always passes; the report is the evidence.
+    fn nohup_probe(ctx: &Ctx) -> Outcome {
+        let id = "nohup-probe";
+        let p = profile(&ctx.work, id, None);
+        let mdir = ctx.work.join("probe-markers");
+        fs::create_dir_all(&mdir).unwrap();
+        let mdir = fs::canonicalize(mdir).unwrap();
+        let base = p
+            .render(&mdir.join("a"), &mdir.join("b"), &gate())
+            .map_err(|e| e.to_string())?
+            .text;
+        let without_last = {
+            let mut l: Vec<&str> = base.lines().collect();
+            l.pop();
+            l.join("\n") + "\n"
+        };
+        let sysctls = "(allow sysctl-read (sysctl-name \"kern.bootargs\") (sysctl-name \"kern.iossupportversion\"))\n(allow file-write-data (literal \"/dev/dtracehelper\"))\n";
+        let variants: Vec<(&str, String)> = vec![
+            ("v1", base.clone()),
+            (
+                "pi-self",
+                format!("{base}(allow process-info* (target self))\n"),
+            ),
+            (
+                "pidinfo-self",
+                format!("{base}(allow process-info-pidinfo (target self))\n"),
+            ),
+            (
+                "pidinfo-any",
+                format!("{base}(allow process-info-pidinfo)\n"),
+            ),
+            (
+                "pi-same-sandbox",
+                format!("{base}(allow process-info* (target same-sandbox))\n"),
+            ),
+            ("sysctl-dtrace", format!("{base}{sysctls}")),
+            ("no-pi-deny", without_last),
+            (
+                "pidinfo-any+sysctl-dtrace",
+                format!("{base}(allow process-info-pidinfo)\n{sysctls}"),
+            ),
+        ];
+        let mut report = Vec::new();
+        for (name, text) in variants {
+            let out = std::process::Command::new("/usr/bin/sandbox-exec")
+                .arg("-p")
+                .arg(&text)
+                .arg("/usr/bin/nohup")
+                .arg("/usr/bin/true")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .and_then(|c| {
+                    let pid = c.id();
+                    c.wait_with_output().map(|o| (pid, o))
+                });
+            let line = match out {
+                Ok((pid, o)) => {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    let d = sandbox_denials(20, &format!("({pid})"));
+                    format!(
+                        "{name}: rc={:?} stderr={:?} denials={d:?}",
+                        o.status.code(),
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )
+                }
+                Err(e) => format!("{name}: could not run: {e}"),
+            };
+            report.push(line);
+        }
+        Ok(report.join(" || "))
+    }
+
     /// Recent Seatbelt deny lines from the unified log that mention `needle`
     /// (at most 8). Empty when the log is unavailable; the caller reports that.
     fn sandbox_denials(last_secs: u32, needle: &str) -> Vec<String> {
@@ -793,6 +869,8 @@ mod mac {
                 &mut results,
             );
         }
+
+        run_mode(&ctx, "DIAGNOSTIC nohup probe", nohup_probe, &mut results);
 
         for m in [
             "plain",
