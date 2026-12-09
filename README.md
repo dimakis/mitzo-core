@@ -82,6 +82,33 @@ The judge is currently a stub that checks the candidate builds.
 This repository is public. Do not add local paths, private identifiers or
 personal contact details; the public-safety check in CI rejects them.
 
+## Admin setup
+
+The merge gate needs repository settings that code cannot carry: the status
+App's variables and key, its environment, the rulesets and the merge method.
+[`scripts/admin/provision.sh`](scripts/admin/provision.sh) sets them, run by a
+repository admin with the GitHub CLI signed in (`gh` and `jq` required):
+
+```sh
+scripts/admin/provision.sh                                  # read-only: print what would change
+scripts/admin/provision.sh --apply --private-key-file KEY   # change, then verify every step
+```
+
+Read-only mode changes nothing and exits 2 when something differs. `--apply`
+copies `CENTAUR_STATUS_APP_ID` and `CENTAUR_STATUS_APP_LOGIN` from
+`dimakis/mitzo`, limits the `centaur-status-writer` environment to the default
+branch, sets its `CENTAUR_STATUS_APP_PRIVATE_KEY` secret from the key file,
+applies the rulesets in `.github/rulesets/` with both gate statuses bound to
+the App's ID, and allows squash merges only. It then reruns the checks. The key
+is passed to `gh secret set` on standard input; it is never printed or written
+anywhere. Once the secret is set, later runs need no key file.
+
+Installing the App on this repository, with `statuses: write`, is done by
+hand from the App's page. A user token cannot list App installations, so the
+script checks it end to end instead. The gate workflow's App-token step
+succeeds only when the App is installed and the key matches. `--apply`
+dispatches the gate for an open pull request to produce that evidence.
+
 ## Licence
 
 [MIT](LICENSE)
