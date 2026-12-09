@@ -31,9 +31,12 @@
 # unsandboxed control. CI has no terminal, so only this run can answer it.
 set -u
 cd "$(dirname "$0")/../../.." || exit 1
-CLAUDE="${1:-$(command -v claude)}"
+# The first argument is the claude path unless it is an option (or absent).
+case "${1:-}" in
+  "" | -*) CLAUDE="$(command -v claude)" ;;
+  *) CLAUDE="$1"; shift ;;
+esac
 [ -n "$CLAUDE" ] || { echo "claude not found; pass its path"; exit 2; }
-shift || true
 sw_vers | tr '\n' ' '
 echo
 echo "claude version: $("$CLAUDE" --version 2>&1 | head -1)"

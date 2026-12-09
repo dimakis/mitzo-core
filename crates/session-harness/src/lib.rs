@@ -86,7 +86,9 @@ pub enum Apply {
 pub struct SessionSpec {
     /// Session name: `[A-Za-z0-9._-]`, also the run's directory name.
     pub name: String,
-    /// The program and its arguments; `argv[0]` must be absolute.
+    /// The program and its arguments; `argv[0]` must be absolute. The harness
+    /// resolves it (symlinks included) and runs the resolved path, because
+    /// Seatbelt matches resolved paths.
     pub argv: Vec<String>,
     /// Extra environment. [`RESERVED_ENV`] names are refused. `PATH` defaults
     /// to `/usr/bin:/bin`.
@@ -96,8 +98,9 @@ pub struct SessionSpec {
     /// The trusted gate binary (`mitzo-containment-gate`).
     pub gate: PathBuf,
     /// Directories the program may execute from, besides `argv[0]` itself.
+    /// Resolved like `argv[0]`; each must exist.
     pub exec_roots: Vec<PathBuf>,
-    /// Extra read-only directories.
+    /// Extra read-only directories. Resolved like `argv[0]`; each must exist.
     pub read_roots: Vec<PathBuf>,
     /// What the relay lets through.
     pub policy: RequestPolicy,
@@ -360,6 +363,29 @@ struct Dirs {
     tmp: PathBuf,
 }
 
+/// Resolve `argv[0]`, the exec roots and the read roots in place. Seatbelt
+/// matches resolved paths, so a symlinked program or root would otherwise be
+/// denied inside the session with no clear cause.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn canonicalize_paths(spec: &mut SessionSpec) -> Result<(), HarnessError> {
+    let resolve = |what: &str, p: &Path| {
+        std::fs::canonicalize(p)
+            .map_err(|e| HarnessError::Spec(format!("{what} {}: {e}", p.display())))
+    };
+    let program = resolve("argv[0]", Path::new(&spec.argv[0]))?;
+    spec.argv[0] = program
+        .to_str()
+        .ok_or_else(|| HarnessError::Spec(format!("argv[0] {} is not UTF-8", program.display())))?
+        .to_string();
+    for r in spec.exec_roots.iter_mut() {
+        *r = resolve("exec root", r)?;
+    }
+    for r in spec.read_roots.iter_mut() {
+        *r = resolve("read root", r)?;
+    }
+    Ok(())
+}
+
 fn check_spec(spec: &SessionSpec) -> Result<(), HarnessError> {
     let bad = |m: String| Err(HarnessError::Spec(m));
     if spec.name.is_empty()
@@ -505,8 +531,9 @@ mod mac {
         }
     }
 
-    pub(super) fn run(spec: SessionSpec) -> Result<SessionReport, HarnessError> {
+    pub(super) fn run(mut spec: SessionSpec) -> Result<SessionReport, HarnessError> {
         check_spec(&spec)?;
+        canonicalize_paths(&mut spec)?;
         let session_id =
             SessionId::new(spec.name.clone()).map_err(|e| HarnessError::Spec(format!("{e:?}")))?;
         let gate = std::fs::canonicalize(&spec.gate)
@@ -605,6 +632,33 @@ mod tests {
             RequestPolicy::new(&["stub-model"]),
             messages_responder("stub-reply"),
         )
+    }
+
+    #[test]
+    fn paths_are_resolved_before_the_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(root.path()).unwrap();
+        std::fs::create_dir(real.join("bin")).unwrap();
+        std::fs::write(real.join("bin/prog"), b"").unwrap();
+        std::os::unix::fs::symlink(real.join("bin/prog"), real.join("link")).unwrap();
+        std::os::unix::fs::symlink(real.join("bin"), real.join("binlink")).unwrap();
+        let mut s = spec(root.path());
+        s.argv = vec![real.join("link").display().to_string(), "arg".into()];
+        s.exec_roots = vec![real.join("binlink")];
+        s.read_roots = vec![real.join("bin/../bin")];
+        canonicalize_paths(&mut s).unwrap();
+        assert_eq!(
+            s.argv,
+            vec![real.join("bin/prog").display().to_string(), "arg".into()]
+        );
+        assert_eq!(s.exec_roots, vec![real.join("bin")]);
+        assert_eq!(s.read_roots, vec![real.join("bin")]);
+        let mut s = spec(root.path());
+        s.read_roots = vec![real.join("missing")];
+        assert!(matches!(
+            canonicalize_paths(&mut s),
+            Err(HarnessError::Spec(_))
+        ));
     }
 
     #[test]
