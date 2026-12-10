@@ -4,8 +4,8 @@ mod common;
 
 use common::*;
 use mitzo_relay::{
-    AccessLog, CredentialKind, JsonLinesLog, Limits, Outcome, Relay, RelayConfig, RequestPolicy,
-    StandIn,
+    AccessLog, CredentialKind, JsonLinesLog, Limits, MemoryLog, Outcome, Relay, RelayConfig,
+    RelayHandle, RequestPolicy, StandIn,
 };
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -367,7 +367,7 @@ fn agent_authentication_and_hop_headers_are_stripped() {
     let f = fixture(Options::default());
     let si = f.stand_in.expose().to_string();
     let req = format!(
-        "POST /v1/messages HTTP/1.1\r\nhost: evil.example.com\r\nauthorization: Bearer {si}\r\nx-api-key: {si}\r\nproxy-authorization: Basic Zm9vOmJhcg==\r\ncookie: session=abc\r\nx-forwarded-for: 10.0.0.1\r\nforwarded: for=10.0.0.1\r\nconnection: keep-alive, x-drop-me\r\nx-drop-me: 1\r\nkeep-alive: timeout=5\r\nupgrade: h2c\r\nte: trailers\r\naccept-encoding: gzip\r\nx-keep-me: yes\r\ncontent-length: {}\r\n\r\n{MSG}",
+        "POST /v1/messages HTTP/1.1\r\nhost: evil.example.com\r\nauthorization: Bearer {si}\r\nx-api-key: {si}\r\nproxy-authorization: Basic Zm9vOmJhcg==\r\ncookie: session=abc\r\nx-forwarded-for: 10.0.0.1\r\nforwarded: for=10.0.0.1\r\nconnection: keep-alive, x-drop-me\r\nkeep-alive: timeout=5\r\nupgrade: h2c\r\nte: trailers\r\naccept-encoding: gzip\r\nuser-agent: kept/1\r\ncontent-length: {}\r\n\r\n{MSG}",
         MSG.len()
     );
     assert_eq!(raw(f.relay.local_addr(), req.as_bytes()).status, 200);
@@ -399,7 +399,7 @@ fn agent_authentication_and_hop_headers_are_stripped() {
     );
     assert_eq!(s.header("connection"), ["close"]);
     assert_eq!(s.header("accept-encoding"), ["identity"]);
-    assert_eq!(s.header("x-keep-me"), ["yes"]);
+    assert_eq!(s.header("user-agent"), ["kept/1"]);
 }
 
 #[test]
@@ -689,7 +689,7 @@ fn no_secret_or_header_value_reaches_any_log_or_file() {
     let si = f.stand_in.expose().to_string();
     let auth = bearer(&f.stand_in);
     let canary = "HEADERCANARYVALUE";
-    let with_canary = format!("{auth}\r\nx-canary: {canary}\r\nuser-agent: {canary}");
+    let with_canary = format!("{auth}\r\naccept: {canary}\r\nuser-agent: {canary}");
     // Successful, refused, and hostile requests that put secrets in every
     // agent-controlled position: path, query, headers and body.
     post(a, "/v1/messages", Some(&with_canary), MSG);
@@ -1049,4 +1049,147 @@ fn repeated_json_keys_are_refused_before_forwarding() {
         assert_eq!(r.status, 400, "{body}");
     }
     assert!(f.stub.seen().is_empty());
+}
+
+// ---- Header allowlist ----
+
+/// One message request with extra header lines.
+fn post_with_header(f: &Fixture, header: &str) -> Resp {
+    let auth = bearer(&f.stand_in);
+    post(
+        f.relay.local_addr(),
+        "/v1/messages",
+        Some(&format!("{auth}\r\n{header}")),
+        MSG,
+    )
+}
+
+#[test]
+fn headers_outside_the_allowlist_are_refused() {
+    let f = fixture(Options::default());
+    for (header, name) in [
+        // Any header the policy does not list, however harmless it looks.
+        ("x-keep-me: yes", "x-keep-me"),
+        // Claude Code's client headers are allowed only by its profile.
+        ("x-stainless-os: MacOS", "x-stainless-os"),
+        ("x-app: cli", "x-app"),
+        // Other providers' and gateways' selectors.
+        ("openai-organization: org-other", "openai-organization"),
+        ("x-goog-user-project: other", "x-goog-user-project"),
+        (
+            "anthropic-workspace-id: wrkspc_other",
+            "anthropic-workspace-id",
+        ),
+    ] {
+        let r = post_with_header(&f, header);
+        assert_eq!(r.status, 403, "{header}");
+        assert!(
+            r.body_text()
+                .contains(&format!("header_not_allowed ({name})")),
+            "{header}: {}",
+            r.body_text()
+        );
+    }
+    assert!(f.stub.seen().is_empty(), "a refused header was forwarded");
+    assert_eq!(f.relay.forwarded(), 0);
+}
+
+#[test]
+fn a_profile_forwards_exactly_the_headers_it_lists() {
+    let f = fixture(Options {
+        policy: RequestPolicy::new(&["test-model-a"])
+            .apply(&mitzo_relay::policy::CLAUDE_CODE_2_1_322),
+        ..Default::default()
+    });
+    let r = post_with_header(&f, "x-stainless-os: MacOS\r\nx-app: cli");
+    assert_eq!(r.status, 200, "{}", r.body_text());
+    let s = &f.stub.seen()[0];
+    assert_eq!(s.header("x-stainless-os"), ["MacOS"]);
+    assert_eq!(s.header("x-app"), ["cli"]);
+    // Still default deny for everything else.
+    assert_eq!(post_with_header(&f, "x-keep-me: yes").status, 403);
+    assert_eq!(f.stub.seen().len(), 1);
+}
+
+// ---- Verified TLS to the upstream ----
+
+/// A relay that verifies its upstream as `upstream` says.
+fn relay_to(upstream: mitzo_relay::Upstream) -> (RelayHandle, StandIn, Arc<MemoryLog>) {
+    let stand_in = StandIn::generate().unwrap();
+    let cred = mitzo_relay::Credential::enrol(
+        CredentialKind::OAuthBearer,
+        OAUTH_SECRET.as_bytes(),
+        None,
+        std::time::SystemTime::now(),
+    )
+    .unwrap();
+    let cfg = RelayConfig::new(
+        "tls-test",
+        stand_in.clone(),
+        cred,
+        upstream,
+        10,
+        RequestPolicy::new(&["test-model-a"]),
+    );
+    let log = Arc::new(MemoryLog::default());
+    let relay = Relay::bind(cfg, log.clone() as Arc<dyn AccessLog>)
+        .unwrap()
+        .spawn()
+        .unwrap();
+    (relay, stand_in, log)
+}
+
+/// The relay refuses to talk to `stub` through `upstream`: the agent gets a
+/// 502, nothing reaches the stub and the access log says why.
+fn refused_upstream(stub: &Stub, upstream: mitzo_relay::Upstream) {
+    let (relay, stand_in, log) = relay_to(upstream);
+    let r = post(
+        relay.local_addr(),
+        "/v1/messages",
+        Some(&bearer(&stand_in)),
+        MSG,
+    );
+    assert_eq!(r.status, 502, "{}", r.body_text());
+    assert!(
+        stub.seen().is_empty(),
+        "a request reached an unverified upstream"
+    );
+    // The budget is taken before the upstream is contacted, so the attempt
+    // counts even though the handshake failed.
+    assert_eq!(relay.forwarded(), 1);
+    let start = Instant::now();
+    while log.records().is_empty() && start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(log.records()[0].outcome, Outcome::UpstreamError);
+}
+
+#[test]
+fn an_upstream_certificate_from_an_untrusted_authority_is_refused() {
+    let stub = Stub::start();
+    // Trust another stub's authority: this stub's certificate does not chain
+    // to it.
+    let other = Stub::start();
+    let upstream =
+        mitzo_relay::Upstream::with_roots("localhost", stub.addr.port(), other.roots.clone())
+            .unwrap();
+    refused_upstream(&stub, upstream);
+    // An empty trust store trusts nothing.
+    let upstream = mitzo_relay::Upstream::with_roots(
+        "localhost",
+        stub.addr.port(),
+        rustls::RootCertStore::empty(),
+    )
+    .unwrap();
+    refused_upstream(&stub, upstream);
+}
+
+#[test]
+fn an_upstream_certificate_for_another_host_is_refused() {
+    // The stub's certificate names `localhost`; the relay expects 127.0.0.1.
+    let stub = Stub::start();
+    let upstream =
+        mitzo_relay::Upstream::with_roots("127.0.0.1", stub.addr.port(), stub.roots.clone())
+            .unwrap();
+    refused_upstream(&stub, upstream);
 }
