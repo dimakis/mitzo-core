@@ -600,13 +600,15 @@ impl LiveSession {
     /// End the session (stop, kill, scan until quiescent, within the spec's
     /// end policy), stop the relay and the stub, and report. A program still
     /// running is reported as [`Exit::Running`].
-    pub fn end(mut self) -> SessionReport {
+    pub fn end(self) -> SessionReport {
         #[cfg(target_os = "macos")]
-        return self
-            .inner
-            .take()
-            .expect("a LiveSession is live until it ends")
-            .end();
+        {
+            let mut this = self;
+            this.inner
+                .take()
+                .expect("a LiveSession is live until it ends")
+                .end()
+        }
         #[cfg(not(target_os = "macos"))]
         match self.never {}
     }
