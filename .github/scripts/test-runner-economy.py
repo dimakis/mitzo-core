@@ -198,7 +198,9 @@ for result, conclusion, want_state, want_text in CASES:
         fields = posted(calls[0]) if len(calls) == 1 else {}
         ok = (
             len(calls) == 1
-            and calls[0][:4] == ["api", "--method", "POST", "repos/owner/repo/statuses/" + "a" * 40]
+            # --include returns the response headers, which the rate-limit
+            # retry reads (test_judge_report.py covers the retry itself).
+            and calls[0][:5] == ["api", "--include", "--method", "POST", "repos/owner/repo/statuses/" + "a" * 40]
             and fields.get("state") == want_state
             and fields.get("context") == "Judge (default branch)"
             and want_text in fields.get("description", "")
