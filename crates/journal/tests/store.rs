@@ -218,6 +218,104 @@ fn open_makes_an_unsynced_commit_durable_or_latches() {
 }
 
 #[test]
+fn read_previous_marks_every_record_acknowledged_and_checks_the_join() {
+    let (dir, mut store) = new_store();
+    store
+        .journal()
+        .append(&env(1), Funding::Reserve)
+        .expect("a");
+    let last = store
+        .journal()
+        .append(&env(2), Funding::Reserve)
+        .expect("b");
+    // Not flushed by the caller: rotation's own flush covers them.
+    store.rotate(&mut carry(vec![]), CAP).expect("rotate");
+    let prev = store.read_previous().expect("read").expect("previous");
+    assert_eq!(payloads(&prev), vec![env(1), env(2)]);
+    assert!(prev.records.iter().all(|r| r.ack == AckState::Acknowledged));
+    assert_eq!(prev.acknowledged_through, prev.next_seq);
+    // A damaged last record of the previous generation is caught here too.
+    dir.disk(&generation_name(1))
+        .expect("gen 1")
+        .corrupt(last.offset + 33, 0x40);
+    assert!(matches!(
+        store.read_previous(),
+        Err(StoreError::SequenceGap {
+            previous_next: 1,
+            current_first: 2
+        })
+    ));
+}
+
+#[test]
+fn carried_records_survive_a_restart_acknowledged_and_a_lost_one_is_refused() {
+    let (dir, mut store) = new_store();
+    store
+        .journal()
+        .append(&env(1), Funding::Reserve)
+        .expect("a");
+    store
+        .rotate(&mut carry(vec![env(7), env(8)]), CAP)
+        .expect("rotate");
+    // Nothing appended after the rotation: only the header says the carry
+    // was flushed before publication.
+    drop(store);
+    dir.power_cut(0, PowerCut::DROP_ALL);
+    let (store, rec) = reopen(&dir);
+    assert_eq!(store.generation(), 2);
+    assert_eq!(payloads(&rec.current), vec![env(7), env(8)]);
+    assert!(
+        rec.current
+            .records
+            .iter()
+            .all(|r| r.ack == AckState::Acknowledged)
+    );
+    assert_eq!(rec.current.header.committed, 2);
+    drop(store);
+    // Damage the last carried record: a lost committed record, not a torn
+    // tail.
+    let first = rec.current.records[1].offset;
+    dir.disk(&generation_name(2))
+        .expect("gen 2")
+        .corrupt(first + 33, 0x08);
+    assert!(matches!(
+        Store::open(dir, FailStop::isolated()),
+        Err(StoreError::Recovery {
+            generation: 2,
+            source: mitzo_journal::RecoveryError::CommittedMissing {
+                seq: 2,
+                committed_end: 3,
+                ..
+            }
+        })
+    ));
+}
+
+#[test]
+fn invalid_rotations_are_refused_before_any_file_exists() {
+    let (dir, mut store) = new_store();
+    let names = dir.names();
+    let huge = Envelope::new(1, vec![0u8; mitzo_journal::MAX_PAYLOAD as usize + 1]);
+    assert!(matches!(
+        store.rotate(&mut carry(vec![huge]), u64::MAX / 2),
+        Err(StoreError::CarryRecordTooLarge { .. })
+    ));
+    assert!(matches!(
+        store.rotate(&mut carry(vec![]), 64),
+        Err(StoreError::CapacityTooSmall {
+            capacity: 64,
+            minimum: 96
+        })
+    ));
+    assert_eq!(dir.names(), names, "a refused rotation left a file");
+    assert_eq!(dir.pending_ops(), 0);
+    assert!(!store.journal().latch().is_tripped());
+    store
+        .rotate(&mut carry(vec![]), CAP)
+        .expect("still rotates");
+}
+
+#[test]
 fn a_missing_previous_generation_is_refused() {
     let (dir, mut store) = new_store();
     store.rotate(&mut carry(vec![]), CAP).expect("rotate");
@@ -269,13 +367,25 @@ fn a_file_holding_another_generation_is_refused() {
         .expect("rename");
     d.rename("swap", &generation_name(3)).expect("rename");
     d.sync().expect("sync");
+    let before = dir
+        .disk(&generation_name(3))
+        .expect("gen 3")
+        .writes_attempted();
+    // The current generation is checked first, read-only.
     assert!(matches!(
-        Store::open(dir, FailStop::isolated()),
+        Store::open(dir.clone(), FailStop::isolated()),
         Err(StoreError::WrongGeneration {
-            expected: 2,
-            found: 3
+            expected: 3,
+            found: 2
         })
     ));
+    assert_eq!(
+        dir.disk(&generation_name(3))
+            .expect("gen 3")
+            .writes_attempted(),
+        before,
+        "open wrote to a generation it then refused"
+    );
 }
 
 #[test]
@@ -363,6 +473,19 @@ fn file_storage_round_trip() {
         assert_eq!(payloads(&rec.current), vec![env(2)]);
         assert_eq!(payloads(&rec.previous.expect("prev")), vec![env(1)]);
         assert!(p.join("notes.txt").exists(), "foreign file touched");
+        // Rename refuses an existing target and leaves both names alone.
+        let mut fs = FileStorage::new(&p);
+        let err = fs
+            .rename("notes.txt", &generation_name(2))
+            .expect_err("must not replace");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(p.join("notes.txt").exists());
+        assert_eq!(
+            std::fs::read(p.join("notes.txt")).expect("notes"),
+            b"not a generation"
+        );
+        fs.rename("notes.txt", "notes-moved.txt").expect("rename");
+        assert!(!p.join("notes.txt").exists() && p.join("notes-moved.txt").exists());
         assert_eq!(
             std::fs::metadata(p.join(generation_name(2)))
                 .expect("meta")

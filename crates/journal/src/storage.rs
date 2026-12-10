@@ -99,15 +99,15 @@ mod file {
             FileDevice::open_read_only(&self.path(name)?)
         }
 
+        /// Refuses an existing target atomically: the new name is made with
+        /// `link(2)`, which fails with `AlreadyExists` rather than replace,
+        /// and only then is the old name removed. A crash between the two
+        /// leaves both names on the same file; for a store that means a
+        /// committed generation plus a leftover `.tmp`, which open removes.
         fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
-            let to = self.path(to)?;
-            if to.exists() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "rename target exists",
-                ));
-            }
-            std::fs::rename(self.path(from)?, to)
+            let from = self.path(from)?;
+            std::fs::hard_link(&from, self.path(to)?)?;
+            std::fs::remove_file(from)
         }
 
         fn remove(&mut self, name: &str) -> io::Result<()> {

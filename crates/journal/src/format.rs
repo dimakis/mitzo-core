@@ -14,7 +14,8 @@
 //! | 16 | 8 | generation |
 //! | 24 | 8 | first sequence number of this generation |
 //! | 32 | 8 | salt: random, chosen when the log is created |
-//! | 40 | 20 | zero |
+//! | 40 | 8 | committed: the first this-many records were flushed before the log was published (a rotation's carried records); 0 otherwise |
+//! | 48 | 12 | zero |
 //! | 60 | 4 | CRC-32C of bytes 0..60 |
 //!
 //! **Record** ([`record_size`] bytes, 8-byte aligned, starting right after the
@@ -98,6 +99,11 @@ pub struct FileHeader {
     /// checksum, so that payload bytes cannot be forged into records. Use
     /// [`random_salt`].
     pub salt: u64,
+    /// The first `committed` records were appended and flushed before this
+    /// log became visible to recovery (a rotation's carried records, written
+    /// before the commit rename). Recovery marks them acknowledged and
+    /// refuses a log in which fewer survive. 0 for an ordinary log.
+    pub committed: u64,
 }
 
 /// A salt from the operating system's random source (`/dev/urandom`).
@@ -145,6 +151,7 @@ impl FileHeader {
         b[16..24].copy_from_slice(&self.generation.to_le_bytes());
         b[24..32].copy_from_slice(&self.first_seq.to_le_bytes());
         b[32..40].copy_from_slice(&self.salt.to_le_bytes());
+        b[40..48].copy_from_slice(&self.committed.to_le_bytes());
         let mut c = Crc32c::new();
         c.update(&b[0..60]);
         b[60..64].copy_from_slice(&c.finish().to_le_bytes());
@@ -173,7 +180,7 @@ impl FileHeader {
         }
         if le_u16(&b[10..12]) != 0
             || u64::from(le_u32(&b[12..16])) != FILE_HEADER_LEN
-            || b[40..60].iter().any(|&x| x != 0)
+            || b[48..60].iter().any(|&x| x != 0)
         {
             return Err(HeaderError::Layout);
         }
@@ -181,6 +188,7 @@ impl FileHeader {
             generation: le_u64(&b[16..24]),
             first_seq: le_u64(&b[24..32]),
             salt: le_u64(&b[32..40]),
+            committed: le_u64(&b[40..48]),
         })
     }
 }
@@ -312,6 +320,7 @@ mod tests {
             generation,
             first_seq: 0,
             salt,
+            committed: 0,
         }
     }
 
@@ -321,6 +330,7 @@ mod tests {
             generation: 7,
             first_seq: 42,
             salt: 0xDEAD_BEEF_0123_4567,
+            committed: 3,
         };
         let b = h.encode();
         assert_eq!(FileHeader::decode(&b), Ok(h));
