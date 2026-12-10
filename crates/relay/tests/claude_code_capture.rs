@@ -1,6 +1,11 @@
 //! Capture what a Claude Code version sends, and prove its widening profile.
 //!
-//! Ignored by default: it needs a Claude Code binary. Run it with
+//! Ignored by default: it needs a Claude Code binary, which CI does not have
+//! (installing one is a workflow change, a protected path, plus a download on
+//! every run). `tests/claude_code_profile.rs` is the equivalent that runs on
+//! every test run: it checks the profile against this test's phase 1 output,
+//! recorded in `tests/fixtures/claude-code-2.1.322.json`. This test fails if
+//! the binary sends anything that file does not record. Run it with
 //!
 //! ```text
 //! MITZO_RELAY_CLAUDE_BIN=/path/to/claude MITZO_RELAY_CAPTURE_OUT=/some/dir \
@@ -464,6 +469,7 @@ fn added(s: &Shape, base: &Shape) -> Value {
     serde_json::json!({
         "requests": s.requests,
         "routes": diff(&s.routes, &base.routes),
+        "header_names": diff(&s.header_names, &base.header_names),
         "anthropic_headers": diff(&ah(s), &ah(base)),
         "betas": diff(&s.betas, &base.betas),
         "fields": diff(&s.fields, &base.fields),
@@ -537,6 +543,35 @@ fn capture_and_prove_the_claude_code_profile() {
     let text = serde_json::to_string_pretty(&report).unwrap();
     std::fs::write(out_dir.join("claude-code-capture.json"), &text).unwrap();
     println!("{text}");
+    // The recorded shape that `tests/claude_code_profile.rs` checks on every
+    // run must still cover what this binary sends.
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/claude-code-2.1.322.json")).unwrap();
+    let recorded = |k: &str| -> BTreeSet<String> {
+        fixture[k]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap().to_string())
+            .collect()
+    };
+    for (k, now) in [
+        ("routes", &all.routes),
+        ("header_names", &all.header_names),
+        ("betas", &all.betas),
+        ("fields", &all.fields),
+        ("tool_types", &all.tool_types),
+        ("block_types", &all.block_types),
+        ("source_types", &all.source_types),
+    ] {
+        let known = recorded(k);
+        let new: Vec<_> = now.difference(&known).collect();
+        assert!(
+            new.is_empty(),
+            "{k} not in tests/fixtures/claude-code-2.1.322.json: {new:?}; re-record it from {}",
+            out_dir.join("claude-code-capture.json").display()
+        );
+    }
     for s in &captured {
         for r in &s.runs {
             assert_eq!(
