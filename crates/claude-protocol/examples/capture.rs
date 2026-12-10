@@ -15,8 +15,8 @@
 //! stream open until the client goes away, `[stub:fail]` answers 400,
 //! `[stub:overloaded]` answers 529 once per scenario and then succeeds, and
 //! `[stub:think]` streams a thinking block before the text; any other request
-//! gets a short text reply. For the steer scenarios: `[stub:nap]` asks for a
-//! Bash call that sleeps a few seconds, `[stub:hold]` starts a reply and
+//! gets a short text reply. For the steer scenarios: `[stub:nap]` and
+//! `[stub:wait]` ask for a Bash call that sleeps 4 or 20 seconds, `[stub:hold]` starts a reply and
 //! holds it for a fixed time before finishing it, and `[stub:tail]` sends
 //! the whole reply and holds only the end of the stream.
 //!
@@ -59,7 +59,10 @@ const REPLY: &str = "stub-reply-ok";
 const TOOL_DONE: &str = "stub-tool-done";
 const TOOL_COMMAND: &str = "touch mitzo-fixture-probe && echo mitzo-fixture-tool";
 const SLEEP_COMMAND: &str = "sleep 20 && echo mitzo-fixture-slept";
-const NAP_COMMAND: &str = "sleep 4 && echo mitzo-fixture-napped";
+// The steer scenarios' commands are single plain commands, so that each can
+// be allowed by one exact rule and nothing else needs allowing.
+const NAP_COMMAND: &str = "sleep 4";
+const WAIT_COMMAND: &str = "sleep 20";
 /// The message a steer scenario writes while a turn is running.
 const STEER: &str = "Steer: say hello instead.";
 /// How long `[stub:hold]` and `[stub:tail]` hold a reply.
@@ -68,9 +71,9 @@ const HOLD: Duration = Duration::from_secs(3);
 // on and goes on with an instruction a real model can follow, so that one
 // scenario runs against either.
 const NAP_PROMPT: &str = "[stub:nap] Use the Bash tool to run exactly this command and nothing else: \
-    sleep 4 && echo mitzo-fixture-napped. Then reply with the single word done.";
-const SLEEP_PROMPT: &str = "[stub:sleep] Use the Bash tool to run exactly this command and nothing else: \
-    sleep 20 && echo mitzo-fixture-slept. Then reply with the single word done.";
+    sleep 4 \nThen reply with the single word done.";
+const WAIT_PROMPT: &str = "[stub:wait] Use the Bash tool to run exactly this command and nothing else: \
+    sleep 20 \nThen reply with the single word done.";
 const HOLD_PROMPT: &str =
     "[stub:hold] Count from 1 to 150, one number on each line, with no other text.";
 const TAIL_PROMPT: &str = "[stub:tail] Reply with the single word ready.";
@@ -207,6 +210,11 @@ fn serve(mut c: TcpStream, flags: &Flags) -> std::io::Result<()> {
         vec![
             json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
             "input": {"command": NAP_COMMAND, "description": "Wait briefly"}}),
+        ]
+    } else if last_text.contains("[stub:wait]") && offers_bash && !has_result {
+        vec![
+            json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
+            "input": {"command": WAIT_COMMAND, "description": "Wait"}}),
         ]
     } else if last_text.contains("[stub:sleep]") && offers_bash && !has_result {
         vec![
@@ -529,12 +537,19 @@ impl Session {
         }
         let v: Value = serde_json::from_str(line).unwrap_or_default();
         let model = if v["type"] == "system" && v["subtype"] == "init" {
-            if v["apiKeySource"].as_str().is_some_and(|s| s != "none") {
+            // Both must be stated and right. A turn that says nothing about
+            // its key or its model is refused like one that says the wrong
+            // thing.
+            if v["apiKeySource"] != "none" {
                 return Err(
-                    "refusing: this turn is not on a login (apiKeySource is not none)".into(),
+                    "refusing: this turn does not say it is on a login (apiKeySource is not \"none\")"
+                        .into(),
                 );
             }
-            v["model"].as_str()
+            let Some(m) = v["model"].as_str() else {
+                return Err("refusing: this turn names no model".into());
+            };
+            Some(m)
         } else if v["type"] == "assistant" {
             v["message"]["model"]
                 .as_str()
@@ -616,7 +631,14 @@ impl Session {
                 }
             }
         }
-        let exit = wait_or_kill(&mut self.child, Duration::from_secs(15));
+        let exit = if error.as_ref().is_some_and(|e| e.starts_with("refusing:")) {
+            // Not another line is wanted from it.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            None
+        } else {
+            wait_or_kill(&mut self.child, Duration::from_secs(15))
+        };
         let stderr = self.stderr.lock().map(|s| s.clone()).unwrap_or_default();
         Finished {
             stdin: self.stdin_lines,
@@ -624,6 +646,22 @@ impl Session {
             stderr,
             exit,
             error,
+        }
+    }
+
+    /// Ends Claude Code at once, without closing its input first and without
+    /// reading what it would go on to write. For a refusal: whatever is
+    /// still queued must not reach the model.
+    fn abort(mut self) -> Finished {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let stderr = self.stderr.lock().map(|s| s.clone()).unwrap_or_default();
+        Finished {
+            stdin: self.stdin_lines,
+            stdout: self.stdout_lines,
+            stderr,
+            exit: None,
+            error: None,
         }
     }
 }
@@ -875,13 +913,13 @@ fn scenarios() -> Vec<Scenario> {
         Scenario {
             name: "steer_during_tool",
             about: "a second user message written while an allowed Bash command runs",
-            args: STEER_TOOL_ARGS,
+            args: STEER_NAP_ARGS,
             drive: |s, _| steer_during_tool(s),
         },
         Scenario {
             name: "steer_during_tool_no_replay",
             about: "the same without --replay-user-messages",
-            args: &["--allowedTools=Bash"],
+            args: STEER_NAP_NO_REPLAY_ARGS,
             drive: |s, _| steer_during_tool(s),
         },
         Scenario {
@@ -926,10 +964,10 @@ fn scenarios() -> Vec<Scenario> {
         Scenario {
             name: "steer_then_interrupt",
             about: "a second user message written while a Bash command runs, then an interrupt",
-            args: STEER_TOOL_ARGS,
+            args: STEER_WAIT_ARGS,
             drive: |s, _| {
                 s.initialize()?;
-                s.send(&user_with_uuid(SLEEP_PROMPT))?;
+                s.send(&user_with_uuid(WAIT_PROMPT))?;
                 s.until("the tool call", is_tool_use)?;
                 // Give the shell time to start.
                 std::thread::sleep(Duration::from_millis(1500));
@@ -961,21 +999,53 @@ fn scenarios() -> Vec<Scenario> {
     ]
 }
 
-// Besides the replay flag, the steer scenarios leave out the user's own
-// settings and every MCP server, so that a run on a real login behaves
-// like the stub run.
+// The steer scenarios can also run against a real model, on the owner's own
+// machine and login. So they give the model as little as possible, and the
+// stub captures use the same arguments, which tests the restriction itself:
+// no user settings and no MCP server; no tool at all, or only Bash with the
+// one exact command the scenario asks for allowed; and anything not allowed
+// is denied without asking.
 const STEER_ARGS: &[&str] = &[
     "--replay-user-messages",
     "--setting-sources",
     "project,local",
     "--strict-mcp-config",
+    "--permission-mode",
+    "dontAsk",
+    "--tools",
+    "",
 ];
-const STEER_TOOL_ARGS: &[&str] = &[
-    "--allowedTools=Bash",
+const STEER_NAP_ARGS: &[&str] = &[
     "--replay-user-messages",
     "--setting-sources",
     "project,local",
     "--strict-mcp-config",
+    "--permission-mode",
+    "dontAsk",
+    "--tools",
+    "Bash",
+    "--allowedTools=Bash(sleep 4)",
+];
+const STEER_NAP_NO_REPLAY_ARGS: &[&str] = &[
+    "--setting-sources",
+    "project,local",
+    "--strict-mcp-config",
+    "--permission-mode",
+    "dontAsk",
+    "--tools",
+    "Bash",
+    "--allowedTools=Bash(sleep 4)",
+];
+const STEER_WAIT_ARGS: &[&str] = &[
+    "--replay-user-messages",
+    "--setting-sources",
+    "project,local",
+    "--strict-mcp-config",
+    "--permission-mode",
+    "dontAsk",
+    "--tools",
+    "Bash",
+    "--allowedTools=Bash(sleep 20)",
 ];
 
 /// A prompt carrying a host-chosen `uuid`, so that an echo of it and an
@@ -1330,7 +1400,8 @@ fn run() -> i32 {
         let _ = fs::remove_dir_all(&dir);
         let mut s = Session::start(&claude, &dir, &stub, sc.args);
         let driven = (sc.drive)(&mut s, &stub);
-        let f = s.finish();
+        let refused = driven.as_ref().is_err_and(|e| e.starts_with("refusing:"));
+        let f = if refused { s.abort() } else { s.finish() };
         let problem = driven.err().or(f.error.clone());
         println!(
             "{:<30} exit {:?}, {} in, {} out{}",
@@ -1343,22 +1414,6 @@ fn run() -> i32 {
                 .map(|p| format!(" FAILED: {p}"))
                 .unwrap_or_default()
         );
-        if problem.as_ref().is_some_and(|p| p.starts_with("refusing:")) {
-            println!("STOP: no further scenario is run");
-            return 3;
-        }
-        if problem.is_some() {
-            failed += 1;
-            if !f.stderr.is_empty() {
-                eprintln!("--- {} stderr ---\n{}", sc.name, f.stderr);
-            }
-            // The session's own lines, to see where it stopped. Not written
-            // as a fixture, so not redacted.
-            for l in &f.stdout {
-                eprintln!("--- {} stdout: {}", sc.name, truncate(l, 600));
-            }
-            continue;
-        }
         let mut red = Redactor::default();
         let dir_text = dir.display().to_string();
         // Claude Code names a project's transcript folder after its path with
@@ -1375,8 +1430,44 @@ fn run() -> i32 {
         if let Some(b) = bin {
             roots.push((b, "/claude-bin"));
         }
+        if stub.real {
+            // A real run keeps the owner's home and configuration, so their
+            // paths are in the output. The configuration directory first:
+            // it is usually inside the home directory.
+            for (var, with, mangled_with) in [
+                ("CLAUDE_CONFIG_DIR", "/owner-config", "-owner-config"),
+                ("HOME", "/owner-home", "-owner-home"),
+            ] {
+                let Some(v) = std::env::var(var).ok().filter(|v| v.len() > 1) else {
+                    continue;
+                };
+                let m: String = v
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect();
+                roots.push((v, with));
+                roots.push((m, mangled_with));
+            }
+        }
         red.roots = roots;
-        let requests = sc.name.starts_with("steer_").then(|| {
+        if problem.as_ref().is_some_and(|p| p.starts_with("refusing:")) {
+            println!("STOP: no further scenario is run");
+            return 3;
+        }
+        if problem.is_some() {
+            failed += 1;
+            // The session's own lines, to see where it stopped. They are
+            // redacted like a fixture's, because a real run's lines name
+            // the owner's directories.
+            for l in f.stderr.lines() {
+                eprintln!("--- {} stderr: {}", sc.name, red.line(l));
+            }
+            for l in &f.stdout {
+                eprintln!("--- {} stdout: {}", sc.name, truncate(&red.line(l), 600));
+            }
+            continue;
+        }
+        let requests = (sc.name.starts_with("steer_") && !stub.real).then(|| {
             stub.flags
                 .requests
                 .lock()

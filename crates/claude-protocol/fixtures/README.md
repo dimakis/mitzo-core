@@ -56,7 +56,7 @@ table):
 | `steer_during_tool_no_replay` | the same without `--replay-user-messages` | which signals need that flag |
 | `steer_during_model_request` | a second user message while the reply streams | a steer that waits and becomes its own turn |
 | `steer_before_result` | a second user message after the reply's content is complete and before the turn's result | the same, at the last moment |
-| `steer_then_interrupt` | a second user message while `sleep 20` runs, then an interrupt | `still_queued`, a cancelled prompt, and the steer's own turn |
+| `steer_then_interrupt` | a second user message while an allowed `sleep 20` runs, then an interrupt | `still_queued`, a cancelled prompt, and the steer's own turn |
 
 ## What 2.1.322 did
 
@@ -92,8 +92,12 @@ Observations from these runs, asserted by `observed_behaviour_of_2_1_322` in
 ### A user message written while a turn is running (a steer)
 
 Asserted by `steer_behaviour_of_2_1_322`. In the steer scenarios every
-prompt carries a `uuid` the host chose, and they run with
-`--replay-user-messages --setting-sources project,local --strict-mcp-config`.
+prompt carries a `uuid` the host chose. They run with
+`--replay-user-messages --setting-sources project,local --strict-mcp-config
+--permission-mode dontAsk`, and with either no tool at all (`--tools ""`) or
+only Bash and one exact allowed command (`--tools Bash
+--allowedTools="Bash(sleep 4)"`). The same scenarios can run against a real
+model, so the model is given as little as they need.
 
 - **Every input that carries a `uuid` is reported by that uuid** in
   `command_lifecycle` messages (typed as `CommandLifecycle`): `queued`, then `started`, then `completed`
@@ -125,7 +129,8 @@ line for each message, which is the quickest way to read these.
 `crates/claude-protocol/scripts/steer-real-model.sh` runs the four steer
 scenarios once against the real model, for comparison with these
 fixtures. **It makes real model requests** on the login of the shell that
-runs it, so it is run by hand and never in CI. A real model cannot be
+runs it, so it is run by hand and never in CI. It stops at once if a turn
+does not say it is on a login, or if any turn or reply names another model. A real model cannot be
 made to pause, so there `steer_before_result` is a race that the steer
 may lose.
 

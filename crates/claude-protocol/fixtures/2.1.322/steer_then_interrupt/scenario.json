@@ -8,7 +8,7 @@
         {
           "content": [
             "text: <system-reminder>\nAttribution for git commits and pull reque…",
-            "text: [stub:sleep] Use the Bash tool to run exactly this command a…"
+            "text: [stub:wait] Use the Bash tool to run exactly this command an…"
           ],
           "role": "user"
         },
@@ -26,7 +26,7 @@
         {
           "content": [
             "text: <system-reminder>\nAttribution for git commits and pull reque…",
-            "text: [stub:sleep] Use the Bash tool to run exactly this command a…"
+            "text: [stub:wait] Use the Bash tool to run exactly this command an…"
           ],
           "role": "user"
         },
