@@ -158,6 +158,16 @@ jobs:
       always() &&
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.event == 'pull_request'
+    # One report per commit at a time, and the newest wins. A report can wait
+    # up to 50 minutes on a rate limit (see the post step), so without this an
+    # older run's delayed verdict could land after a newer run's verdict for
+    # the same commit and overwrite it, possibly with a stale success. A report
+    # starts only once its own judge job has finished, so the newest report to
+    # start belongs to the newest run, and it cancels any older one that is
+    # still waiting. Keyed on the commit, so other heads are unaffected.
+    concurrency:
+      group: judge-report-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     # The status is written by the dedicated status App, from an environment
     # that only the default branch may use. The ruleset binds the required
@@ -190,8 +200,10 @@ jobs:
           # - skipped: CI did not succeed, so the judge never ran. A cancelled
           #   CI was superseded by a newer push.
           # - cancelled: a newer Judge run for this pull request replaced this
-          #   one. If that newer run is for this same commit, it posts its own
-          #   verdict after its judge finishes, which is later than this.
+          #   one. If that newer run is for this same commit, its report starts
+          #   after its judge finishes and, through the job's concurrency group,
+          #   cancels this report if it is still waiting, so its verdict is the
+          #   one that stays.
           case "$RESULT" in
             success)   state=success; description="The pinned judge accepted this commit" ;;
             failure)   state=failure; description="The pinned judge refused this commit" ;;

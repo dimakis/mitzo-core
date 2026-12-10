@@ -61,7 +61,9 @@ its reads are budgeted:
 
 `Judge (default branch)` makes no reads. When GitHub refuses its one status
 write for a rate limit, it waits for the limit to reset and retries, rather
-than leaving the head without a verdict. The writer does not use
+than leaving the head without a verdict. Reports for one commit share a
+concurrency group, so a newer run's report cancels an older one still waiting
+and an older verdict never lands on top of a newer one. The writer does not use
 `pull_request_target`: GitHub's default Actions policy blocks it in public
 repositories. Stacked pull requests (base other than `main`) do not wake it.
 

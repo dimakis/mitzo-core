@@ -25,7 +25,10 @@ Judge (judge.yml)
 7. A `supersede` job joins the same group when CI did not succeed, so a newer
    head whose CI failed or was cancelled still cancels an older Judge run.
 8. The report job runs always() after the judge job, so every pull-request
-   head gets a verdict. test-runner-economy.py checks what it posts.
+   head gets a verdict. test-runner-economy.py checks what it posts. It has
+   its own concurrency group per commit with cancel-in-progress: a report can
+   wait out a rate limit, and an older run's delayed verdict must never land
+   after a newer run's verdict for the same commit.
 9. Only the judge job runs on macOS.
 """
 
@@ -155,6 +158,19 @@ def check_judge(doc: dict) -> list[str]:
 
     if "always()" not in text(report.get("if")) or "judge" not in needs(report):
         problems.append("judge.yml: the report job must run always() after the judge job")
+
+    # A report can wait out a rate limit, so reports for one commit must be
+    # ordered: the newest cancels an older one still waiting.
+    r_group, r_cancel = group_of(report)
+    if (
+        "github.event.workflow_run.head_sha" not in r_group
+        or r_group == group
+        or r_cancel is not True
+    ):
+        problems.append(
+            "judge.yml: the report job needs its own concurrency group keyed on "
+            "workflow_run.head_sha, with cancel-in-progress"
+        )
 
     macos = sorted(job_id for job_id, job in jobs.items() if is_macos(job or {}))
     if macos != ["judge"]:

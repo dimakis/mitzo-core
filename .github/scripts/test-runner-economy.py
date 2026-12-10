@@ -117,6 +117,22 @@ MUTATIONS = {
     "supersede uses another group": edit_yaml(
         "judge.yml", lambda d: d["jobs"]["supersede"]["concurrency"].__setitem__("group", "elsewhere")
     ),
+    "reports for one commit are no longer ordered": edit_yaml(
+        "judge.yml", lambda d: d["jobs"]["report"].pop("concurrency")
+    ),
+    "a waiting report is no longer cancelled by a newer one": edit_yaml(
+        "judge.yml", lambda d: d["jobs"]["report"]["concurrency"].__setitem__("cancel-in-progress", False)
+    ),
+    "reports are grouped per branch, not per commit": edit_yaml(
+        "judge.yml",
+        lambda d: d["jobs"]["report"]["concurrency"].__setitem__(
+            "group", "judge-report-${{ github.event.workflow_run.head_branch }}"
+        ),
+    ),
+    "the report job shares the judge job's group": edit_yaml(
+        "judge.yml",
+        lambda d: d["jobs"]["report"].__setitem__("concurrency", dict(d["jobs"]["judge"]["concurrency"])),
+    ),
     "the report job no longer runs always()": edit_yaml(
         "judge.yml",
         lambda d: d["jobs"]["report"].__setitem__("if", "github.event_name == 'workflow_run'"),
