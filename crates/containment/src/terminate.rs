@@ -33,13 +33,17 @@ pub enum Unsettled {
     IdentityChanged(Pid),
     /// Exited during, or shortly before, this scan: first seen as a zombie now.
     NewZombie(Pid),
-    /// The membership check failed with this OS error.
+    /// The membership check failed with this OS error, and the process was not
+    /// shown to belong to another effective user.
     CheckFailed(Pid, i32),
-    /// The process could not be inspected.
+    /// The process could not be inspected, even with the unprivileged queries.
     InfoFailed(Pid, HostError),
     /// A process the kernel may not inspect (another effective user) answered
     /// the membership check as a member: it cannot be identified or signalled.
     ForeignMember(Pid),
+    /// The process now holding a listed PID was created after the snapshot, so
+    /// the PID was reused: the listed instance is gone and may have forked.
+    StartedAfterSnapshot(Pid),
 }
 
 /// One scan of every process for a session's members.
@@ -54,12 +58,16 @@ pub struct Census {
     /// Zombies already seen as zombies by an earlier scan of the same census
     /// memory: they exited before this scan began and cannot act.
     pub old_zombies: usize,
-    /// Processes the kernel may not inspect (`EPERM`: another effective user)
-    /// that answered the membership check as non-members.
+    /// Processes [`Host::info`] may not inspect (`EPERM`, as a rule another
+    /// effective user's) that answered the membership check as non-members,
+    /// with their identity bracketed by [`Host::foreign_info`].
     pub foreign: usize,
-    /// Processes the kernel may not inspect whose membership check also failed.
-    /// Counted as non-members on the stated assumption that a member cannot
-    /// gain another effective user (setuid and setgid executables are denied).
+    /// Processes of another effective user whose membership check failed: all
+    /// three of their user IDs, read with [`Host::foreign_info`], differ from
+    /// the kernel's. Counted as non-members because a member cannot gain
+    /// another user ID: every launch denies setuid and setgid executables. An
+    /// uninspectable process whose user IDs do not prove that is
+    /// [`Unsettled::CheckFailed`].
     pub foreign_unchecked: usize,
 }
 
@@ -91,15 +99,20 @@ pub struct ScanMemory {
 /// The markers are verified before and after the scan, so a scan during which a
 /// marker changed is never reported. Each listed process is identified before
 /// and after its membership check, and the check counts only when both
-/// identities match.
+/// identities match. A process [`Host::info`] refuses (another effective user)
+/// is identified with [`Host::foreign_info`] instead, the same way.
 pub fn census<H: Host>(
     host: &H,
     markers: &MarkerPair,
     memory: &mut ScanMemory,
 ) -> Result<Census, CensusError> {
     markers.verify().map_err(CensusError::Marker)?;
+    // Read before the listing: a listed PID whose process started after this
+    // was reused after the snapshot.
+    let snapshot_at = host.clock();
     let pids = host.list_pids().map_err(CensusError::Enumeration)?;
     let me = host.self_pid();
+    let my_uid = host.self_uid();
     let mut out = Census {
         listed: pids.len(),
         ..Census::default()
@@ -110,22 +123,27 @@ pub fn census<H: Host>(
         if pid <= 0 || pid == me {
             continue;
         }
-        let before = match host.info(pid) {
+        // A process of another effective user refuses `info`; it is read with
+        // the queries any user may make, bracketed the same way.
+        let mut inspectable = true;
+        let first = match host.info(pid) {
+            Err(HostError::Denied(_)) => {
+                inspectable = false;
+                host.foreign_info(pid)
+            }
+            other => other,
+        };
+        let read = |pid| {
+            if inspectable {
+                host.info(pid)
+            } else {
+                host.foreign_info(pid)
+            }
+        };
+        let before = match first {
             Ok(i) => i,
             Err(HostError::Gone) => {
                 out.unsettled.push(Unsettled::Vanished(pid));
-                continue;
-            }
-            Err(HostError::Denied(_)) => {
-                // Another effective user: the kernel may not inspect it. Members
-                // run as the kernel's user and cannot change it (the profile
-                // denies setuid and setgid executables), so this is not a
-                // member unless the check itself says so.
-                match host.classify(pid, markers) {
-                    Verdict::Member => out.unsettled.push(Unsettled::ForeignMember(pid)),
-                    Verdict::NotMember => out.foreign += 1,
-                    Verdict::Unknown(_) => out.foreign_unchecked += 1,
-                }
                 continue;
             }
             Err(e) => {
@@ -133,6 +151,10 @@ pub fn census<H: Host>(
                 continue;
             }
         };
+        if before.started.is_some_and(|s| s > snapshot_at) {
+            out.unsettled.push(Unsettled::StartedAfterSnapshot(pid));
+            continue;
+        }
         if before.state == RunState::Zombie {
             zombies_now.insert(before.uniqueid);
             if memory.zombies.contains(&before.uniqueid) {
@@ -143,7 +165,7 @@ pub fn census<H: Host>(
             continue;
         }
         let verdict = host.classify(pid, markers);
-        let after = match host.info(pid) {
+        let after = match read(pid) {
             Ok(i) => i,
             Err(HostError::Gone) => {
                 out.unsettled.push(Unsettled::Vanished(pid));
@@ -163,13 +185,22 @@ pub fn census<H: Host>(
             out.unsettled.push(Unsettled::NewZombie(pid));
             continue;
         }
+        // Another effective user only when no user ID is the kernel's, read
+        // for the instance that was checked (`before`, bracketed above).
+        let foreign = !inspectable && before.uids.iter().all(|&u| u != my_uid);
         match verdict {
-            Verdict::Member => out.members.push(Member {
+            Verdict::Member if inspectable => out.members.push(Member {
                 pid,
                 uniqueid: after.uniqueid,
                 state: after.state,
             }),
-            Verdict::NotMember => {}
+            // It cannot be identified by audit token or signalled.
+            Verdict::Member => out.unsettled.push(Unsettled::ForeignMember(pid)),
+            Verdict::NotMember if inspectable => {}
+            Verdict::NotMember => out.foreign += 1,
+            // A member cannot gain another user ID (setid executables are
+            // denied at every launch), so a proven foreign process is not one.
+            Verdict::Unknown(_) if foreign => out.foreign_unchecked += 1,
             Verdict::Unknown(e) => out.unsettled.push(Unsettled::CheckFailed(pid, e)),
         }
     }
@@ -592,6 +623,9 @@ fn freeze_and_kill<H: Host>(
                 );
             }
             Err(CensusError::Enumeration(e)) => {
+                // Clean scans must be consecutive: a failed listing between
+                // two of them breaks the streak.
+                clean_streak = 0;
                 obstacle = Some(Obstacle::Enumeration(e));
                 host.pause(policy.round_pause);
                 continue;
@@ -942,6 +976,77 @@ mod tests {
             other => panic!("{other:?}"),
         }
         h.assert_no_outsider_signalled();
+    }
+
+    #[test]
+    fn uninspectable_process_not_proven_foreign_blocks_quiescence() {
+        // `info` is refused, but the real user ID is the kernel's: a failed
+        // check is not excused as "another user".
+        let (_t, m) = setup();
+        let h = FakeHost::new(1000);
+        let o = h.spawn_outsider(Behaviour::Idle);
+        h.make_uninspectable(o, [0, 501, 0]);
+        h.fail_check(o);
+        match terminate(&h, &m, None, &fast()) {
+            EndOutcome::Unavailable(u) => assert!(
+                matches!(
+                    u.reason,
+                    UnavailableReason::Deadline(
+                        _,
+                        Some(Obstacle::Unsettled(_, Unsettled::CheckFailed(..)))
+                    )
+                ),
+                "{u:?}"
+            ),
+            other => panic!("{other:?}"),
+        }
+        h.assert_no_outsider_signalled();
+    }
+
+    #[test]
+    fn uninspectable_process_with_unreadable_user_blocks_quiescence() {
+        let (_t, m) = setup();
+        let h = FakeHost::new(1000);
+        let o = h.spawn_outsider(Behaviour::Idle);
+        h.make_foreign(o);
+        h.fail_foreign_info(o);
+        let mut mem = ScanMemory::default();
+        let c = census(&h, &m, &mut mem).unwrap();
+        assert!(
+            matches!(c.unsettled[..], [Unsettled::InfoFailed(p, _)] if p == o),
+            "{c:?}"
+        );
+        assert_eq!((c.foreign, c.foreign_unchecked), (0, 0));
+    }
+
+    #[test]
+    fn a_failed_listing_breaks_the_clean_streak() {
+        let (_t, m) = setup();
+        let h = FakeHost::new(1000);
+        // Listing 1 settles the freeze, 2 is the first clean confirming scan,
+        // 3 fails. Without the reset, listing 4 would quiesce on two
+        // non-consecutive clean scans.
+        h.fail_listing_number(3);
+        match terminate(&h, &m, None, &fast()) {
+            EndOutcome::Quiesced(q) => assert_eq!(q.rounds, 5),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn pid_reused_within_a_scan_is_unsettled() {
+        let (_t, m) = setup();
+        let h = FakeHost::new(1000);
+        let r = h.spawn_member(Behaviour::Idle);
+        // The member exits right after the snapshot and an outsider takes its
+        // PID: without the start time, that PID would check as a non-member.
+        h.replace_after_next_listing(r);
+        let mut mem = ScanMemory::default();
+        let c = census(&h, &m, &mut mem).unwrap();
+        assert_eq!(c.unsettled, vec![Unsettled::StartedAfterSnapshot(r)]);
+        assert!(c.members.is_empty());
+        // The next scan lists the outsider from its own snapshot: clean.
+        assert!(census(&h, &m, &mut mem).unwrap().is_clean_and_empty());
     }
 
     #[test]
