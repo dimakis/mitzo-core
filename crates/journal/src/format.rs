@@ -39,6 +39,8 @@
 //! payloads when it scans debris after a gap. The salt protects against
 //! forgery only while it stays secret from payload authors, so the log file
 //! must not be readable by the sessions whose content it records.
+//! [`FileDevice`](crate::FileDevice) creates it owner-only (0600) against
+//! other users; same-user sessions are kept out by their sandbox profile.
 
 use crate::crc::Crc32c;
 

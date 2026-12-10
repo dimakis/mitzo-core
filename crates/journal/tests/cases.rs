@@ -434,7 +434,16 @@ mod file {
             .expect("create")
             .with_witness(Box::new(log.clone()));
         let mut j = Journal::create(dev, FailStop::isolated(), opts()).expect("journal");
-        assert_eq!(std::fs::metadata(&path).expect("meta").len(), CAP);
+        let meta = std::fs::metadata(&path).expect("meta");
+        assert_eq!(meta.len(), CAP);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                meta.permissions().mode() & 0o777,
+                0o600,
+                "the log and its salt must be owner-only"
+            );
+        }
         j.append(&env(4), Funding::Reserve).expect("append");
         let r = j.flush().expect("flush");
         assert_eq!(log.0.lock().expect("log").last(), Some(&r.stamp));

@@ -279,7 +279,7 @@ pub fn recover_bytes(buf: &[u8]) -> Result<Recovery, RecoveryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::encode_record;
+    use crate::format::{decode_record, encode_record};
 
     const KEY: FileHeader = FileHeader {
         generation: 3,
@@ -354,6 +354,36 @@ mod tests {
         assert!(matches!(
             recover_bytes(&b2),
             Err(RecoveryError::CorruptAcknowledged { seq: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn the_scan_steps_over_a_valid_record_instead_of_into_its_payload() {
+        // After a gap, a genuinely valid record 2 whose payload holds bytes
+        // that, read on their own, would be a correctly salted witness (seq 5,
+        // acked 5). Only stepping over record 2 keeps them out of evidence;
+        // walking into its payload 8 bytes at a time would find them and
+        // refuse the log.
+        let mut b = KEY.encode().to_vec();
+        b.extend(encode_record(&KEY, 0, 0, &Envelope::new(1, vec![0u8; 3])));
+        let gap = b.len();
+        b.resize(gap + 40, 0); // record 1 never reached the disk
+        let inner = forged_witness(&KEY);
+        assert!(
+            decode_record(&inner, 0, &KEY).is_ok(),
+            "the embedded bytes must be a valid witness on their own"
+        );
+        b.extend(encode_record(&KEY, 2, 0, &Envelope::new(1, inner)));
+        b.resize(b.len() + 64, 0);
+        let rec = recover_bytes(&b).expect("stepping over record 2 must not refuse");
+        assert_eq!(rec.records.len(), 1);
+        assert_eq!(rec.end_offset, gap as u64);
+        assert!(matches!(
+            rec.tail,
+            Tail::Torn {
+                discarded_valid_records: 1,
+                ..
+            }
         ));
     }
 

@@ -127,7 +127,7 @@ pub use file::FileDevice;
 mod file {
     use std::fs::{File, OpenOptions};
     use std::io;
-    use std::os::unix::fs::FileExt;
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
     use std::path::Path;
 
     use super::{DirtyRange, FlushStamp, FlushWitness, StorageDevice, digest_range};
@@ -160,13 +160,20 @@ mod file {
     }
 
     impl FileDevice {
-        /// Create a new, empty file (refusing an existing one) and make its
-        /// directory entry durable by syncing the parent directory.
+        /// Create a new, empty file (refusing an existing one), readable and
+        /// writable by its owner only (mode 0600, whatever the umask), and
+        /// make its directory entry durable by syncing the parent directory.
+        ///
+        /// The owner-only mode keeps other local users away from the log and
+        /// its salt (see [`format`](crate::format)). Sessions run as the same
+        /// user, so keeping them out is the job of their sandbox profile: the
+        /// log must sit among the kernel's protected records.
         pub fn create_new(path: &Path) -> io::Result<Self> {
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create_new(true)
+                .mode(0o600)
                 .open(path)?;
             let parent = match path.parent() {
                 Some(p) if !p.as_os_str().is_empty() => p,
