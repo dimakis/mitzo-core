@@ -1,0 +1,97 @@
+{
+  "about": "What Claude Code 2.1.322 sent to a stub Messages API, recorded by tests/claude_code_capture.rs (phase 1). Names and fixed values only; no prompt or body content. Re-record with that test when the profile changes.",
+  "claude_code_version": "2.1.322",
+  "recorded": "2026-12-09",
+  "scenarios": [
+    "ApiKey/plain",
+    "ApiKey/tool",
+    "ApiKey/resume",
+    "ApiKey/compact",
+    "ApiKey/sdk",
+    "BearerToken/plain",
+    "BearerToken/tool",
+    "BearerToken/resume",
+    "BearerToken/compact",
+    "BearerToken/sdk",
+    "subagent",
+    "model",
+    "image",
+    "autocompact"
+  ],
+  "requests": 26,
+  "routes": [
+    "POST /v1/messages?beta=true"
+  ],
+  "header_names": [
+    "accept",
+    "accept-encoding",
+    "anthropic-beta",
+    "anthropic-dangerous-direct-browser-access",
+    "anthropic-version",
+    "authorization",
+    "connection",
+    "content-length",
+    "content-type",
+    "host",
+    "user-agent",
+    "x-api-key",
+    "x-app",
+    "x-claude-code-agent-id",
+    "x-claude-code-session-id",
+    "x-stainless-arch",
+    "x-stainless-lang",
+    "x-stainless-os",
+    "x-stainless-package-version",
+    "x-stainless-retry-count",
+    "x-stainless-runtime",
+    "x-stainless-runtime-version",
+    "x-stainless-timeout"
+  ],
+  "anthropic_headers": {
+    "anthropic-dangerous-direct-browser-access": [
+      "true"
+    ],
+    "anthropic-version": [
+      "2023-06-01"
+    ]
+  },
+  "betas": [
+    "advanced-tool-use-2025-11-20",
+    "claude-code-20250219",
+    "context-management-2025-06-27",
+    "effort-2025-11-24",
+    "interleaved-thinking-2025-05-14",
+    "mid-conversation-tool-changes-2026-07-01",
+    "per-turn-control-2026-07-01",
+    "thinking-display-updates-2026-08-18",
+    "thinking-token-count-2026-05-13"
+  ],
+  "fields": [
+    "context_management",
+    "max_tokens",
+    "messages",
+    "metadata",
+    "model",
+    "output_config",
+    "stream",
+    "system",
+    "thinking",
+    "tools"
+  ],
+  "models": [
+    "claude-haiku-5-5",
+    "claude-sonnet-5-5"
+  ],
+  "tool_types": [
+    "<none>"
+  ],
+  "block_types": [
+    "image",
+    "text",
+    "tool_result",
+    "tool_use"
+  ],
+  "source_types": [
+    "base64"
+  ]
+}
