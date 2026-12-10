@@ -63,12 +63,20 @@ jobs:
       - name: Install PyYAML
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet "pyyaml==6.0.2"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "pyyaml==6.0.2" "pytest==8.3.4"
 
       - name: Only trusted default-branch jobs write gate statuses
         run: |
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-status-writers.py .
           bash .github/scripts/test-check-status-writers.sh "$RUNNER_TEMP/venv/bin/python"
+
+      # Both run the workflow scripts as written: the Centaur writer under Node
+      # against offline GitHub fixtures, the Judge report step with a fake gh.
+      - name: The status writers spend the shared App quota sparingly and fail closed
+        run: |
+          node --version
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -q -p no:cacheprovider \
+            .github/scripts/test_centaur_gate.py .github/scripts/test_judge_report.py
 
       - name: The Judge refuses forks and missing event data
         run: bash .github/scripts/test-judge-candidate.sh

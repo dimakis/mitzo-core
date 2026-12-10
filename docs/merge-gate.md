@@ -40,10 +40,28 @@ workflow harmless; that is what the environment and the App binding are for.
 Pull request opens, pushes and reopens targeting `main`, and review
 submissions, edits and dismissals, run the `Centaur review event` workflow
 (`pull_request` and `pull_request_review`). It holds no token or secret; its
-completion only wakes the default-branch writer through `workflow_run`. The
-writer re-reads every open pull request from the API and trusts nothing in the
-event. Review comments, manual dispatches and a five-minute schedule also wake
-it; GitHub does not guarantee the schedule's interval. The writer does not use
+completion only wakes the default-branch writer through `workflow_run`.
+Review comments and manual dispatches also wake it.
+
+The writer's status App installation is shared by every gated repository, so
+its reads are budgeted:
+
+- An event reconciles only its own pull request (about four reads). The signal
+  names that pull request; for a fork, whose signal carries none, the writer
+  finds it with one filtered list call. The writer trusts nothing else in the
+  event.
+- Only a 30-minute fallback schedule re-reads every open pull request. GitHub
+  does not guarantee the schedule's interval.
+- Concurrency groups are per pull request, so a newer wake replaces only an
+  older wake for the same pull request, and no event can cancel the fallback.
+- An unchanged verdict is never rewritten. Each status records when its reading
+  started, so an overlapping older reading never overwrites a newer one.
+- Success is published only if the approving report is still the latest and
+  unchanged when re-read just before writing.
+
+`Judge (default branch)` makes no reads. When GitHub refuses its one status
+write for a rate limit, it waits for the limit to reset and retries, rather
+than leaving the head without a verdict. The writer does not use
 `pull_request_target`: GitHub's default Actions policy blocks it in public
 repositories. Stacked pull requests (base other than `main`) do not wake it.
 
