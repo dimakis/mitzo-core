@@ -353,7 +353,10 @@ fn hold_until_closed(c: &mut TcpStream, flags: &Flags) -> std::io::Result<bool> 
 
 /// What a model request's conversation looked like: for each message its
 /// role and, for each content block, its type and the start of any text.
-/// The system prompt and the tool list are left out.
+/// The system prompt and the tool list are left out. Every request to the
+/// messages endpoint is recorded: a scenario that offers no tools still
+/// makes its conversation requests, so nothing marks a request as one to
+/// leave out.
 fn summarise(req: &Value) -> Value {
     let part = |b: &Value| -> Value {
         let ty = b["type"].as_str().unwrap_or("text");
@@ -377,7 +380,7 @@ fn summarise(req: &Value) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    json!({"main_loop": req["tools"].as_array().is_some_and(|t| !t.is_empty()), "messages": messages})
+    json!({"messages": messages})
 }
 
 /// The text of the last user message, and whether it carries a tool result.
