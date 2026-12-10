@@ -22,9 +22,16 @@
 # requests in all. Name a scenario to run it alone, for instance to repeat
 # one that failed. Nothing is retried automatically.
 #
-# The output is redacted the same way the fixtures are (identifiers and this
-# machine's paths become placeholders), but it comes from a real account's
-# session: read it before sharing it, and do not commit it.
+# What the model can do is kept as small as the scenarios allow: no user
+# settings, no MCP server, and no tool except, in two scenarios, Bash with
+# exactly one allowed command (sleep 4 or sleep 20). Anything else the model
+# asks for is denied without a prompt.
+#
+# In the output, identifiers become placeholders, and so do the paths of the
+# work directory, the home directory and the Claude configuration directory.
+# Everything else in a real session is kept as Claude Code wrote it, which
+# includes the names of the account's skills and plugins. Read it before
+# sharing it, and do not commit it.
 #
 # No credential is read, printed or stored by this script. Claude Code uses
 # its own login.
