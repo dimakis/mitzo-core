@@ -150,6 +150,7 @@ mod mac {
                 Exit::Code(c) => format!("Some({c})"),
                 Exit::Signal(s) => format!("signal {s}"),
                 Exit::TimedOut => "None (still running after 120 s)".into(),
+                Exit::Running => "None (still running when the session ended)".into(),
                 Exit::NotStarted => "not started".into(),
             }
         );

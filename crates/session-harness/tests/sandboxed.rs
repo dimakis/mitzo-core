@@ -32,8 +32,8 @@ mod mac {
     use mitzo_containment::macos::self_is_sandboxed;
     use mitzo_relay::RequestPolicy;
     use mitzo_session_harness::{
-        Apply, End, Exit, STUB_CREDENTIAL, SessionReport, SessionSpec, messages_responder,
-        run_session,
+        Apply, End, Exit, LiveSession, STUB_CREDENTIAL, SessionPipes, SessionReport, SessionSpec,
+        Started, messages_responder, run_session, start_session,
     };
 
     const REPLY: &str = "harness-stub-reply";
@@ -385,6 +385,98 @@ mod mac {
         Ok(format!("kept {} bytes, truncated", r.stdout.bytes.len()))
     }
 
+    /// Start `/bin/cat` interactively; `Err` if it did not start.
+    fn start_cat(
+        root: &Path,
+        gate: &Path,
+        name: &str,
+    ) -> Result<(LiveSession, SessionPipes), String> {
+        let mut s = spec(root, gate, name, &[]);
+        s.argv = vec!["/bin/cat".into()];
+        match start_session(s) {
+            Ok(Started::Running(live, pipes)) => Ok((live, pipes)),
+            Ok(Started::LaunchFailed(r)) => Err(format!("launch failed: {}", summary(&r))),
+            Err(e) => Err(format!("not launched: {e}")),
+        }
+    }
+
+    /// Read one line from `stdout` on a thread, waiting at most `limit`.
+    fn read_line(stdout: std::io::PipeReader, limit: Duration) -> Result<String, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let r = std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut line);
+            let _ = tx.send(r.map(|_| line).map_err(|e| e.to_string()));
+        });
+        rx.recv_timeout(limit)
+            .map_err(|_| format!("no line within {limit:?}"))?
+    }
+
+    fn interactive(root: &Path, gate: &Path) -> Outcome {
+        let (mut live, pipes) = start_cat(root, gate, "interactive")?;
+        let SessionPipes { mut stdin, stdout } = pipes;
+        let wrote = stdin.write_all(b"hello through the pipe\n");
+        let line = read_line(stdout, Duration::from_secs(10));
+        let before = live.exit(Duration::from_millis(200));
+        // Closing standard input lets cat finish by itself.
+        drop(stdin);
+        let after = live.exit(Duration::from_secs(10));
+        let again = live.exit(Duration::ZERO);
+        let r = live.end();
+        check(wrote.is_ok(), &format!("write failed: {wrote:?}"), &r)?;
+        check(
+            line.as_deref() == Ok("hello through the pipe\n"),
+            &format!("echo was {line:?}"),
+            &r,
+        )?;
+        check(before.is_none(), &format!("exited early: {before:?}"), &r)?;
+        check(
+            after == Some(Exit::Code(0)) && again == after && r.exit == Exit::Code(0),
+            &format!("exit after closing stdin was {after:?}, then {again:?}"),
+            &r,
+        )?;
+        check(
+            r.stdout.bytes.is_empty(),
+            "the caller's output was also collected",
+            &r,
+        )?;
+        check(r.contained(), "not contained", &r)?;
+        Ok(summary(&r))
+    }
+
+    fn interactive_end_while_running(root: &Path, gate: &Path) -> Outcome {
+        let (live, pipes) = start_cat(root, gate, "interactive-end")?;
+        // stdin stays open, so cat is still running when the session ends.
+        let r = live.end();
+        drop(pipes);
+        check(r.exit == Exit::Running, "not reported as running", &r)?;
+        check(
+            matches!(r.end, End::Quiesced { killed, .. } if killed >= 1),
+            "the running program was not killed",
+            &r,
+        )?;
+        check(r.contained(), "not contained", &r)?;
+        Ok(summary(&r))
+    }
+
+    fn interactive_dropped(root: &Path, gate: &Path) -> Outcome {
+        let (live, pipes) = start_cat(root, gate, "interactive-drop")?;
+        let pid = live.pid().to_string();
+        // Dropped without end(): its Drop must still end the session.
+        drop(live);
+        drop(pipes);
+        let alive = std::process::Command::new("/bin/kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(true);
+        if alive {
+            return Err(format!("program {pid} outlived its dropped session"));
+        }
+        Ok(format!("program {pid} ended by drop"))
+    }
+
     fn refused_before_launch(root: &Path, gate: &Path) -> Outcome {
         let mut s = spec(root, gate, "setid", &[]);
         s.argv = vec!["/usr/bin/sudo".into(), "-n".into(), "true".into()];
@@ -459,6 +551,18 @@ mod mac {
                 Box::new(|| timeout(&root, &gate)),
             ),
             ("output is bounded", Box::new(|| flood(&root, &gate))),
+            (
+                "an interactive session echoes through its pipes and exits",
+                Box::new(|| interactive(&root, &gate)),
+            ),
+            (
+                "an interactive session ended while running is quiesced",
+                Box::new(|| interactive_end_while_running(&root, &gate)),
+            ),
+            (
+                "an interactive session dropped without end is ended",
+                Box::new(|| interactive_dropped(&root, &gate)),
+            ),
             (
                 "a setid program is refused before launch",
                 Box::new(|| refused_before_launch(&root, &gate)),
