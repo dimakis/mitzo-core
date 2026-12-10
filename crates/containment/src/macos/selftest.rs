@@ -88,18 +88,16 @@ fn session_profile(root: &Path, id: &str) -> std::io::Result<AgentProfile> {
     fs::create_dir_all(&work)?;
     fs::create_dir_all(&tmp)?;
     let base = fs::canonicalize(base)?;
-    let mut p = AgentProfile {
+    // The launch adds the journal and marker root to the protected paths, and
+    // the setid denials; neither is the caller's to remember.
+    Ok(AgentProfile {
         tag: format!("mitzo-selftest-{id}"),
         exec_roots: vec!["/bin".into()],
         read_roots: vec![base.clone()],
         write_roots: vec![base.join("work")],
         session_tmp: base.join("tmp"),
-        protected: vec![fs::canonicalize(root.join("journal"))?],
         ..AgentProfile::default()
-    };
-    p.deny_setid_executables()
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
-    Ok(p)
+    })
 }
 
 fn request(root: &Path, id: &str) -> std::io::Result<LaunchRequest> {
@@ -181,10 +179,12 @@ pub fn self_test(cfg: &SelfTestConfig) -> SelfTestReport {
         let root = fs::canonicalize(&cfg.work_dir).map_err(|e| e.to_string())?;
         let journal = FileJournal::open(root.join("journal")).map_err(|e| e.to_string())?;
         let markers = MarkerStore::open(root.join("markers")).map_err(|e| e.to_string())?;
+        let records = vec![fs::canonicalize(root.join("journal")).map_err(|e| e.to_string())?];
         let c = Containment::new(
             journal,
             markers,
             cfg.gate.clone(),
+            records,
             cfg.mode,
             cfg.policy.clone(),
         );

@@ -221,23 +221,20 @@ mod mac {
             journal,
             markers,
             PathBuf::from(gate),
+            vec![root.join("nohup-journal")],
             ApplyMode::SandboxExec,
             EndPolicy::default(),
         );
         let witness = base.join("work").join("nohup-ran");
-        let mut profile = AgentProfile {
+        // The launch adds the setid denials and the protected paths.
+        let profile = AgentProfile {
             tag: "mitzo-nohup-tty".into(),
             exec_roots: vec!["/bin".into(), "/usr/bin".into()],
             read_roots: vec![base.clone()],
             write_roots: vec![base.join("work")],
             session_tmp: base.join("tmp"),
-            protected: vec![root.join("nohup-journal")],
             ..AgentProfile::default()
         };
-        if let Err(e) = profile.deny_setid_executables() {
-            println!("nohup with a terminal: setid scan failed: {e}");
-            return;
-        }
         let mut env = profile.session_env();
         env.push(("PATH".into(), "/usr/bin:/bin".into()));
         let (t0, t1, t2) = match (tty(), tty(), tty()) {
