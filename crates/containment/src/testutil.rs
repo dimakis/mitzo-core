@@ -77,6 +77,9 @@ struct FProc {
     pending_kill: bool,
     zombie_age: u32,
     persistent_zombie: bool,
+    uids: [u32; 3],
+    /// Tick at creation: the simulated start time.
+    started: u64,
 }
 
 #[derive(Debug, Default)]
@@ -92,8 +95,11 @@ struct State {
     deny_token: BTreeSet<u64>,
     ignore_stop: BTreeSet<u64>,
     foreign: BTreeSet<u64>,
+    fail_foreign_info: BTreeSet<u64>,
     outsider_signals: Vec<(Pid, Signal)>,
     remove_on_listing: Option<(PathBuf, u32)>,
+    replace_after_listing: Option<Pid>,
+    fail_listing_number: Option<u32>,
     listings: u32,
 }
 
@@ -126,6 +132,8 @@ impl State {
             pending_kill: false,
             zombie_age: 0,
             persistent_zombie: false,
+            uids: [SELF_UID; 3],
+            started: self.tick,
         };
         self.procs.insert(pid, p);
         Some(pid)
@@ -214,6 +222,7 @@ pub struct FakeHost {
 }
 
 const SELF_PID: Pid = 1;
+const SELF_UID: u32 = 501;
 
 impl FakeHost {
     pub fn new(max_pid: Pid) -> Self {
@@ -247,6 +256,11 @@ impl FakeHost {
         self.s.borrow_mut().fail_listings = n;
     }
 
+    /// Fail only the `n`th listing (counting from 1).
+    pub fn fail_listing_number(&self, n: u32) {
+        self.s.borrow_mut().fail_listing_number = Some(n);
+    }
+
     fn uid_of(&self, pid: Pid) -> u64 {
         self.s.borrow().procs[&pid].uniqueid
     }
@@ -266,10 +280,31 @@ impl FakeHost {
         self.s.borrow_mut().ignore_stop.insert(u);
     }
 
-    /// Make `pid` belong to another effective user: `info` is denied.
+    /// Make `pid` belong to another effective user: `info` is denied, and every
+    /// user ID differs from the kernel's.
     pub fn make_foreign(&self, pid: Pid) {
+        self.make_uninspectable(pid, [0, 0, 0]);
+    }
+
+    /// `info` is denied for `pid`, whose user IDs are `uids` (one of them may
+    /// be the kernel's: a process `info` refuses is not proven foreign).
+    pub fn make_uninspectable(&self, pid: Pid, uids: [u32; 3]) {
         let u = self.uid_of(pid);
-        self.s.borrow_mut().foreign.insert(u);
+        let mut s = self.s.borrow_mut();
+        s.foreign.insert(u);
+        s.procs.get_mut(&pid).unwrap().uids = uids;
+    }
+
+    /// `foreign_info` fails for `pid` as well.
+    pub fn fail_foreign_info(&self, pid: Pid) {
+        let u = self.uid_of(pid);
+        self.s.borrow_mut().fail_foreign_info.insert(u);
+    }
+
+    /// Right after the next listing, `pid`'s process is gone and a new outsider
+    /// holds the same PID: a PID reused within one scan.
+    pub fn replace_after_next_listing(&self, pid: Pid) {
+        self.s.borrow_mut().replace_after_listing = Some(pid);
     }
 
     pub fn remove_on_listing(&self, path: PathBuf, listing: u32) {
@@ -315,7 +350,7 @@ impl Host for FakeHost {
     }
 
     fn self_uid(&self) -> u32 {
-        501
+        SELF_UID
     }
 
     fn list_pids(&self) -> Result<Vec<Pid>, HostError> {
@@ -326,14 +361,34 @@ impl Host for FakeHost {
         {
             let _ = std::fs::remove_file(path);
         }
-        if s.fail_listings > 0 {
-            s.fail_listings -= 1;
+        let nth = s.fail_listing_number == Some(s.listings);
+        if s.fail_listings > 0 || nth {
+            s.fail_listings = s.fail_listings.saturating_sub(u32::from(!nth));
             s.step();
             return Err(HostError::Failed(12));
         }
         let mut pids: Vec<Pid> = s.procs.keys().copied().collect();
         pids.push(SELF_PID);
         s.step();
+        if let Some(pid) = s.replace_after_listing.take() {
+            // The listed instance exits and is reaped; a new one takes its PID.
+            s.procs.remove(&pid);
+            s.next_unique += 1;
+            let p = FProc {
+                uniqueid: s.next_unique,
+                ppid: SELF_PID,
+                member: false,
+                state: RunState::Running,
+                behaviour: Behaviour::Idle,
+                pending_stop: false,
+                pending_kill: false,
+                zombie_age: 0,
+                persistent_zombie: false,
+                uids: [SELF_UID; 3],
+                started: s.tick,
+            };
+            s.procs.insert(pid, p);
+        }
         Ok(pids)
     }
 
@@ -348,8 +403,29 @@ impl Host for FakeHost {
             ppid: p.ppid,
             uniqueid: p.uniqueid,
             state: p.state,
-            uids: [501; 3],
+            uids: p.uids,
+            started: Some(p.started),
         })
+    }
+
+    fn foreign_info(&self, pid: Pid) -> Result<ProcInfo, HostError> {
+        let s = self.s.borrow();
+        let p = s.procs.get(&pid).ok_or(HostError::Gone)?;
+        if s.fail_foreign_info.contains(&p.uniqueid) {
+            return Err(HostError::Failed(5));
+        }
+        Ok(ProcInfo {
+            pid,
+            ppid: p.ppid,
+            uniqueid: p.uniqueid,
+            state: p.state,
+            uids: p.uids,
+            started: None,
+        })
+    }
+
+    fn clock(&self) -> u64 {
+        self.s.borrow().tick
     }
 
     fn classify(&self, pid: Pid, _markers: &MarkerPair) -> Verdict {
