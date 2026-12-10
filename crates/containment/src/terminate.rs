@@ -109,7 +109,7 @@ pub fn census<H: Host>(
     markers.verify().map_err(CensusError::Marker)?;
     // Read before the listing: a listed PID whose process started after this
     // was reused after the snapshot.
-    let snapshot_us = host.clock_us();
+    let snapshot_at = host.clock();
     let pids = host.list_pids().map_err(CensusError::Enumeration)?;
     let me = host.self_pid();
     let my_uid = host.self_uid();
@@ -151,7 +151,7 @@ pub fn census<H: Host>(
                 continue;
             }
         };
-        if before.started_us.is_some_and(|s| s > snapshot_us) {
+        if before.started.is_some_and(|s| s > snapshot_at) {
             out.unsettled.push(Unsettled::StartedAfterSnapshot(pid));
             continue;
         }

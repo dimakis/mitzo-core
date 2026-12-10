@@ -53,9 +53,10 @@ pub struct ProcInfo {
     pub state: RunState,
     /// Effective, real and saved user IDs.
     pub uids: [u32; 3],
-    /// When the process was created (forked), in microseconds on the clock of
-    /// [`Host::clock_us`], when the query that read it reports one.
-    pub started_us: Option<u64>,
+    /// When the process was created, on the monotonic clock of [`Host::clock`],
+    /// when the query that read it reports one. Monotonic, so a wall-clock
+    /// step cannot make an old process look new (or a new one old).
+    pub started: Option<u64>,
 }
 
 /// Why a host operation failed.
@@ -119,10 +120,11 @@ pub trait Host {
     /// queries any user may make. For a process [`Host::info`] refuses. The
     /// kernel-unique ID is read first, so a caller that brackets a check with
     /// two calls and compares their IDs knows the user IDs of the first call
-    /// belong to the instance that was checked. `started_us` may be `None`.
+    /// belong to the instance that was checked. `started` may be `None`.
     fn foreign_info(&self, pid: Pid) -> Result<ProcInfo, HostError>;
-    /// Now, on the clock [`ProcInfo::started_us`] is read on, in microseconds.
-    fn clock_us(&self) -> u64;
+    /// Now, on the monotonic clock [`ProcInfo::started`] is read on (on macOS
+    /// `mach_absolute_time` units).
+    fn clock(&self) -> u64;
     /// The membership check for whatever process holds `pid` at the moment of the
     /// call. The caller must bracket it with [`Host::info`] to know which instance
     /// answered: on macOS a PID with no process answers like a non-member.

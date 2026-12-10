@@ -130,8 +130,10 @@
 //! signals within the same sandbox), so closure of the freeze does not by
 //! itself prove that no member ran at its snapshot; the clean, empty scans of
 //! step 4 carry the guarantee. A PID reused within one scan is detected by the
-//! new process's start time for processes the kernel may inspect; for another
-//! user's process it is still assumed not to happen.
+//! new process's start time, on the monotonic clock (`mach_absolute_time`, so a
+//! wall-clock step cannot disturb it), for processes the kernel may inspect;
+//! one whose start time cannot be read is unsettled. For another user's
+//! process reuse is still assumed not to happen.
 //!
 //! # Recovery
 //!

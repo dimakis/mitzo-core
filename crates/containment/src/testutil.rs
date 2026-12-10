@@ -404,7 +404,7 @@ impl Host for FakeHost {
             uniqueid: p.uniqueid,
             state: p.state,
             uids: p.uids,
-            started_us: Some(p.started),
+            started: Some(p.started),
         })
     }
 
@@ -420,11 +420,11 @@ impl Host for FakeHost {
             uniqueid: p.uniqueid,
             state: p.state,
             uids: p.uids,
-            started_us: None,
+            started: None,
         })
     }
 
-    fn clock_us(&self) -> u64 {
+    fn clock(&self) -> u64 {
         self.s.borrow().tick
     }
 

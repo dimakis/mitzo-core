@@ -2,7 +2,8 @@
 //!
 //! Unsafe code is allowed in this module only: it is the FFI boundary to
 //! `sandbox_check` (private), `proc_signal_with_audittoken`, `proc_pidinfo`,
-//! `proc_listallpids`, `task_name_for_pid`/`task_info` and `waitpid`. Every call
+//! `proc_listallpids`, `proc_pid_rusage`, `mach_absolute_time`,
+//! `task_name_for_pid`/`task_info` and `waitpid`. Every call
 //! passes buffers sized from the declared C layouts, and every result is checked.
 #![allow(unsafe_code)]
 
@@ -72,6 +73,7 @@ unsafe extern "C" {
     fn task_name_for_pid(target: u32, pid: c_int, name: *mut u32) -> c_int;
     fn task_info(task: u32, flavor: c_int, out: *mut c_int, count: *mut u32) -> c_int;
     fn mach_port_deallocate(task: u32, name: u32) -> c_int;
+    fn mach_absolute_time() -> u64;
     static mach_task_self_: u32;
 }
 
@@ -186,6 +188,31 @@ fn pidinfo_or_zombie<T: Copy>(pid: Pid, flavor: c_int) -> Result<T, HostError> {
     }
 }
 
+/// When `pid`'s process started, in `mach_absolute_time` units
+/// (`proc_pid_rusage`, `ri_proc_start_abstime`).
+fn start_abstime(pid: Pid) -> Result<u64, HostError> {
+    // SAFETY: zeroed is a valid bit pattern for this plain C struct.
+    let mut ri: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
+    clear_errno();
+    // SAFETY: ri is a writable rusage_info_v0, the layout RUSAGE_INFO_V0 fills.
+    let r = unsafe {
+        libc::proc_pid_rusage(
+            pid,
+            libc::RUSAGE_INFO_V0,
+            &mut ri as *mut libc::rusage_info_v0 as *mut libc::rusage_info_t,
+        )
+    };
+    if r != 0 {
+        // Not `Denied`: that means "another user" to the census, and this is
+        // a process `info` could inspect. Any failure leaves it unsettled.
+        return Err(match errno() {
+            libc::ESRCH => HostError::Gone,
+            e => HostError::Failed(e),
+        });
+    }
+    Ok(ri.ri_proc_start_abstime)
+}
+
 fn run_state(status: u32) -> RunState {
     match status {
         SSTOP => RunState::Stopped,
@@ -261,18 +288,24 @@ impl Host for MacHost {
 
     fn info(&self, pid: Pid) -> Result<ProcInfo, HostError> {
         let b: ProcBsdInfoWithUniqId = pidinfo_or_zombie(pid, PROC_PIDT_BSDINFOWITHUNIQID)?;
-        let started = b
-            .pbsd
-            .pbi_start_tvsec
-            .saturating_mul(1_000_000)
-            .saturating_add(b.pbsd.pbi_start_tvusec);
+        let state = run_state(b.pbsd.pbi_status);
+        // The start time on the monotonic clock, not `pbi_start` (wall clock,
+        // which can be stepped backward). Read after the unique ID: a census
+        // that compares unique IDs around its check knows a start time read
+        // here belongs to the instance it checked.
+        let started = match start_abstime(pid) {
+            Ok(t) => Some(t),
+            // A zombie may no longer report usage; it cannot act anyway.
+            Err(_) if state == RunState::Zombie => None,
+            Err(e) => return Err(e),
+        };
         Ok(ProcInfo {
             pid,
             ppid: b.pbsd.pbi_ppid as Pid,
             uniqueid: b.p_uniqidentifier.p_uniqueid,
-            state: run_state(b.pbsd.pbi_status),
+            state,
             uids: [b.pbsd.pbi_uid, b.pbsd.pbi_ruid, b.pbsd.pbi_svuid],
-            started_us: Some(started),
+            started,
         })
     }
 
@@ -287,16 +320,15 @@ impl Host for MacHost {
             uniqueid: u.p_uniqueid,
             state: run_state(s.pbsi_status),
             uids: [s.pbsi_uid, s.pbsi_ruid, s.pbsi_svuid],
-            started_us: None,
+            started: None,
         })
     }
 
-    fn clock_us(&self) -> u64 {
-        // The clock `pbi_start_tv*` is read on: wall-clock time since the epoch.
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
-            .unwrap_or(0)
+    fn clock(&self) -> u64 {
+        // The clock `ri_proc_start_abstime` is read on. It only moves forward:
+        // a wall-clock step cannot make a process look newer than it is.
+        // SAFETY: no preconditions.
+        unsafe { mach_absolute_time() }
     }
 
     fn classify(&self, pid: Pid, markers: &MarkerPair) -> Verdict {
@@ -387,4 +419,30 @@ pub fn cstrings<I: IntoIterator<Item = S>, S: AsRef<str>>(v: I) -> Option<Vec<CS
     v.into_iter()
         .map(|s| CString::new(s.as_ref()).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_times_and_the_clock_share_one_monotonic_clock() {
+        let h = MacHost::new();
+        // This process started before now.
+        let me = h.info(h.self_pid()).unwrap();
+        let before_child = h.clock();
+        assert!(me.started.unwrap() <= before_child);
+        // A process created after a clock reading reports a later start: the
+        // census's reused-PID rule.
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let info = h.info(child.id() as Pid);
+        child.kill().ok();
+        child.wait().ok();
+        let started = info.unwrap().started.unwrap();
+        assert!(started > before_child, "{started} <= {before_child}");
+        assert!(started <= h.clock());
+    }
 }
