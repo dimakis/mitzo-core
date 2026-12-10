@@ -383,6 +383,24 @@ mod mac {
         Ok(summary(&r))
     }
 
+    fn interactive_dropped(root: &Path, gate: &Path) -> Outcome {
+        let (live, pipes) = start_cat(root, gate, "interactive-drop")?;
+        let pid = live.pid().to_string();
+        // Dropped without end(): its Drop must still end the session.
+        drop(live);
+        drop(pipes);
+        let alive = std::process::Command::new("/bin/kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(true);
+        if alive {
+            return Err(format!("program {pid} outlived its dropped session"));
+        }
+        Ok(format!("program {pid} ended by drop"))
+    }
+
     fn refused_before_launch(root: &Path, gate: &Path) -> Outcome {
         let mut s = spec(root, gate, "setid", &[]);
         s.argv = vec!["/usr/bin/sudo".into(), "-n".into(), "true".into()];
@@ -448,6 +466,10 @@ mod mac {
             (
                 "an interactive session ended while running is quiesced",
                 Box::new(|| interactive_end_while_running(&root, &gate)),
+            ),
+            (
+                "an interactive session dropped without end is ended",
+                Box::new(|| interactive_dropped(&root, &gate)),
             ),
             (
                 "a setid program is refused before launch",
