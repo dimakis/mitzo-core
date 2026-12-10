@@ -13,31 +13,12 @@ use zeroize::Zeroizing;
 /// The provider's OAuth beta flag, added for [`CredentialKind::OAuthBearer`].
 pub const OAUTH_BETA: &str = "oauth-2025-04-20";
 
-/// Request headers never forwarded from the agent.
-const STRIPPED: &[&str] = &[
-    "host",
-    "authorization",
-    "proxy-authorization",
-    "x-api-key",
-    "cookie",
-    "connection",
-    "keep-alive",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-    "content-length",
-    "expect",
-    "accept-encoding",
-    "forwarded",
-    "via",
-    "x-forwarded-for",
-    "x-forwarded-host",
-    "x-forwarded-proto",
-    "x-real-ip",
-    "anthropic-beta",
-];
+/// Whether an agent header is dropped here: the relay consumes it, or (for
+/// `anthropic-beta`) sends it again itself, merged. The server has already
+/// refused any header the policy does not allow.
+fn stripped(name: &str) -> bool {
+    name == "anthropic-beta" || crate::policy::CONSUMED_HEADERS.contains(&name)
+}
 
 /// The one provider a relay talks to, fixed when the relay is built.
 #[derive(Clone)]
@@ -137,7 +118,7 @@ fn build_head(
         }
     }
     for (k, v) in &head.headers {
-        if STRIPPED.contains(&k.as_str()) || connection_named.contains(k) {
+        if stripped(k) || connection_named.contains(k) {
             continue;
         }
         out.extend_from_slice(k.as_bytes());

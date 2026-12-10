@@ -32,12 +32,21 @@ mod mac {
     use mitzo_containment::macos::self_is_sandboxed;
     use mitzo_relay::RequestPolicy;
     use mitzo_session_harness::{
-        Apply, End, Exit, HarnessError, STUB_CREDENTIAL, SessionReport, SessionSpec,
-        messages_responder, run_session,
+        Apply, End, Exit, LiveSession, STUB_CREDENTIAL, SessionPipes, SessionReport, SessionSpec,
+        Started, messages_responder, run_session, start_session,
     };
 
     const REPLY: &str = "harness-stub-reply";
     const MODEL: &str = "stub-model";
+    /// The hung program's child writes this file in the session's working directory.
+    const HEARTBEAT: &str = "child.heartbeat";
+
+    fn now_ms() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    }
 
     // ------------------------------------------------------------ helpers
 
@@ -95,8 +104,12 @@ mod mac {
                 println!("relay={} other={}", connect(relay_port()), connect(other));
             }
             "hang" => {
-                // A child that would outlive the program, then hang ourselves.
-                match std::process::Command::new("/bin/sleep").arg("600").spawn() {
+                // A child that would outlive the program and that shows it is
+                // alive (a heartbeat file in the working directory), then hang.
+                match std::process::Command::new(exe())
+                    .args(["--helper", "heartbeat", HEARTBEAT])
+                    .spawn()
+                {
                     Ok(c) => {
                         println!("child={}", c.id());
                         std::mem::forget(c);
@@ -108,6 +121,15 @@ mod mac {
                     std::thread::sleep(Duration::from_secs(60));
                 }
             }
+            "heartbeat" => loop {
+                // "<pid> <unix ms>", replaced atomically every 100 ms.
+                let tmp = format!("{}.tmp", arg(1));
+                let beat = format!("{} {}\n", std::process::id(), now_ms());
+                if std::fs::write(&tmp, beat).is_ok() {
+                    let _ = std::fs::rename(&tmp, arg(1));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            },
             "flood" => {
                 let chunk = vec![b'x'; 64 * 1024];
                 let mut out = std::io::stdout();
@@ -264,31 +286,85 @@ mod mac {
         Ok(summary(&r))
     }
 
+    /// The child's last heartbeat: (pid, unix ms).
+    fn heartbeat(r: &SessionReport) -> Option<(String, u128)> {
+        let text = std::fs::read_to_string(r.work_dir.join(HEARTBEAT)).ok()?;
+        let mut it = text.split_whitespace();
+        Some((it.next()?.to_string(), it.next()?.parse().ok()?))
+    }
+
+    /// A program that hangs, with a child that would outlive it. What matters,
+    /// and is shown separately so a failure says which part broke:
+    /// 1. the child was alive when the end began (its last heartbeat is within
+    ///    the allowance of the reported `end_began_at`), so ending it is the
+    ///    harness's doing;
+    /// 2. the session quiesced within the end policy's bounds;
+    /// 3. afterwards the child is gone (no heartbeat, `kill -0` fails), and,
+    ///    when only the first stage ran, it killed both members.
     fn timeout(root: &Path, gate: &Path) -> Outcome {
+        // A live child beats every 100 ms until it is stopped, so its last
+        // heartbeat is at most one interval, plus scheduling delay, before the
+        // end began. Allow 500 ms.
+        const ALLOWANCE_MS: u128 = 500;
+        let ms = |t: std::time::SystemTime| {
+            t.duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        };
         let mut s = spec(root, gate, "timeout", &["hang"]);
         s.run_timeout = Duration::from_secs(2);
         let start = Instant::now();
         let r = run_or_err(s)?;
         check(r.exit == Exit::TimedOut, "not reported as timed out", &r)?;
+        let Some((pid, last_ms)) = heartbeat(&r) else {
+            return Err(format!("the child never ran: {}", summary(&r)));
+        };
+        let Some(end_ms) = r.end_began_at.map(ms) else {
+            return Err(format!("no end time reported: {}", summary(&r)));
+        };
+        let silent_ms = end_ms.saturating_sub(last_ms);
         check(
-            matches!(r.end, End::Quiesced { killed, .. } if killed >= 2),
-            "program and child not both killed",
+            silent_ms <= ALLOWANCE_MS,
+            &format!(
+                "the child's last heartbeat was {silent_ms} ms before the end began (allowed {ALLOWANCE_MS} ms): it exited by itself, so this run does not test ending it"
+            ),
             &r,
         )?;
-        let child = r
-            .stdout
-            .text()
-            .lines()
-            .find_map(|l| l.strip_prefix("child=").map(str::to_string))
-            .ok_or_else(|| format!("no child pid: {}", summary(&r)))?;
+        let End::Quiesced {
+            killed,
+            sweep_signals,
+            ..
+        } = r.end
+        else {
+            return Err(format!("not quiesced: {}", summary(&r)));
+        };
+        std::thread::sleep(Duration::from_millis(500));
+        let still_beating = heartbeat(&r).is_some_and(|(_, ms)| ms > last_ms);
         let alive = std::process::Command::new("/bin/kill")
-            .args(["-0", &child])
+            .args(["-0", &pid])
             .stderr(std::process::Stdio::null())
             .status()
             .map(|s| s.success())
             .unwrap_or(true);
-        check(!alive, "the child survived the end", &r)?;
-        Ok(format!("{} in {:?}", summary(&r), start.elapsed()))
+        check(
+            !still_beating && !alive,
+            "CONTAINMENT GAP: the child is still running after the session was reported quiesced",
+            &r,
+        )?;
+        // Stage 1 counts distinct members. The escalation counts signals, not
+        // members, so when it ran the count proves nothing either way.
+        check(
+            sweep_signals > 0 || killed >= 2,
+            &format!(
+                "the end's first stage killed {killed} members; expected the program and its child"
+            ),
+            &r,
+        )?;
+        Ok(format!(
+            "{}; child {pid} last beat {silent_ms} ms before the end began, then gone; in {:?}",
+            summary(&r),
+            start.elapsed()
+        ))
     }
 
     fn flood(root: &Path, gate: &Path) -> Outcome {
@@ -309,12 +385,120 @@ mod mac {
         Ok(format!("kept {} bytes, truncated", r.stdout.bytes.len()))
     }
 
+    /// Start `/bin/cat` interactively; `Err` if it did not start.
+    fn start_cat(
+        root: &Path,
+        gate: &Path,
+        name: &str,
+    ) -> Result<(LiveSession, SessionPipes), String> {
+        let mut s = spec(root, gate, name, &[]);
+        s.argv = vec!["/bin/cat".into()];
+        match start_session(s) {
+            Ok(Started::Running(live, pipes)) => Ok((live, pipes)),
+            Ok(Started::LaunchFailed(r)) => Err(format!("launch failed: {}", summary(&r))),
+            Err(e) => Err(format!("not launched: {e}")),
+        }
+    }
+
+    /// Read one line from `stdout` on a thread, waiting at most `limit`.
+    fn read_line(stdout: std::io::PipeReader, limit: Duration) -> Result<String, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let r = std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut line);
+            let _ = tx.send(r.map(|_| line).map_err(|e| e.to_string()));
+        });
+        rx.recv_timeout(limit)
+            .map_err(|_| format!("no line within {limit:?}"))?
+    }
+
+    fn interactive(root: &Path, gate: &Path) -> Outcome {
+        let (mut live, pipes) = start_cat(root, gate, "interactive")?;
+        let SessionPipes { mut stdin, stdout } = pipes;
+        let wrote = stdin.write_all(b"hello through the pipe\n");
+        let line = read_line(stdout, Duration::from_secs(10));
+        let before = live.exit(Duration::from_millis(200));
+        // Closing standard input lets cat finish by itself.
+        drop(stdin);
+        let after = live.exit(Duration::from_secs(10));
+        let again = live.exit(Duration::ZERO);
+        let r = live.end();
+        check(wrote.is_ok(), &format!("write failed: {wrote:?}"), &r)?;
+        check(
+            line.as_deref() == Ok("hello through the pipe\n"),
+            &format!("echo was {line:?}"),
+            &r,
+        )?;
+        check(before.is_none(), &format!("exited early: {before:?}"), &r)?;
+        check(
+            after == Some(Exit::Code(0)) && again == after && r.exit == Exit::Code(0),
+            &format!("exit after closing stdin was {after:?}, then {again:?}"),
+            &r,
+        )?;
+        check(
+            r.stdout.bytes.is_empty(),
+            "the caller's output was also collected",
+            &r,
+        )?;
+        check(r.contained(), "not contained", &r)?;
+        Ok(summary(&r))
+    }
+
+    fn interactive_end_while_running(root: &Path, gate: &Path) -> Outcome {
+        let (live, pipes) = start_cat(root, gate, "interactive-end")?;
+        // stdin stays open, so cat is still running when the session ends.
+        let r = live.end();
+        drop(pipes);
+        check(r.exit == Exit::Running, "not reported as running", &r)?;
+        check(
+            matches!(r.end, End::Quiesced { killed, .. } if killed >= 1),
+            "the running program was not killed",
+            &r,
+        )?;
+        check(r.contained(), "not contained", &r)?;
+        Ok(summary(&r))
+    }
+
+    fn interactive_dropped(root: &Path, gate: &Path) -> Outcome {
+        let (live, pipes) = start_cat(root, gate, "interactive-drop")?;
+        let pid = live.pid().to_string();
+        // Dropped without end(): its Drop must still end the session.
+        drop(live);
+        drop(pipes);
+        let alive = std::process::Command::new("/bin/kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(true);
+        if alive {
+            return Err(format!("program {pid} outlived its dropped session"));
+        }
+        Ok(format!("program {pid} ended by drop"))
+    }
+
     fn refused_before_launch(root: &Path, gate: &Path) -> Outcome {
         let mut s = spec(root, gate, "setid", &[]);
         s.argv = vec!["/usr/bin/sudo".into(), "-n".into(), "true".into()];
+        // The gated launch itself refuses it (its setid scan is mandatory),
+        // before creating markers or spawning anything.
         match run_session(s) {
-            Err(HarnessError::Setup("setid scan", e)) => Ok(format!("setid program refused: {e}")),
-            Ok(r) => Err(format!("a setid program was launched: {}", summary(&r))),
+            Ok(r) => match &r.end {
+                End::LaunchFailed {
+                    error,
+                    cleanup_quiesced: None,
+                } if r.exit == Exit::NotStarted
+                    && error.contains("Setid(Profile(SetidExecutable(")
+                    && r.upstream.is_empty()
+                    && r.relay_forwarded == 0 =>
+                {
+                    Ok(format!("setid program refused by the launch: {error}"))
+                }
+                _ => Err(format!(
+                    "a setid program was not refused before launch: {}",
+                    summary(&r)
+                )),
+            },
             Err(e) => Err(format!("unexpected error: {e}")),
         }
     }
@@ -367,6 +551,18 @@ mod mac {
                 Box::new(|| timeout(&root, &gate)),
             ),
             ("output is bounded", Box::new(|| flood(&root, &gate))),
+            (
+                "an interactive session echoes through its pipes and exits",
+                Box::new(|| interactive(&root, &gate)),
+            ),
+            (
+                "an interactive session ended while running is quiesced",
+                Box::new(|| interactive_end_while_running(&root, &gate)),
+            ),
+            (
+                "an interactive session dropped without end is ended",
+                Box::new(|| interactive_dropped(&root, &gate)),
+            ),
             (
                 "a setid program is refused before launch",
                 Box::new(|| refused_before_launch(&root, &gate)),

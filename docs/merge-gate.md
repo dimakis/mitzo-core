@@ -6,7 +6,7 @@ commit:
 | Check | Source | What it proves |
 |---|---|---|
 | `CI` | `.github/workflows/ci.yml` | fmt, clippy (warnings denied) and tests on macOS and Linux, the workflow policy, the public-safety scan and the secrets scan all passed |
-| `Rust (macos-latest)` | same | the version 1 platform built and tested, named separately so it cannot be dropped from the matrix silently |
+| `Rust (macos-latest)` | same | the version 1 platform built and tested, after the Linux job passed; runs only for pull requests that are not drafts, and on `main` |
 | `Conventional commits` | `.github/workflows/conventional-commits.yml` | the title and commits are conventional; re-run whenever the title is edited |
 | `Judge (default branch)` | `.github/workflows/judge.yml` (posted by the status App) | the judge named by the protected marker accepted the candidate |
 | `Centaur final LGTM` | `.github/workflows/centaur-gate.yml` | the automated reviewer posted a clean final approval, with zero findings of every kind, for this head |
@@ -74,9 +74,33 @@ secrets and no environment. It chooses the candidate with
 `.github/scripts/judge-candidate.sh` from the default branch: for a pull
 request run there is no fallback, so a missing head repository counts as a fork
 and a missing head commit is refused. A separate job, which checks out nothing,
-posts the status on `workflow_run.head_sha` from the judge job's result alone,
-and posts nothing for a cancelled run. Concurrency is set on the judge job after
-its event filter, so a no-op run cannot cancel the push run on `main`.
+posts the status on `workflow_run.head_sha` from the judge job's result alone.
+Concurrency is set on the judge job after its event filter, so a no-op run
+cannot cancel the push run on `main`.
+
+## Spending macOS runners only on heads that can merge
+
+macOS runners are scarce and every macOS build is cold (no caches, above), so:
+
+- **CI** runs `Rust (ubuntu-latest)` first on every pull-request event.
+  `Rust (macos-latest)` needs it green, and runs only for pull requests that
+  are not drafts and for pushes to `main`. Marking a draft ready for review
+  runs CI again, macOS included. The `CI` job fails on every draft and on any
+  failed, cancelled or skipped job, so a skipped macOS job never counts as a
+  pass.
+- **The Judge** judges a pull request only when its CI concluded success.
+  Otherwise the report job posts `Judge (default branch)` as failure, "CI not
+  green" or "Superseded" when CI was cancelled by a newer push, so no head keeps
+  a stale or missing verdict. Pull-request runs share one concurrency group per
+  pull request, so a newer head cancels an older head's Judge, and a cancelled
+  Judge also posts failure ("Superseded"). The `supersede` job joins that group
+  when CI did not succeed, because a job skipped by its `if` never joins one.
+
+Work on drafts: iterate on the Linux job and local tests, and mark the pull
+request ready only when the head is final.
+`.github/scripts/check-runner-economy.py` keeps the workflows in this shape,
+and `test-runner-economy.py` runs the report and `CI` steps as written. Both run
+in CI's `Workflow policy` job.
 
 The Judge builds the pull request's code in the default branch's Actions scope.
 Two rules follow: pull requests from forks are not judged automatically (a

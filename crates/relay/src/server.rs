@@ -497,12 +497,10 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     };
     rec.path = route.label();
 
-    // Header allowlists, checked before the body is read.
-    let unlisted_anthropic_header = head
-        .headers
-        .iter()
-        .find(|(n, _)| n.starts_with("anthropic-") && !cfg.policy.anthropic_header_ok(n));
-    if let Some((name, _)) = unlisted_anthropic_header {
+    // Header allowlists, checked before the body is read. Every header must be
+    // one the relay consumes or one the policy forwards.
+    let unlisted_header = head.headers.iter().find(|(n, _)| !cfg.policy.header_ok(n));
+    if let Some((name, _)) = unlisted_header {
         let item = policy::echoable(name);
         refuse_named(sock, &mut rec, 403, Outcome::HeaderNotAllowed, item);
         return rec;

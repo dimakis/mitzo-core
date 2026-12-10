@@ -1,0 +1,6 @@
+# Row IDs of the operation transition table, one per line. Every scenario in
+# judge/scenarios/ must cite one of them; the runner refuses any scenario that
+# cites no row or a row not listed here.
+#
+# Empty until the transition table is accepted into contract/. With no rows
+# listed, no scenario can load.

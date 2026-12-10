@@ -7,6 +7,14 @@ updates:
     commit-message:
       prefix: build
       include: scope
+  # The judge's runner is a separate workspace with its own Cargo.lock.
+  - package-ecosystem: cargo
+    directory: /judge/runner
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
   - package-ecosystem: github-actions
     directory: /
     schedule:

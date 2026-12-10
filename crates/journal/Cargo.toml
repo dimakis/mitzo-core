@@ -1,0 +1,15 @@
+[package]
+name = "mitzo-journal"
+description = "Durable append-only record log for the Mitzo kernel: checksummed versioned envelopes, explicit flush, honest recovery, fail-stop latch, preallocated reserve and a byte-level storage seam for fault injection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# No dependencies on purpose: the checksum and the test generator live in the
+# crate, so the durable layer and its fault tests build without a registry.
+[dependencies]
