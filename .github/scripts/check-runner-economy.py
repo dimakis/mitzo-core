@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Lint CI and the Judge for runner economy without loosening any gate.
+
+Usage: check-runner-economy.py [ROOT]   (needs PyYAML)
+
+macOS runners are scarce and every macOS build is cold, so the workflows spend
+them only on heads that can still merge. This keeps them in that shape:
+
+CI (ci.yml)
+1. Pull requests trigger on opened, synchronize, reopened and
+   ready_for_review, so marking a draft ready runs macOS without a push.
+2. Exactly one job runs on macOS, named `Rust (macos-latest)` (a required
+   check). It needs the Linux Rust job, and its `if` admits only pushes and
+   pull requests that are not drafts.
+3. The `CI` job (a required check) runs always(), needs every other CI job,
+   and fails on drafts and on any failed, cancelled or skipped job, so a
+   skipped macOS job can never count as a pass.
+4. Every required check bound to GitHub Actions in the main ruleset is the
+   name of a job in some workflow, so a rename cannot orphan a requirement.
+
+Judge (judge.yml)
+5. The judge job judges a pull request only when its CI concluded success.
+6. Pull-request runs are grouped per pull request (head repository and
+   branch), not per commit, with cancel-in-progress.
+7. A `supersede` job joins the same group when CI did not succeed, so a newer
+   head whose CI failed or was cancelled still cancels an older Judge run.
+8. The report job runs always() after the judge job, so every pull-request
+   head gets a verdict. test-runner-economy.py checks what it posts.
+9. Only the judge job runs on macOS.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+GITHUB_ACTIONS_APP = 15368
+MACOS_CHECK = "Rust (macos-latest)"
+PR_TYPES = {"opened", "synchronize", "reopened", "ready_for_review"}
+
+
+def load(path: Path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+
+def triggers(doc: dict) -> object:
+    # YAML 1.1 reads a bare `on` key as the boolean True.
+    return doc.get("on", doc.get(True))
+
+
+def needs(job: dict) -> list[str]:
+    value = job.get("needs") or []
+    return [value] if isinstance(value, str) else list(value)
+
+
+def text(value: object) -> str:
+    return " ".join(str(value).split()) if value is not None else ""
+
+
+def group_of(job: dict) -> tuple[str, object]:
+    concurrency = job.get("concurrency") or {}
+    if isinstance(concurrency, str):
+        return text(concurrency), None
+    return text(concurrency.get("group")), concurrency.get("cancel-in-progress")
+
+
+def is_macos(job: dict) -> bool:
+    return "macos" in text(job.get("runs-on"))
+
+
+def check_ci(doc: dict) -> list[str]:
+    problems: list[str] = []
+    jobs: dict = doc.get("jobs") or {}
+    on = triggers(doc) or {}
+    pr = on.get("pull_request") if isinstance(on, dict) else None
+    types = set((pr or {}).get("types") or []) if isinstance(pr, dict) else set()
+    if not PR_TYPES <= types:
+        problems.append(f"ci.yml: pull_request types must include {sorted(PR_TYPES)}; found {sorted(types)}")
+
+    macos = {job_id: job for job_id, job in jobs.items() if is_macos(job or {})}
+    named = [job_id for job_id, job in jobs.items() if (job or {}).get("name") == MACOS_CHECK]
+    if len(named) != 1:
+        problems.append(f"ci.yml: exactly one job must be named {MACOS_CHECK!r}; found {len(named)}")
+    elif set(macos) != set(named):
+        problems.append(f"ci.yml: only the {MACOS_CHECK!r} job may run on macOS; macOS jobs: {sorted(macos)}")
+    else:
+        job = jobs[named[0]]
+        condition = text(job.get("if"))
+        linux = [
+            n for n in needs(job)
+            if "ubuntu" in text((jobs.get(n) or {}).get("runs-on"))
+            and "cargo fmt" in json.dumps((jobs.get(n) or {}).get("steps"))
+        ]
+        if not linux:
+            problems.append(f"ci.yml: {MACOS_CHECK!r} must need the Linux Rust job (fmt, clippy, tests) first")
+        for required in ("github.event_name == 'push'", "github.event.pull_request.draft == false"):
+            if required not in condition:
+                problems.append(f"ci.yml: {MACOS_CHECK!r} `if` must contain {required!r}; found {condition!r}")
+        if "always()" in condition or "!cancelled()" in condition:
+            problems.append(f"ci.yml: {MACOS_CHECK!r} must not run when the Linux job failed")
+
+    aggregators = [job_id for job_id, job in jobs.items() if (job or {}).get("name") == "CI"]
+    if len(aggregators) != 1:
+        problems.append(f"ci.yml: exactly one job must be named 'CI'; found {len(aggregators)}")
+    else:
+        job = jobs[aggregators[0]]
+        others = set(jobs) - {aggregators[0]}
+        if text(job.get("if")) != "always()":
+            problems.append("ci.yml: the CI job must run if: always()")
+        missing = sorted(others - set(needs(job)))
+        if missing:
+            problems.append(f"ci.yml: the CI job must need every other job; missing {missing}")
+        steps = job.get("steps") or []
+        if not any("skipped" in text(step.get("run")) for step in steps):
+            problems.append("ci.yml: the CI job must fail on skipped jobs")
+        drafts = [
+            step for step in steps
+            if text((step.get("env") or {}).get("DRAFT")) == "${{ github.event.pull_request.draft == true }}"
+            and '"$DRAFT" == "true"' in text(step.get("run"))
+        ]
+        if not drafts:
+            problems.append("ci.yml: the CI job must fail on drafts (DRAFT from github.event.pull_request.draft)")
+    return problems
+
+
+def check_judge(doc: dict) -> list[str]:
+    problems: list[str] = []
+    jobs: dict = doc.get("jobs") or {}
+    judge, supersede, report = (jobs.get(k) for k in ("judge", "supersede", "report"))
+    if not judge or not supersede or not report:
+        return ["judge.yml: needs the jobs judge, supersede and report"]
+
+    if "github.event.workflow_run.conclusion == 'success'" not in text(judge.get("if")):
+        problems.append("judge.yml: the judge job must require workflow_run.conclusion == 'success'")
+
+    group, cancel = group_of(judge)
+    for required in ("workflow_run.head_repository.full_name", "workflow_run.head_branch"):
+        if required not in group:
+            problems.append(f"judge.yml: the judge job's group must be keyed on {required}")
+    if "head_sha" in group:
+        problems.append("judge.yml: the judge job's group must be per pull request, not per commit")
+    if cancel is not True:
+        problems.append("judge.yml: the judge job must cancel in progress")
+
+    s_group, s_cancel = group_of(supersede)
+    if s_group != group or s_cancel is not True:
+        problems.append("judge.yml: supersede must use the judge job's group, with cancel-in-progress")
+    if "github.event.workflow_run.conclusion != 'success'" not in text(supersede.get("if")):
+        problems.append("judge.yml: supersede must run only when CI did not succeed")
+    if is_macos(supersede):
+        problems.append("judge.yml: supersede must not use a macOS runner")
+
+    if "always()" not in text(report.get("if")) or "judge" not in needs(report):
+        problems.append("judge.yml: the report job must run always() after the judge job")
+
+    macos = sorted(job_id for job_id, job in jobs.items() if is_macos(job or {}))
+    if macos != ["judge"]:
+        problems.append(f"judge.yml: only the judge job may run on macOS; macOS jobs: {macos}")
+    return problems
+
+
+def check_required_names(root: Path) -> list[str]:
+    names = set()
+    for path in sorted((root / ".github/workflows").glob("*.y*ml")):
+        for job in (load(path).get("jobs") or {}).values():
+            if isinstance(job, dict) and job.get("name"):
+                names.add(str(job["name"]))
+    ruleset = json.loads((root / ".github/rulesets/main.json").read_text(encoding="utf-8"))
+    problems = []
+    for rule in ruleset.get("rules", []):
+        if rule.get("type") != "required_status_checks":
+            continue
+        for item in rule.get("parameters", {}).get("required_status_checks", []):
+            if item.get("integration_id") == GITHUB_ACTIONS_APP and item.get("context") not in names:
+                problems.append(
+                    f"rulesets/main.json: required check {item.get('context')!r} is not the name of any workflow job"
+                )
+    return problems
+
+
+def check(root: Path) -> list[str]:
+    workflows = root / ".github/workflows"
+    return (
+        check_ci(load(workflows / "ci.yml"))
+        + check_judge(load(workflows / "judge.yml"))
+        + check_required_names(root)
+    )
+
+
+def main() -> int:
+    problems = check(Path(sys.argv[1] if len(sys.argv) > 1 else "."))
+    for problem in problems:
+        print(problem)
+    if problems:
+        print(f"\nrunner economy: {len(problems)} problem(s)")
+        return 1
+    print("runner economy: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
