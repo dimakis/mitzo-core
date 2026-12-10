@@ -11,7 +11,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-fastrand = "2"
 mitzo-claude-protocol = { path = "../claude-protocol" }
 mitzo-session-harness = { path = "../session-harness" }
 serde_json = "1"

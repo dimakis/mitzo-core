@@ -112,6 +112,12 @@ impl Transport {
         }
     }
 
+    /// The process id. Dropping the transport before it reaches an
+    /// [`crate::Adapter`] ends the process.
+    pub fn pid(&self) -> Option<i32> {
+        self.process.pid()
+    }
+
     /// Runs `spec` as an interactive contained session (see
     /// [`mitzo_session_harness::start_session`]). Needs macOS.
     pub fn harness(spec: SessionSpec) -> Result<HarnessStart, HarnessError> {
@@ -240,17 +246,37 @@ impl Process for ChildProcess {
     /// Kills the child if it is running and reaps it, waiting at most five
     /// seconds.
     fn stop(mut self: Box<Self>) -> Stopped {
+        let (was_running, exit) = self.kill_and_reap();
+        Stopped {
+            exit,
+            was_running,
+            containment: Containment::NotContained,
+            report: None,
+        }
+    }
+}
+
+impl ChildProcess {
+    /// Kills the child if it is running, then reaps it within the bound:
+    /// (whether it was running, its exit if reaped).
+    fn kill_and_reap(&mut self) -> (bool, Option<ProcessExit>) {
         let was_running = self.poll(Duration::ZERO).is_none();
         if was_running {
             // An error here means it already exited; reaping says which.
             let _ = self.child.kill();
         }
         let limit = self.reap_limit;
-        Stopped {
-            exit: self.poll(limit),
-            was_running,
-            containment: Containment::NotContained,
-            report: None,
+        (was_running, self.poll(limit))
+    }
+}
+
+impl Drop for ChildProcess {
+    /// A child dropped unstopped (in a [`Transport`] never given to an
+    /// adapter, say) is killed, so nothing outlives supervision. After
+    /// `stop` it has exited, and this does nothing.
+    fn drop(&mut self) {
+        if self.exit.is_none() {
+            self.kill_and_reap();
         }
     }
 }

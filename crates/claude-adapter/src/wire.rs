@@ -8,6 +8,8 @@
 //! before it can be written. No caller text reaches the pipe any other way.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::time::Duration;
 
@@ -45,9 +47,11 @@ impl Line {
 pub(crate) enum WriteError {
     /// The write failed (for example the process closed its input).
     Failed(String),
-    /// The write did not finish within the deadline, or the writer was still
-    /// busy with an earlier one.
+    /// The write did not finish within the deadline. It may still finish.
     TimedOut,
+    /// An earlier write that timed out is still in progress. Nothing was
+    /// queued: this line will never be written.
+    Busy,
 }
 
 struct WriteJob {
@@ -60,6 +64,9 @@ struct WriteJob {
 #[derive(Debug)]
 pub(crate) struct Writer {
     jobs: Option<SyncSender<WriteJob>>,
+    /// Set from a job's hand-off until its write has finished, so a job is
+    /// queued only to an idle thread.
+    busy: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for WriteJob {
@@ -72,20 +79,27 @@ impl std::fmt::Debug for WriteJob {
 
 impl Writer {
     pub(crate) fn spawn(mut stdin: Box<dyn Write + Send>) -> Writer {
-        // One job at a time: each write is awaited before the next is sent.
+        // One job at a time: a job is handed over only while `busy` is clear,
+        // and the thread clears it before it reports the write's result.
         let (tx, rx) = sync_channel::<WriteJob>(1);
+        let busy = Arc::new(AtomicBool::new(false));
+        let idle = busy.clone();
         std::thread::spawn(move || {
             for job in rx {
                 let r = stdin
                     .write_all(job.line.0.as_bytes())
                     .and_then(|()| stdin.write_all(b"\n"))
                     .and_then(|()| stdin.flush());
+                idle.store(false, Ordering::SeqCst);
                 // The caller may have stopped waiting; that is its timeout.
                 let _ = job.done.send(r);
             }
             drop(stdin);
         });
-        Writer { jobs: Some(tx) }
+        Writer {
+            jobs: Some(tx),
+            busy,
+        }
     }
 
     /// Writes `line` and its newline, waiting at most `limit`.
@@ -93,11 +107,19 @@ impl Writer {
         let Some(jobs) = &self.jobs else {
             return Err(WriteError::Failed("input is closed".into()));
         };
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err(WriteError::Busy);
+        }
         let (done, wait) = sync_channel(1);
         match jobs.try_send(WriteJob { line, done }) {
             Ok(()) => {}
-            Err(TrySendError::Full(_)) => return Err(WriteError::TimedOut),
+            Err(TrySendError::Full(_)) => {
+                // Not reachable while `busy` guards the hand-off; refuse
+                // rather than queue.
+                return Err(WriteError::Busy);
+            }
             Err(TrySendError::Disconnected(_)) => {
+                self.busy.store(false, Ordering::SeqCst);
                 return Err(WriteError::Failed("the writer thread has ended".into()));
             }
         }
@@ -338,11 +360,30 @@ mod tests {
             writer.write(big, Duration::from_millis(200)),
             Err(WriteError::TimedOut)
         ));
-        // The writer is still busy, so the next write is refused at once.
+        // The writer is still busy, so the next write is refused at once and
+        // never queued.
         let small = Line::encode(&InputMessage::user_text("y")).unwrap();
+        let t = std::time::Instant::now();
         assert!(matches!(
-            writer.write(small, Duration::from_millis(200)),
-            Err(WriteError::TimedOut)
+            writer.write(small, Duration::from_secs(5)),
+            Err(WriteError::Busy)
         ));
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn back_to_back_writes_are_never_refused_as_busy() {
+        let (r, w) = io::pipe().unwrap();
+        let mut writer = Writer::spawn(Box::new(w));
+        let reader = std::thread::spawn(move || {
+            let mut s = String::new();
+            BufReader::new(r).read_to_string(&mut s).map(|_| s)
+        });
+        for i in 0..500 {
+            let line = Line::encode(&InputMessage::user_text(format!("{i}"))).unwrap();
+            writer.write(line, Duration::from_secs(5)).unwrap();
+        }
+        writer.close();
+        assert_eq!(reader.join().unwrap().unwrap().lines().count(), 500);
     }
 }

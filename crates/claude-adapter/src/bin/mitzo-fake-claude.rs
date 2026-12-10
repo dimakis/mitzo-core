@@ -13,6 +13,7 @@
 //! | `[fake:retry]` | a `system/api_retry`, then a text reply |
 //! | `[fake:garbage]` | a line that is not JSON on standard output, then a text reply |
 //! | `[fake:exit:N]` | exits with code N mid-turn |
+//! | `[fake:then-exit:N]` | a text reply and its result, then exits with code N at once |
 //! | `[fake:hang]` | never answers the turn |
 //!
 //! Before a tool runs it calls the first `PreToolUse` hook registered in
@@ -308,6 +309,10 @@ impl Fake {
         let reply = format!("fake-reply: {prompt}");
         emit(&self.assistant(json!([{"type": "text", "text": reply}]), MODEL));
         self.result("success", false, Some(&reply), uuid);
+        if let Some(code) = marker_arg(prompt, "[fake:then-exit:") {
+            // The turn's last lines are written; exit straight after them.
+            std::process::exit(code.parse().unwrap_or(3));
+        }
     }
 
     fn tool_turn(&mut self, run_ms: u64, uuid: Option<String>) {

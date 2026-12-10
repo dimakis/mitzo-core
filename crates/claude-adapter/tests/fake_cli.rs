@@ -412,3 +412,37 @@ fn dropping_the_adapter_ends_the_process() {
         .success();
     assert!(!alive, "process {pid} outlived its adapter");
 }
+
+#[test]
+fn an_exit_is_reported_after_the_output_written_before_it() {
+    // The fake writes the turn's result and exits at once; the exit must
+    // never overtake the result. Repeated, since the race is timing-bound.
+    for _ in 0..20 {
+        let mut a = start(false, Initialize::default());
+        a.submit(UserContent::text("bye [fake:then-exit:0]"))
+            .unwrap();
+        let ev = until(&mut a, |e| matches!(e, Event::Exited(_)));
+        let ended_at = ev.iter().position(ended);
+        let exited_at = ev.iter().position(|e| matches!(e, Event::Exited(_)));
+        assert!(
+            ended_at.is_some() && ended_at < exited_at,
+            "exit before the turn's end: {ev:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_dropped_transport_ends_its_child() {
+    let mut cmd = Cmd::new(env!("CARGO_BIN_EXE_mitzo-fake-claude"));
+    cmd.stderr(Stdio::null());
+    let t = Transport::spawn(cmd).unwrap();
+    let pid = t.pid().unwrap().to_string();
+    drop(t);
+    let alive = Cmd::new("/bin/kill")
+        .args(["-0", &pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(!alive, "process {pid} outlived its dropped transport");
+}

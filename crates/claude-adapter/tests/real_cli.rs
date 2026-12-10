@@ -35,8 +35,8 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod mac {
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use mitzo_claude_adapter::{
@@ -62,20 +62,59 @@ mod mac {
         format!("event: {name}\ndata: {data}\n\n")
     }
 
-    /// A streamed Messages API response with one block: text, or a `Bash`
-    /// call running `command`.
-    fn streamed(model: &str, text: Option<&str>, command: Option<&str>) -> StubResponse {
-        let (block, delta, stop) = match (text, command) {
-            (_, Some(cmd)) => (
-                json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash", "input": {}}),
-                json!({"type": "input_json_delta",
-                    "partial_json": json!({"command": cmd, "description": "Wait"}).to_string()}),
-                "tool_use",
-            ),
-            (t, None) => (
+    /// What the stub answers: text, or one `Bash` call running a command.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Reply {
+        Text(&'static str),
+        Bash(&'static str),
+    }
+
+    /// The reply's single content block, whole.
+    fn block(r: &Reply) -> Value {
+        match r {
+            Reply::Text(t) => json!({"type": "text", "text": t}),
+            Reply::Bash(cmd) => json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
+                "input": {"command": cmd, "description": "Wait"}}),
+        }
+    }
+
+    fn stop_reason(r: &Reply) -> &'static str {
+        match r {
+            Reply::Text(_) => "end_turn",
+            Reply::Bash(_) => "tool_use",
+        }
+    }
+
+    /// A non-streamed Messages API response carrying `r`.
+    fn whole(model: &str, r: &Reply) -> StubResponse {
+        StubResponse::json(
+            200,
+            json!({"id": "msg_stub", "type": "message", "role": "assistant", "model": model,
+                "content": [block(r)], "stop_reason": stop_reason(r), "stop_sequence": null,
+                "usage": {"input_tokens": 10, "output_tokens": 5}})
+            .to_string(),
+        )
+    }
+
+    /// A streamed Messages API response carrying `r`, framed as the codec's
+    /// capture stub frames it (the fixtures were recorded against that).
+    fn streamed(model: &str, r: &Reply) -> StubResponse {
+        let (block, delta, stop) = match r {
+            Reply::Bash(_) => {
+                let whole = block(r);
+                let mut start = whole.clone();
+                start["input"] = json!({});
+                (
+                    start,
+                    json!({"type": "input_json_delta",
+                        "partial_json": whole["input"].to_string()}),
+                    stop_reason(r),
+                )
+            }
+            Reply::Text(t) => (
                 json!({"type": "text", "text": ""}),
-                json!({"type": "text_delta", "text": t.unwrap_or("stub-reply-ok")}),
-                "end_turn",
+                json!({"type": "text_delta", "text": t}),
+                stop_reason(r),
             ),
         };
         let mut body = String::new();
@@ -114,9 +153,13 @@ mod mac {
         }
     }
 
-    /// The text of the last user message, and whether it carries a tool result.
+    /// The text of the last message with role `user` (as the codec's capture
+    /// stub reads it), and whether it carries a tool result.
     fn last_user(body: &Value) -> (String, bool) {
-        let Some(m) = body["messages"].as_array().and_then(|m| m.last()) else {
+        let Some(m) = body["messages"]
+            .as_array()
+            .and_then(|m| m.iter().rev().find(|m| m["role"] == "user"))
+        else {
             return (String::new(), false);
         };
         match &m["content"] {
@@ -126,7 +169,7 @@ mod mac {
                     .iter()
                     .filter_map(|b| b["text"].as_str())
                     .collect::<Vec<_>>()
-                    .join(" ");
+                    .join("\n");
                 let result = blocks.iter().any(|b| b["type"] == "tool_result");
                 (text, result)
             }
@@ -134,50 +177,152 @@ mod mac {
         }
     }
 
-    fn responder(saw_steer: Arc<AtomicBool>) -> Responder {
-        Arc::new(move |req: &UpstreamRequest| {
-            if req.path() == "/v1/messages/count_tokens" {
-                return StubResponse::json(200, r#"{"input_tokens":10}"#);
+    /// What the stub saw and answered, shared with the rows.
+    #[derive(Default)]
+    struct Stub {
+        saw_steer: AtomicBool,
+        /// One line per request: what came in and what went back.
+        log: Mutex<Vec<String>>,
+    }
+
+    impl Stub {
+        fn log(&self) -> String {
+            let log = self.log.lock().map(|l| l.clone()).unwrap_or_default();
+            format!(
+                "stub saw {} request(s):\n    {}",
+                log.len(),
+                log.join("\n    ")
+            )
+        }
+    }
+
+    /// The reply to one Messages request body.
+    fn decide(stub: &Stub, body: &Value, raw: &[u8]) -> Reply {
+        if String::from_utf8_lossy(raw).contains(STEER) {
+            stub.saw_steer.store(true, Ordering::SeqCst);
+        }
+        let (text, after_tool) = last_user(body);
+        if after_tool {
+            if stub.saw_steer.load(Ordering::SeqCst) {
+                Reply::Text("stub-saw-steer")
+            } else {
+                Reply::Text("stub-tool-done")
             }
-            if req.path() != "/v1/messages" {
-                return StubResponse::json(
+        } else if text.contains("[stub:sleep]") {
+            Reply::Bash("sleep 30 && echo slept")
+        } else if text.contains("[stub:steer]") {
+            Reply::Bash("sleep 3 && echo done")
+        } else if text.contains(STEER) {
+            Reply::Text("stub-saw-steer")
+        } else {
+            Reply::Text("stub-reply-ok")
+        }
+    }
+
+    /// The text of `s` up to `n` characters, on one line.
+    fn clip(s: &str, n: usize) -> String {
+        let one: String = s.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+        if one.chars().count() > n {
+            format!("{}…", one.chars().take(n).collect::<String>())
+        } else {
+            one
+        }
+    }
+
+    fn respond(stub: &Stub, req: &UpstreamRequest) -> StubResponse {
+        let (resp, summary) = if req.path() == "/v1/messages/count_tokens" {
+            (
+                StubResponse::json(200, r#"{"input_tokens":10}"#),
+                "count_tokens -> 200".to_string(),
+            )
+        } else if req.path() != "/v1/messages" {
+            (
+                StubResponse::json(
                     404,
                     r#"{"type":"error","error":{"type":"not_found_error","message":"stub"}}"#,
-                );
-            }
+                ),
+                format!("{} -> 404", req.path()),
+            )
+        } else {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
             let model = body["model"].as_str().unwrap_or(MODEL).to_string();
-            if String::from_utf8_lossy(&req.body).contains(STEER) {
-                saw_steer.store(true, Ordering::SeqCst);
-            }
+            let stream = body["stream"] == Value::Bool(true);
+            let reply = decide(stub, &body, &req.body);
             let (text, after_tool) = last_user(&body);
-            let reply = if after_tool {
-                if saw_steer.load(Ordering::SeqCst) {
-                    (Some("stub-saw-steer"), None)
-                } else {
-                    (Some("stub-tool-done"), None)
-                }
-            } else if text.contains("[stub:sleep]") {
-                (None, Some("sleep 30 && echo slept"))
-            } else if text.contains("[stub:steer]") {
-                (None, Some("sleep 3 && echo done"))
-            } else if text.contains(STEER) {
-                (Some("stub-saw-steer"), None)
+            let tools = body["tools"]
+                .as_array()
+                .map(|t| {
+                    t.iter()
+                        .filter_map(|t| t["name"].as_str())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let summary = format!(
+                "messages model={model} stream={stream} parsed={} n_messages={} tools={tools:?} \
+                 last_user(tool_result={after_tool})={:?} -> {reply:?}",
+                !body.is_null(),
+                body["messages"].as_array().map_or(0, Vec::len),
+                clip(&text, 300),
+            );
+            let resp = if stream {
+                streamed(&model, &reply)
             } else {
-                (Some("stub-reply-ok"), None)
+                whole(&model, &reply)
             };
-            if body["stream"] == Value::Bool(true) {
-                return streamed(&model, reply.0, reply.1);
+            (resp, summary)
+        };
+        if let Ok(mut l) = stub.log.lock() {
+            let n = l.len() + 1;
+            l.push(format!("#{n} {summary}"));
+        }
+        resp
+    }
+
+    fn responder(stub: Arc<Stub>) -> Responder {
+        Arc::new(move |req: &UpstreamRequest| respond(&stub, req))
+    }
+
+    /// The stub's own checks, run everywhere (CI included): a tool reply is
+    /// a tool call whether or not the request streams, and the marker is
+    /// found in the last user message whatever follows it.
+    fn stub_self_check() -> Outcome {
+        let stub = Stub::default();
+        let req = |body: Value| UpstreamRequest {
+            method: "POST".into(),
+            target: "/v1/messages?beta=true".into(),
+            headers: vec![],
+            body: body.to_string().into_bytes(),
+        };
+        let prompt = json!([
+            {"type": "text", "text": "<system-reminder>context</system-reminder>"},
+            {"type": "text", "text": "[stub:sleep] Wait a while."}
+        ]);
+        for stream in [false, true] {
+            let r = respond(
+                &stub,
+                &req(json!({"model": MODEL, "stream": stream, "messages": [
+                    {"role": "user", "content": prompt.clone()},
+                    // A trailing non-user message must not hide the prompt.
+                    {"role": "assistant", "content": [{"type": "text", "text": ""}]},
+                ]})),
+            );
+            let text = String::from_utf8_lossy(&r.body).into_owned();
+            if !(text.contains("tool_use") && text.contains("sleep 30")) {
+                return Err(format!("stream={stream}: no Bash call in {text}"));
             }
-            StubResponse::json(
-                200,
-                json!({"id": "msg_stub", "type": "message", "role": "assistant", "model": model,
-                    "content": [{"type": "text", "text": reply.0.unwrap_or("stub-reply-ok")}],
-                    "stop_reason": "end_turn", "stop_sequence": null,
-                    "usage": {"input_tokens": 10, "output_tokens": 5}})
-                .to_string(),
-            )
-        })
+        }
+        let r = respond(
+            &stub,
+            &req(json!({"model": MODEL, "stream": false, "messages": [
+                {"role": "user", "content": "[stub:sleep] Wait."},
+                {"role": "assistant", "content": [block(&Reply::Bash("x"))]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_stub_1", "content": "ok"}]},
+            ]})),
+        );
+        if !String::from_utf8_lossy(&r.body).contains("stub-tool-done") {
+            return Err("a tool result did not get the closing text".into());
+        }
+        Ok(stub.log())
     }
 
     // -------------------------------------------------------------- launch
@@ -256,7 +401,7 @@ mod mac {
         gate: &Path,
         c: &Claude,
         name: &str,
-        saw: Arc<AtomicBool>,
+        stub: Arc<Stub>,
     ) -> Result<Adapter, String> {
         let extra: Vec<String> = [
             "--model",
@@ -273,7 +418,7 @@ mod mac {
         argv.splice(1..1, c.prefix[1..].iter().cloned());
         argv.extend(extra);
         let policy = RequestPolicy::new(&[MODEL]).apply(&policy::CLAUDE_CODE_2_1_322);
-        let mut spec = SessionSpec::new(name, argv, root, gate, policy, responder(saw));
+        let mut spec = SessionSpec::new(name, argv, root, gate, policy, responder(stub));
         spec.exec_roots.extend(c.exec_roots.iter().cloned());
         spec.read_roots.extend(c.read_roots.iter().cloned());
         spec.env = vec![
@@ -300,35 +445,96 @@ mod mac {
         }
     }
 
+    /// Events up to the first that matches `stop`. Fails at once, rather
+    /// than at the deadline, when a turn ends, the process exits or the
+    /// protocol breaks before that.
     fn until(a: &mut Adapter, stop: impl Fn(&Event) -> bool) -> Result<Vec<Event>, String> {
         let deadline = Instant::now() + ROW;
         let mut seen = Vec::new();
         while Instant::now() < deadline {
             if let Some(e) = a.next_event(Duration::from_millis(200)) {
                 let done = stop(&e);
+                let terminal = matches!(
+                    e,
+                    Event::TurnEnded { .. } | Event::Exited(_) | Event::ProtocolViolation(_)
+                );
                 seen.push(e);
                 if done {
                     return Ok(seen);
+                }
+                if terminal {
+                    return Err(format!(
+                        "ended before the expected event; saw:\n    {}",
+                        brief(&seen)
+                    ));
                 }
             } else if a.status().output_closed && a.status().exit.is_some() {
                 break;
             }
         }
-        Err(format!("no matching event; saw {}", brief(&seen)))
+        Err(format!(
+            "no matching event within {ROW:?}; saw:\n    {}",
+            brief(&seen)
+        ))
     }
 
+    /// The events, one per line, with assistant content in full.
     fn brief(events: &[Event]) -> String {
         events
             .iter()
             .map(|e| match e {
-                Event::TurnEnded { outcome, .. } => format!("TurnEnded({outcome:?})"),
-                Event::ToolFinished { outcome, .. } => format!("ToolFinished({outcome:?})"),
-                Event::ProtocolViolation(v) => format!("Violation({v:?})"),
-                Event::Exited(x) => format!("Exited({x:?})"),
-                other => format!("{other:?}").chars().take(60).collect(),
+                Event::Assistant { turn, message } => {
+                    let blocks: Vec<String> = message
+                        .message
+                        .content
+                        .iter()
+                        .map(|b| b.to_value().to_string())
+                        .collect();
+                    format!(
+                        "Assistant({turn:?}, model={}, error={:?}, stop_reason={:?}, content=[{}])",
+                        message.message.model,
+                        message.error,
+                        message.message.stop_reason,
+                        blocks.join(", ")
+                    )
+                }
+                Event::TurnEnded {
+                    outcome, result, ..
+                } => format!(
+                    "TurnEnded({outcome:?}, subtype={}, is_error={}, result={:?}, errors={:?})",
+                    result.subtype, result.is_error, result.result, result.errors
+                ),
+                Event::ToolRequested { name, input, .. } => {
+                    format!("ToolRequested({name}, {input})")
+                }
+                Event::ToolFinished {
+                    outcome, result, ..
+                } => {
+                    format!(
+                        "ToolFinished({outcome:?}, {})",
+                        result
+                            .content
+                            .as_ref()
+                            .map(|c| c.to_value().to_string())
+                            .unwrap_or_default()
+                    )
+                }
+                Event::SessionInit { turn, init } => format!(
+                    "SessionInit({turn:?}, model={}, permissionMode={}, tools={:?})",
+                    init.model, init.permission_mode, init.tools
+                ),
+                Event::Ready { .. } => "Ready".into(),
+                other => format!("{other:?}"),
             })
             .collect::<Vec<_>>()
-            .join(", ")
+            .join("\n    ")
+    }
+
+    /// Runs one row with its own stub, adding the stub's request log to a
+    /// failure.
+    fn with_stub(f: impl FnOnce(Arc<Stub>) -> Outcome) -> Outcome {
+        let stub = Arc::new(Stub::default());
+        f(stub.clone()).map_err(|e| format!("{e}\n  {}", stub.log()))
     }
 
     fn ended(e: &Event) -> bool {
@@ -357,8 +563,8 @@ mod mac {
 
     // ---------------------------------------------------------------- rows
 
-    fn turn(root: &Path, gate: &Path, c: &Claude) -> Outcome {
-        let mut a = start(root, gate, c, "real-turn", Arc::default())?;
+    fn turn(root: &Path, gate: &Path, c: &Claude, stub: Arc<Stub>) -> Outcome {
+        let mut a = start(root, gate, c, "real-turn", stub)?;
         a.submit(UserContent::text("Say hello."))
             .map_err(|e| e.to_string())?;
         let ev = until(&mut a, ended)?;
@@ -376,8 +582,8 @@ mod mac {
         stop_quiesced(a)
     }
 
-    fn interrupt(root: &Path, gate: &Path, c: &Claude) -> Outcome {
-        let mut a = start(root, gate, c, "real-interrupt", Arc::default())?;
+    fn interrupt(root: &Path, gate: &Path, c: &Claude, stub: Arc<Stub>) -> Outcome {
+        let mut a = start(root, gate, c, "real-interrupt", stub)?;
         a.submit(UserContent::text("[stub:sleep] Wait a while."))
             .map_err(|e| e.to_string())?;
         until(&mut a, |e| matches!(e, Event::ToolRequested { .. }))?;
@@ -417,9 +623,10 @@ mod mac {
         ))
     }
 
-    fn steer(root: &Path, gate: &Path, c: &Claude) -> Outcome {
-        let saw = Arc::new(AtomicBool::new(false));
-        let mut a = start(root, gate, c, "real-steer", saw.clone())?;
+    fn steer(root: &Path, gate: &Path, c: &Claude, stub: Arc<Stub>) -> Outcome {
+        let saw = stub.clone();
+        let saw = &saw.saw_steer;
+        let mut a = start(root, gate, c, "real-steer", stub.clone())?;
         let first = a
             .submit(UserContent::text("[stub:steer] Wait briefly."))
             .map_err(|e| e.to_string())?;
@@ -454,14 +661,24 @@ mod mac {
             return Err(format!("a second submitted turn appeared: {turns:?}"));
         }
         Ok(format!(
-            "steer reached the model, {how}; {}",
-            stop_quiesced(a)?
+            "steer reached the model, {how}; {}\n  {}\n  events:\n    {}",
+            stop_quiesced(a)?,
+            stub.log(),
+            brief(&ev)
         ))
     }
 
     // -------------------------------------------------------------- runner
 
     pub fn run() -> i32 {
+        // The stub's own checks need no Claude Code, so CI runs them.
+        match stub_self_check() {
+            Ok(log) => println!("PASS stub self-check: {log}"),
+            Err(e) => {
+                println!("FAIL stub self-check: {e}");
+                return 1;
+            }
+        }
         let Ok(bin) = std::env::var("MITZO_CLAUDE_BIN") else {
             println!(
                 "SKIP real-CLI rows: MITZO_CLAUDE_BIN is not set. CI has no Claude Code; \
@@ -494,15 +711,15 @@ mod mac {
         let rows: Vec<Row> = vec![
             (
                 "REAL-CLI a turn through the relay",
-                Box::new(|| turn(&root, &gate, &c)),
+                Box::new(|| with_stub(|s| turn(&root, &gate, &c, s))),
             ),
             (
                 "REAL-CLI an interrupt mid-tool",
-                Box::new(|| interrupt(&root, &gate, &c)),
+                Box::new(|| with_stub(|s| interrupt(&root, &gate, &c, s))),
             ),
             (
                 "REAL-CLI a steer mid-turn",
-                Box::new(|| steer(&root, &gate, &c)),
+                Box::new(|| with_stub(|s| steer(&root, &gate, &c, s))),
             ),
         ];
         let mut failed = 0;

@@ -154,6 +154,9 @@ pub enum CommandError {
     /// The write did not finish within the deadline; whether it reached the
     /// process is unknown. This is also a [`Violation::WriteUncertain`].
     WriteUncertain(String),
+    /// An earlier write that timed out is still in progress. This command
+    /// was not written, and never will be.
+    WriterBusy,
 }
 
 impl std::fmt::Display for CommandError {

@@ -11,7 +11,7 @@ use mitzo_claude_protocol::control::{
 use serde_json::{Map, Value};
 
 use crate::events::{Event, RequestId, TurnId, UserContent, Violation};
-use crate::process::{Process, Stopped, Transport};
+use crate::process::{Process, ProcessExit, Stopped, Transport};
 use crate::protocol::{Command, CommandError, Limits, Protocol, Status};
 use crate::wire::{Inbound, Line, WriteError, Writer, spawn_reader};
 
@@ -27,18 +27,23 @@ pub struct Config {
     /// How often [`Adapter::next_event`] checks for the process's exit
     /// while it waits for output.
     pub exit_poll: Duration,
+    /// How long a noticed exit waits for standard output to reach end of
+    /// file before it is reported anyway.
+    pub exit_grace: Duration,
     /// Limits on the protocol state.
     pub limits: Limits,
 }
 
 impl Default for Config {
-    /// 16 MiB lines, a 256-message queue, 5 s writes, a 20 ms exit poll.
+    /// 16 MiB lines, a 256-message queue, 5 s writes, a 20 ms exit poll and
+    /// a 2 s exit grace.
     fn default() -> Self {
         Self {
             max_line: 16 << 20,
             queue: 256,
             write_timeout: Duration::from_secs(5),
             exit_poll: Duration::from_millis(20),
+            exit_grace: Duration::from_secs(2),
             limits: Limits::default(),
         }
     }
@@ -52,9 +57,13 @@ impl Default for Config {
 /// with a process after an interrupt, an exit or a violation: the caller
 /// decides, and tells it.
 ///
-/// Events are produced only inside [`Adapter::next_event`], on the caller's
-/// thread, so the state a command is checked against is exactly what the
-/// caller has seen.
+/// Output is read into events only inside [`Adapter::next_event`], on the
+/// caller's thread, so the state never runs ahead of what the caller has
+/// asked for. One output message can make several events, though (a tool
+/// call's `Assistant` and `ToolRequested`, say), and the state reflects them
+/// all as soon as the first is returned. A command is checked against that
+/// state. To act on exactly what has been seen, drain the rest first:
+/// [`Adapter::pending_events`] says how many there are.
 #[derive(Debug)]
 pub struct Adapter {
     protocol: Protocol,
@@ -62,6 +71,8 @@ pub struct Adapter {
     inbound: Receiver<Inbound>,
     process: Option<Box<dyn Process>>,
     events: VecDeque<Event>,
+    /// An exit noticed but not yet reported, and when it was noticed.
+    exit_seen: Option<(ProcessExit, Instant)>,
     config: Config,
 }
 
@@ -80,6 +91,7 @@ impl Adapter {
             inbound: spawn_reader(stdout, config.max_line, config.queue),
             process: Some(process),
             events: VecDeque::new(),
+            exit_seen: None,
             config,
         }
     }
@@ -115,6 +127,8 @@ impl Adapter {
                     .violate(Violation::WriteUncertain(detail.clone()), &mut self.events);
                 Err(CommandError::WriteUncertain(detail))
             }
+            // Only after a timed-out write, which already froze commands.
+            Err(WriteError::Busy) => Err(CommandError::WriterBusy),
         }
     }
 
@@ -199,6 +213,11 @@ impl Adapter {
     /// The next event, waiting at most `limit`. `None` when nothing arrived
     /// in time, or when the output is closed and the process is gone, so
     /// nothing more can arrive (see [`Status`]).
+    ///
+    /// An exit is reported after the output written before it: the adapter
+    /// holds an exit it has noticed until standard output reaches end of
+    /// file, or for at most [`Config::exit_grace`] if something else (a
+    /// process the program started) keeps the output open.
     pub fn next_event(&mut self, limit: Duration) -> Option<Event> {
         let deadline = Instant::now() + limit;
         loop {
@@ -208,9 +227,16 @@ impl Adapter {
             let status = self.protocol.status();
             let gone = status.stopped || status.exit.is_some();
             if !gone
+                && self.exit_seen.is_none()
                 && let Some(p) = &mut self.process
                 && let Some(x) = p.exit(Duration::ZERO)
             {
+                self.exit_seen = Some((x, Instant::now()));
+            }
+            if let Some((x, at)) = self.exit_seen
+                && (status.output_closed || at.elapsed() >= self.config.exit_grace)
+            {
+                self.exit_seen = None;
                 self.protocol.exited(x, &mut self.events);
                 continue;
             }
@@ -231,15 +257,24 @@ impl Adapter {
                 }
             } else if gone {
                 return None;
-            } else if let Some(p) = &mut self.process
+            } else if self.exit_seen.is_none()
+                && let Some(p) = &mut self.process
                 && let Some(x) = p.exit(remaining.min(self.config.exit_poll))
             {
-                self.protocol.exited(x, &mut self.events);
+                // The output is closed, so the next pass reports it.
+                self.exit_seen = Some((x, Instant::now()));
+                continue;
             }
             if self.events.is_empty() && Instant::now() >= deadline {
                 return None;
             }
         }
+    }
+
+    /// Events already produced and not yet returned by
+    /// [`Adapter::next_event`]. The protocol state reflects them.
+    pub fn pending_events(&self) -> usize {
+        self.events.len()
     }
 
     /// Ends the process: closes its input, then ends it through its
@@ -248,6 +283,8 @@ impl Adapter {
     /// [`Adapter::next_event`]. `None` if it was already stopped.
     pub fn stop(&mut self) -> Option<Stopped> {
         let process = self.process.take()?;
+        // Stopped carries the exit; a held one is not reported again.
+        self.exit_seen = None;
         self.writer.close();
         let stopped = process.stop();
         self.protocol.stopped(stopped.exit);
