@@ -90,6 +90,13 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # The Judge runs on macOS, where judge/run.sh hashes with `shasum` and
+      # the test uses BSD tar and sed, so its entry point is tested here too.
+      # The runner's own fmt, clippy and unit tests are platform-independent
+      # and run on Linux only.
+      - name: Judge entry point
+        run: bash .github/scripts/test-judge-run.sh
+
   workflow-policy:
     name: Workflow policy
     runs-on: ubuntu-latest
