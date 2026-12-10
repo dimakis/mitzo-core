@@ -23,7 +23,8 @@ use mitzo_claude_protocol::control::{
 };
 use mitzo_claude_protocol::output::SystemMessage;
 use mitzo_claude_protocol::{
-    DecodeStage, InputMessage, OutputMessage, ResultSubtype, decode_input, decode_output,
+    CommandState, DecodeStage, InputMessage, OutputMessage, ResultSubtype, decode_input,
+    decode_output,
 };
 use serde_json::Value;
 
@@ -139,6 +140,9 @@ fn kinds(m: &OutputMessage) -> Vec<String> {
         OutputMessage::ControlCancelRequest(_) => k.push("control_cancel_request".into()),
         OutputMessage::StreamEvent(_) => k.push("stream_event".into()),
         OutputMessage::KeepAlive(_) => k.push("keep_alive".into()),
+        OutputMessage::CommandLifecycle(c) => {
+            k.push(format!("command_lifecycle/{}", c.state));
+        }
         OutputMessage::Unknown(_) => k.push("unknown".into()),
     }
     k
@@ -449,6 +453,36 @@ fn turn_results(out: &[Value]) -> Vec<(usize, String)> {
 /// steer), asserted so that a re-capture that changes it fails.
 #[test]
 fn steer_behaviour_of_2_1_322() {
+    // Every lifecycle message decodes as the typed message, in a state
+    // the codec names.
+    for name in [
+        "steer_during_tool",
+        "steer_during_tool_no_replay",
+        "steer_during_model_request",
+        "steer_before_result",
+        "steer_then_interrupt",
+    ] {
+        let s = common::load(name);
+        let mut typed = 0;
+        for line in &s.stdout {
+            match decode_output(line).unwrap() {
+                OutputMessage::CommandLifecycle(c) => {
+                    assert!(
+                        !matches!(c.state, CommandState::Other(_)),
+                        "{name}: {}",
+                        c.state
+                    );
+                    typed += 1;
+                }
+                OutputMessage::Unknown(m) => {
+                    assert_ne!(m["type"], "command_lifecycle", "{name}");
+                }
+                _ => {}
+            }
+        }
+        assert!(typed >= 5, "{name}: {typed} lifecycle messages");
+    }
+
     // An input with no uuid gets no lifecycle messages at all.
     assert!(
         output_values("plain")
