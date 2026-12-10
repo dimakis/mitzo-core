@@ -73,8 +73,8 @@
 //!   `location` is not passed on. Each agent request causes at most one
 //!   upstream request.
 //! - Agent-supplied `authorization`, `x-api-key`, `proxy-authorization`,
-//!   `cookie`, forwarding and hop-by-hop headers (and any header named in
-//!   `connection`) are stripped. The relay sets `host`, `content-length`,
+//!   `cookie`, forwarding and hop-by-hop headers (and any allowed header
+//!   named in `connection`) are stripped. The relay sets `host`, `content-length`,
 //!   `accept-encoding: identity`, `connection: close` and its own credential.
 //! - Requests are strict HTTP/1.1: CRLF line endings, no obsolete line
 //!   folding, no whitespace before a header colon, not both
@@ -126,12 +126,17 @@
 //! - **Content sources**: only inline `base64`, `text` and `content`
 //!   ([`policy::DEFAULT_SOURCE_TYPES`]). `url` sources, which the provider
 //!   fetches, and `file` sources are refused (403).
-//! - **Headers**: `anthropic-beta` values must each be on the session's list
-//!   (default empty; 403), because betas switch on provider features such as
-//!   the MCP connector. Other `anthropic-` headers are refused unless
-//!   enabled; the defaults allow only `anthropic-version` and
-//!   `anthropic-beta`, so the workspace and user-profile selectors, which
-//!   change where a request runs and who pays, are refused (403).
+//! - **Headers** are an allowlist in every namespace (403 for any other). The
+//!   relay consumes the authentication, framing, cookie, forwarding and
+//!   hop-by-hop headers ([`policy::CONSUMED_HEADERS`]) and forwards only
+//!   [`policy::DEFAULT_HEADERS`] (`accept`, `anthropic-beta`,
+//!   `anthropic-version`, `content-type`, `user-agent`) and what the session's
+//!   profile adds. So the workspace and user-profile selectors, which change
+//!   where a request runs and who pays, other providers' or gateways'
+//!   headers, and any header a new harness version starts sending are
+//!   refused until a profile records them. `anthropic-beta` values must each
+//!   be on the session's list (default empty; 403), because betas switch on
+//!   provider features such as the MCP connector.
 //!
 //! Sources, read on 2026-12-07 (Claude API documentation, API version
 //! 2026-10-21):
@@ -172,17 +177,27 @@
 //!
 //! - `base` (a plain turn, a `Bash` tool call, a resumed session and
 //!   `/compact`, under API-key and bearer-token logins): eight betas, the
-//!   `context_management` field (only the `clear_thinking` edit was sent)
-//!   and the `anthropic-dangerous-direct-browser-access` header;
+//!   `context_management` field (only the `clear_thinking` edit was sent),
+//!   the `anthropic-dangerous-direct-browser-access` header and Claude
+//!   Code's client headers (`x-app`, `x-claude-code-session-id` and eight
+//!   `x-stainless-*`);
 //! - `sdk` (the Agent SDK's stream-json control protocol): one more beta;
-//! - a subagent turn, a Sonnet main model with a tool call, and reading a
-//!   local PNG (an inline `base64` image) needed nothing more.
+//! - `subagent` (a turn that starts a subagent): the
+//!   `x-claude-code-agent-id` header;
+//! - a Sonnet main model with a tool call, and reading a local PNG (an
+//!   inline `base64` image) needed nothing more.
 //!
 //! Claude Code sent only user-defined tools and no URL or file source. The
 //! same test then ran every scenario through the relay with the profile and
-//! every request was forwarded. Not covered: Claude Code's own web tools
-//! (server tools, refused unless enabled) and automatic compaction, which a
-//! stub reporting a nearly full context did not provoke.
+//! every request was forwarded. The captured shape is recorded in
+//! `tests/fixtures/claude-code-2.1.322.json`, and `tests/claude_code_profile.rs`
+//! checks on every test run that the profile admits all of it and adds
+//! nothing else. Not covered: Claude Code's own web tools (server tools,
+//! refused unless enabled) and automatic compaction, which a stub reporting a
+//! nearly full context did not provoke.
+//!
+//! The `mitzo-relay` binary takes at most one `--profile`; it has no flag
+//! that widens the policy by a single beta, field, type or header.
 //!
 //! **Refusals name the item.** A 403 for a header, beta, field, model, tool
 //! type, block type or source type tells the agent which item was refused,

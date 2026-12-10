@@ -79,6 +79,8 @@ pub const RESERVED_ENV: &[&str] = &[
     "HOME",
     "TMPDIR",
     "CLAUDE_CODE_TMPDIR",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_ATTR_NOSYSTEM",
 ];
 
 /// How the profile is applied: by `sandbox-exec`, or by the gate itself.
@@ -474,7 +476,9 @@ fn profile_for(spec: &SessionSpec, dirs: &Dirs, relay_port: u16) -> AgentProfile
 }
 
 /// The session's whole environment: the profile's (`TMPDIR`,
-/// `CLAUDE_CODE_TMPDIR`), `HOME`, the relay client variables, then the spec's,
+/// `CLAUDE_CODE_TMPDIR`, `GIT_CONFIG_NOSYSTEM`, `GIT_ATTR_NOSYSTEM`), `HOME`,
+/// the relay client
+/// variables, then the spec's,
 /// with `PATH` defaulting to `/usr/bin:/bin`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn session_env(
@@ -769,10 +773,9 @@ mod mac {
             spec.budget,
             spec.responder.clone(),
         )?;
-        let mut profile = profile_for(&spec, &dirs, plumbing.relay_port());
-        profile
-            .deny_setid_executables()
-            .map_err(|e| HarnessError::Setup("setid scan", e.to_string()))?;
+        // The launch adds the setid denials and protects the journal and the
+        // marker root itself.
+        let profile = profile_for(&spec, &dirs, plumbing.relay_port());
         let env = session_env(&spec, &profile, &dirs, plumbing.client_env());
         let journal = FileJournal::open(&dirs.journal)
             .map_err(|e| HarnessError::Setup("journal", format!("{e:?}")))?;
@@ -782,7 +785,14 @@ mod mac {
             Apply::SandboxExec => ApplyMode::SandboxExec,
             Apply::InGate => ApplyMode::InGate,
         };
-        let containment = Containment::new(journal, markers, gate, mode, spec.end_policy.clone());
+        let containment = Containment::new(
+            journal,
+            markers,
+            gate,
+            vec![dirs.journal.clone()],
+            mode,
+            spec.end_policy.clone(),
+        );
         let pipe = |stage| std::io::pipe().map_err(|e| HarnessError::Setup(stage, e.to_string()));
         let (out_r, out_w) = pipe("stdout pipe")?;
         let (err_r, err_w) = pipe("stderr pipe")?;
@@ -973,6 +983,7 @@ mod tests {
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("HOME"), Some(dirs.home.to_str().unwrap()));
         assert_eq!(get("TMPDIR"), Some(dirs.tmp.to_str().unwrap()));
+        assert_eq!(get("GIT_CONFIG_NOSYSTEM"), Some("1"));
         assert_eq!(get("PATH"), Some("/usr/bin:/bin"));
         assert_eq!(get("ANTHROPIC_BASE_URL"), Some("u"));
         assert_eq!(get("FOO"), Some("bar"));
