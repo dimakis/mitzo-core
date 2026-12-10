@@ -1,0 +1,6 @@
+{
+  "claude_code_version": "2.1.322",
+  "exit_code": 1,
+  "scenario": "a tool call with --max-turns 1 ends the turn with error_max_turns",
+  "stderr": []
+}

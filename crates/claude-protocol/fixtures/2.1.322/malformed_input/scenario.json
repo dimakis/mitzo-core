@@ -1,0 +1,8 @@
+{
+  "claude_code_version": "2.1.322",
+  "exit_code": 1,
+  "scenario": "a line that is not JSON, then a valid prompt",
+  "stderr": [
+    "Error parsing streaming input line (type=unknown, 16 chars): SyntaxError"
+  ]
+}

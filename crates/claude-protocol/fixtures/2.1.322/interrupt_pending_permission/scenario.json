@@ -1,0 +1,6 @@
+{
+  "claude_code_version": "2.1.322",
+  "exit_code": 1,
+  "scenario": "an interrupt while a can_use_tool request is unanswered",
+  "stderr": []
+}
