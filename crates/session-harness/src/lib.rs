@@ -540,8 +540,9 @@ pub enum Started {
     /// The program is running under containment.
     Running(LiveSession, SessionPipes),
     /// The gated launch failed. The report says why; the relay and the stub
-    /// are already stopped.
-    LaunchFailed(SessionReport),
+    /// are already stopped. Boxed: a report is much larger than the running
+    /// variant.
+    LaunchFailed(Box<SessionReport>),
 }
 
 /// A running interactive session. [`LiveSession::end`] ends it and returns the
@@ -642,7 +643,7 @@ pub fn start_session(spec: SessionSpec) -> Result<Started, HarnessError> {
         mac::Launch::Live(inner, None) => {
             // launch(_, true) always returns the pipes; ending here keeps the
             // always-ended promise even if that is ever broken.
-            Started::LaunchFailed(inner.end())
+            Started::LaunchFailed(Box::new(inner.end()))
         }
         mac::Launch::Failed(report) => Started::LaunchFailed(report),
     })
@@ -708,7 +709,7 @@ mod mac {
 
     pub(super) enum Launch {
         Live(Box<Live>, Option<SessionPipes>),
-        Failed(SessionReport),
+        Failed(Box<SessionReport>),
     }
 
     impl Live {
@@ -764,7 +765,7 @@ mod mac {
     pub(super) fn run(spec: SessionSpec) -> Result<SessionReport, HarnessError> {
         let run_timeout = spec.run_timeout;
         match launch(spec, false)? {
-            Launch::Failed(report) => Ok(report),
+            Launch::Failed(report) => Ok(*report),
             Launch::Live(mut live, _) => {
                 live.status = wait_own_child(live.pid(), run_timeout);
                 let exit = exit_of(live.status);
@@ -847,7 +848,7 @@ mod mac {
         match containment.launch(request) {
             Err(e) => {
                 let (upstream, relay_forwarded, relay_log) = plumbing.stop();
-                Ok(Launch::Failed(SessionReport {
+                Ok(Launch::Failed(Box::new(SessionReport {
                     run_dir: dirs.run.clone(),
                     work_dir: dirs.work.clone(),
                     exit: Exit::NotStarted,
@@ -864,7 +865,7 @@ mod mac {
                         error: e.to_string(),
                         cleanup_quiesced: e.cleanup.as_ref().map(|c| c.outcome.is_quiesced()),
                     },
-                }))
+                })))
             }
             Ok(session) => {
                 let launched_at = SystemTime::now();
