@@ -202,6 +202,11 @@ pub struct CreateOptions {
     /// The log's salt. Production uses [`random_salt`](crate::format::random_salt);
     /// a test or the judge may fix it.
     pub salt: u64,
+    /// How many records the caller will append and flush before the log
+    /// becomes visible to recovery (see [`FileHeader::committed`]). 0 for an
+    /// ordinary log; a store's carried records otherwise. The caller keeps
+    /// the promise: recovery refuses a log in which fewer survive.
+    pub committed: u64,
 }
 
 /// An open, writable log.
@@ -241,6 +246,7 @@ impl<D: StorageDevice> Journal<D> {
             generation: opts.generation,
             first_seq: opts.first_seq,
             salt: opts.salt,
+            committed: opts.committed,
         };
         let fail = |latch: &FailStop, stage, source: io::Error| {
             latch.trip(stage, &source);

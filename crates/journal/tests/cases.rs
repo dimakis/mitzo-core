@@ -14,6 +14,7 @@ fn opts() -> CreateOptions {
         first_seq: 0,
         capacity: CAP,
         salt: 0x0123_4567_89AB_CDEF,
+        committed: 0,
     }
 }
 

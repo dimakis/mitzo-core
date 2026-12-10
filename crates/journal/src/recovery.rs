@@ -120,6 +120,16 @@ pub enum RecoveryError {
         /// The later record whose acknowledged count covers it.
         witness_seq: u64,
     },
+    /// Fewer records survive than the header says were flushed before the
+    /// log was published ([`FileHeader::committed`]).
+    CommittedMissing {
+        /// Where the prefix ends.
+        offset: u64,
+        /// The first sequence number missing.
+        seq: u64,
+        /// One past the last committed sequence number.
+        committed_end: u64,
+    },
 }
 
 impl std::fmt::Display for RecoveryError {
@@ -136,6 +146,15 @@ impl std::fmt::Display for RecoveryError {
                 f,
                 "journal recovery: acknowledged record {seq} at offset {offset} is invalid \
                  ({reason:?}); record {witness_seq} proves it was acknowledged"
+            ),
+            Self::CommittedMissing {
+                offset,
+                seq,
+                committed_end,
+            } => write!(
+                f,
+                "journal recovery: record {seq} at offset {offset} is missing or invalid, \
+                 but the header says records below {committed_end} were flushed before publication"
             ),
         }
     }
@@ -205,6 +224,17 @@ pub fn recover_bytes(buf: &[u8]) -> Result<Recovery, RecoveryError> {
         }
     };
     let end = off;
+    // Records the header says were flushed before the log was published must
+    // all be in the prefix; a missing one is lost acknowledged data, never a
+    // torn tail.
+    let committed_end = header.first_seq.saturating_add(header.committed);
+    if expected < committed_end {
+        return Err(RecoveryError::CommittedMissing {
+            offset: end as u64,
+            seq: expected,
+            committed_end,
+        });
+    }
     let debris_end = buf
         .iter()
         .rposition(|&b| b != 0)
@@ -249,7 +279,7 @@ pub fn recover_bytes(buf: &[u8]) -> Result<Recovery, RecoveryError> {
         }
         _ => Tail::Clean,
     };
-    let acknowledged_through = acked_floor;
+    let acknowledged_through = acked_floor.max(committed_end);
     let records = records
         .into_iter()
         .map(|(seq, offset, envelope)| RecoveredRecord {
@@ -285,6 +315,7 @@ mod tests {
         generation: 3,
         first_seq: 0,
         salt: 0x5EED,
+        committed: 0,
     };
 
     /// A device image: header, the given (seq, acked) records, then zeros.
