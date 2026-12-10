@@ -39,6 +39,12 @@ pub trait StorageDevice {
     fn read(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize>;
     /// The device's size in bytes.
     fn length(&mut self) -> io::Result<u64>;
+    /// Whether this handle refuses writes and flushes. The journal refuses to
+    /// create or open a log for appending on such a handle, before touching
+    /// it, so a read-only handle can never trip the fail-stop latch.
+    fn is_read_only(&self) -> bool {
+        false
+    }
 }
 
 /// A device's own record that it acknowledged a flush.
@@ -138,6 +144,7 @@ mod file {
         dirty: DirtyRange,
         flush_seq: u64,
         witness: Option<Box<dyn FlushWitness + Send>>,
+        read_only: bool,
     }
 
     impl std::fmt::Debug for FileDevice {
@@ -147,6 +154,7 @@ mod file {
                 .field("dirty", &self.dirty)
                 .field("flush_seq", &self.flush_seq)
                 .field("witness", &self.witness.is_some())
+                .field("read_only", &self.read_only)
                 .finish()
         }
     }
@@ -174,12 +182,16 @@ mod file {
             Ok(Self::from_file(file))
         }
 
-        /// Open an existing file read-only. Writes and flushes fail; this is
-        /// for recovery and playback of a generation that is no longer
-        /// written.
+        /// Open an existing file read-only, for recovery and playback of a
+        /// log that is no longer written. `write` and `flush` are refused
+        /// explicitly (a sync on a read-only descriptor would otherwise
+        /// succeed), and [`Journal`](crate::Journal) refuses to open it for
+        /// appending.
         pub fn open_read_only(path: &Path) -> io::Result<Self> {
             let file = OpenOptions::new().read(true).open(path)?;
-            Ok(Self::from_file(file))
+            let mut dev = Self::from_file(file);
+            dev.read_only = true;
+            Ok(dev)
         }
 
         fn from_file(file: File) -> Self {
@@ -188,7 +200,18 @@ mod file {
                 dirty: DirtyRange::default(),
                 flush_seq: 0,
                 witness: None,
+                read_only: false,
             }
+        }
+
+        fn refuse_if_read_only(&self) -> io::Result<()> {
+            if self.read_only {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "device opened read-only",
+                ));
+            }
+            Ok(())
         }
 
         /// Give every later flush stamp to `witness` before acknowledging.
@@ -201,12 +224,14 @@ mod file {
 
     impl StorageDevice for FileDevice {
         fn write(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+            self.refuse_if_read_only()?;
             // Mark first: a failed write may still have changed bytes.
             self.dirty.add(offset, bytes.len());
             self.file.write_all_at(bytes, offset)
         }
 
         fn flush(&mut self) -> io::Result<FlushStamp> {
+            self.refuse_if_read_only()?;
             self.file.sync_all()?;
             let dirty = self.dirty.get();
             let file = &self.file;
@@ -230,6 +255,10 @@ mod file {
 
         fn length(&mut self) -> io::Result<u64> {
             Ok(self.file.metadata()?.len())
+        }
+
+        fn is_read_only(&self) -> bool {
+            self.read_only
         }
     }
 }

@@ -70,14 +70,14 @@
 //!
 //! The byte format is in [`format`](mod@format).
 //!
-//! # Assumptions a later kernel note could change
+//! # Assumptions the kernel's design could change
 //!
-//! These are choices made below the transition table. Each is local to this
-//! crate.
+//! These are choices made below the kernel's transition table. Each is local
+//! to this crate.
 //!
-//! 1. **One preallocated file per generation, capacity raised by extension.**
-//!    Kernel note revision 18 says the log is extended to the configured bound
-//!    at creation and when the bound is raised; this matches that.
+//! 1. **One preallocated file per log, capacity raised by extension.** The
+//!    whole bound is written when the log is created and when the bound is
+//!    raised.
 //! 2. **The reserve is the caller's number.** The kernel computes its reserve
 //!    formula (which record kinds are paid for when) and passes the result on
 //!    each admission. The journal only enforces it.
@@ -114,6 +114,8 @@ pub mod sim;
 #[cfg(unix)]
 pub use device::FileDevice;
 pub use device::{FlushStamp, FlushWitness, StorageDevice};
+#[cfg(unix)]
+pub use format::random_salt;
 pub use format::{Envelope, FileHeader, MAX_PAYLOAD, record_size};
 pub use journal::{
     AppendError, Appended, Capacity, CreateOptions, FlushError, FlushReceipt, Funding, Journal,

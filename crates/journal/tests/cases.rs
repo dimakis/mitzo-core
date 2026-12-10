@@ -13,6 +13,7 @@ fn opts() -> CreateOptions {
         generation: 1,
         first_seq: 0,
         capacity: CAP,
+        salt: 0x0123_4567_89AB_CDEF,
     }
 }
 
@@ -448,6 +449,32 @@ mod file {
         let mut ro = FileDevice::open_read_only(&path).expect("ro");
         assert_eq!(recover(&mut ro).expect("recover").records.len(), 1);
         assert!(ro.write(0, b"x").is_err());
+    }
+
+    #[test]
+    fn a_read_only_device_is_refused_without_latching() {
+        let dir = TempDir::new("ro");
+        let path = dir.0.join("gen-1.log");
+        let dev = FileDevice::create_new(&path).expect("create");
+        drop(Journal::create(dev, FailStop::isolated(), opts()).expect("journal"));
+        let latch = FailStop::isolated();
+        let mut ro = FileDevice::open_read_only(&path).expect("ro");
+        assert!(ro.is_read_only());
+        assert!(ro.flush().is_err(), "a read-only flush must fail");
+        assert!(matches!(
+            Journal::open(ro, latch.clone()),
+            Err(OpenError::Invalid(_))
+        ));
+        assert!(!latch.is_tripped());
+        let ro = FileDevice::open_read_only(&dir.0.join("gen-2.log"));
+        assert!(ro.is_err(), "read-only open never creates");
+    }
+
+    #[test]
+    fn random_salts_differ() {
+        let a = mitzo_journal::random_salt().expect("salt");
+        let b = mitzo_journal::random_salt().expect("salt");
+        assert_ne!(a, b);
     }
 
     #[test]

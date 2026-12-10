@@ -80,6 +80,8 @@ pub enum Tail {
 /// The result of recovery.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recovery {
+    /// The file header (generation, first sequence number and salt).
+    pub header: FileHeader,
     /// The generation in the file header.
     pub generation: u64,
     /// The generation's first sequence number.
@@ -186,7 +188,7 @@ pub fn recover_bytes(buf: &[u8]) -> Result<Recovery, RecoveryError> {
         if off >= buf.len() {
             break None;
         }
-        match decode_record(buf, off, generation) {
+        match decode_record(buf, off, &header) {
             Err(why) => break Some(why),
             Ok((raw, size)) => {
                 if raw.seq != expected {
@@ -212,21 +214,31 @@ pub fn recover_bytes(buf: &[u8]) -> Result<Recovery, RecoveryError> {
         Some(reason) if debris_end > end => {
             let mut discarded = 0u64;
             // From `end` itself: a checksummed record there that failed only
-            // the sequence or acknowledgement check is still evidence.
+            // the sequence or acknowledgement check is still evidence. The
+            // scan may look inside payload bytes it cannot place (after a
+            // gap, or a torn record's surviving prefix); the salt in every
+            // checksum is what keeps payload authors from planting a record
+            // there (see `format`). A valid record is self-delimiting, so the
+            // scan steps over it rather than into its payload.
             let mut at = end;
             while at < debris_end {
-                if let Ok((raw, _)) = decode_record(buf, at, generation) {
-                    if raw.acked > expected {
-                        return Err(RecoveryError::CorruptAcknowledged {
-                            offset: end as u64,
-                            seq: expected,
-                            reason,
-                            witness_seq: raw.seq,
-                        });
+                match decode_record(buf, at, &header) {
+                    Ok((raw, size)) => {
+                        // A witness must be a possible record: later than the
+                        // gap, and not claiming itself acknowledged.
+                        if raw.seq > expected && raw.acked <= raw.seq && raw.acked > expected {
+                            return Err(RecoveryError::CorruptAcknowledged {
+                                offset: end as u64,
+                                seq: expected,
+                                reason,
+                                witness_seq: raw.seq,
+                            });
+                        }
+                        discarded += 1;
+                        at += size;
                     }
-                    discarded += 1;
+                    Err(_) => at += RECORD_ALIGN as usize,
                 }
-                at += RECORD_ALIGN as usize;
             }
             Tail::Torn {
                 offset: end as u64,
@@ -253,6 +265,7 @@ pub fn recover_bytes(buf: &[u8]) -> Result<Recovery, RecoveryError> {
         .collect();
     Ok(Recovery {
         generation,
+        header,
         first_seq: header.first_seq,
         records,
         acknowledged_through,
@@ -268,19 +281,18 @@ mod tests {
     use super::*;
     use crate::format::encode_record;
 
-    const GEN: u64 = 3;
+    const KEY: FileHeader = FileHeader {
+        generation: 3,
+        first_seq: 0,
+        salt: 0x5EED,
+    };
 
     /// A device image: header, the given (seq, acked) records, then zeros.
     fn image(records: &[(u64, u64)]) -> Vec<u8> {
-        let mut b = FileHeader {
-            generation: GEN,
-            first_seq: 0,
-        }
-        .encode()
-        .to_vec();
+        let mut b = KEY.encode().to_vec();
         for &(seq, acked) in records {
             b.extend(encode_record(
-                GEN,
+                &KEY,
                 seq,
                 acked,
                 &Envelope::new(1, vec![seq as u8; 5]),
@@ -288,6 +300,61 @@ mod tests {
         }
         b.resize(b.len() + 256, 0);
         b
+    }
+
+    /// Bytes of a record that would be a witness proving seq 1 acknowledged,
+    /// encoded under `key`.
+    fn forged_witness(key: &FileHeader) -> Vec<u8> {
+        encode_record(key, 5, 5, &Envelope::new(1, vec![0xEE; 8]))
+    }
+
+    #[test]
+    fn a_forged_record_inside_a_payload_is_not_evidence() {
+        // A payload author who knows the generation but not the salt.
+        let guess = FileHeader { salt: 0, ..KEY };
+        let mut b = KEY.encode().to_vec();
+        b.extend(encode_record(&KEY, 0, 0, &Envelope::new(1, vec![0u8; 3])));
+        let gap = b.len();
+        // Record 1 is torn after its header and the start of a payload that
+        // carries the forgery; record 2 survived after the gap, and its own
+        // payload carries one too.
+        let mut payload = forged_witness(&guess);
+        payload.extend([7u8; 16]);
+        let mut torn = encode_record(&KEY, 1, 0, &Envelope::new(1, payload));
+        // The header, the whole forgery and 8 more bytes survive.
+        torn.truncate(32 + 40 + 8);
+        b.extend(&torn);
+        b.extend(encode_record(
+            &KEY,
+            2,
+            0,
+            &Envelope::new(1, forged_witness(&guess)),
+        ));
+        b.resize(b.len() + 128, 0);
+        let rec = recover_bytes(&b).expect("a forgery must not make recovery refuse");
+        assert_eq!(rec.records.len(), 1);
+        assert_eq!(rec.end_offset, gap as u64);
+        // Only the real record 2 was valid in the debris; the scan stepped
+        // over its payload.
+        assert!(matches!(
+            rec.tail,
+            Tail::Torn {
+                discarded_valid_records: 1,
+                ..
+            }
+        ));
+        // The same forgery with the right salt would be evidence: the salt is
+        // what stops it.
+        let mut b2 = KEY.encode().to_vec();
+        b2.extend(encode_record(&KEY, 0, 0, &Envelope::new(1, vec![0u8; 3])));
+        b2.extend(&torn[..8]);
+        b2.resize(b2.len() + 24, 0);
+        b2.extend(forged_witness(&KEY));
+        b2.resize(b2.len() + 64, 0);
+        assert!(matches!(
+            recover_bytes(&b2),
+            Err(RecoveryError::CorruptAcknowledged { seq: 1, .. })
+        ));
     }
 
     #[test]
@@ -306,11 +373,15 @@ mod tests {
 
     #[test]
     fn impossible_acknowledged_counts_end_the_prefix() {
-        // Claims itself acknowledged.
-        let rec = recover_bytes(&image(&[(0, 0), (1, 2)]));
+        // Claims itself acknowledged: invalid, and no witness either.
+        let rec = recover_bytes(&image(&[(0, 0), (1, 2)])).expect("recover");
+        assert_eq!(rec.records.len(), 1);
         assert!(matches!(
-            rec,
-            Err(RecoveryError::CorruptAcknowledged { seq: 1, .. })
+            rec.tail,
+            Tail::Torn {
+                reason: Invalid::Acknowledgement,
+                ..
+            }
         ));
         // Goes backwards.
         let rec = recover_bytes(&image(&[(0, 0), (1, 1), (2, 0)])).expect("recover");

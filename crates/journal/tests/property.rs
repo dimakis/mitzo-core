@@ -117,6 +117,7 @@ impl Case {
             generation: 1 + self.rng.below(5),
             first_seq: 0,
             capacity,
+            salt: self.rng.next(),
         };
         let mut journal = Some(
             Journal::create(self.disk.clone(), FailStop::isolated(), opts)

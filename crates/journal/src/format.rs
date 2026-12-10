@@ -13,7 +13,8 @@
 //! | 12 | 4 | header length, 64 |
 //! | 16 | 8 | generation |
 //! | 24 | 8 | first sequence number of this generation |
-//! | 32 | 28 | zero |
+//! | 32 | 8 | salt: random, chosen when the log is created |
+//! | 40 | 20 | zero |
 //! | 60 | 4 | CRC-32C of bytes 0..60 |
 //!
 //! **Record** ([`record_size`] bytes, 8-byte aligned, starting right after the
@@ -27,12 +28,17 @@
 //! | 16 | 8 | acknowledged count: every record with a lower sequence number had been acknowledged durable to the writer when this one was appended |
 //! | 24 | 2 | envelope version, opaque to the journal |
 //! | 26 | 2 | flags, zero |
-//! | 28 | 4 | CRC-32C of: generation (8 bytes), bytes 0..28, payload, padding |
+//! | 28 | 4 | CRC-32C of: salt (8 bytes), generation (8 bytes), bytes 0..28, payload, padding |
 //! | 32 | `n` | payload, opaque to the journal |
 //! | 32+`n` | pad | zeros up to the next multiple of 8 |
 //!
-//! The generation is in the checksum but not in the record, so a record copied
-//! from another generation's file never validates.
+//! The salt and generation are in the checksum but not in the record. So a
+//! record copied from another log never validates, and whoever controls
+//! payload bytes (an agent's output, say) cannot embed a record that
+//! validates without knowing the salt: recovery may examine bytes inside
+//! payloads when it scans debris after a gap. The salt protects against
+//! forgery only while it stays secret from payload authors, so the log file
+//! must not be readable by the sessions whose content it records.
 
 use crate::crc::Crc32c;
 
@@ -86,6 +92,19 @@ pub struct FileHeader {
     pub generation: u64,
     /// The sequence number of this generation's first record.
     pub first_seq: u64,
+    /// A random value chosen at creation and mixed into every record's
+    /// checksum, so that payload bytes cannot be forged into records. Use
+    /// [`random_salt`].
+    pub salt: u64,
+}
+
+/// A salt from the operating system's random source (`/dev/urandom`).
+#[cfg(unix)]
+pub fn random_salt() -> std::io::Result<u64> {
+    use std::io::Read;
+    let mut b = [0u8; 8];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
 }
 
 /// Why a file header was refused.
@@ -114,6 +133,7 @@ impl FileHeader {
         b[12..16].copy_from_slice(&(FILE_HEADER_LEN as u32).to_le_bytes());
         b[16..24].copy_from_slice(&self.generation.to_le_bytes());
         b[24..32].copy_from_slice(&self.first_seq.to_le_bytes());
+        b[32..40].copy_from_slice(&self.salt.to_le_bytes());
         let mut c = Crc32c::new();
         c.update(&b[0..60]);
         b[60..64].copy_from_slice(&c.finish().to_le_bytes());
@@ -142,13 +162,14 @@ impl FileHeader {
         }
         if le_u16(&b[10..12]) != 0
             || u64::from(le_u32(&b[12..16])) != FILE_HEADER_LEN
-            || b[32..60].iter().any(|&x| x != 0)
+            || b[40..60].iter().any(|&x| x != 0)
         {
             return Err(HeaderError::Layout);
         }
         Ok(Self {
             generation: le_u64(&b[16..24]),
             first_seq: le_u64(&b[24..32]),
+            salt: le_u64(&b[32..40]),
         })
     }
 }
@@ -183,7 +204,7 @@ pub enum Invalid {
     Acknowledgement,
 }
 
-pub(crate) fn encode_record(generation: u64, seq: u64, acked: u64, env: &Envelope) -> Vec<u8> {
+pub(crate) fn encode_record(key: &FileHeader, seq: u64, acked: u64, env: &Envelope) -> Vec<u8> {
     let n = env.payload.len() as u64;
     let size = record_size(n) as usize;
     let mut b = vec![0u8; size];
@@ -193,14 +214,15 @@ pub(crate) fn encode_record(generation: u64, seq: u64, acked: u64, env: &Envelop
     b[16..24].copy_from_slice(&acked.to_le_bytes());
     b[24..26].copy_from_slice(&env.version.to_le_bytes());
     b[32..32 + env.payload.len()].copy_from_slice(&env.payload);
-    let crc = record_crc(generation, &b);
+    let crc = record_crc(key, &b);
     b[28..32].copy_from_slice(&crc.to_le_bytes());
     b
 }
 
-fn record_crc(generation: u64, record: &[u8]) -> u32 {
+fn record_crc(key: &FileHeader, record: &[u8]) -> u32 {
     let mut c = Crc32c::new();
-    c.update(&generation.to_le_bytes());
+    c.update(&key.salt.to_le_bytes());
+    c.update(&key.generation.to_le_bytes());
     c.update(&record[0..28]);
     c.update(&record[32..]);
     c.finish()
@@ -211,7 +233,7 @@ fn record_crc(generation: u64, record: &[u8]) -> u32 {
 pub(crate) fn decode_record(
     buf: &[u8],
     off: usize,
-    generation: u64,
+    key: &FileHeader,
 ) -> Result<(RawRecord, usize), Invalid> {
     let header_len = RECORD_HEADER_LEN as usize;
     let Some(h) = buf.get(off..off.saturating_add(header_len)) else {
@@ -231,7 +253,7 @@ pub(crate) fn decode_record(
     if le_u16(&h[26..28]) != 0 {
         return Err(Invalid::Flags);
     }
-    if record_crc(generation, rec) != le_u32(&h[28..32]) {
+    if record_crc(key, rec) != le_u32(&h[28..32]) {
         return Err(Invalid::Checksum);
     }
     let payload = rec[header_len..header_len + n as usize].to_vec();
@@ -274,11 +296,20 @@ mod tests {
         assert_eq!(record_size(9), 48);
     }
 
+    fn key(generation: u64, salt: u64) -> FileHeader {
+        FileHeader {
+            generation,
+            first_seq: 0,
+            salt,
+        }
+    }
+
     #[test]
     fn header_round_trip_and_refusals() {
         let h = FileHeader {
             generation: 7,
             first_seq: 42,
+            salt: 0xDEAD_BEEF_0123_4567,
         };
         let b = h.encode();
         assert_eq!(FileHeader::decode(&b), Ok(h));
@@ -295,20 +326,22 @@ mod tests {
     #[test]
     fn record_round_trip_and_every_flipped_bit_is_refused() {
         let env = Envelope::new(3, b"hello".to_vec());
-        let rec = encode_record(9, 5, 4, &env);
+        let k = key(9, 77);
+        let rec = encode_record(&k, 5, 4, &env);
         assert_eq!(rec.len() as u64, record_size(5));
-        let (raw, size) = decode_record(&rec, 0, 9).expect("valid");
+        let (raw, size) = decode_record(&rec, 0, &k).expect("valid");
         assert_eq!(size, rec.len());
         assert_eq!(raw.seq, 5);
         assert_eq!(raw.acked, 4);
         assert_eq!(raw.envelope, env);
-        // Another generation's key never validates.
-        assert_eq!(decode_record(&rec, 0, 8), Err(Invalid::Checksum));
+        // Another generation's or another salt's key never validates.
+        assert_eq!(decode_record(&rec, 0, &key(8, 77)), Err(Invalid::Checksum));
+        assert_eq!(decode_record(&rec, 0, &key(9, 78)), Err(Invalid::Checksum));
         for bit in 0..rec.len() * 8 {
             let mut c = rec.clone();
             c[bit / 8] ^= 1 << (bit % 8);
             assert!(
-                decode_record(&c, 0, 9).is_err(),
+                decode_record(&c, 0, &k).is_err(),
                 "flip of bit {bit} was accepted"
             );
         }
@@ -316,11 +349,12 @@ mod tests {
 
     #[test]
     fn short_and_oversized_lengths_are_refused() {
-        let rec = encode_record(1, 0, 0, &Envelope::new(1, vec![1u8; 20]));
-        assert_eq!(decode_record(&rec[..10], 0, 1), Err(Invalid::Short));
-        assert_eq!(decode_record(&rec[..40], 0, 1), Err(Invalid::Length));
+        let k = key(1, 0);
+        let rec = encode_record(&k, 0, 0, &Envelope::new(1, vec![1u8; 20]));
+        assert_eq!(decode_record(&rec[..10], 0, &k), Err(Invalid::Short));
+        assert_eq!(decode_record(&rec[..40], 0, &k), Err(Invalid::Length));
         let mut big = rec.clone();
         big[4..8].copy_from_slice(&(MAX_PAYLOAD + 1).to_le_bytes());
-        assert_eq!(decode_record(&big, 0, 1), Err(Invalid::Length));
+        assert_eq!(decode_record(&big, 0, &k), Err(Invalid::Length));
     }
 }

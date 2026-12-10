@@ -199,6 +199,9 @@ pub struct CreateOptions {
     pub first_seq: u64,
     /// Bytes to preallocate, header included.
     pub capacity: u64,
+    /// The log's salt. Production uses [`random_salt`](crate::format::random_salt);
+    /// a test or the judge may fix it.
+    pub salt: u64,
 }
 
 /// An open, writable log.
@@ -206,8 +209,7 @@ pub struct CreateOptions {
 pub struct Journal<D: StorageDevice> {
     device: D,
     latch: FailStop,
-    generation: u64,
-    first_seq: u64,
+    key: FileHeader,
     next_seq: u64,
     acked: u64,
     end: u64,
@@ -222,6 +224,9 @@ impl<D: StorageDevice> Journal<D> {
         if let Some(c) = latch.cause() {
             return Err(OpenError::Latched(c.clone()));
         }
+        if device.is_read_only() {
+            return Err(OpenError::Invalid("the device is read-only"));
+        }
         if opts.capacity < FILE_HEADER_LEN + RECORD_HEADER_LEN {
             return Err(OpenError::Invalid("capacity below header plus one record"));
         }
@@ -235,6 +240,7 @@ impl<D: StorageDevice> Journal<D> {
         let header = FileHeader {
             generation: opts.generation,
             first_seq: opts.first_seq,
+            salt: opts.salt,
         };
         let fail = |latch: &FailStop, stage, source: io::Error| {
             latch.trip(stage, &source);
@@ -249,8 +255,7 @@ impl<D: StorageDevice> Journal<D> {
         Ok(Self {
             device,
             latch,
-            generation: opts.generation,
-            first_seq: opts.first_seq,
+            key: header,
             next_seq: opts.first_seq,
             acked: opts.first_seq,
             end: FILE_HEADER_LEN,
@@ -268,6 +273,10 @@ impl<D: StorageDevice> Journal<D> {
         if let Some(c) = latch.cause() {
             return Err(OpenError::Latched(c.clone()));
         }
+        if device.is_read_only() {
+            // Use `recover` to read a log without appending.
+            return Err(OpenError::Invalid("the device is read-only"));
+        }
         let rec = recover(&mut device).map_err(OpenError::Recovery)?;
         let fail = |latch: &FailStop, stage, source: io::Error| {
             latch.trip(stage, &source);
@@ -284,8 +293,7 @@ impl<D: StorageDevice> Journal<D> {
         let journal = Self {
             device,
             latch,
-            generation: rec.generation,
-            first_seq: rec.first_seq,
+            key: rec.header,
             next_seq: rec.next_seq,
             acked: rec.next_seq,
             end: rec.end_offset,
@@ -320,7 +328,7 @@ impl<D: StorageDevice> Journal<D> {
             });
         }
         let seq = self.next_seq;
-        let bytes = encode_record(self.generation, seq, self.acked, envelope);
+        let bytes = encode_record(&self.key, seq, self.acked, envelope);
         if let Err(source) = self.device.write(self.end, &bytes) {
             self.latch.trip(Stage::Write, &source);
             return Err(AppendError::Write { seq, source });
@@ -405,12 +413,12 @@ impl<D: StorageDevice> Journal<D> {
 
     /// The generation this log holds.
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.key.generation
     }
 
     /// The generation's first sequence number.
     pub fn first_seq(&self) -> u64 {
-        self.first_seq
+        self.key.first_seq
     }
 
     /// The latch this journal obeys.
