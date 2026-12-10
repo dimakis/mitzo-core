@@ -53,7 +53,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use mitzo_containment::profile::AgentProfile;
 use mitzo_containment::terminate::EndPolicy;
@@ -208,8 +208,14 @@ pub enum End {
     /// A clean scan found no member left.
     Quiesced {
         rounds: u32,
-        /// Members that had to be killed.
+        /// Distinct members killed by the first stage (freeze, then kill the
+        /// frozen set).
         killed: usize,
+        /// SIGKILLs sent by the kill-on-sight escalation, which runs only when
+        /// the first stage could not settle in time. A member can be signalled
+        /// more than once (in successive listings, or after stage 1 already
+        /// killed it), so this is not a count of members.
+        sweep_signals: usize,
     },
     /// Quiescence was not shown within the end policy's bounds. Processes of
     /// the session may still be running; the kernel must fence it.
@@ -242,6 +248,11 @@ pub struct SessionReport {
     pub relay_forwarded: u64,
     /// The relay's access log: forwarded and refused requests alike.
     pub relay_log: Vec<AccessRecord>,
+    /// When the program was released to run, if the launch succeeded.
+    pub launched_at: Option<SystemTime>,
+    /// When ending the session began (after the program exited or the run
+    /// timeout passed), if the launch succeeded.
+    pub end_began_at: Option<SystemTime>,
     pub end: End,
 }
 
@@ -529,8 +540,9 @@ pub enum Started {
     /// The program is running under containment.
     Running(LiveSession, SessionPipes),
     /// The gated launch failed. The report says why; the relay and the stub
-    /// are already stopped.
-    LaunchFailed(SessionReport),
+    /// are already stopped. Boxed: a report is much larger than the running
+    /// variant.
+    LaunchFailed(Box<SessionReport>),
 }
 
 /// A running interactive session. [`LiveSession::end`] ends it and returns the
@@ -631,7 +643,7 @@ pub fn start_session(spec: SessionSpec) -> Result<Started, HarnessError> {
         mac::Launch::Live(inner, None) => {
             // launch(_, true) always returns the pipes; ending here keeps the
             // always-ended promise even if that is ever broken.
-            Started::LaunchFailed(inner.end())
+            Started::LaunchFailed(Box::new(inner.end()))
         }
         mac::Launch::Failed(report) => Started::LaunchFailed(report),
     })
@@ -662,6 +674,7 @@ mod mac {
             EndOutcome::Quiesced(q) => End::Quiesced {
                 rounds: q.rounds,
                 killed: q.killed.len(),
+                sweep_signals: q.sweep.map(|s| s.killed).unwrap_or(0),
             },
             EndOutcome::Unavailable(u) => End::Unavailable {
                 reason: format!("{:?}", u.reason),
@@ -690,11 +703,13 @@ mod mac {
         output_grace: Duration,
         /// The program's wait status, once reaped.
         status: Option<i32>,
+        /// When the gated launch released the program.
+        launched_at: SystemTime,
     }
 
     pub(super) enum Launch {
         Live(Box<Live>, Option<SessionPipes>),
-        Failed(SessionReport),
+        Failed(Box<SessionReport>),
     }
 
     impl Live {
@@ -719,6 +734,7 @@ mod mac {
         /// Always end the session, whether the program exited or not, then
         /// stop the plumbing and collect the output.
         fn finish(self, exit: Exit) -> SessionReport {
+            let end_began_at = SystemTime::now();
             let end = match self.containment.end(self.session) {
                 Ok(o) => end_of(&o),
                 Err(e) => End::NotRecorded {
@@ -739,6 +755,8 @@ mod mac {
                 upstream,
                 relay_forwarded,
                 relay_log,
+                launched_at: Some(self.launched_at),
+                end_began_at: Some(end_began_at),
                 end,
             }
         }
@@ -747,7 +765,7 @@ mod mac {
     pub(super) fn run(spec: SessionSpec) -> Result<SessionReport, HarnessError> {
         let run_timeout = spec.run_timeout;
         match launch(spec, false)? {
-            Launch::Failed(report) => Ok(report),
+            Launch::Failed(report) => Ok(*report),
             Launch::Live(mut live, _) => {
                 live.status = wait_own_child(live.pid(), run_timeout);
                 let exit = exit_of(live.status);
@@ -830,7 +848,7 @@ mod mac {
         match containment.launch(request) {
             Err(e) => {
                 let (upstream, relay_forwarded, relay_log) = plumbing.stop();
-                Ok(Launch::Failed(SessionReport {
+                Ok(Launch::Failed(Box::new(SessionReport {
                     run_dir: dirs.run.clone(),
                     work_dir: dirs.work.clone(),
                     exit: Exit::NotStarted,
@@ -841,13 +859,16 @@ mod mac {
                     upstream,
                     relay_forwarded,
                     relay_log,
+                    launched_at: None,
+                    end_began_at: None,
                     end: End::LaunchFailed {
                         error: e.to_string(),
                         cleanup_quiesced: e.cleanup.as_ref().map(|c| c.outcome.is_quiesced()),
                     },
-                }))
+                })))
             }
             Ok(session) => {
+                let launched_at = SystemTime::now();
                 let pipes = match (stdin_writer, stdout_reader) {
                     (Some(stdin), Some(stdout)) => Some(SessionPipes { stdin, stdout }),
                     _ => None,
@@ -862,6 +883,7 @@ mod mac {
                         stderr,
                         output_grace: spec.output_grace,
                         status: None,
+                        launched_at,
                     }),
                     pipes,
                 ))
@@ -1000,12 +1022,15 @@ mod tests {
             upstream: vec![],
             relay_forwarded: 0,
             relay_log: vec![],
+            launched_at: None,
+            end_began_at: None,
             end,
         };
         assert!(
             r(End::Quiesced {
                 rounds: 2,
-                killed: 0
+                killed: 0,
+                sweep_signals: 0
             })
             .contained()
         );
