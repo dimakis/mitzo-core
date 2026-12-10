@@ -26,7 +26,8 @@
 //! standard input and output are pipes handed to the caller, which drives the
 //! program (a protocol adapter, for example), polls for its exit with a bound,
 //! and ends the session with [`LiveSession::end`] when it chooses. Steps 1 to
-//! 3 and 5 to 6 are the same; step 4 is the caller's.
+//! 3 and 5 to 6 are the same; step 4 is the caller's. A `LiveSession` dropped
+//! without `end` is ended by its `Drop`, so step 5 still always runs.
 //!
 //! This is plumbing only: it records no kernel state and knows nothing of the
 //! transition table. No model is called; the only provider is the stub.
@@ -528,13 +529,38 @@ pub enum Started {
     LaunchFailed(SessionReport),
 }
 
-/// A running interactive session. It does not end when dropped: the caller
-/// must call [`LiveSession::end`], which always runs the containment end.
+/// A running interactive session. [`LiveSession::end`] ends it and returns the
+/// report. Dropping it without `end` (an early return, a panic) still ends
+/// it, in the same way, and discards the report: step 5 runs either way.
+#[must_use = "a dropped session is ended at once; call end() for its report"]
 pub struct LiveSession {
+    /// `Some` until `end` or `drop` takes it.
     #[cfg(target_os = "macos")]
-    inner: Box<mac::Live>,
+    inner: Option<Box<mac::Live>>,
     #[cfg(not(target_os = "macos"))]
     never: std::convert::Infallible,
+}
+
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(live) = self.inner.take() {
+            // The report has no reader; ending the session is the point.
+            drop(live.end());
+        }
+        #[cfg(not(target_os = "macos"))]
+        match self.never {}
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl LiveSession {
+    fn live(&self) -> &mac::Live {
+        // Only end() and drop() take it, and both consume the session.
+        self.inner
+            .as_deref()
+            .expect("a LiveSession is live until it ends")
+    }
 }
 
 impl std::fmt::Debug for LiveSession {
@@ -549,7 +575,7 @@ impl LiveSession {
     /// The program's process id (the gate exec'd into it).
     pub fn pid(&self) -> i32 {
         #[cfg(target_os = "macos")]
-        return self.inner.pid();
+        return self.live().pid();
         #[cfg(not(target_os = "macos"))]
         match self.never {}
     }
@@ -559,7 +585,11 @@ impl LiveSession {
     /// exit at once.
     pub fn exit(&mut self, limit: Duration) -> Option<Exit> {
         #[cfg(target_os = "macos")]
-        return self.inner.exit(limit);
+        return self
+            .inner
+            .as_deref_mut()
+            .expect("a LiveSession is live until it ends")
+            .exit(limit);
         #[cfg(not(target_os = "macos"))]
         {
             let _ = limit;
@@ -570,9 +600,13 @@ impl LiveSession {
     /// End the session (stop, kill, scan until quiescent, within the spec's
     /// end policy), stop the relay and the stub, and report. A program still
     /// running is reported as [`Exit::Running`].
-    pub fn end(self) -> SessionReport {
+    pub fn end(mut self) -> SessionReport {
         #[cfg(target_os = "macos")]
-        return self.inner.end();
+        return self
+            .inner
+            .take()
+            .expect("a LiveSession is live until it ends")
+            .end();
         #[cfg(not(target_os = "macos"))]
         match self.never {}
     }
@@ -585,7 +619,9 @@ impl LiveSession {
 #[cfg(target_os = "macos")]
 pub fn start_session(spec: SessionSpec) -> Result<Started, HarnessError> {
     Ok(match mac::launch(spec, true)? {
-        mac::Launch::Live(inner, Some(pipes)) => Started::Running(LiveSession { inner }, pipes),
+        mac::Launch::Live(inner, Some(pipes)) => {
+            Started::Running(LiveSession { inner: Some(inner) }, pipes)
+        }
         mac::Launch::Live(inner, None) => {
             // launch(_, true) always returns the pipes; ending here keeps the
             // always-ended promise even if that is ever broken.
