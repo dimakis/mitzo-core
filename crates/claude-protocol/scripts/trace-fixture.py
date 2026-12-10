@@ -72,9 +72,8 @@ def trace(d):
         meta = json.load(f)
     print("--- exit code {}".format(meta.get("exit_code")))
     for i, r in enumerate(meta.get("model_requests") or []):
-        if r.get("main_loop"):
-            last = r["messages"][-3:]
-            print("  model request {}: ... {}".format(i, [(m["role"], m["content"]) for m in last]))
+        last = r["messages"][-3:]
+        print("  model request {}: ... {}".format(i, [(m["role"], m["content"]) for m in last]))
 
 
 for directory in sys.argv[1:]:

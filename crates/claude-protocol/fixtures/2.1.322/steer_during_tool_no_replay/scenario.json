@@ -3,7 +3,6 @@
   "exit_code": 0,
   "model_requests": [
     {
-      "main_loop": true,
       "messages": [
         {
           "content": [
@@ -21,7 +20,6 @@
       ]
     },
     {
-      "main_loop": true,
       "messages": [
         {
           "content": [
