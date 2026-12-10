@@ -53,6 +53,10 @@ pub struct ProcInfo {
     pub state: RunState,
     /// Effective, real and saved user IDs.
     pub uids: [u32; 3],
+    /// When the process was created, on the monotonic clock of [`Host::clock`],
+    /// when the query that read it reports one. Monotonic, so a wall-clock
+    /// step cannot make an old process look new (or a new one old).
+    pub started: Option<u64>,
 }
 
 /// Why a host operation failed.
@@ -108,8 +112,19 @@ pub trait Host {
     /// be truncated, is a failed enumeration.
     fn list_pids(&self) -> Result<Vec<Pid>, HostError>;
     /// Identity and state of the process now holding `pid`. Zombies are reported
-    /// with [`RunState::Zombie`], not as gone.
+    /// with [`RunState::Zombie`], not as gone. Refused ([`HostError::Denied`])
+    /// for a process the kernel may not inspect, normally another effective
+    /// user's.
     fn info(&self, pid: Pid) -> Result<ProcInfo, HostError>;
+    /// Identity, state and user IDs of the process now holding `pid`, from the
+    /// queries any user may make. For a process [`Host::info`] refuses. The
+    /// kernel-unique ID is read first, so a caller that brackets a check with
+    /// two calls and compares their IDs knows the user IDs of the first call
+    /// belong to the instance that was checked. `started` may be `None`.
+    fn foreign_info(&self, pid: Pid) -> Result<ProcInfo, HostError>;
+    /// Now, on the monotonic clock [`ProcInfo::started`] is read on (on macOS
+    /// `mach_absolute_time` units).
+    fn clock(&self) -> u64;
     /// The membership check for whatever process holds `pid` at the moment of the
     /// call. The caller must bracket it with [`Host::info`] to know which instance
     /// answered: on macOS a PID with no process answers like a non-member.

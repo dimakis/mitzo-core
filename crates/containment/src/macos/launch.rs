@@ -38,7 +38,7 @@ fn gate_exit(pid: Pid) -> Option<GateExit> {
 use crate::host::{Host, HostError, Pid, Verdict};
 use crate::journal::{EndRecord, JournalError, JournalRecord, LaunchJournal, ProcessIdentity};
 use crate::markers::{MarkerError, MarkerPair, MarkerStore};
-use crate::profile::{AgentProfile, ProfileError};
+use crate::profile::{AgentProfile, ProfileError, SetidScanError};
 use crate::session::SessionId;
 use crate::terminate::{EndOutcome, EndPolicy, terminate};
 
@@ -91,7 +91,10 @@ pub enum StdioSpec {
 pub struct LaunchRequest {
     /// Session.
     pub session: SessionId,
-    /// The session's profile inputs; the markers and gate are added at launch.
+    /// The session's profile inputs. The launch adds the markers and the gate,
+    /// the kernel's records and marker root to [`AgentProfile::protected`], and
+    /// every setid executable under the exec roots to
+    /// [`AgentProfile::setid_denied`]; the caller cannot skip either.
     pub profile: AgentProfile,
     /// The session's first program and its arguments; `argv[0]` is absolute.
     pub argv: Vec<String>,
@@ -137,8 +140,14 @@ pub enum LaunchFailure {
     Request(&'static str),
     /// Markers could not be created.
     Markers(MarkerError),
+    /// The setid scan of the exec roots failed, or a named executable is setid.
+    Setid(SetidScanError),
     /// The profile could not be rendered.
     Profile(ProfileError),
+    /// The profile could not be rendered, and removing the markers created for
+    /// it also failed. Nothing was recorded or spawned; recovery removes the
+    /// markers as an orphan.
+    ProfileMarkersKept(ProfileError, MarkerError),
     /// A journal write failed at this boundary's step.
     Journal(Boundary, JournalError),
     /// `posix_spawn` failed with this error.
@@ -228,6 +237,7 @@ pub struct Containment<J: LaunchJournal> {
     journal: J,
     markers: MarkerStore,
     gate: PathBuf,
+    records: Vec<PathBuf>,
     mode: ApplyMode,
     policy: EndPolicy,
     failpoint: Option<Failpoint>,
@@ -239,6 +249,7 @@ impl<J: LaunchJournal + fmt::Debug> fmt::Debug for Containment<J> {
             .field("journal", &self.journal)
             .field("markers", &self.markers)
             .field("gate", &self.gate)
+            .field("records", &self.records)
             .field("mode", &self.mode)
             .field("policy", &self.policy)
             .field("failpoint", &self.failpoint.is_some())
@@ -469,13 +480,43 @@ fn spawn_gate(
     }
 }
 
+/// Complete a session's profile inputs with what the launch never leaves to the
+/// caller: every setid executable under the exec roots is denied (the scan
+/// always runs), and the kernel's `records` and `marker_root` are protected.
+/// Refuses an empty `records`: the kernel always has records to keep from a
+/// session.
+fn complete_profile(
+    mut profile: AgentProfile,
+    records: &[PathBuf],
+    marker_root: &Path,
+) -> Result<AgentProfile, LaunchFailure> {
+    if records.is_empty() {
+        return Err(LaunchFailure::Request(
+            "no kernel records to protect from the session",
+        ));
+    }
+    profile
+        .deny_setid_executables()
+        .map_err(LaunchFailure::Setid)?;
+    for p in records.iter().map(PathBuf::as_path).chain([marker_root]) {
+        if !profile.protected.iter().any(|q| q == p) {
+            profile.protected.push(p.to_path_buf());
+        }
+    }
+    Ok(profile)
+}
+
 impl<J: LaunchJournal> Containment<J> {
     /// A containment instance. `gate` is the canonical path of the
-    /// `mitzo-containment-gate` executable.
+    /// `mitzo-containment-gate` executable. `records` are the canonical paths of
+    /// the kernel's records (its journal among them): every launch protects
+    /// them and the marker root, whatever the request's profile says, and a
+    /// launch is refused while `records` is empty.
     pub fn new(
         journal: J,
         markers: MarkerStore,
         gate: PathBuf,
+        records: Vec<PathBuf>,
         mode: ApplyMode,
         policy: EndPolicy,
     ) -> Self {
@@ -484,6 +525,7 @@ impl<J: LaunchJournal> Containment<J> {
             journal,
             markers,
             gate,
+            records,
             mode,
             policy,
             failpoint: None,
@@ -573,6 +615,9 @@ impl<J: LaunchJournal> Containment<J> {
             None => None,
         };
 
+        let profile = complete_profile(profile, &self.records, self.markers.root())
+            .map_err(|f| fail(None, f))?;
+
         let pair = self
             .markers
             .create(&session)
@@ -582,11 +627,11 @@ impl<J: LaunchJournal> Containment<J> {
             Ok(r) => r,
             Err(e) => {
                 // Nothing recorded or spawned: the markers are just removed.
-                let _ = self.markers.remove(&session);
-                return Err(fail(
-                    Some(Boundary::MarkersCreated),
-                    LaunchFailure::Profile(e),
-                ));
+                let failure = match self.markers.remove(&session) {
+                    Ok(()) => LaunchFailure::Profile(e),
+                    Err(m) => LaunchFailure::ProfileMarkersKept(e, m),
+                };
+                return Err(fail(Some(Boundary::MarkersCreated), failure));
             }
         };
         self.launch_text(
@@ -931,5 +976,119 @@ impl<J: LaunchJournal> Containment<J> {
                 error,
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::profile::Role;
+
+    const RECORDS: &str = "/kernel/records";
+    const MARKERS: &str = "/kernel/markers";
+
+    fn profile(exec_root: &Path) -> AgentProfile {
+        AgentProfile {
+            tag: "s1".into(),
+            exec_roots: vec![exec_root.to_path_buf()],
+            read_roots: vec!["/work/s1".into()],
+            write_roots: vec!["/work/s1/repo".into()],
+            session_tmp: "/work/tmp-s1".into(),
+            ..AgentProfile::default()
+        }
+    }
+
+    fn complete(p: AgentProfile) -> Result<AgentProfile, LaunchFailure> {
+        complete_profile(p, &[RECORDS.into()], Path::new(MARKERS))
+    }
+
+    fn render(p: &AgentProfile) -> Result<String, ProfileError> {
+        p.render(
+            Path::new("/kernel/markers/s1/ma"),
+            Path::new("/kernel/markers/s1/mb"),
+            Path::new("/kernel/bin/gate"),
+        )
+        .map(|r| r.text)
+    }
+
+    #[test]
+    fn launch_denies_setid_executables_without_the_caller_asking() {
+        let t = crate::testutil::TempDir::new("launch-setid");
+        let bin = t.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let su = bin.join("su");
+        fs::write(&su, b"").unwrap();
+        fs::set_permissions(&su, fs::Permissions::from_mode(0o4755)).unwrap();
+        if fs::metadata(&su).unwrap().permissions().mode() & 0o4000 == 0 {
+            // Some sandboxes (an agent's own) silently strip setid bits.
+            eprintln!("setid bits cannot be set here; skipping");
+            return;
+        }
+        // The caller never called `deny_setid_executables`.
+        let p = profile(&bin);
+        assert!(p.setid_denied.is_empty());
+        let done = complete(p).unwrap();
+        assert_eq!(done.setid_denied, vec![su.clone()]);
+        let deny = format!("(deny process-exec* (literal \"{}\"))", su.display());
+        assert!(render(&done).unwrap().contains(&deny));
+        // A named executable that is setid refuses the launch.
+        let mut p = profile(&bin);
+        p.executables = vec![su];
+        assert!(matches!(
+            complete(p),
+            Err(LaunchFailure::Setid(SetidScanError::Profile(
+                ProfileError::SetidExecutable(_)
+            )))
+        ));
+    }
+
+    #[test]
+    fn launch_protects_kernel_records_and_the_marker_root() {
+        let t = crate::testutil::TempDir::new("launch-protected");
+        // The caller listed nothing as protected.
+        let done = complete(profile(t.path())).unwrap();
+        assert_eq!(
+            done.protected,
+            vec![PathBuf::from(RECORDS), PathBuf::from(MARKERS)]
+        );
+        // So a read root reaching the records, or another session's markers,
+        // is refused at rendering.
+        for reach in [RECORDS, "/kernel/markers/s2"] {
+            let mut p = done.clone();
+            p.read_roots.push(reach.into());
+            assert!(
+                matches!(
+                    render(&p),
+                    Err(ProfileError::Exposed {
+                        role: Role::Protected,
+                        ..
+                    })
+                ),
+                "{reach}"
+            );
+        }
+        // Entries the caller named are kept, without duplicates.
+        let mut p = profile(t.path());
+        p.protected = vec![RECORDS.into(), "/other".into()];
+        assert_eq!(
+            complete(p).unwrap().protected,
+            vec![
+                PathBuf::from(RECORDS),
+                PathBuf::from("/other"),
+                PathBuf::from(MARKERS)
+            ]
+        );
+    }
+
+    #[test]
+    fn launch_without_kernel_records_is_refused() {
+        let t = crate::testutil::TempDir::new("launch-norecords");
+        assert!(matches!(
+            complete_profile(profile(t.path()), &[], Path::new(MARKERS)),
+            Err(LaunchFailure::Request(_))
+        ));
     }
 }
