@@ -279,13 +279,13 @@ fn takes_no_credential_in_arguments_and_requires_a_model_allowlist() {
 }
 
 #[test]
-fn policy_flags_widen_the_default_deny_policy() {
+fn only_a_named_profile_widens_the_default_deny_policy() {
     // A beta the session did not enable is refused (403) before forwarding;
-    // after --beta, the same request passes the policy and is only refused by
-    // the model allowlist, which proves the flag took effect without any
-    // upstream call.
+    // with the profile that lists it, the same request passes the policy and
+    // is only refused by the model allowlist, which proves the profile took
+    // effect without any upstream call.
     let si = stand_in();
-    let run = |extra: &[&str]| -> String {
+    let run = |extra: &[&str], beta: &str| -> String {
         let mut args = ARGS.to_vec();
         args.extend_from_slice(extra);
         let mut child = spawn(&args);
@@ -307,7 +307,7 @@ fn policy_flags_widen_the_default_deny_policy() {
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         write!(
             s,
-            "POST /v1/messages HTTP/1.1\r\nx-api-key: {si}\r\nanthropic-beta: b-1\r\ncontent-length: {}\r\n\r\n{body}",
+            "POST /v1/messages HTTP/1.1\r\nx-api-key: {si}\r\nanthropic-beta: {beta}\r\ncontent-length: {}\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
@@ -324,10 +324,39 @@ fn policy_flags_widen_the_default_deny_policy() {
         }
         out
     };
-    assert!(run(&[]).contains("beta_not_allowed (b-1)"));
-    assert!(run(&["--beta", "b-1"]).contains("model_not_allowed (other)"));
-    // A widening widens only what it lists.
-    assert!(run(&["--profile", "claude-code-2.1.322"]).contains("beta_not_allowed (b-1)"));
+    const CC_BETA: &str = "claude-code-20250219";
+    const PROFILE: [&str; 2] = ["--profile", "claude-code-2.1.322"];
+    assert!(run(&[], CC_BETA).contains(&format!("beta_not_allowed ({CC_BETA})")));
+    assert!(run(&PROFILE, CC_BETA).contains("model_not_allowed (other)"));
+    // A profile widens only what it lists.
+    assert!(run(&PROFILE, "b-1").contains("beta_not_allowed (b-1)"));
+    // No flag widens the policy outside a named profile.
+    for (flag, value) in [
+        ("--beta", "b-1"),
+        ("--tool-type", "web_search_20250305"),
+        ("--field", "mcp_servers"),
+        ("--block-type", "server_tool_use"),
+        ("--source-type", "url"),
+        ("--anthropic-header", "anthropic-workspace-id"),
+        ("--header", "x-anything"),
+    ] {
+        let (exit, _, err) = refused_with(
+            &["--name", "x", "--budget", "1", "--model", "m", flag, value],
+            "",
+        );
+        assert_eq!(exit, 2, "{flag}");
+        assert!(err.contains("usage_unknown_argument"), "{flag}: {err}");
+    }
+    // One profile per session.
+    let (exit, _, err) = refused_with(
+        &[
+            "--name", "x", "--budget", "1", "--model", "m", PROFILE[0], PROFILE[1], PROFILE[0],
+            PROFILE[1],
+        ],
+        "",
+    );
+    assert_eq!(exit, 2);
+    assert!(err.contains("usage_profile_repeated"), "{err}");
     let (exit, _, err) = refused_with(
         &[
             "--name",

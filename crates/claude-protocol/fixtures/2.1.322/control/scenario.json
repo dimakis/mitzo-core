@@ -1,0 +1,6 @@
+{
+  "claude_code_version": "2.1.322",
+  "exit_code": 0,
+  "scenario": "set_permission_mode (valid and invalid), an unknown control request and a keep_alive",
+  "stderr": []
+}

@@ -1,0 +1,30 @@
+[package]
+name = "mitzo-session-harness"
+description = "Runs one program as a contained Mitzo session: gated launch under the version 1 profile, the model relay in front of a stub provider, bounded output and an always-quiesced end"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+libc = "0.2"
+mitzo-containment = { path = "../containment" }
+mitzo-relay = { path = "../relay" }
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+# Seatbelt integration tests: they apply real profiles, so they need an
+# unsandboxed macOS process. Like the containment suite, they skip outside
+# macOS and fail, rather than skip, under CI. See tests/sandboxed.rs.
+[[test]]
+name = "sandboxed"
+path = "tests/sandboxed.rs"
+harness = false

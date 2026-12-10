@@ -1,0 +1,7 @@
+{"request":{"subtype":"initialize"},"request_id":"init","type":"control_request"}
+{"request":{"mode":"plan","subtype":"set_permission_mode"},"request_id":"mode-1","type":"control_request"}
+{"request":{"mode":"not_a_mode","subtype":"set_permission_mode"},"request_id":"mode-2","type":"control_request"}
+{"request":{"subtype":"no_such_request"},"request_id":"unknown-1","type":"control_request"}
+{"request":{"mode":"default","subtype":"set_permission_mode"},"request_id":"mode-3","type":"control_request"}
+{"request_id":"mode-3","type":"control_cancel_request"}
+{"type":"keep_alive"}

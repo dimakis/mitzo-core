@@ -56,6 +56,19 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # The judge's runner is its own workspace under the protected judge/
+      # path, so the workspace steps above do not cover it.
+      - name: Judge runner (format, clippy, tests)
+        working-directory: judge/runner
+        run: |
+          rustup toolchain install --no-self-update
+          cargo fmt --all --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+
+      - name: Judge entry point
+        run: bash .github/scripts/test-judge-run.sh
+
   rust-macos:
     # Version 1 runs on macOS only, so macOS is the platform that matters.
     name: Rust (macos-latest)

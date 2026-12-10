@@ -1,0 +1,9 @@
+format = 1
+id = "missing-key"
+row = "K1"
+title = "A key never stored is not found"
+
+[[step]]
+action = "get"
+input = { key = "b" }
+expect = { found = false }

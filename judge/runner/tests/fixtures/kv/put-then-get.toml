@@ -1,0 +1,14 @@
+format = 1
+id = "put-then-get"
+row = "K1"
+title = "A stored value can be read back"
+
+[[step]]
+action = "put"
+input = { key = "a", value = "1" }
+expect = { ok = true }
+
+[[step]]
+action = "get"
+input = { key = "a" }
+expect = { found = true, value = "1" }
