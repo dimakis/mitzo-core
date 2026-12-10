@@ -41,6 +41,10 @@ crates/
                       always-quiesced end (used by tests and the Judge runner)
   claude-protocol/    typed codec for Claude Code's stdio stream-json
                       protocol, with fixtures captured from the pinned version
+  journal/            durable append-only record log: checksummed versioned
+                      envelopes, explicit flush, honest recovery, fail-stop
+                      latch, preallocated reserve, byte-level storage seam
+                      with a fault-injecting device for the judge
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenarios, reference model, checker,
