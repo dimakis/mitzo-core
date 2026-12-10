@@ -7,7 +7,9 @@ is a **protected path**: a change needs the owner's approval (see
 | Path | Contents |
 |---|---|
 | `JUDGING_REVISION` | The marker. Names the commit whose `judge/` tree judges pull requests. |
-| `run.sh` | Entry point the Judge workflow calls with the candidate checkout. Currently a stub. |
+| `run.sh` | Entry point the Judge workflow calls with the candidate checkout. Builds the runner and the candidate, then runs the scenarios. |
+| `runner/` | The scenario runner (`mitzo-judge`), its own Rust workspace. See below. |
+| `table-rows.txt` | The transition-table row IDs scenarios may cite. Empty until the table is accepted. |
 | `scenarios/` | Conformance scenarios driven through the operation transition table. |
 | `reference-model/` | Executable reference model of the transition table. |
 | `checker/` | Compares observed kernel histories with the reference model. |
@@ -37,4 +39,39 @@ pushes a reviewed fork change to a branch of this repository to have it judged.
 The candidate still runs on the same runner as the judge. The real judge must
 run it contained, so the code under test cannot change the verdict.
 
-The stub only proves the candidate builds. It is not conformance.
+## The runner
+
+`runner/` is the scenario runner, built by `run.sh` from the judging revision
+with its own pinned toolchain. It is a separate Rust workspace, so the
+candidate never builds or links it, and it sits under this protected path, so
+changing it needs the same approval as any other part of the judge.
+
+It knows nothing about the table's contents:
+
+- **Scenarios** are TOML files, `scenarios/<id>.toml`. Each cites one row ID
+  from `table-rows.txt` and lists steps: an action for the adapter, an
+  optional input, and an optional expectation the observation must equal. The
+  format is documented in `runner/src/scenario.rs`.
+- **Loading fails closed.** A scenario that cites no row or an unlisted row,
+  has an unknown field, checks nothing, or is misnamed refuses the whole suite;
+  so does a missing scenario directory or any file there other than
+  `*.toml` and `README.md`. Every problem is reported.
+- **The verdict fails closed.** A suite is conformant only when at least one
+  scenario is defined and every one ran and passed. A skipped scenario, an
+  adapter error or panic, a failed cleanup or a scenario with no result
+  refuses the candidate.
+- **Adapters** drive a candidate (`runner/src/adapter.rs`). None can drive a
+  kernel yet, so any defined scenario is skipped and refuses the candidate.
+- **Planted bugs** (`runner/src/planted.rs`): a harness that runs a suite
+  against a correct baseline and deliberately broken candidates, and requires
+  the baseline to be conformant and every planted bug to be caught by a
+  scenario's expectation. It is tested against a toy store
+  (`runner/src/fake.rs`); kernel planted bugs follow with the kernel adapter.
+
+Exit codes of `mitzo-judge run`: 0 conformant (or empty with `--allow-empty`),
+1 refused, 2 usage or loading error, 3 empty without `--allow-empty`.
+
+**No scenarios are defined yet.** `run.sh` passes `--allow-empty`, so the judge
+passes with the explicit verdict "NOT CONFORMANCE": it proves only that the
+candidate builds. The row list, the scenarios and the reference model land
+with the accepted transition table, and `--allow-empty` goes then.
