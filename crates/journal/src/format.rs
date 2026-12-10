@@ -107,6 +107,15 @@ pub fn random_salt() -> std::io::Result<u64> {
     Ok(u64::from_le_bytes(b))
 }
 
+/// A salt from the operating system's random source: not available here.
+#[cfg(not(unix))]
+pub fn random_salt() -> std::io::Result<u64> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "no random source wired up on this platform",
+    ))
+}
+
 /// Why a file header was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderError {

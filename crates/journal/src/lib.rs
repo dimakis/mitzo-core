@@ -70,6 +70,15 @@
 //!
 //! The byte format is in [`format`](mod@format).
 //!
+//! # Generations
+//!
+//! A [`Store`] keeps one writable current generation and a read-only previous
+//! one in a [`Storage`] directory ([`FileStorage`] in production,
+//! [`sim::SimStorage`] for the judge). [`Store::rotate`] starts a new
+//! generation without closing anything: the kernel's [`RotationPolicy`]
+//! decides whether to rotate and which records to carry forward. See
+//! [`store`].
+//!
 //! # Assumptions the kernel's design could change
 //!
 //! These are choices made below the kernel's transition table. Each is local
@@ -88,8 +97,18 @@
 //!    flushed batch of a crashed writer is always `Unconfirmed`.
 //! 5. **No retention.** Nothing is deleted or compacted; records are at most
 //!    [`MAX_PAYLOAD`] bytes.
-//! 6. **Generations and rotation** (a read-only previous generation, carried
-//!    records and the kernel's rotation policy hook) are a separate change.
+//! 6. **Rotation needs only a flushed current generation.** Whether rotation
+//!    must also wait for every session to close or every operation to be
+//!    terminal is the kernel's [`RotationPolicy`], not the journal's.
+//!    Carried records are ordinary records in the kernel's own kinds; the
+//!    journal reports how many there were ([`Rotated::carried`]) and does not
+//!    mark them.
+//! 7. **Generations live in one directory.** A kernel that wants a fresh
+//!    data directory per generation can give each
+//!    generation its own [`Storage`]; this store keeps them side by side so
+//!    the commit is one rename.
+//! 8. **A missing previous generation is refused,** because version 1
+//!    deletes nothing. Older generations are listed and not opened.
 //!
 //! # Residuals
 //!
@@ -110,11 +129,12 @@ mod journal;
 pub mod latch;
 pub mod recovery;
 pub mod sim;
+pub mod storage;
+pub mod store;
 
 #[cfg(unix)]
 pub use device::FileDevice;
 pub use device::{FlushStamp, FlushWitness, StorageDevice};
-#[cfg(unix)]
 pub use format::random_salt;
 pub use format::{Envelope, FileHeader, MAX_PAYLOAD, record_size};
 pub use journal::{
@@ -123,3 +143,10 @@ pub use journal::{
 };
 pub use latch::{FailStop, LatchCause, Stage};
 pub use recovery::{AckState, RecoveredRecord, Recovery, RecoveryError, Tail, recover};
+#[cfg(unix)]
+pub use storage::FileStorage;
+pub use storage::Storage;
+pub use store::{
+    CleanupFailure, Rotated, RotationPolicy, RotationView, Store, StoreError, StoreRecovery,
+    generation_name,
+};
