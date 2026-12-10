@@ -117,6 +117,22 @@ MUTATIONS = {
     "supersede uses another group": edit_yaml(
         "judge.yml", lambda d: d["jobs"]["supersede"]["concurrency"].__setitem__("group", "elsewhere")
     ),
+    "reports for one commit are no longer ordered": edit_yaml(
+        "judge.yml", lambda d: d["jobs"]["report"].pop("concurrency")
+    ),
+    "a waiting report is no longer cancelled by a newer one": edit_yaml(
+        "judge.yml", lambda d: d["jobs"]["report"]["concurrency"].__setitem__("cancel-in-progress", False)
+    ),
+    "reports are grouped per branch, not per commit": edit_yaml(
+        "judge.yml",
+        lambda d: d["jobs"]["report"]["concurrency"].__setitem__(
+            "group", "judge-report-${{ github.event.workflow_run.head_branch }}"
+        ),
+    ),
+    "the report job shares the judge job's group": edit_yaml(
+        "judge.yml",
+        lambda d: d["jobs"]["report"].__setitem__("concurrency", dict(d["jobs"]["judge"]["concurrency"])),
+    ),
     "the report job no longer runs always()": edit_yaml(
         "judge.yml",
         lambda d: d["jobs"]["report"].__setitem__("if", "github.event_name == 'workflow_run'"),
@@ -198,7 +214,9 @@ for result, conclusion, want_state, want_text in CASES:
         fields = posted(calls[0]) if len(calls) == 1 else {}
         ok = (
             len(calls) == 1
-            and calls[0][:4] == ["api", "--method", "POST", "repos/owner/repo/statuses/" + "a" * 40]
+            # --include returns the response headers, which the rate-limit
+            # retry reads (test_judge_report.py covers the retry itself).
+            and calls[0][:5] == ["api", "--include", "--method", "POST", "repos/owner/repo/statuses/" + "a" * 40]
             and fields.get("state") == want_state
             and fields.get("context") == "Judge (default branch)"
             and want_text in fields.get("description", "")
