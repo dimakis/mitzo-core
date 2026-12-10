@@ -22,6 +22,12 @@
 //!    exit, its bounded standard output and error, every request the stub
 //!    received, the relay's access log and the containment outcome.
 //!
+//! [`start_session`] runs the same session **interactively**: the program's
+//! standard input and output are pipes handed to the caller, which drives the
+//! program (a protocol adapter, for example), polls for its exit with a bound,
+//! and ends the session with [`LiveSession::end`] when it chooses. Steps 1 to
+//! 3 and 5 to 6 are the same; step 4 is the caller's.
+//!
 //! This is plumbing only: it records no kernel state and knows nothing of the
 //! transition table. No model is called; the only provider is the stub.
 //!
@@ -109,6 +115,7 @@ pub struct SessionSpec {
     /// The stub provider's answers.
     pub responder: Responder,
     /// How long the program may run before the session is ended anyway.
+    /// [`start_session`] ignores it: there the caller decides when to end.
     pub run_timeout: Duration,
     /// How long the gate may take to report ready and to exec.
     pub ready_timeout: Duration,
@@ -185,6 +192,9 @@ pub enum Exit {
     Signal(i32),
     /// It was still running at the run timeout; ending the session stopped it.
     TimedOut,
+    /// An interactive session's program was still running when the caller
+    /// ended the session; ending the session stopped it.
+    Running,
     /// It never started (see [`End::LaunchFailed`]).
     NotStarted,
 }
@@ -220,6 +230,7 @@ pub struct SessionReport {
     /// The session's working directory.
     pub work_dir: PathBuf,
     pub exit: Exit,
+    /// Empty for an interactive session, whose caller read standard output.
     pub stdout: Captured,
     pub stderr: Captured,
     /// Every request the stub received, in order (what the relay forwarded).
@@ -497,12 +508,106 @@ pub fn run_session(spec: SessionSpec) -> Result<SessionReport, HarnessError> {
     Err(HarnessError::Unsupported)
 }
 
+/// The caller's ends of an interactive session's standard input and output.
+#[derive(Debug)]
+pub struct SessionPipes {
+    /// The program's standard input. Dropping it closes the program's input.
+    pub stdin: std::io::PipeWriter,
+    /// The program's standard output. The caller must keep reading it: a
+    /// program blocked on a full pipe never exits by itself.
+    pub stdout: std::io::PipeReader,
+}
+
+/// What [`start_session`] produced.
+#[derive(Debug)]
+pub enum Started {
+    /// The program is running under containment.
+    Running(LiveSession, SessionPipes),
+    /// The gated launch failed. The report says why; the relay and the stub
+    /// are already stopped.
+    LaunchFailed(SessionReport),
+}
+
+/// A running interactive session. It does not end when dropped: the caller
+/// must call [`LiveSession::end`], which always runs the containment end.
+pub struct LiveSession {
+    #[cfg(target_os = "macos")]
+    inner: Box<mac::Live>,
+    #[cfg(not(target_os = "macos"))]
+    never: std::convert::Infallible,
+}
+
+impl std::fmt::Debug for LiveSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveSession")
+            .field("pid", &self.pid())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LiveSession {
+    /// The program's process id (the gate exec'd into it).
+    pub fn pid(&self) -> i32 {
+        #[cfg(target_os = "macos")]
+        return self.inner.pid();
+        #[cfg(not(target_os = "macos"))]
+        match self.never {}
+    }
+
+    /// The program's exit, waiting at most `limit` for it; `None` while it is
+    /// still running. Once it has exited, every later call returns the same
+    /// exit at once.
+    pub fn exit(&mut self, limit: Duration) -> Option<Exit> {
+        #[cfg(target_os = "macos")]
+        return self.inner.exit(limit);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = limit;
+            match self.never {}
+        }
+    }
+
+    /// End the session (stop, kill, scan until quiescent, within the spec's
+    /// end policy), stop the relay and the stub, and report. A program still
+    /// running is reported as [`Exit::Running`].
+    pub fn end(self) -> SessionReport {
+        #[cfg(target_os = "macos")]
+        return self.inner.end();
+        #[cfg(not(target_os = "macos"))]
+        match self.never {}
+    }
+}
+
+/// Start one session interactively; see the crate documentation.
+///
+/// `Err` means nothing was launched. The spec's `run_timeout` is not used:
+/// the caller bounds its own waits and ends the session.
+#[cfg(target_os = "macos")]
+pub fn start_session(spec: SessionSpec) -> Result<Started, HarnessError> {
+    Ok(match mac::launch(spec, true)? {
+        mac::Launch::Live(inner, Some(pipes)) => Started::Running(LiveSession { inner }, pipes),
+        mac::Launch::Live(inner, None) => {
+            // launch(_, true) always returns the pipes; ending here keeps the
+            // always-ended promise even if that is ever broken.
+            Started::LaunchFailed(inner.end())
+        }
+        mac::Launch::Failed(report) => Started::LaunchFailed(report),
+    })
+}
+
+/// Start one session interactively; see the crate documentation. Needs macOS.
+#[cfg(not(target_os = "macos"))]
+pub fn start_session(spec: SessionSpec) -> Result<Started, HarnessError> {
+    check_spec(&spec)?;
+    Err(HarnessError::Unsupported)
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
     use mitzo_containment::journal::FileJournal;
     use mitzo_containment::macos::{
-        ApplyMode, Containment, LaunchRequest, StdioSpec, wait_own_child,
+        ApplyMode, Containment, LaunchRequest, Session, StdioSpec, wait_own_child,
     };
     use mitzo_containment::markers::MarkerStore;
     use mitzo_containment::session::SessionId;
@@ -531,7 +636,88 @@ mod mac {
         }
     }
 
-    pub(super) fn run(mut spec: SessionSpec) -> Result<SessionReport, HarnessError> {
+    /// A launched session, until it is ended.
+    pub(super) struct Live {
+        containment: Containment<FileJournal>,
+        session: Session,
+        plumbing: Plumbing,
+        dirs: Dirs,
+        /// `None` when the caller reads standard output.
+        stdout: Option<Collector>,
+        stderr: Collector,
+        output_grace: Duration,
+        /// The program's wait status, once reaped.
+        status: Option<i32>,
+    }
+
+    pub(super) enum Launch {
+        Live(Box<Live>, Option<SessionPipes>),
+        Failed(SessionReport),
+    }
+
+    impl Live {
+        pub(super) fn pid(&self) -> i32 {
+            self.session.root().pid
+        }
+
+        pub(super) fn exit(&mut self, limit: Duration) -> Option<Exit> {
+            if self.status.is_none() {
+                self.status = wait_own_child(self.pid(), limit);
+            }
+            self.status.map(|st| exit_of(Some(st)))
+        }
+
+        /// End an interactive session: a program still running is reported
+        /// as [`Exit::Running`].
+        pub(super) fn end(mut self) -> SessionReport {
+            let exit = self.exit(Duration::ZERO).unwrap_or(Exit::Running);
+            self.finish(exit)
+        }
+
+        /// Always end the session, whether the program exited or not, then
+        /// stop the plumbing and collect the output.
+        fn finish(self, exit: Exit) -> SessionReport {
+            let end = match self.containment.end(self.session) {
+                Ok(o) => end_of(&o),
+                Err(e) => End::NotRecorded {
+                    quiesced: e.outcome.is_quiesced(),
+                    error: e.error,
+                },
+            };
+            let (upstream, relay_forwarded, relay_log) = self.plumbing.stop();
+            SessionReport {
+                run_dir: self.dirs.run.clone(),
+                work_dir: self.dirs.work.clone(),
+                exit,
+                stdout: self
+                    .stdout
+                    .map(|c| c.finish(self.output_grace))
+                    .unwrap_or_default(),
+                stderr: self.stderr.finish(self.output_grace),
+                upstream,
+                relay_forwarded,
+                relay_log,
+                end,
+            }
+        }
+    }
+
+    pub(super) fn run(spec: SessionSpec) -> Result<SessionReport, HarnessError> {
+        let run_timeout = spec.run_timeout;
+        match launch(spec, false)? {
+            Launch::Failed(report) => Ok(report),
+            Launch::Live(mut live, _) => {
+                live.status = wait_own_child(live.pid(), run_timeout);
+                let exit = exit_of(live.status);
+                Ok(live.finish(exit))
+            }
+        }
+    }
+
+    /// Steps 1 to 3: the plumbing, then the gated launch. With `interactive`,
+    /// standard input and output are pipes returned to the caller; otherwise
+    /// standard input is `/dev/null` and standard output is collected.
+    pub(super) fn launch(mut spec: SessionSpec, interactive: bool) -> Result<Launch, HarnessError> {
         check_spec(&spec)?;
         canonicalize_paths(&mut spec)?;
         let session_id =
@@ -562,10 +748,22 @@ mod mac {
         let pipe = |stage| std::io::pipe().map_err(|e| HarnessError::Setup(stage, e.to_string()));
         let (out_r, out_w) = pipe("stdout pipe")?;
         let (err_r, err_w) = pipe("stderr pipe")?;
+        // Our ends are close-on-exec, so the program holds only its own: when
+        // the caller drops the stdin writer the program reads end of file.
+        let (stdin, stdin_writer) = if interactive {
+            let (r, w) = pipe("stdin pipe")?;
+            (StdioSpec::Fd(r.into()), Some(w))
+        } else {
+            (StdioSpec::Null, None)
+        };
         // The write ends move into the launch: they close in this process when
         // the request is consumed, so end of file means every session writer
         // has closed.
-        let stdout = Collector::spawn(out_r, spec.output_limit);
+        let (stdout, stdout_reader) = if interactive {
+            (None, Some(out_r))
+        } else {
+            (Some(Collector::spawn(out_r, spec.output_limit)), None)
+        };
         let stderr = Collector::spawn(err_r, spec.output_limit);
 
         let request = LaunchRequest {
@@ -575,45 +773,52 @@ mod mac {
             env,
             cwd: Some(dirs.work.clone()),
             stdio: [
-                StdioSpec::Null,
+                stdin,
                 StdioSpec::Fd(out_w.into()),
                 StdioSpec::Fd(err_w.into()),
             ],
             ready_timeout: spec.ready_timeout,
         };
-        let (exit, end) = match containment.launch(request) {
-            Err(e) => (
-                Exit::NotStarted,
-                End::LaunchFailed {
-                    error: e.to_string(),
-                    cleanup_quiesced: e.cleanup.as_ref().map(|c| c.outcome.is_quiesced()),
-                },
-            ),
-            Ok(session) => {
-                let status = wait_own_child(session.root().pid, spec.run_timeout);
-                // Always end the session, whether the program exited or not.
-                let end = match containment.end(session) {
-                    Ok(o) => end_of(&o),
-                    Err(e) => End::NotRecorded {
-                        quiesced: e.outcome.is_quiesced(),
-                        error: e.error,
+        match containment.launch(request) {
+            Err(e) => {
+                let (upstream, relay_forwarded, relay_log) = plumbing.stop();
+                Ok(Launch::Failed(SessionReport {
+                    run_dir: dirs.run.clone(),
+                    work_dir: dirs.work.clone(),
+                    exit: Exit::NotStarted,
+                    stdout: stdout
+                        .map(|c| c.finish(spec.output_grace))
+                        .unwrap_or_default(),
+                    stderr: stderr.finish(spec.output_grace),
+                    upstream,
+                    relay_forwarded,
+                    relay_log,
+                    end: End::LaunchFailed {
+                        error: e.to_string(),
+                        cleanup_quiesced: e.cleanup.as_ref().map(|c| c.outcome.is_quiesced()),
                     },
-                };
-                (exit_of(status), end)
+                }))
             }
-        };
-        let (upstream, relay_forwarded, relay_log) = plumbing.stop();
-        Ok(SessionReport {
-            run_dir: dirs.run.clone(),
-            work_dir: dirs.work.clone(),
-            exit,
-            stdout: stdout.finish(spec.output_grace),
-            stderr: stderr.finish(spec.output_grace),
-            upstream,
-            relay_forwarded,
-            relay_log,
-            end,
-        })
+            Ok(session) => {
+                let pipes = match (stdin_writer, stdout_reader) {
+                    (Some(stdin), Some(stdout)) => Some(SessionPipes { stdin, stdout }),
+                    _ => None,
+                };
+                Ok(Launch::Live(
+                    Box::new(Live {
+                        containment,
+                        session,
+                        plumbing,
+                        dirs,
+                        stdout,
+                        stderr,
+                        output_grace: spec.output_grace,
+                        status: None,
+                    }),
+                    pipes,
+                ))
+            }
+        }
     }
 }
 
@@ -844,6 +1049,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         assert!(matches!(
             run_session(spec(root.path())),
+            Err(HarnessError::Unsupported)
+        ));
+        assert!(matches!(
+            start_session(spec(root.path())),
             Err(HarnessError::Unsupported)
         ));
     }
