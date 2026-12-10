@@ -163,8 +163,10 @@ mod mac {
                 End::Quiesced {
                     rounds,
                     killed,
-                    swept,
-                } => format!("quiesced in {rounds} rounds, killed {}", killed + swept),
+                    sweep_signals,
+                } => format!(
+                    "quiesced in {rounds} rounds, killed {killed}, escalation signals {sweep_signals}"
+                ),
                 End::Unavailable { reason } => format!("UNAVAILABLE {reason}"),
                 End::NotRecorded { quiesced, error } =>
                     format!("not recorded (quiesced={quiesced}): {error}"),

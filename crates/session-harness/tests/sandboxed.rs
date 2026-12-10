@@ -295,35 +295,47 @@ mod mac {
 
     /// A program that hangs, with a child that would outlive it. What matters,
     /// and is shown separately so a failure says which part broke:
-    /// 1. the child was alive when the end began (its heartbeat ran until the
-    ///    run timeout), so ending it is the harness's doing;
+    /// 1. the child was alive when the end began (its last heartbeat is within
+    ///    the allowance of the reported `end_began_at`), so ending it is the
+    ///    harness's doing;
     /// 2. the session quiesced within the end policy's bounds;
-    /// 3. afterwards the child is gone (no heartbeat, `kill -0` fails), and the
-    ///    end counted both kills.
+    /// 3. afterwards the child is gone (no heartbeat, `kill -0` fails), and,
+    ///    when only the first stage ran, it killed both members.
     fn timeout(root: &Path, gate: &Path) -> Outcome {
-        let run_timeout = Duration::from_secs(2);
+        // A live child beats every 100 ms until it is stopped, so its last
+        // heartbeat is at most one interval, plus scheduling delay, before the
+        // end began. Allow 500 ms.
+        const ALLOWANCE_MS: u128 = 500;
+        let ms = |t: std::time::SystemTime| {
+            t.duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        };
         let mut s = spec(root, gate, "timeout", &["hang"]);
-        s.run_timeout = run_timeout;
-        let started_ms = now_ms();
+        s.run_timeout = Duration::from_secs(2);
         let start = Instant::now();
         let r = run_or_err(s)?;
         check(r.exit == Exit::TimedOut, "not reported as timed out", &r)?;
         let Some((pid, last_ms)) = heartbeat(&r) else {
             return Err(format!("the child never ran: {}", summary(&r)));
         };
-        // The end begins at least run_timeout after launch; a live child beats
-        // every 100 ms until it is stopped.
-        let beat_at = last_ms.saturating_sub(started_ms);
-        let alive_until = run_timeout.as_millis() - 500;
+        let Some(end_ms) = r.end_began_at.map(ms) else {
+            return Err(format!("no end time reported: {}", summary(&r)));
+        };
+        let silent_ms = end_ms.saturating_sub(last_ms);
         check(
-            beat_at >= alive_until,
+            silent_ms <= ALLOWANCE_MS,
             &format!(
-                "the child stopped beating {beat_at} ms after the start, before the end (at least {} ms): it exited by itself, so this run does not test ending it",
-                run_timeout.as_millis()
+                "the child's last heartbeat was {silent_ms} ms before the end began (allowed {ALLOWANCE_MS} ms): it exited by itself, so this run does not test ending it"
             ),
             &r,
         )?;
-        let End::Quiesced { killed, swept, .. } = r.end else {
+        let End::Quiesced {
+            killed,
+            sweep_signals,
+            ..
+        } = r.end
+        else {
             return Err(format!("not quiesced: {}", summary(&r)));
         };
         std::thread::sleep(Duration::from_millis(500));
@@ -339,16 +351,17 @@ mod mac {
             "CONTAINMENT GAP: the child is still running after the session was reported quiesced",
             &r,
         )?;
+        // Stage 1 counts distinct members. The escalation counts signals, not
+        // members, so when it ran the count proves nothing either way.
         check(
-            killed + swept >= 2,
+            sweep_signals > 0 || killed >= 2,
             &format!(
-                "the child was alive at the end and is gone, but the end counted {} kills",
-                killed + swept
+                "the end's first stage killed {killed} members; expected the program and its child"
             ),
             &r,
         )?;
         Ok(format!(
-            "{}; child {pid} beat until {beat_at} ms, then gone; in {:?}",
+            "{}; child {pid} last beat {silent_ms} ms before the end began, then gone; in {:?}",
             summary(&r),
             start.elapsed()
         ))

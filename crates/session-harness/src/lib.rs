@@ -46,7 +46,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use mitzo_containment::profile::AgentProfile;
 use mitzo_containment::terminate::EndPolicy;
@@ -197,11 +197,14 @@ pub enum End {
     /// A clean scan found no member left.
     Quiesced {
         rounds: u32,
-        /// Members killed by the first stage (freeze, then kill the frozen set).
+        /// Distinct members killed by the first stage (freeze, then kill the
+        /// frozen set).
         killed: usize,
-        /// Members killed by the kill-on-sight escalation, which runs only when
-        /// the first stage could not settle in time.
-        swept: usize,
+        /// SIGKILLs sent by the kill-on-sight escalation, which runs only when
+        /// the first stage could not settle in time. A member can be signalled
+        /// more than once (in successive listings, or after stage 1 already
+        /// killed it), so this is not a count of members.
+        sweep_signals: usize,
     },
     /// Quiescence was not shown within the end policy's bounds. Processes of
     /// the session may still be running; the kernel must fence it.
@@ -233,6 +236,11 @@ pub struct SessionReport {
     pub relay_forwarded: u64,
     /// The relay's access log: forwarded and refused requests alike.
     pub relay_log: Vec<AccessRecord>,
+    /// When the program was released to run, if the launch succeeded.
+    pub launched_at: Option<SystemTime>,
+    /// When ending the session began (after the program exited or the run
+    /// timeout passed), if the launch succeeded.
+    pub end_began_at: Option<SystemTime>,
     pub end: End,
 }
 
@@ -522,7 +530,7 @@ mod mac {
             EndOutcome::Quiesced(q) => End::Quiesced {
                 rounds: q.rounds,
                 killed: q.killed.len(),
-                swept: q.sweep.map(|s| s.killed).unwrap_or(0),
+                sweep_signals: q.sweep.map(|s| s.killed).unwrap_or(0),
             },
             EndOutcome::Unavailable(u) => End::Unavailable {
                 reason: format!("{:?}", u.reason),
@@ -595,6 +603,7 @@ mod mac {
             ],
             ready_timeout: spec.ready_timeout,
         };
+        let (mut launched_at, mut end_began_at) = (None, None);
         let (exit, end) = match containment.launch(request) {
             Err(e) => (
                 Exit::NotStarted,
@@ -604,8 +613,10 @@ mod mac {
                 },
             ),
             Ok(session) => {
+                launched_at = Some(SystemTime::now());
                 let status = wait_own_child(session.root().pid, spec.run_timeout);
                 // Always end the session, whether the program exited or not.
+                end_began_at = Some(SystemTime::now());
                 let end = match containment.end(session) {
                     Ok(o) => end_of(&o),
                     Err(e) => End::NotRecorded {
@@ -626,6 +637,8 @@ mod mac {
             upstream,
             relay_forwarded,
             relay_log,
+            launched_at,
+            end_began_at,
             end,
         })
     }
@@ -761,13 +774,15 @@ mod tests {
             upstream: vec![],
             relay_forwarded: 0,
             relay_log: vec![],
+            launched_at: None,
+            end_began_at: None,
             end,
         };
         assert!(
             r(End::Quiesced {
                 rounds: 2,
                 killed: 0,
-                swept: 0
+                sweep_signals: 0
             })
             .contained()
         );
