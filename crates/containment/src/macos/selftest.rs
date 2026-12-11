@@ -160,7 +160,13 @@ fn members_of<J: crate::journal::LaunchJournal>(
         let mut mem = ScanMemory::default();
         match census(c.host(), s.markers(), &mut mem) {
             Ok(cen) if cen.members.len() == n => {
-                return Ok(cen.members.iter().map(|m| (m.pid, m.uniqueid)).collect());
+                // Sorted: the census lists members in the system's PID listing
+                // order, which is not stable between scans, and the checks
+                // below compare sets of members.
+                let mut m: Vec<(i32, u64)> =
+                    cen.members.iter().map(|m| (m.pid, m.uniqueid)).collect();
+                m.sort_unstable();
+                return Ok(m);
             }
             Ok(cen) => {
                 last = format!(
