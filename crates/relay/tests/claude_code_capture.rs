@@ -588,7 +588,7 @@ fn capture_and_prove_the_claude_code_profile() {
     upstream.set(Mode::Model);
     let stand_in = StandIn::generate().unwrap();
     let cred = mitzo_relay::Credential::enrol(
-        mitzo_relay::CredentialKind::ApiKey,
+        mitzo_relay::CredentialKind::AnthropicApiKey,
         API_KEY_SECRET.as_bytes(),
         None,
         std::time::SystemTime::now(),
