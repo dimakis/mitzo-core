@@ -465,10 +465,14 @@ side.
    connection with the credential, its kind, its expiry if it has one, the
    provider address and the one model. Otherwise it refuses with a reason:
    `unknown_binding`, `authority_changed`, `account_unavailable` or
-   `credential_missing`. It logs every answer and refusal, without the
-   secret.
-4. **Hand over.** The host starts the relay as its own child and turns
-   the answer into what the relay takes today. The credential, its kind
+   `credential_missing`. A removed pipeline has no record, so it is
+   refused as `unknown_binding`, the same as one that never had one. The
+   custodian does not judge expiry: it passes the expiry on. It logs every
+   answer and refusal, without the secret.
+4. **Hand over.** If the credential has already expired, the host starts
+   no relay and the stage fails with `credential_expired`. Otherwise the
+   host starts the relay as its own child and turns the answer into what
+   the relay takes today. The credential, its kind
    and its expiry go on the relay's standard-input pipe, in the relay's
    existing enrolment frame, together with a stand-in that the host makes
    for this attempt. The model is passed as the relay's allowed-model
@@ -567,7 +571,9 @@ A run may do what its binding says and nothing else.
 
 - **The binding is the grant.** The orchestrator runs as a supervised
   service under the owner's operating-system account. It holds no login,
-  no owner credential and no model credential. Once pipelines have agent
+  no owner credential and no model credential that it keeps: a model key
+  passes through its host only on the way to a relay, as section 4.1
+  says. Once pipelines have agent
   stages it holds one credential, in the operating system's keychain: the
   one that names it to the application's services (section 3). That
   credential lets it make a pipeline's four requests and nothing else.
@@ -952,11 +958,11 @@ that pass in CI against stubs. No slice makes a live model call in CI.
 | 5 | **Code stage on the first host**: clean checkout at the pin, launch, receipt, stop, and the recovery table | A hung program is stopped and shown stopped; an orchestrator crash with a surviving child ends the child before a new attempt starts; a launch that cannot be shown ended parks the run and replays nothing; a complete receipt found at recovery is recorded and nothing is run again; a sample stage whose effect happened before its receipt was written gives the same final state when repeated; a commit that cannot be checked out and a launch the host refuses each end the stage with their own code; the host refuses any other stage kind and has no approval or mode |
 | 6 | **Relay: providers chosen at start.** Routes, body policy, credential kind and provider address belong to a provider. A change to the relay's contract, so it has its own review | Every existing relay test passes unchanged, with Anthropic's behaviour byte for byte the same |
 | 7 | **Relay: the OpenAI provider** | Against the stub: the allowed request passes; provider-run tools, remote tool servers, URL-fetched sources, unknown fields and duplicate keys are refused; a model not on the list is refused; the credential is sent only in that provider's form |
-| 8 | **Enrolment, host side** (section 4.1), against a stub custodian. Includes the harness change for a relay in front of a real provider | The host starts the relay with exactly the custodian's answer: the credential, kind and expiry in the relay's existing enrolment frame with a stand-in the host made, and the model and provider address as start settings; each refusal reason reaches the run as its own code; the key appears in no argument, environment, file or log |
+| 8 | **Enrolment, host side** (section 4.1), against a stub custodian. Includes the harness change for a relay in front of a real provider | The host starts the relay with exactly the custodian's answer: the credential, kind and expiry in the relay's existing enrolment frame with a stand-in the host made, and the model and provider address as start settings; each of the custodian's refusal reasons reaches the run as its own code; a credential that has already expired starts no relay and fails the stage with `credential_expired`, before any upstream call; the key appears in no argument, environment, file or log |
 | 9 | **Model stage and accounting** (section 4.2): the neutral request, one adapter for each provider, schema validation, usage | Against the stub, for each provider: a valid reply is published with usage; an invalid reply, a different answering model, a refused credential and a timeout each fail with their own code; no second account or model is ever tried. Accounting: a failed response and an invalid reply are each charged; a crash after a reply arrived and before its record was published charges one and sends that request again; a torn file is not counted; the charge is counted only after the client and relay are shown ended, and never exceeds the allowance issued; the charge and the ending are one record, so a crash around it charges once; three crashes never send more than the budget; two model stages share one budget; with one request left, one is sent and the next is refused with no upstream call |
-| 10 | **Enrolment, custodian side** (in the application's repository): the approval record and the socket | A pipeline with no record, a removed pipeline and a different authority digest are each refused with their own reason; an expired credential fails before any upstream call |
+| 10 | **Enrolment, custodian side** (in the application's repository): the approval record and the socket | A pipeline with no record and a removed pipeline are both refused with `unknown_binding`; a different authority digest is refused with `authority_changed`; an unavailable account and a missing credential each have their own reason; a withdrawal is confirmed, and gives the same answer if repeated; no answer or log holds the secret |
 | 11 | **Commands and events**: enable, approve, pause, resume, hold, run now, cancel, retry the check, abandon, remove; read events from a cursor | Every command is refused without owner authentication; an admitted command ID has one effect and returns its original result, and a refused one can be sent again; a client that reconnects reads everything since its cursor; abandoning a run blocks its pipeline, "run now" is then refused with `blocked`, and no run starts until the owner resumes it; abandoning the run of a pipeline that is being removed leaves it `removing`; a removal with no live run and one waiting message, crashed between each of its steps, finishes from the last confirmed step and is reported removed only when the custodian and the inbox have both confirmed; pausing withdraws nothing |
-| 12 | **Failure rule, day cap and attention** | Three failures pause the pipeline and raise one item; no fourth run starts; a success before the third resets the count; resuming clears the item; a run whose whole budget does not fit under the day cap is skipped with `day_cap`; two pipelines admitted at the same moment cannot together exceed the cap; a run that crosses midnight stays on its day of admission; a reservation is settled exactly once, also when recovery ends the run; an abandoned run is charged its whole reservation |
+| 12 | **Failure rule, day cap and attention** | Three failures pause the pipeline and raise one item; no fourth scheduled or event run starts, and "run now" still starts one; a success before the third resets the count; resuming clears the item; a run whose whole budget does not fit under the day cap is skipped with `day_cap`; two pipelines admitted at the same moment cannot together exceed the cap; a run that crosses midnight stays on its day of admission; a reservation is settled exactly once, also when recovery ends the run; an abandoned run is charged its whole reservation |
 | 13 | **First adopter** (in its own repository): the definition, the split, the attempt count; shadow run and cut-over | The shadow run's deterministic results equal the old job's; with the stub model, an accepted batch is committed once across a forced restart |
 | 14 | **Interface** (in the application's repository): the section in 7 | Every element is rendered from recorded events alone; the picker shows an unusable account as disabled with its reason |
 | 15 | **Agent stage**: hand one message to the new application's inbox. The inbox's own behaviour is tested with the application spec | A hand-over with no credential, or with another caller's, is refused; the same run and stage key gives one inbox entry, also across an orchestrator restart; a hand-over names the pipeline's generation; a refusal by the inbox fails the stage with `inbox_refused`; a stop while the outcome is unknown cancels the key, and each of the inbox's three answers settles the run as section 5.4 says; a lost cancel answer is asked for again; a restart while delivery is unknown leaves the run `waiting`, starts no new run of that pipeline, and settles it when the inbox does; a stop by the time limit, then delivery unknown, then a restart, then not delivered ends the stage as `failed {timeout}` and counts towards the failure rule; a session the binding does not name cannot be woken; the run ends at acceptance and holds nothing in the session |
@@ -1101,6 +1107,15 @@ number, so "the target session has a finite request budget" is always
 true and tests nothing. It is gone from section 3, and the replies above
 that mention it are history. A woken session is bounded by its own budget,
 which the kernel enforces (section 4.2).
+
+**Last corrections.** The reviewer's closure check found the document
+ready, with one wording point: section 5.1 now says the orchestrator keeps
+no model credential, and that a model key passes through its host on the
+way to a relay. The automated reviewer found two tests that did not match
+the text. A removed pipeline is refused by the custodian as
+`unknown_binding`, and an expired credential is refused by the host, not
+the custodian (section 4.1; slices 8 and 10). After three failures no
+scheduled or event run starts, and "run now" still does (slice 12).
 
 The reviewer also gave its own view of section 11, against the earlier
 list. On decisions 3 and 5 to 10 it agrees with this revision. Decision 2
