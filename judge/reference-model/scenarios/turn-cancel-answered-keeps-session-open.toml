@@ -1,0 +1,45 @@
+format = 1
+id = "turn-cancel-answered-keeps-session-open"
+row = "T5"
+title = "A cancel the instance answers in time ends the turn cancelled and leaves the session open"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", error = true }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.ended t1 reason=cancelled"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }

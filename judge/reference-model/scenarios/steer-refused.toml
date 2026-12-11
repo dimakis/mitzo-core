@@ -1,0 +1,56 @@
+format = 1
+id = "steer-refused"
+row = "T9"
+title = "A steer naming another turn is stale, one with no running turn is refused, and one past the limit is refused"
+
+[[step]]
+action = "config"
+input = { steers_per_turn = 1 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st2" }
+expect = { reply = "limit" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t0", steer = "st3" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "queued" }
+expect = {}
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "completed" }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st4" }
+expect = { reply = "no_running_turn" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

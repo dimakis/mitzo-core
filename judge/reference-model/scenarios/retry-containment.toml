@@ -1,0 +1,49 @@
+format = 1
+id = "retry-containment"
+row = "S7"
+title = "The owner's retry of an unavailable session stops it again"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "scan_failed" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "unavailable" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.retry"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.stopping s1 cause=retry"]] }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.quiesced s1"],
+  ["session.cleanup s1"],
+] }

@@ -1,0 +1,42 @@
+format = 1
+id = "two-steers-left-over-end-instance"
+row = "T10"
+title = "Two left-over steers end the instance; neither becomes a turn"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st2" }
+expect = { reply = "ok", sent = ["harness steer st2"] }
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "queued" }
+expect = {}
+
+[[step]]
+action = "harness.input"
+input = { input = "st2", event = "queued" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.stopping s1 cause=steer_unresolved", "steer.discarded st1", "steer.discarded st2", "turn.ended t1 reason=completed"]] }

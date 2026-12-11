@@ -1,0 +1,48 @@
+format = 1
+id = "cmd-cancel-by-state"
+row = "CMD-cancel"
+title = "Cancel has no effect once the session is stopping, quiesced, unavailable or closed"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "no_effect" }

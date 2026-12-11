@@ -1,0 +1,38 @@
+format = 1
+id = "cmd-budget-by-state"
+row = "CMD-budget"
+title = "A change to a session's budget is recorded in every state but closed"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.budget"
+input = { value = 5 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["budget.session s1 value=5 unit=requests"]] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "session.budget"
+input = { value = 6 }
+expect = { reply = "closed" }

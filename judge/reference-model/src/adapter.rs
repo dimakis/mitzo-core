@@ -15,7 +15,7 @@ use toml::{Table, Value};
 
 use crate::config::Config;
 use crate::fault::Fault;
-use crate::model::{Effect, Mode, Model, Via};
+use crate::model::{Caller, Effect, Mode, Model, Via};
 
 /// Drives the reference model, optionally with planted faults.
 #[derive(Debug)]
@@ -136,6 +136,11 @@ fn args(step: &Step) -> Result<String, AdapterError> {
     }
 }
 
+fn caller(step: &Step) -> Result<Caller, AdapterError> {
+    Caller::parse(text(step, "caller", Some("owner"))?)
+        .ok_or_else(|| bad(step, "caller is owner or provider:<name>"))
+}
+
 fn strings(items: Vec<String>) -> Value {
     Value::Array(items.into_iter().map(Value::String).collect())
 }
@@ -197,7 +202,17 @@ impl Adapter for ModelAdapter {
                 let mode = Mode::parse(text(step, "mode", Some("agent"))?)
                     .ok_or_else(|| bad(step, "mode is ask, agent or auto"))?;
                 let overrides = list(step, "overrides")?;
-                self.model().open(&s, mode, &overrides)
+                let caller = caller(step)?;
+                let opened_for = opt_text(step, "opened_for")?.map(str::to_owned);
+                let config = args(step)?;
+                self.model().open(
+                    &s,
+                    mode,
+                    &overrides,
+                    &caller,
+                    opened_for.as_deref(),
+                    &config,
+                )
             }
             "start" => {
                 // Open, launch and submit: the common preamble, as one step.
@@ -206,13 +221,14 @@ impl Adapter for ModelAdapter {
                 let overrides = list(step, "overrides")?;
                 let turn = text(step, "turn", Some("t1"))?.to_owned();
                 let m = self.model();
-                m.open(&s, mode, &overrides);
+                m.open(&s, mode, &overrides, &Caller::Owner, None, "");
                 m.launch(&s, true);
-                m.submit(&s, &turn, "owner", None)
+                m.submit(&s, &turn, &Caller::Owner, None, None)
             }
             "turn.submit" => {
                 let turn = text(step, "turn", None)?.to_owned();
-                let origin = text(step, "origin", Some("owner"))?.to_owned();
+                let caller = caller(step)?;
+                let for_call = opt_text(step, "for_call")?.map(str::to_owned);
                 let stale = flag(step, "stale", false)?;
                 let m = self.model();
                 let revision = if stale {
@@ -220,7 +236,21 @@ impl Adapter for ModelAdapter {
                 } else {
                     None
                 };
-                m.submit(&s, &turn, &origin, revision)
+                m.submit(&s, &turn, &caller, for_call.as_deref(), revision)
+            }
+            "turn.steer" => {
+                let turn = text(step, "turn", None)?.to_owned();
+                let label = text(step, "steer", None)?.to_owned();
+                let caller = caller(step)?;
+                let for_call = opt_text(step, "for_call")?.map(str::to_owned);
+                self.model()
+                    .steer(&s, &turn, &label, &caller, for_call.as_deref())
+            }
+            "session.retry" => self.model().retry(&s),
+            "session.abandon" => self.model().abandon(&s),
+            "session.budget" => {
+                let value = number(step, "value")?;
+                self.model().set_budget(&s, value)
             }
             "turn.cancel" => {
                 let turn = text(step, "turn", None)?.to_owned();
@@ -261,7 +291,12 @@ impl Adapter for ModelAdapter {
                     _ => return Err(bad(step, "result is quiesced or unavailable")),
                 };
                 let reason = text(step, "reason", Some("scan_failed"))?.to_owned();
-                self.model().containment(&s, quiesced, &reason)
+                let cleanup_fails = match step.input.get("cleanup_fails") {
+                    None => 0,
+                    Some(_) => number(step, "cleanup_fails")?,
+                };
+                self.model()
+                    .containment(&s, quiesced, &reason, cleanup_fails)
             }
             "relay.fail" => self.model().relay_fail(&s),
             "clock.advance" => {
@@ -301,7 +336,26 @@ impl Adapter for ModelAdapter {
             }
             "harness.turn_result" => {
                 let error = flag(step, "error", false)?;
-                self.model().turn_result(&s, error)
+                let input = opt_text(step, "input")?.map(str::to_owned);
+                self.model().turn_result(&s, error, input.as_deref())
+            }
+            "harness.input" => {
+                let input = text(step, "input", None)?.to_owned();
+                let event = text(step, "event", None)?.to_owned();
+                if !matches!(
+                    event.as_str(),
+                    "queued" | "started" | "completed" | "cancelled"
+                ) {
+                    return Err(bad(
+                        step,
+                        "event is queued, started, completed or cancelled",
+                    ));
+                }
+                self.model().input_event(&s, &input, &event)
+            }
+            "harness.announce" => {
+                let input = text(step, "input", None)?.to_owned();
+                self.model().announce(&s, &input)
             }
             "harness.exit" => self.model().harness_exit(&s),
             "harness.violation" => self.model().harness_violation(&s),
@@ -366,6 +420,14 @@ impl Adapter for ModelAdapter {
                 return Ok(Value::Table(table));
             }
             "observe.hold" => return Ok(one("shown", strings(self.model().hold(&s)))),
+            "observe.steer" => {
+                let label = text(step, "steer", None)?.to_owned();
+                let state = self
+                    .model()
+                    .steer_state(&label)
+                    .map_or("none", |x| x.name());
+                return Ok(one("state", Value::String(state.to_owned())));
+            }
             "observe.counter" => {
                 let name = text(step, "name", None)?.to_owned();
                 let count = i64::try_from(self.model().counter(&name)).unwrap_or(i64::MAX);

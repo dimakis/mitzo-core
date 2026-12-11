@@ -1,0 +1,46 @@
+format = 1
+id = "cmd-steer-by-state"
+row = "CMD-steer"
+title = "A steer is refused in every state but open with a running turn"
+
+[[step]]
+action = "session.open"
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "a" }
+expect = { reply = "no_running_turn" }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness prompt t1"] }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "b" }
+expect = { reply = "no_running_turn" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "c" }
+expect = { reply = "no_running_turn" }
+
+[[step]]
+action = "observe.steer"
+input = { steer = "a" }
+expect = { state = "none" }

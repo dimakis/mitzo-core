@@ -1,0 +1,29 @@
+format = 1
+id = "turn-submit-starts-turn"
+row = "T1"
+title = "A submit to an open session with no turn starts one and writes its prompt"
+
+[[step]]
+action = "session.open"
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness prompt t1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.started t1 origin=owner"]] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }

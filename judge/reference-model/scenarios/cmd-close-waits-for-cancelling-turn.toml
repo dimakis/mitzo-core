@@ -1,0 +1,33 @@
+format = 1
+id = "cmd-close-waits-for-cancelling-turn"
+row = "CMD-close"
+title = "A close while a turn is already cancelling is recorded and waits for that turn"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.close_requested s1"]] }
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.stopping s1 cause=close", "turn.ended t1 reason=cancelled"]] }

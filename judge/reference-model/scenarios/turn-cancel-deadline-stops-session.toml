@@ -1,0 +1,29 @@
+format = 1
+id = "turn-cancel-deadline-stops-session"
+row = "T6"
+title = "A cancel the instance does not answer in time ends the turn and stops the session"
+
+[[step]]
+action = "config"
+input = { cancel_deadline = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.stopping s1 cause=cancel_deadline", "turn.ended t1 reason=cancelled"]] }
