@@ -1,6 +1,6 @@
 # Rooms: one group chat for the whole cycle
 
-**Status: design, revision 12. Nothing here is built.** It contains no
+**Status: design, revision 13. Nothing here is built.** It contains no
 implementation. The owner decided every question in section 10 on
 2026-12-11. Before that the design was reviewed by an independent reviewer
 of a different model family and by this repository's automated reviewer,
@@ -8,11 +8,14 @@ and every finding is answered in the text (section 7). Section 12 lists
 what has not been verified.
 
 **Two documents this one cites.** "The kernel design note" is revision 20
-of the kernel design note, accepted, at commit 2e4f6ef0. It is cited by
-section and row, such as "kernel 3.5" and "row T1", and nothing is quoted
-from it. This document was written against revision 19; section 12 lists
+of the kernel design note, accepted, at commit 2e4f6ef0. It is kept in the
+owner's private workspace and is not published in this repository. The
+owner approved citing it here in this form on 2026-12-11: by revision,
+commit, section and row, such as "kernel 3.5" and "row T1", with nothing
+quoted from it. Where this document says what the kernel does, the note
+governs. This document was written against revision 19; section 12 lists
 where revision 20 says something different. "The application's design" is
-`docs/app.md`.
+[`docs/app.md`](app.md), in this repository.
 
 ## 0. The answer in ten lines
 
@@ -362,7 +365,8 @@ Every limit is enforced from recorded facts. None is a sentence in a prompt.
 **The budget is the number of agents' deliveries dispatched since the
 owner's last act in the room.** The owner's acts are: a post with a
 mention, Continue, and Go on a stop. Each starts a new **window** with a
-count of zero, when the room records it.
+count of zero, when the room records it. Not yet and Drop are his taps
+too, and they start no window (section 4.5).
 
 **A slot is taken at dispatch, not when the post is made**, and it belongs
 to the window it was taken in. The dispatch check (section 4.5) takes one
@@ -429,6 +433,11 @@ see. An implementer is started when the owner mentions it or taps Go. Once
 started it stays started, and agents can route to it within the budget: the
 fix rounds of section 3.6 do not stop again. The owner can reset it. If a
 member's mode later changes away from Ask, it counts as not started.
+
+**The stop card offers Go and Not yet.** Go starts the implementer and
+releases the delivery that raised the stop. Not yet drops that delivery and
+leaves the implementer not started. Section 4.5 says what each does to the
+room's hold.
 
 **The mode that counts is the mode at dispatch.** A member that was in Ask
 when it was mentioned, and that the owner switches to Auto while the
@@ -548,8 +557,31 @@ Two kinds of wait, and one closed list of reasons for each.
 
 | Kind | Reasons | How it ends |
 |---|---|---|
-| **Held**: the whole room, until the owner's tap in the room | `turn_budget`, `no_progress`, `start_implementing`, `interrupted` (the kernel restarted), `stopped` (the owner stopped a member or the room) | Continue or Go lifts the hold and starts a new window; waiting deliveries then go through the check in order. Drop discards them. |
+| **Held**: the whole room, until the owner's tap in the room | `turn_budget`, `no_progress`, `start_implementing`, `interrupted` (the kernel restarted), `stopped` (the owner stopped a member or the room) | Only the owner's tap on the hold: Continue, Go, Not yet or Drop, as the next table says |
 | **Waiting**: clears without a tap in the room | `recipient_busy`; `held_by_owner`: the owner stopped that member in its own chat, which holds its inbox until he lifts it; `needs_owner` | The turn ends, the owner lifts the hold, or the owner resolves what is blocking where it is shown. The room does not route around any of them. |
+
+**How a hold ends.** Only by the owner's tap on it. Which taps the room
+offers depends on the reason:
+
+| Tap | Offered on | What it does |
+|---|---|---|
+| **Continue** | `turn_budget`, `no_progress`, `interrupted`, `stopped` | Ends the hold and starts a new window. The waiting deliveries then go through the check in order. |
+| **Go** | `start_implementing` | Marks that implementer started in this room, ends the hold and starts a new window. The delivery that raised the stop then goes through the check with the others, in order. |
+| **Not yet** | `start_implementing` | Drops the one delivery that raised the stop. No turn starts and the implementer stays not started. The hold ends and no new window starts: the other waiting deliveries go through the check in order, in the window they were in. |
+| **Drop** | Every hold | Discards every waiting delivery of the room and ends the hold. No new window starts, so a budget that was used is still used. |
+
+- **Only Go releases the delivery behind a `start_implementing` hold.**
+  Continue is not offered on that hold: the delivery would fail check 6
+  again.
+- **Not yet answers one delivery.** Another delivery to that implementer,
+  waiting or later, fails check 6 in its turn and raises a new stop.
+- **The answer to a stop is recorded** as a `status` entry caused by the
+  `stop` entry. No member is given a turn by it; members see it with
+  `room.read`.
+- **The owner's own post does not end a hold.** It routes his message and
+  starts a new window (section 4.1). If he mentions the implementer himself
+  while its stop is open, the implementer is started (section 4.3), and the
+  card still waits for Go or Not yet.
 
 **What blocks on the owner**, exactly four things:
 
@@ -820,7 +852,7 @@ both:
 So the code that handles an agent's input runs in a process that cannot
 make an owner's command. **The room's store belongs to services and only
 services write it.** The gateway reads it and never writes it. The
-owner's post, and his Continue, Go, Drop and the hold of a Stop, reach
+owner's post, and his Continue, Go, Not yet, Drop and the hold of a Stop, reach
 the room's record through the gateway's one channel to services. What
 they release is delivered by services, with the agent's origin, and
 nothing in a row that services own is ever sent in the owner's name.
@@ -1107,7 +1139,9 @@ mention is his act and is not checked.
   unavailable, or stop incomplete.
 - **The owner's own message** shows what became of it for each member it
   mentions, in the kernel's words.
-- **The budget line** holds Continue when the room is held.
+- **A held room** shows its reason and the taps section 4.5 gives for it:
+  Continue on the budget line, Go and Not yet on a stop card, and Drop in
+  the room's menu.
 - **Room settings**: the turn budget.
 - The owner approves a mock of this view before slice 7 is built.
 
@@ -1172,7 +1206,7 @@ its session inbox, and interface 2 of section 5.1 is settled.
 | # | Slice | Acceptance tests |
 |---|---|---|
 | 1 | **Walking skeleton.** The store; `room.post` and `room.read`; the owner's mention through the gateway; reading entries from a cursor. | The owner's mention gives the member exactly one input, with origin `owner` and exactly his text. The member's post appears once, attributed by the calling session's identifier. A message with no mention causes no turn. A call from a session that is not a member is refused. A member in Ask posts with no approval, and another effectful tool call by it asks. `room.read` returns the mention, the members and the entries since the caller's previous delivery, and writes nothing. A turn that completes without a post leaves one status entry. |
-| 2 | **Agent routing and the turn budget.** `mention`; hand-over to the session inbox; the dispatch check; the budget; the loop rule; Continue and Drop. | An agent's mention causes one turn with origin `agent:<sender>` and exactly the post's text, also when the recipient was busy and the post had completed. A busy recipient gets it once, after its turn ends, and never as a steer. A fourth waiting message is refused. With the budget at 2, the third agent mention is held and Continue releases it. Two exchanges with no pin or verdict hold the next. Continue releases a `no_progress` hold: the held delivery is dispatched, and the room is held again only after two more such exchanges in the new window. `@name` in quoted or pasted text routes nothing. The module exposes no tool that changes a member, a setting or a hold. Two deliveries wait with one slot left: one is dispatched and the other holds the room `turn_budget`. The owner mentions someone while deliveries wait: the count restarts, and an attempt dispatched before that is not counted after it. An attempt the kernel refuses releases its slot once, and its retry takes one again; a delivery dropped before its attempt was handed over gives its slot back, and one whose attempt was handed over with no answer, or was admitted, keeps it. With a budget of one and a lost answer, recovering the attempt reuses its slot: it is neither blocked by it nor charged twice. A slot released after the owner's act changes nothing in the new window. |
+| 2 | **Agent routing and the turn budget.** `mention`; hand-over to the session inbox; the dispatch check; the budget; the loop rule; Continue and Drop. | An agent's mention causes one turn with origin `agent:<sender>` and exactly the post's text, also when the recipient was busy and the post had completed. A busy recipient gets it once, after its turn ends, and never as a steer. A fourth waiting message is refused. With the budget at 2, the third agent mention is held and Continue releases it. Two exchanges with no pin or verdict hold the next. Continue releases a `no_progress` hold: the held delivery is dispatched, and the room is held again only after two more such exchanges in the new window. `@name` in quoted or pasted text routes nothing. The module exposes no tool that changes a member, a setting or a hold. Two deliveries wait with one slot left: one is dispatched and the other holds the room `turn_budget`. The owner mentions someone while deliveries wait: the count restarts, and an attempt dispatched before that is not counted after it. An attempt the kernel refuses releases its slot once, and its retry takes one again; a delivery dropped before its attempt was handed over gives its slot back, and one whose attempt was handed over with no answer, or was admitted, keeps it. With a budget of one and a lost answer, recovering the attempt reuses its slot: it is neither blocked by it nor charged twice. A slot released after the owner's act changes nothing in the new window. Drop on a room held `turn_budget` discards the waiting deliveries and ends the hold with no new window: the next agent mention holds the room again. |
 | 3 | **Tool durability and reconciliation.** One durable step for each tool; the durable "not applied"; reconciliation that rooms starts itself; the recovery hold shown. | **With the kernel alive throughout**, the provider is killed after an invoke left and before any write, and returns after the deadline with no record of the invoke: the operation reconciles `failed` with no query from the kernel and no owner action, a late invoke for it is refused, and the member takes its next turn. Killed after the write: it reconciles `completed`, with one entry and one delivery. A slow invoke and the reconciliation run at once: exactly one of applied and not applied is recorded. With the store unreadable, nothing is sent, the member shows blocked, and an acknowledgement unblocks it. A turn is cancelled with an effectful tool running, and the member then proposes `room.pin` and `room.post` together: each raises its own approval, each shows the operation at risk, and the room shows both and the hold. After a release, an earlier operation fails late: the hold is shown again and the next room act asks. |
 | 4a | **Delivery under restarts.** Frozen attempts; services restart; kernel restart; a steer that becomes a turn; a post whose turn then fails. | Services crash after the kernel admitted a delivery and before its receipt was recorded, and new entries arrive meanwhile: on return the same command is repeated, the original receipt comes back, and the member has had one turn with the original text. A definitive `stale` refusal is followed by a new attempt with a new identifier. Services restart in the middle of several deliveries: none is lost and none repeated. The kernel restarts: nothing is re-run, nothing waiting is sent, and the room is held `interrupted`. A busy member's leftover steer from the owner becomes its next turn before a waiting room message: the message is delivered once, after that turn. A member posts with a mention and its turn then fails: the post and the recipient's turn stand, and a status entry shows the failure. The kernel restarts and cannot show one member's session quiesced: that member shows unavailable, the room dispatches nothing, and Continue alone does not clear it. |
 | 4b | **The owner's post.** One identifier from the device; the gateway's record; the room's record; each member's outcome. | The gateway crashes after the room recorded the owner's post and before the kernel admitted it, and in the other order: in both, the room has the post once and the member has the message once. A post that reached one of two members shows that. An owner's steer that the kernel records as discarded, or as delivery unknown, is shown and is not sent again by itself. |
@@ -1181,7 +1215,7 @@ its session inbox, and interface 2 of section 5.1 is settled.
 | 5c | **What a stopped member shows** (section 4.6): the request, containment, and an incomplete stop. | A restart is admitted while a turn is cancelling: the member shows stopping until containment reports, then stopped. A restart is answered `no_effect` on a session that is already quiesced: the member shows stopped at once, with no receipt. The same, with a handed-over, unanswered command that names the session's current revision: the member shows "quiesced, stop unconfirmed", not stopped; when that command's receipt arrives as a refusal, or the session is seen at another revision, it shows stopped; when the command is admitted late instead, the member shows running and the stop incomplete. Containment cannot show quiescence: the member shows unavailable, and the room dispatches nothing. The device is lost after the hold and before the restarts: each member not observed quiesced shows stop incomplete, the room dispatches nothing, and services have sent no owner command. A restart is refused as stale: that member shows stop incomplete, and the owner's retry completes it. Two of three members are observed quiesced: the third shows as it is, and the room is not shown as stopped. |
 | 6 | **Pins and verdicts.** `room.pin`, `room.verdict`, superseding, staleness, publishers. | A pin whose hash does not match is refused. A pin that supersedes a pin that is not the latest is refused. A verdict on a superseded pin is refused and names the current one. A verdict goes stale when its pin is superseded. A reviewer's second verdict on a pin replaces its first. A pin with one `approve` and another reviewer's latest `changes` is not approved, and is approved again when that reviewer records `approve`. `incomplete` never counts as an approval. Publishers come from the application's records: a member that only pins another's artifact is not listed; a second session saving the same revision, and the owner saving it again, are added and remove no one. A verdict by a recorded publisher is `no {reviewer_is_publisher}`; by a member with the same model family as a recorded publisher, `no {same_family}`; otherwise `unknown`. No verdict is ever recorded as independent. A refused call leaves no entry in the room. |
 | 7 | **The room view**, after the owner approves its mock. | Every element is drawn from entries and state events alone. The picker yields structured recipients. A reconnecting client shows the same room from its cursor. A member shows working, stopping, unavailable, blocked and a recovery hold from the kernel's state. **Then the owner runs plan, review, revision and approval once on the phone**, with the models and accounts named beforehand, and says whether it is the experience asked for. |
-| 8 | **Stops and "Needs you".** The stop before an implementer; Go and Not yet; what blocks on the owner. | An agent's delivery to an implementer that has not been started holds the room and writes a stop; Go delivers it once. After Go, a further agent mention of that implementer routes. No verdict on the cited pin changes that: an approved object and a rejected one both stop for the owner. An agent's mention of an implementer with no `cites` is refused `cite_required`, and a citation written in the message's text satisfies nothing. A member in Ask is mentioned without `cites` while busy, and the owner switches it to Auto before delivery: the delivery is dropped `cite_required`. The same with `cites`: the room is held `start_implementing`. The stop card shows the cited pin as approved only by each reviewer's latest verdict, and shows a superseded pin or a moved pull-request head as such. While a member's approval is pending, no agent's delivery is dispatched and the owner's mention still routes; a message that was already waiting stays waiting after its recipient is free, and is dispatched exactly once when the approval has been answered. A member with a recovery hold and no approval pending receives its delivery, and its post raises the approval. An approval that expired earlier does not hold the room. A member the owner stopped in its own chat shows `held_by_owner` and gets nothing until he lifts it. A member's mode changing away from Ask makes it not started. |
+| 8 | **Stops and "Needs you".** The stop before an implementer; Go and Not yet; what blocks on the owner. | An agent's delivery to an implementer that has not been started holds the room and writes a stop; Go delivers it once. After Go, a further agent mention of that implementer routes. Not yet drops that delivery and no turn starts: the implementer stays not started, a status entry records the answer, the hold ends with no new window, and a delivery that was waiting for another member is then dispatched in the window it was in. After Not yet, a further agent mention of that implementer stops again. Continue is not offered on a `start_implementing` hold, and the owner's own post does not end one. No verdict on the cited pin changes that: an approved object and a rejected one both stop for the owner. An agent's mention of an implementer with no `cites` is refused `cite_required`, and a citation written in the message's text satisfies nothing. A member in Ask is mentioned without `cites` while busy, and the owner switches it to Auto before delivery: the delivery is dropped `cite_required`. The same with `cites`: the room is held `start_implementing`. The stop card shows the cited pin as approved only by each reviewer's latest verdict, and shows a superseded pin or a moved pull-request head as such. While a member's approval is pending, no agent's delivery is dispatched and the owner's mention still routes; a message that was already waiting stays waiting after its recipient is free, and is dispatched exactly once when the approval has been answered. A member with a recovery hold and no approval pending receives its delivery, and its post raises the approval. An approval that expired earlier does not hold the room. A member the owner stopped in its own chat shows `held_by_owner` and gets nothing until he lifts it. A member's mode changing away from Ask makes it not started. |
 | 9 | **A second engine.** A Codex member, through an adapter the kernel has already admitted. Depends on that adapter and on a second provider in the relay; this slice builds neither. | The adapter's admission evidence covers A1 to A7. The tests of slices 1 to 6 and 8 pass unchanged with a scripted Codex harness. A verdict by a member of the other family on an object a Claude member published is recorded with both engines and as `unknown`, never as independent. An engine with no admitted adapter is not in the picker. An agent's delivery to an implementer on an engine whose mediation is weaker than complete is dropped `weak_mediation`; after the owner allows it for the room, the next one is delivered; a member on that engine in Ask is delivered to without the setting. |
 | 10 | **The build cycle.** Commit and pull-request objects; the pull-request chip; the kernel's approval for opening a pull request shown inline. Depends on the relay slice and a GitHub identity for agents. | A commit pin is refused when the commit does not exist. Against the relay's stub, once the relay slice has the policy: opening a pull request raises an approval in Ask, Agent and Auto, and nothing is sent before it is approved. A pull-request pin shows the gate state the application reports. No route by which a member session can merge exists. When the pull request's live head moves past the pinned head, the pin's verdicts show as stale. A commit's publishers are the sessions whose recorded pushes carried it. A member of another family imports a commit that a Claude member made and makes the first recorded push of it: it is listed as a publisher, and no verdict on that commit is recorded as independent. A Claude member's approval of a commit that a Claude member pushed is `no {same_family}`. The owner pushing it again adds the owner and removes no one. |
 | 11 | **Not built: agents propose members** (section 10, decision 8). Kept as specified in case that decision changes. A fifth tool that opens a session, with `opened_for`. | The proposal asks the owner in every mode. One approval opens exactly one member, with the configuration that was approved. A repeat of the same open with the same configuration returns the same member, whatever its command identifier. The provider loses the receipt of its open and restarts: it repeats the open and gets the same member, and the room has one member. A second, distinct member for the same approval, or a different configuration, is refused. An override that names the tool is refused. |
@@ -1207,7 +1241,7 @@ question, what was decided, and what was set aside.
 | 3 | The room's three effectful tools and the "always asks" mark | **Not marked.** They write only inside the installation, bounded by the room's budget (section 3.4). | Marking them, after which every agent post needs a tap |
 | 4 | When the Codex adapter is built | **Now.** The owner decided this for the kernel as a whole: a second harness kind is in scope, admitted by its own launch manifest (kernel 1). | — |
 | 5 | When building rooms starts | **When the kernel can run the list at the head of section 9**, so that slice 1 is a real journey on the real kernel | Starting earlier, against a stand-in for the kernel |
-| 6 | The earlier implementation in the existing application | **Left as it is.** No repair work on it; only the login pickers that lead nowhere are removed; it is retired with that application. | Deleting it part by part now |
+| 6 | The existing application's own multi-agent feature | **Left as it is.** No repair work on it; only the login pickers that lead nowhere are removed; it is retired with that application. | Deleting it part by part now |
 | 7 | The bounds on a room | **The defaults stand**: 8 agents' deliveries dispatched in one window, one mention for each agent post, 3 messages waiting for a member. **The limits of section 4.7 are accepted**: no bound on elapsed time and none on members working at once. | A time check on agents' mentions; a cap on members working at once. Each is one check with no timer if it is wanted later. |
 | 8 | Who adds members | **Only the owner.** An agent asks in the room and the owner taps Add. | An agent proposing a member that the owner approves each time. Slice 11 specifies it and is not built. |
 | 9 | What a new member can read of the room | **The objects, and entries from when it joined**, with a tick box to include the conversation before that | Always the whole conversation |
@@ -1278,8 +1312,10 @@ question, what was decided, and what was set aside.
   application does that, and this design does not ask them to.
 - **The dispatch check, the hand-over step, one identifier for the owner's
   room post and a recorded Stop are requirements on the application's
-  design** (section 5.4). This text has not been checked against the
-  application's design as it now stands.
+  design** (section 5.4). The application's design, as merged, states
+  them (its sections 3.4, 4.5, 5.1 and 5.4). Its sections 4.5 and 5.1 were
+  searched and not read again in full for this document, so the two texts
+  have not been compared line by line.
 - **A mode change between the dispatch check and the kernel's admission is
   not caught** (section 4.5). An implementer that was never started can
   receive a delivery that way.
@@ -1294,8 +1330,8 @@ question, what was decided, and what was set aside.
 - **Whether a Codex adapter can meet A2 and A3** is not known. Its protocol
   was not read for this document.
 - **The line budgets and default limits** are estimates.
-- **The size and state of the earlier implementation** were not measured
-  for this document.
+- **The size and state of the existing application's multi-agent
+  feature** were not measured for this document.
 
 **Where revision 20 says something different.** This document was written
 against revision 19 of the kernel design note. It cites revision 20, which
