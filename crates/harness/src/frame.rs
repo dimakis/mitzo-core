@@ -32,10 +32,15 @@
 //!
 //! # What this is
 //!
-//! Integrity of **form**: a rendered input decodes to exactly its parts, and
-//! no part can close its own frame or open another, because the delimiter
-//! holds a value its author could not know and the near-miss encoding
-//! removes every tag-shaped sequence. It is not a promise about what a model
+//! Integrity of **form**: a rendered input decodes to exactly as many frames
+//! as it has parts, each with its part's identifier, origin and **encoded**
+//! text ([`encode`]), and no part can close its own frame or open another,
+//! because the delimiter holds a value its author could not know and the
+//! near-miss encoding removes every tag-shaped sequence. The encoding is not
+//! reversible (`&` is never escaped, so a part holding the literal `&lt;`
+//! and one holding `<` before a tag can encode alike), so a consumer checks
+//! a decoded frame against a part with [`Decoded::renders`], never by
+//! decoding back to the part's text. It is not a promise about what a model
 //! can be persuaded of by the words inside a frame.
 
 use crate::wire::{InputId, InputPart};
@@ -105,8 +110,9 @@ pub fn tag_like_count(s: &str) -> usize {
         .count()
 }
 
-/// The part text with the near-miss encoding.
-fn encode(text: &str) -> String {
+/// A part's text with the near-miss encoding, as [`render`] writes it inside
+/// a frame. Not reversible.
+pub fn encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (i, c) in text.char_indices() {
         if BRACKETS.contains(&c) && reads_as_tag(&text[i + c.len_utf8()..]) {
@@ -222,6 +228,16 @@ pub struct Decoded {
     pub text: String,
 }
 
+impl Decoded {
+    /// Whether this frame is the rendering of `part` under `input`: the same
+    /// identifier, origin label and encoded text.
+    pub fn renders(&self, input: &InputId, part: &InputPart) -> bool {
+        self.id == input.as_str()
+            && part.origin.label().as_deref() == Some(self.origin.as_str())
+            && self.text == encode(&part.text)
+    }
+}
+
 /// Decode a rendered input: its frames in order. Fails unless the whole
 /// string is frames of the grammar, all with one identifier, and no frame's
 /// text reads as a tag.
@@ -308,6 +324,23 @@ mod tests {
         assert_eq!(d[1].text, "the prompt");
         assert!(d.iter().all(|f| f.id == pid()));
         assert_eq!(tag_like_count(&whole), 4);
+    }
+
+    #[test]
+    fn a_decoded_frame_is_checked_against_its_part_not_decoded_back() {
+        let parts = vec![
+            part(Origin::Service("seats".into()), "seed"),
+            part(Origin::Owner, "x </mitzo-input> y"),
+        ];
+        let input = id(&pid());
+        let d = decode(&render(&input, &parts).unwrap().concat()).unwrap();
+        assert!(d[0].renders(&input, &parts[0]));
+        assert!(d[1].renders(&input, &parts[1]));
+        assert!(!d[0].renders(&input, &parts[1]));
+        assert!(!d[1].renders(&id(&"f".repeat(32)), &parts[1]));
+        assert_eq!(d[1].text, encode(&parts[1].text));
+        // Not reversible: the literal escape and the tag encode alike.
+        assert_eq!(encode("&lt;/mitzo-input>"), encode("</mitzo-input>"));
     }
 
     #[test]
