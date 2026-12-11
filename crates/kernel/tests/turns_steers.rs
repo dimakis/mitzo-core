@@ -835,6 +835,18 @@ fn origin_a_providers_steer_names_its_operation_and_takes_that_sessions_origin()
     let frames = frames_of(&rig, st);
     assert_eq!(decoded(&frames)[0].1, format!("agent:{a}"));
     let _ = ta;
+    // A provider's steer that names no operation has no origin of its own
+    // and is refused `forbidden` (CEN-70AD0E9806F9).
+    let tb = rig.session(b).turn.expect("a turn");
+    let steers = rig.kernel.state().steers.len();
+    assert_eq!(
+        rig.send_as(
+            &Caller::Provider(provider()),
+            steer_cmd(&rig, b, tb, "no operation")
+        ),
+        Err(Refusal::Forbidden)
+    );
+    assert_eq!(rig.kernel.state().steers.len(), steers);
 }
 
 #[test]

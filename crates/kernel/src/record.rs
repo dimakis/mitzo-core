@@ -51,6 +51,38 @@ pub struct Step {
 /// Interim, see r21 question: the note bounds records, not command IDs.
 pub const COMMAND_ID_BOUND: usize = 256;
 
+/// Step 2: a command ID the kernel accepts: at most [`COMMAND_ID_BOUND`]
+/// bytes of printable ASCII other than `"` and `\`. Such an ID encodes to
+/// exactly its own length, which is what [`Step::framing`] charges for, so
+/// no step a command causes can carry more than the reserve paid for.
+pub fn command_id_valid(id: &str) -> bool {
+    id.len() <= COMMAND_ID_BOUND
+        && id
+            .bytes()
+            .all(|b| (0x20..=0x7e).contains(&b) && b != b'"' && b != b'\\')
+}
+
+/// Step 4: who sent a command, as authenticated, so that one caller's
+/// command IDs never collide with another's (section 3.6).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallerId {
+    /// The owner.
+    #[default]
+    Owner,
+    /// A configured service, by name.
+    Service(ProviderName),
+    /// A configured provider, by name.
+    Provider(ProviderName),
+}
+
+impl CallerId {
+    /// Whether it is the owner (the default, not written out).
+    pub fn is_owner(&self) -> bool {
+        *self == Self::Owner
+    }
+}
+
 impl Step {
     /// Encode as a journal payload.
     pub fn encode(&self) -> Vec<u8> {
@@ -310,6 +342,9 @@ pub enum Record {
     /// step as the command's effect, so a duplicate finds its receipt.
     #[serde(rename = "command.admitted")]
     CommandAdmitted {
+        /// Who sent it (step 4 keys duplicates by it).
+        #[serde(default, skip_serializing_if = "CallerId::is_owner")]
+        caller: CallerId,
         /// Its scope.
         scope: Scope,
         /// What it was, for the reserve's accounting.

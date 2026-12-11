@@ -617,7 +617,9 @@ impl<S: Storage> Kernel<S> {
     fn admit(&mut self, caller: &Caller, raw: &[u8], now: u64) -> Result<Answer, Refusal> {
         // Step 2.
         let env: CommandEnvelope = serde_json::from_slice(raw).map_err(|_| Refusal::Invalid)?;
-        if env.id.0.len() > crate::record::COMMAND_ID_BOUND || !env.command.validate() {
+        // A command ID is bounded and of printable ASCII other than `"` and
+        // `\`, so its encoded size is its length (section 3.10).
+        if !crate::record::command_id_valid(&env.id.0) || !env.command.validate() {
             return Err(Refusal::Invalid);
         }
         // Section 3.11 (`POL-override`): an override list that names a tool
@@ -635,7 +637,18 @@ impl<S: Storage> Kernel<S> {
         // Steps 4 and 5.
         let scope = env.command.scope();
         let digest = Digest::of(&env.command.canonical());
-        if let Some((d, receipt)) = self.state.dedup.get(&(scope, env.id.clone())) {
+        // Keyed by the authenticated caller: another caller's command with
+        // the same ID is a separate command, and never learns of this one.
+        let caller_id = match caller {
+            Caller::Service(name) => crate::record::CallerId::Service(name.clone()),
+            Caller::Provider(name) => crate::record::CallerId::Provider(name.clone()),
+            Caller::Owner | Caller::Unauthenticated => crate::record::CallerId::Owner,
+        };
+        if let Some((d, receipt)) =
+            self.state
+                .dedup
+                .get(&(caller_id.clone(), scope, env.id.clone()))
+        {
             return if *d == digest {
                 Ok(Answer::Duplicate(receipt.clone()))
             } else {
@@ -672,6 +685,7 @@ impl<S: Storage> Kernel<S> {
         let method = env.command.method();
         let subject = env.command.subject();
         let admitted = |admitted: Admitted| Record::CommandAdmitted {
+            caller: caller_id.clone(),
             scope,
             method,
             digest,
