@@ -8,8 +8,11 @@ on:
   workflow_run:
     workflows: [Centaur review event]
     types: [completed]
+  # The fallback for wakes GitHub drops or replaces (see the concurrency group).
+  # Every 30 minutes: each run re-reads every open PR on the App installation
+  # shared by every gated repository.
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '*/30 * * * *'
   issue_comment:
     types: [created, edited, deleted]
   workflow_dispatch:
@@ -29,12 +32,22 @@ jobs:
         github.event.workflow_run.event == 'pull_request') &&
       (github.event_name != 'issue_comment' || github.event.issue.pull_request)
     runs-on: ubuntu-latest
-    # Serializes verdict writes. GitHub keeps only one pending run per group and a
-    # newer one cancels it, so every run reconciles all open PRs (see the script).
-    # Job-level, after `if`: a filtered event must never take the pending slot,
-    # cancel a queued review wake and then skip without reconciling.
+    # GitHub keeps one pending job per group and a newer one cancels it. Groups
+    # are per PR, so a newer wake replaces only an older wake for the same PR (it
+    # re-reads the same PR anyway), and the scheduled fallback has its own group
+    # that no PR event can cancel. Overlapping writers on one PR are ordered by
+    # the report revision each status records (see the script).
+    # Job-level, after `if`: a filtered event must never take a pending slot.
     concurrency:
-      group: centaur-status-writer
+      group: >-
+        centaur-status-writer-${{ github.event_name == 'schedule' && 'schedule' ||
+        (github.event.issue.number || github.event.inputs.pr_number ||
+        github.event.workflow_run.pull_requests[0].number) &&
+        format('pr-{0}', github.event.issue.number || github.event.inputs.pr_number ||
+        github.event.workflow_run.pull_requests[0].number) ||
+        github.event.workflow_run.head_branch && format('fork-{0}-{1}',
+        github.event.workflow_run.head_repository.full_name,
+        github.event.workflow_run.head_branch) || 'unresolved' }}
       cancel-in-progress: false
     # This environment MUST allow deployment only from the default branch.
     # Its dedicated App key must never be a repository-level secret.
@@ -57,34 +70,60 @@ jobs:
           github-token: ${{ steps.status-token.outputs.token }}
           script: |
             const repo = {owner: context.repo.owner, repo: context.repo.repo};
-            const target = context.payload.pull_request?.number ?? context.payload.issue?.number ??
+            const input = context.payload.pull_request?.number ?? context.payload.issue?.number ??
               Number(context.payload.inputs?.pr_number);
-            if (!Number.isNaN(target) && (!Number.isSafeInteger(target) || target <= 0))
+            if (!Number.isNaN(input) && (!Number.isSafeInteger(input) || input <= 0))
               throw new Error('Invalid PR');
-            // workflow_run is only a wake-up signal. Fork runs can omit PR
-            // associations; never trust their head SHA, artifacts or conclusion.
-            // Every run, targeted or not, re-fetches every open PR and authoritative
-            // report: GitHub keeps one pending run per concurrency group and a newer
-            // one cancels it, so the surviving run must cover any wake it replaced.
-            // The targeted PR goes first; unchanged verdicts publish nothing.
-            // One PR's failure (for example a commit at GitHub's 1000-status cap)
-            // must not stop every later PR; the run still fails and names it.
+            // Event-scoped: a PR, review, comment or dispatch event reconciles only its
+            // own PR. Re-reading every open PR on every event exhausted the one App
+            // installation shared by every gated repository (about 434 reads per run
+            // here; 9 Dec 2026). Only the scheduled fallback reconciles all open PRs.
+            // workflow_run is only a wake-up signal: its PR numbers select what to
+            // re-read, and its head SHA, conclusion and artifacts are never trusted.
+            const listOpen = params => github.paginate(github.rest.pulls.list,
+              {...repo, state: 'open', per_page: 100, ...params});
+            const signal = context.payload.workflow_run;
             const failures = [];
-            const numbers = target > 0 ? [target] : [];
-            // A failed list must not cost the targeted wake its own status. It is
-            // reported separately: it is not a failed PR.
             let listError = null;
-            try {
-              const candidates = await github.paginate(github.rest.pulls.list,
-                {...repo, state: 'open', per_page: 100});
-              numbers.push(...candidates.map(pr => pr.number));
-            } catch (error) {
-              listError = error?.message ?? String(error);
+            let numbers = null;
+            if (input > 0) numbers = [input];
+            else if (signal) {
+              numbers = (signal.pull_requests ?? []).map(pr => pr.number)
+                .filter(number => Number.isSafeInteger(number) && number > 0);
+              const headRepo = signal.head_repository?.full_name;
+              const branch = signal.head_branch;
+              // GitHub omits pull_requests for fork PRs: match the head instead.
+              if (!numbers.length && headRepo && branch) {
+                try {
+                  numbers = (await listOpen({head: `${headRepo.split('/')[0]}:${branch}`}))
+                    .filter(pr => pr.head?.repo?.full_name === headRepo && pr.head?.ref === branch)
+                    .map(pr => pr.number);
+                } catch (error) {
+                  listError = error?.message ?? String(error);
+                }
+              }
+              if (!numbers.length && listError === null) {
+                core.notice('Centaur status: signal names no open PR; the scheduled reconciliation covers it');
+                return;
+              }
+            } else {
+              try {
+                numbers = (await listOpen({})).map(pr => pr.number);
+              } catch (error) {
+                listError = error?.message ?? String(error);
+                numbers = [];
+              }
             }
+            // One PR's failure (for example a commit at GitHub's 1000-status cap)
+            // must not stop the others in a scheduled run; the run still fails and names it.
             for (const number of new Set(numbers)) {
             try { await (async () => {
             if (!Number.isSafeInteger(number) || number <= 0) throw new Error('Invalid PR');
-            const {data: pr} = await github.rest.pulls.get({...repo, pull_number: number});
+            const {data: pr, headers: readHeaders} =
+              await github.rest.pulls.get({...repo, pull_number: number});
+            // When this reading started, on GitHub's clock (shared by every runner):
+            // it orders this run's status against overlapping runs (see below).
+            const readAt = Date.parse(readHeaders?.date ?? '') || Date.now();
             if (pr.state !== 'open') return;
             const head = pr.head.sha;
             const reviews = await github.paginate(github.rest.pulls.listReviews,
@@ -92,8 +131,6 @@ jobs:
             const comments = await github.paginate(github.rest.issues.listComments,
               {...repo, issue_number: number, per_page: 100});
             const reviewer = (process.env.CENTAUR_REVIEWER_LOGIN?.trim() || context.repo.owner).toLowerCase();
-            const reports = [...reviews, ...comments].filter(r =>
-              r.user?.login?.toLowerCase() === reviewer && r.body?.includes('## Centaur Review'));
             const timestamp = r => {
               const times = [r.submitted_at, r.created_at, r.updated_at]
                 .filter(value => value !== undefined && value !== null)
@@ -101,8 +138,13 @@ jobs:
               return !times.length || times.some(value => !Number.isFinite(value)) ?
                 NaN : Math.max(...times);
             };
+            // Trusted Centaur reports, oldest first.
+            const reportsIn = (reviewList, commentList) => [...reviewList, ...commentList]
+              .filter(r => r.user?.login?.toLowerCase() === reviewer &&
+                r.body?.includes('## Centaur Review'))
+              .sort((a, b) => timestamp(a) - timestamp(b));
+            const reports = reportsIn(reviews, comments);
             const chronologyKnown = reports.every(r => Number.isFinite(timestamp(r)));
-            reports.sort((a, b) => timestamp(a) - timestamp(b));
             const latest = reports.at(-1);
             const unambiguous = chronologyKnown && latest &&
               (reports.length === 1 || timestamp(latest) !== timestamp(reports.at(-2)));
@@ -135,18 +177,50 @@ jobs:
             // Octokit's method is listCommitStatusesForRef. The former
             // `listCommitStatuses` does not exist, so this read found nothing and
             // every run rewrote every status until commits hit GitHub's cap.
-            const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef,
+            // One page only: the API returns newest first, so our latest status is on
+            // it. Paginating cost nine reads per commit carrying old duplicates.
+            const {data: statuses} = await github.rest.repos.listCommitStatusesForRef(
               {...repo, ref: head, per_page: 100});
-            // The API returns newest first. Ignore statuses from other identities;
+            // Ignore statuses from other identities;
             // branch protection is bound to our dedicated App, not their statuses.
             const previous = statuses.find(s => s.context === 'Centaur final LGTM' &&
               s.creator?.login?.toLowerCase() === appLogin.toLowerCase());
-            if (previous?.state === state) return;
+            // Each status records when its reading started (GitHub's Date header, ms).
+            // The scheduled run and an event run may overlap on one PR: a status
+            // from a later reading is never overwritten by an earlier one, so a
+            // deleted or edited report, which makes no report timestamp newer, is
+            // still picked up. In the same second the stricter verdict wins.
+            // Legacy statuses carry no revision. An unchanged verdict is never
+            // rewritten: a rewrite per run would spend the shared quota and pile
+            // statuses up towards GitHub's 1000-per-commit cap.
+            const rev = readAt;
+            const strictness = {success: 0, pending: 1, failure: 2};
+            const previousRev = Number(
+              /#centaur-rev=(\d+)$/.exec(previous?.target_url ?? '')?.[1] ?? -1);
+            if (previous && (previous.state === state || previousRev > rev ||
+              (previousRev === rev && strictness[previous.state] >= strictness[state]))) return;
             // A head advance must never receive a verdict computed for the old head.
             const {data: refreshed} = await github.rest.pulls.get({...repo, pull_number: number});
             if (refreshed.state !== 'open' || refreshed.head.sha !== head) return;
+            // Because unchanged verdicts leave no newer revision behind, a newer run
+            // that agreed with the existing status cannot fence an overlapping older
+            // reading. Success is the only verdict that unblocks a merge, so it is
+            // published only if the approving report is still the latest, unchanged
+            // (same record, state, timestamps and body). Two reads, about once per
+            // approval.
+            if (state === 'success') {
+              const again = reportsIn(
+                await github.paginate(github.rest.pulls.listReviews,
+                  {...repo, pull_number: number, per_page: 100}),
+                await github.paginate(github.rest.issues.listComments,
+                  {...repo, issue_number: number, per_page: 100})).at(-1);
+              const identity = r => r && [r.id, r.state, timestamp(r), r.body].join('\u0000');
+              if (identity(again) !== identity(latest)) return;
+            }
             await github.rest.repos.createCommitStatus({...repo, sha: head,
               context: 'Centaur final LGTM', state,
+              target_url: `https://github.com/${repo.owner}/${repo.repo}/pull/${number}` +
+                `#centaur-rev=${rev}`,
               description: approved ? 'Final Centaur LGTM for this commit' :
                 current ? 'Centaur findings or invalid approval block merge' :
                 'Waiting for final Centaur review of this commit'});
@@ -160,10 +234,4 @@ jobs:
                 `(${listError}); ${failures.length} PR(s) failed${failed}` :
               failures.length ?
                 `Centaur status reconciliation failed for ${failures.length} PR(s)${failed}` : null;
-            // A targeted run's job is a check on the target PR. Only its own failure
-            // may fail that check; another PR's failure (for example a commit
-            // permanently at the status cap) must not turn every PR's check red.
-            // It stays visible as a run warning; full runs still fail on any error.
-            const targetFailed = failures.some(f => f.startsWith(`#${target}:`));
-            if (problem && target > 0 && !targetFailed) core.warning(problem);
-            else if (problem) throw new Error(problem);
+            if (problem) throw new Error(problem);
