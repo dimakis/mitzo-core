@@ -753,8 +753,10 @@ mod mac {
     ) -> LaunchRequest {
         let profile = AgentProfile {
             tag: format!("mitzo-sib-{id}"),
-            executables: vec![PathBuf::from(exe())],
-            exec_roots: vec!["/bin".into(), "/usr/bin".into(), "/usr/sbin".into()],
+            // `/usr/sbin` as a root would fail the launch's setid scan (it
+            // holds a directory only root may list), so `ioreg` is named.
+            executables: vec![PathBuf::from(exe()), "/usr/sbin/ioreg".into()],
+            exec_roots: vec!["/bin".into(), "/usr/bin".into()],
             read_roots: vec![l.root.clone()],
             write_roots: vec![l.home.clone(), l.work.clone()],
             session_tmp: l.tmp.clone(),
@@ -763,7 +765,7 @@ mod mac {
         };
         let mut env = profile.session_env();
         env.push(("HOME".into(), l.home.display().to_string()));
-        env.push(("PATH".into(), "/usr/bin:/bin:/usr/sbin".into()));
+        env.push(("PATH".into(), "/usr/bin:/bin".into()));
         LaunchRequest {
             session: SessionId::new(id).unwrap(),
             profile,
