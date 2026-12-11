@@ -1,0 +1,28 @@
+format = 1
+id = "op-report-after-end-denied"
+row = "1b"
+title = "A later report for a finished operation is denied"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read", via = "permission" }
+expect = { sent = ["harness deny c1 permission final"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "completed" }

@@ -1,0 +1,30 @@
+format = 1
+id = "op-refused-no-running-turn"
+row = "1a"
+title = "A proposal with no running turn is denied and creates no operation"
+
+[[step]]
+action = "session.open"
+input = { mode = "agent" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read", via = "hook" }
+expect = { sent = ["harness deny c1 hook no_running_turn"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "none" }

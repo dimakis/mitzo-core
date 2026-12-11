@@ -1,0 +1,28 @@
+format = 1
+id = "op-policy-ask"
+row = "3"
+title = "A shell command in Agent mode waits for the owner"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed c1 tool=Bash"],
+  ["op.awaiting_approval c1"],
+] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }

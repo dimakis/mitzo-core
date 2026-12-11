@@ -1,0 +1,44 @@
+format = 1
+id = "op-queued-allow-taken-back-on-cancel"
+row = "29"
+title = "An allow still queued when the turn is cancelled never leaves; the operation is cancelled not_sent"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed c1 tool=Bash"],
+  ["op.dispatching c1"],
+  ["op.cancelled c1 reason=not_sent cause=turn_cancelled", "turn.cancelling t1 cause=owner"],
+] }
+
+[[step]]
+action = "harness.reading"
+input = { reading = true }
+expect = { sent = ["harness deny c1 hook cancelled", "harness interrupt t1"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "cancelled" }

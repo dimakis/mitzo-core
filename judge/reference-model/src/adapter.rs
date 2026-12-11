@@ -1,0 +1,366 @@
+//! The model behind the judge's [`Adapter`] trait.
+//!
+//! Each scenario step names an action from the vocabulary in the crate
+//! README. Commands and harness or provider messages return what the step
+//! produced: `reply` (the caller's receipt or refusal code), when the action
+//! has a caller, and `sent` (what left the send gate during the step, as the
+//! witnesses saw it), when anything did. A key is present only when it has a
+//! value, so `expect = {}` means "no reply and nothing sent". `observe.*`
+//! actions read the model's state or its log.
+
+use std::collections::BTreeSet;
+
+use mitzo_judge_runner::{Adapter, AdapterError, Observation, Scenario, Step};
+use toml::{Table, Value};
+
+use crate::config::Config;
+use crate::fault::Fault;
+use crate::model::{Effect, Mode, Model, Via};
+
+/// Drives the reference model, optionally with planted faults.
+#[derive(Debug)]
+pub struct ModelAdapter {
+    name: String,
+    faults: BTreeSet<Fault>,
+    config: Config,
+    model: Option<Model>,
+    configurable: bool,
+}
+
+impl ModelAdapter {
+    /// The correct model.
+    pub fn new() -> Self {
+        Self {
+            name: "reference-model".to_owned(),
+            faults: BTreeSet::new(),
+            config: Config::default(),
+            model: None,
+            configurable: true,
+        }
+    }
+
+    /// The model with one planted fault.
+    pub fn with_fault(fault: Fault) -> Self {
+        let mut adapter = Self::new();
+        adapter.name = format!("reference-model with {fault:?}");
+        adapter.faults.insert(fault);
+        adapter
+    }
+
+    fn model(&mut self) -> &mut Model {
+        self.configurable = false;
+        let (config, faults) = (&self.config, &self.faults);
+        self.model
+            .get_or_insert_with(|| Model::new(config.clone(), faults.clone()))
+    }
+}
+
+impl Default for ModelAdapter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn bad(step: &Step, why: &str) -> AdapterError {
+    AdapterError::Failed(format!("action '{}': {why}", step.action))
+}
+
+fn text<'a>(step: &'a Step, key: &str, default: Option<&'a str>) -> Result<&'a str, AdapterError> {
+    match step.input.get(key) {
+        Some(Value::String(v)) => Ok(v),
+        Some(_) => Err(bad(step, &format!("input '{key}' must be a string"))),
+        None => default.ok_or_else(|| bad(step, &format!("needs input '{key}'"))),
+    }
+}
+
+fn opt_text<'a>(step: &'a Step, key: &str) -> Result<Option<&'a str>, AdapterError> {
+    match step.input.get(key) {
+        Some(Value::String(v)) => Ok(Some(v)),
+        Some(_) => Err(bad(step, &format!("input '{key}' must be a string"))),
+        None => Ok(None),
+    }
+}
+
+fn flag(step: &Step, key: &str, default: bool) -> Result<bool, AdapterError> {
+    match step.input.get(key) {
+        Some(Value::Boolean(v)) => Ok(*v),
+        Some(_) => Err(bad(step, &format!("input '{key}' must be true or false"))),
+        None => Ok(default),
+    }
+}
+
+fn number(step: &Step, key: &str) -> Result<u64, AdapterError> {
+    step.input
+        .get(key)
+        .and_then(Value::as_integer)
+        .and_then(|v| u64::try_from(v).ok())
+        .ok_or_else(|| bad(step, &format!("needs a non-negative integer '{key}'")))
+}
+
+fn opt_number(step: &Step, key: &str) -> Result<Option<u32>, AdapterError> {
+    match step.input.get(key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_integer()
+            .and_then(|v| u32::try_from(v).ok())
+            .map(Some)
+            .ok_or_else(|| bad(step, &format!("input '{key}' must be a small integer"))),
+    }
+}
+
+fn list(step: &Step, key: &str) -> Result<Vec<String>, AdapterError> {
+    match step.input.get(key) {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| bad(step, &format!("'{key}' must list strings")))
+            })
+            .collect(),
+        Some(_) => Err(bad(step, &format!("input '{key}' must be a list"))),
+    }
+}
+
+/// Canonical arguments: the input table `args`, rendered with sorted keys.
+fn args(step: &Step) -> Result<String, AdapterError> {
+    match step.input.get("args") {
+        None => Ok(String::new()),
+        Some(Value::Table(table)) => Ok(table
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(" ")),
+        Some(_) => Err(bad(step, "input 'args' must be a table")),
+    }
+}
+
+fn strings(items: Vec<String>) -> Value {
+    Value::Array(items.into_iter().map(Value::String).collect())
+}
+
+fn effect(e: Effect) -> Observation {
+    let mut table = Table::new();
+    if let Some(reply) = e.reply {
+        table.insert("reply".to_owned(), Value::String(reply));
+    }
+    if !e.sent.is_empty() {
+        table.insert("sent".to_owned(), strings(e.sent));
+    }
+    Value::Table(table)
+}
+
+fn one(key: &str, value: Value) -> Observation {
+    let mut table = Table::new();
+    table.insert(key.to_owned(), value);
+    Value::Table(table)
+}
+
+impl Adapter for ModelAdapter {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn begin(&mut self, _scenario: &Scenario) -> Result<(), AdapterError> {
+        self.config = Config::default();
+        self.model = None;
+        self.configurable = true;
+        Ok(())
+    }
+
+    fn step(&mut self, step: &Step) -> Result<Observation, AdapterError> {
+        let s = text(step, "session", Some("s1"))?.to_owned();
+        let provider = text(step, "provider", Some("mitzo"))?.to_owned();
+        let e = match step.action.as_str() {
+            "config" => {
+                if !self.configurable {
+                    return Err(bad(step, "config must come before every other step"));
+                }
+                self.config
+                    .apply(&step.input)
+                    .map_err(|why| bad(step, &why))?;
+                return Ok(one("ok", Value::Boolean(true)));
+            }
+            // Owner commands.
+            "session.open" => {
+                let mode = Mode::parse(text(step, "mode", Some("agent"))?)
+                    .ok_or_else(|| bad(step, "mode is ask, agent or auto"))?;
+                let overrides = list(step, "overrides")?;
+                self.model().open(&s, mode, &overrides)
+            }
+            "start" => {
+                // Open, launch and submit: the common preamble, as one step.
+                let mode = Mode::parse(text(step, "mode", Some("agent"))?)
+                    .ok_or_else(|| bad(step, "mode is ask, agent or auto"))?;
+                let overrides = list(step, "overrides")?;
+                let turn = text(step, "turn", Some("t1"))?.to_owned();
+                let m = self.model();
+                m.open(&s, mode, &overrides);
+                m.launch(&s, true);
+                m.submit(&s, &turn, "owner", None)
+            }
+            "turn.submit" => {
+                let turn = text(step, "turn", None)?.to_owned();
+                let origin = text(step, "origin", Some("owner"))?.to_owned();
+                let stale = flag(step, "stale", false)?;
+                let m = self.model();
+                let revision = if stale {
+                    m.session_revision(&s).map(|r| r.saturating_sub(1))
+                } else {
+                    None
+                };
+                m.submit(&s, &turn, &origin, revision)
+            }
+            "turn.cancel" => {
+                let turn = text(step, "turn", None)?.to_owned();
+                self.model().cancel(&s, &turn)
+            }
+            "session.close" => self.model().close(&s),
+            "session.restart" => self.model().restart(&s),
+            "grant.revoke" => self.model().revoke(&s),
+            "session.mode" => {
+                let mode = Mode::parse(text(step, "mode", None)?)
+                    .ok_or_else(|| bad(step, "mode is ask, agent or auto"))?;
+                self.model().set_mode(&s, mode)
+            }
+            "session.overrides" => {
+                let tools = list(step, "tools")?;
+                self.model().set_overrides(&s, &tools)
+            }
+            "approval.approve" | "approval.reject" => {
+                let call = text(step, "call", None)?.to_owned();
+                let matching = !flag(step, "other_approval", false)?;
+                let approve = step.action == "approval.approve";
+                self.model().answer(&call, approve, matching)
+            }
+            "op.acknowledge" => {
+                let call = text(step, "call", None)?.to_owned();
+                self.model().acknowledge(&call)
+            }
+            // Seams.
+            "launch.ready" => self.model().launch(&s, true),
+            "launch.failed" => self.model().launch(&s, false),
+            "containment.report" => {
+                let result = text(step, "result", None)?;
+                let quiesced = match result {
+                    "quiesced" => true,
+                    "unavailable" => false,
+                    _ => return Err(bad(step, "result is quiesced or unavailable")),
+                };
+                let reason = text(step, "reason", Some("scan_failed"))?.to_owned();
+                self.model().containment(&s, quiesced, &reason)
+            }
+            "relay.fail" => self.model().relay_fail(&s),
+            "clock.advance" => {
+                let ms = number(step, "ms")?;
+                self.model().advance(ms)
+            }
+            // The scripted harness.
+            "harness.report" => {
+                let call = text(step, "call", None)?.to_owned();
+                let tool = text(step, "tool", None)?.to_owned();
+                let via = Via::parse(text(step, "via", Some("hook"))?)
+                    .ok_or_else(|| bad(step, "via is hook, permission or inband"))?;
+                let instance = opt_number(step, "instance")?;
+                let args = args(step)?;
+                self.model().report(&s, instance, &call, &tool, &args, via)
+            }
+            "harness.result" => {
+                let call = text(step, "call", None)?.to_owned();
+                let error = flag(step, "error", false)?;
+                let digest = text(step, "digest", Some("d"))?.to_owned();
+                let instance = opt_number(step, "instance")?;
+                self.model().result(&s, instance, &call, error, &digest)
+            }
+            "harness.withdraw" => {
+                let call = text(step, "call", None)?.to_owned();
+                let instance = opt_number(step, "instance")?;
+                self.model().withdraw(&s, instance, &call)
+            }
+            "harness.turn_result" => {
+                let error = flag(step, "error", false)?;
+                self.model().turn_result(&s, error)
+            }
+            "harness.exit" => self.model().harness_exit(&s),
+            "harness.violation" => self.model().harness_violation(&s),
+            "harness.reading" => {
+                let reading = flag(step, "reading", true)?;
+                self.model().harness_reading(&s, reading)
+            }
+            // A scripted provider.
+            "provider.result" => {
+                let call = text(step, "call", None)?.to_owned();
+                let ok = flag(step, "ok", true)?;
+                let digest = text(step, "digest", Some("d"))?.to_owned();
+                self.model().provider_result(&provider, &call, ok, &digest)
+            }
+            "provider.violation" => {
+                let call = opt_text(step, "call")?.map(str::to_owned);
+                self.model().provider_violation(&provider, call.as_deref())
+            }
+            "provider.disconnect" => self.model().provider_disconnect(&provider),
+            "provider.connect" => self.model().provider_connect(&provider),
+            "provider.reading" => {
+                let reading = flag(step, "reading", true)?;
+                self.model().provider_reading(&provider, reading)
+            }
+            "provider.query_answer" => {
+                let call = text(step, "call", None)?.to_owned();
+                let answer = text(step, "answer", None)?.to_owned();
+                if !matches!(answer.as_str(), "not_found" | "still_running") {
+                    return Err(bad(step, "answer is not_found or still_running"));
+                }
+                self.model().query_answer(&call, &answer)
+            }
+            // Observation.
+            "observe.log" => {
+                let steps = self.model().take_log();
+                let steps = steps.into_iter().map(strings).collect();
+                return Ok(one("steps", Value::Array(steps)));
+            }
+            "observe.op" => {
+                let call = text(step, "call", None)?;
+                let state = self.model().op_state(call).map_or("none", |s| s.name());
+                return Ok(one("state", Value::String(state.to_owned())));
+            }
+            "observe.session" => {
+                let state = self.model().session_state(&s).map_or("none", |x| x.name());
+                return Ok(one("state", Value::String(state.to_owned())));
+            }
+            "observe.turn" => {
+                let turn = text(step, "turn", None)?.to_owned();
+                let mut table = Table::new();
+                match self.model().turn_state(&turn) {
+                    None => {
+                        table.insert("state".to_owned(), Value::String("none".to_owned()));
+                    }
+                    Some((state, reason)) => {
+                        table.insert("state".to_owned(), Value::String(state.name().to_owned()));
+                        if !reason.is_empty() {
+                            table.insert("reason".to_owned(), Value::String(reason));
+                        }
+                    }
+                }
+                return Ok(Value::Table(table));
+            }
+            "observe.hold" => return Ok(one("shown", strings(self.model().hold(&s)))),
+            "observe.counter" => {
+                let name = text(step, "name", None)?.to_owned();
+                let count = i64::try_from(self.model().counter(&name)).unwrap_or(i64::MAX);
+                return Ok(one("count", Value::Integer(count)));
+            }
+            other => {
+                return Err(AdapterError::Unsupported(format!(
+                    "the reference model has no action '{other}'"
+                )));
+            }
+        };
+        Ok(effect(e))
+    }
+
+    fn end(&mut self) -> Result<(), AdapterError> {
+        self.model = None;
+        Ok(())
+    }
+}

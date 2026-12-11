@@ -1,0 +1,30 @@
+format = 1
+id = "op-identical-repeat-ignored"
+row = "20"
+title = "An identical repeat of a recorded result writes nothing"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", digest = "a" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", digest = "a" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

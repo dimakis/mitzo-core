@@ -1,0 +1,43 @@
+format = 1
+id = "pol-native-shell"
+row = "POL-N-shell"
+title = "Shell asks in Ask and Agent and is allowed in Auto"
+
+[[step]]
+action = "start"
+input = { mode = "ask" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "agent" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c2" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c3 hook"] }

@@ -1,0 +1,58 @@
+format = 1
+id = "op-hold-turns-allow-into-ask"
+row = "3a"
+title = "While a session has a recovery hold, an effectful call that policy allows is asked, showing the at-risk operation"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", error = true }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "interrupted" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed c2 tool=Bash"],
+  ["op.awaiting_approval c2 shown=c1"],
+] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c2" }
+expect = { state = "awaiting_approval" }

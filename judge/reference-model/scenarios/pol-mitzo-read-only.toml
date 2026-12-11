@@ -1,0 +1,33 @@
+format = 1
+id = "pol-mitzo-read-only"
+row = "POL-K-read-only"
+title = "A read-only Mitzo tool, such as search, is allowed in every mode"
+
+[[step]]
+action = "start"
+input = { mode = "ask" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "agent" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c2"] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c3"] }

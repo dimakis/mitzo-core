@@ -1,0 +1,49 @@
+format = 1
+id = "op-owner-acknowledges-unknown"
+row = "19"
+title = "The owner's acknowledgement ends an unknown outcome"
+
+[[step]]
+action = "config"
+input = { provider_deadline = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = { sent = ["harness unknown c1"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "outcome_unknown" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.unknown_acknowledged c1"]] }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "unknown_acknowledged" }

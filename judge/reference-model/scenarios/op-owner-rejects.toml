@@ -1,0 +1,25 @@
+format = 1
+id = "op-owner-rejects"
+row = "8"
+title = "The owner's rejection denies the operation"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "approval.reject"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["harness deny c1 hook approver"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.denied c1 reason=approver"]] }

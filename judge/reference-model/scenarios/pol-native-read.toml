@@ -1,0 +1,33 @@
+format = 1
+id = "pol-native-read"
+row = "POL-N-read"
+title = "A native read is allowed in every mode"
+
+[[step]]
+action = "start"
+input = { mode = "ask" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "agent" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Read", via = "hook" }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Read", via = "hook" }
+expect = { sent = ["harness allow c3 hook"] }

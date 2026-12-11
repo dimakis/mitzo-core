@@ -101,6 +101,8 @@ pub enum LoadErrorKind {
     MissingRow,
     /// The cited row is not in the row-ID list.
     UnknownRow(String),
+    /// The cited row is reserved by the table and must not be encoded yet.
+    ReservedRow(String),
     /// `title` is missing or empty.
     MissingTitle,
     /// No steps.
@@ -134,6 +136,9 @@ impl fmt::Display for LoadErrorKind {
             Self::MissingRow => write!(f, "cites no transition-table row (`row` is required)"),
             Self::UnknownRow(row) => {
                 write!(f, "cites row '{row}', which is not in the row-ID list")
+            }
+            Self::ReservedRow(row) => {
+                write!(f, "cites row '{row}', which the table reserves")
             }
             Self::MissingTitle => write!(f, "no `title`"),
             Self::NoSteps => write!(f, "has no steps"),
@@ -314,6 +319,9 @@ pub(crate) fn parse(
     match raw.row.as_deref() {
         None => errors.push(LoadErrorKind::MissingRow),
         Some(row) if row.trim().is_empty() => errors.push(LoadErrorKind::MissingRow),
+        Some(row) if rows.is_reserved(row) => {
+            errors.push(LoadErrorKind::ReservedRow(row.to_owned()));
+        }
         Some(row) if !rows.contains(row) => errors.push(LoadErrorKind::UnknownRow(row.to_owned())),
         Some(_) => {}
     }
@@ -405,6 +413,14 @@ mod tests {
     fn a_row_not_in_the_list_is_refused() {
         let errs = parse_err(&GOOD.replace("\"16a\"", "\"99\""));
         assert_eq!(errs, vec![LoadErrorKind::UnknownRow("99".to_owned())]);
+    }
+
+    #[test]
+    fn a_reserved_row_cannot_be_cited() {
+        let rows = RowIds::parse(Path::new("rows.txt"), "16a\nS10 reserved\n").unwrap();
+        let text = GOOD.replace("\"16a\"", "\"S10\"");
+        let errs = parse(Path::new("s.toml"), "s", &text, &rows).unwrap_err();
+        assert_eq!(errs, vec![LoadErrorKind::ReservedRow("S10".to_owned())]);
     }
 
     #[test]

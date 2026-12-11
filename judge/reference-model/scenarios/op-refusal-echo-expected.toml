@@ -1,0 +1,30 @@
+format = 1
+id = "op-refusal-echo-expected"
+row = "20a"
+title = "The harness's error result echoing a deny is expected and writes nothing"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", via = "hook", args = { outside = true } }
+expect = { sent = ["harness deny c1 hook policy"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", error = true }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }

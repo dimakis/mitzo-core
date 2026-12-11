@@ -1,0 +1,210 @@
+# Row IDs of the operation transition table, one per line. Every scenario
+# must cite one of them; the runner refuses any scenario that cites no row or
+# a row not listed here. A row followed by the word `reserved` is part of the
+# table but must not be encoded yet: no scenario may cite it, and the
+# coverage report lists it apart.
+#
+# Source: kernel design note, revision 19 (accepted 2026-12-11), section 3
+# and the rows of sections 4.3 and 5 that section 3 depends on. Rows with a
+# number or a letter-and-number ID in the note keep that ID. Sections 3.6 to
+# 3.12 and 5 state rules without row IDs; each rule gets a derived ID with a
+# prefix naming its section, listed under that section below.
+
+# 3.2 Normal operation
+1
+1a
+1b
+2
+3
+3a
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+16a
+17
+18
+19
+20
+20a
+20b
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+
+# 3.3 Recovery, after a kernel restart
+R0
+R1
+R2
+R3
+R4
+R5
+R5a
+R6
+
+# 3.5 Turn rows
+T1
+T2
+T3
+T4
+T4a
+T5
+T6
+T7
+T8
+T9
+T9a
+T10
+T10a
+
+# 3.5 Session rows. S10 waits until the boot identity has been checked.
+S1
+S2
+S3
+S4
+S5
+S6
+S7
+S8
+S9
+S10 reserved
+S11
+# The `fresh` start kind of row S8 is not to be encoded yet.
+S8-fresh reserved
+
+# 3.5 Every command in every session state: one ID per command row
+CMD-submit
+CMD-cancel
+CMD-steer
+CMD-close
+CMD-revoke
+CMD-restart
+CMD-policy
+CMD-budget
+CMD-retry
+CMD-abandon
+CMD-approval
+CMD-acknowledge
+
+# 3.5 Rules that go with the turn and session rows
+OPEN-config
+OPEN-always-asks
+OPEN-one-child
+OPEN-provider-only-for
+ORIGIN
+INPUT-ID
+
+# 3.6 Admitting a command: the ten steps, and "a grant is not a login"
+ADM-1-authenticate
+ADM-2-validate
+ADM-3-authorise
+ADM-4-duplicate
+ADM-5-mismatch
+ADM-6-stale
+ADM-7-no-effect
+ADM-8-authority
+ADM-9-capacity
+ADM-10-admit
+ADM-grant-not-login
+
+# 3.7 Unknown messages, by sender
+UNK-display
+UNK-harness
+UNK-provider
+UNK-client
+
+# 3.8 Limits
+LIM-approvals
+LIM-in-flight
+LIM-steers
+LIM-retries
+LIM-queries
+LIM-content
+LIM-native-pause
+
+# 3.9 One order per session, the send gate, and mode changes
+GATE-order
+GATE-per-destination
+GATE-handover
+GATE-close
+GATE-close-no-wait
+GATE-revoke-receipt
+MODE-change
+
+# 3.10 Storage and failed writes
+STO-bounded-records
+STO-reserve
+STO-release
+STO-finished
+STO-step-unit
+STO-fail-stop
+F1
+F2
+F3
+F4
+F5
+F6
+F7
+ROT-allowed
+ROT-carried
+ROT-cap-history
+ROT-epoch-history
+ROT-not-carried
+
+# 3.11 The version 1 policy: one ID per row of the policy table, and the
+# override rule
+POL-N-read
+POL-N-edit-inside
+POL-N-edit-outside
+POL-N-shell
+POL-N-subagent
+POL-K-read-only
+POL-K-effectful
+POL-K-always-asks
+POL-override
+
+# 3.12 Events, clients, and what needs the owner
+EV-read
+EV-subscribe
+EV-slow-subscriber
+EV-durable-first
+EV-closed-lists
+EV-who-reads
+EV-server-restart
+EV-login-expiry
+EV-needs-owner
+
+# 4.3 The budget rows, and the two histories the note names
+B1
+B2
+B3
+B4
+B5
+B-two-crashes
+B-two-asks
+
+# 5 The recovery hold
+HOLD-at-risk
+HOLD-every-proposal
+HOLD-subagent
+HOLD-release
+HOLD-late-result
+
+# 4.7 Relay effects are reserved until the relay slice is specified.
+RELAY reserved
