@@ -81,9 +81,11 @@ pub trait Backend {
     fn unreserve(&mut self, params: &LaunchParams);
 
     /// Rows S1 and S8, after `session.opening` is durable: start the relay
-    /// and run the gated launch. The backend answers later through
-    /// [`Kernel::launch_ready`](crate::Kernel::launch_ready) or
-    /// [`Kernel::launch_failed`](crate::Kernel::launch_failed).
+    /// and run the gated launch. A launch step that fails is answered
+    /// through [`Kernel::launch_failed`](crate::Kernel::launch_failed) (row
+    /// S3); the completed launch handshake arrives as
+    /// [`HarnessEvent::Ready`] through
+    /// [`Kernel::harness`](crate::Kernel::harness) (row S2).
     fn launch(&mut self, session: SessionId, instance: InstanceNo, params: &LaunchParams);
 
     /// Rows S3, S4 and S7, after `session.stopping` is durable: stop the

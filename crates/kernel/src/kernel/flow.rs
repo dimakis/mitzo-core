@@ -826,21 +826,43 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// Rule `ORIGIN`: set from the authenticated caller, never the payload.
-    fn origin(&self, caller: &Caller, operation: Option<OpId>) -> Result<Origin, Refusal> {
+    /// `target` is the session the input is for.
+    pub(super) fn origin(
+        &self,
+        caller: &Caller,
+        target: SessionId,
+        operation: Option<OpId>,
+    ) -> Result<Origin, Refusal> {
         match (caller, operation) {
             (Caller::Owner, _) => Ok(Origin::Owner),
             (Caller::Service(name), _) => Ok(Origin::Service { name: name.clone() }),
-            // A provider names the operation it is serving: it must have been
-            // dispatched to that provider, in flight or completed.
+            // Section 3.5, "How `agent:<session>` is set": a provider names
+            // the operation it is serving; it must have been dispatched to
+            // that provider, in flight or completed ("a completed operation
+            // is enough"), and the origin is that operation's session. An
+            // operation of another generation is not in this log's state.
+            // Interim, see r21 question: the note names no code for an
+            // operation that does not check; it is refused `forbidden`.
             (Caller::Provider(name), Some(op)) => {
-                let o = self.state.ops.get(&op).filter(|o| {
-                    o.provider.as_ref() == Some(name)
-                        && matches!(o.state, OpState::Dispatching | OpState::Completed)
-                });
-                // Interim, see r21 question: the note names no code for an
-                // operation that does not check; it is refused `forbidden`.
-                o.map(|o| Origin::Agent { session: o.session })
-                    .ok_or(Refusal::Forbidden)
+                let o = self
+                    .state
+                    .ops
+                    .get(&op)
+                    .filter(|o| {
+                        o.provider.as_ref() == Some(name)
+                            && matches!(o.state, OpState::Dispatching | OpState::Completed)
+                    })
+                    .ok_or(Refusal::Forbidden)?;
+                // Interim, see r21 question: the note does not say which
+                // sessions a provider may put input into (section 3.5's origin
+                // rule; rule `ROLE-send`). It fails closed: only a session the
+                // installation's configuration names for that name, the list
+                // decision D2 and the service read rule use (section 3.12,
+                // "One namespace of names"). Anything else is `forbidden`.
+                if !self.provider_may_reach(name, target) {
+                    return Err(Refusal::Forbidden);
+                }
+                Ok(Origin::Agent { session: o.session })
             }
             // Rule `ROLE-send`: a provider's input names the operation it
             // serves; with none it has no origin of its own, and is refused
@@ -849,6 +871,15 @@ impl<S: Storage> Kernel<S> {
             (Caller::Provider(_), None) => Err(Refusal::Forbidden),
             (Caller::Unauthenticated, _) => Err(Refusal::Unauthenticated),
         }
+    }
+
+    /// Which sessions a provider's input may go to: those the installation's
+    /// configuration names for its name (see [`origin`](Self::origin)).
+    pub(super) fn provider_may_reach(&self, name: &ProviderName, target: SessionId) -> bool {
+        self.cfg
+            .services
+            .get(name)
+            .is_some_and(|sessions| sessions.contains(&target))
     }
 
     /// Section 2, "Turn ID" (rule `INPUT-ID`, revision 20): 128 bits from
