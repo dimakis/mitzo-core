@@ -24,8 +24,9 @@ pub enum DecodeStage {
 }
 
 /// A line that could not be decoded. The line is kept, so a caller can
-/// record exactly what arrived.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// record exactly what arrived; its `Debug` output hides credentials in it
+/// (see [`crate::redact::redact_line`]), and `Display` does not show it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct DecodeError {
     /// Where decoding failed.
     pub stage: DecodeStage,
@@ -33,6 +34,16 @@ pub struct DecodeError {
     pub detail: String,
     /// The line as given, without its line terminator.
     pub line: String,
+}
+
+impl std::fmt::Debug for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecodeError")
+            .field("stage", &self.stage)
+            .field("detail", &self.detail)
+            .field("line", &crate::redact::redact_line(&self.line))
+            .finish()
+    }
 }
 
 impl DecodeError {

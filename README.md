@@ -48,6 +48,9 @@ crates/
                       wire lines, and fixture support for their tests
   claude-protocol/    typed codec for Claude Code's stdio stream-json
                       protocol, with fixtures captured from the pinned version
+  codex-protocol/     typed codec for the Codex CLI app-server JSON-RPC
+                      protocol, with fixtures captured from the pinned version
+                      against a stub model and its schema summary
   harness/            the harness seam: harness kinds, capabilities, launch
                       plans and the neutral command and event set shared by
                       the kernel, the adapters and the admission suites

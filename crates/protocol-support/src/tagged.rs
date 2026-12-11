@@ -72,6 +72,81 @@ macro_rules! serde_via_value {
     };
 }
 
+/// Declares a union tagged by one string member: a variant per known tag,
+/// each holding a struct of the other members, and `Unknown` keeping the
+/// whole object of any other tag. Serialises through `to_value` and
+/// `from_value`, like [`serde_via_value!`].
+///
+/// ```
+/// use mitzo_protocol_support::{Extra, tagged_union};
+/// #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// pub struct Text { pub text: String, #[serde(flatten)] pub extra: Extra }
+/// tagged_union! {
+///     /// A block.
+///     Block: "type" { Text(Text) => "text" }
+/// }
+/// let b: Block = serde_json::from_str(r#"{"type":"text","text":"hi"}"#).unwrap();
+/// assert!(matches!(b, Block::Text(_)));
+/// let u: Block = serde_json::from_str(r#"{"type":"image","url":"u"}"#).unwrap();
+/// assert_eq!(u.tag(), Some("image"));
+/// ```
+#[macro_export]
+macro_rules! tagged_union {
+    (
+        $(#[$meta:meta])*
+        $name:ident: $tag:literal {
+            $( $(#[$vmeta:meta])* $variant:ident($ty:ty) => $text:literal ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum $name {
+            $( $(#[$vmeta])* $variant($ty), )*
+            /// A tag this codec does not type, or no tag: the whole object.
+            Unknown($crate::serde_json::Map<String, $crate::serde_json::Value>),
+        }
+
+        impl $name {
+            /// The member that tags this union.
+            pub const TAG: &'static str = $tag;
+
+            /// The tag's value, if the object has a string tag.
+            pub fn tag(&self) -> Option<&str> {
+                match self {
+                    $( Self::$variant(_) => Some($text), )*
+                    Self::Unknown(m) => $crate::tagged::tag_of(m, Self::TAG),
+                }
+            }
+
+            /// Reads the union from a JSON value, which must be an object.
+            pub fn from_value(
+                v: $crate::serde_json::Value,
+            ) -> Result<Self, $crate::serde_json::Error> {
+                let $crate::serde_json::Value::Object(map) = v else {
+                    return Err(<$crate::serde_json::Error as $crate::serde::de::Error>::custom(
+                        concat!(stringify!($name), " must be a JSON object"),
+                    ));
+                };
+                let tag = $crate::tagged::tag_of(&map, Self::TAG).map(str::to_owned);
+                Ok(match tag.as_deref() {
+                    $( Some($text) => Self::$variant($crate::tagged::from_fields(map, &[Self::TAG])?), )*
+                    _ => Self::Unknown(map),
+                })
+            }
+
+            /// The union as JSON.
+            pub fn to_value(&self) -> $crate::serde_json::Value {
+                match self {
+                    $( Self::$variant(b) => $crate::tagged::to_tagged(&[(Self::TAG, $text)], b), )*
+                    Self::Unknown(m) => $crate::serde_json::Value::Object(m.clone()),
+                }
+            }
+        }
+
+        $crate::serde_via_value!($name);
+    };
+}
+
 /// For a member that is always present but may be `null`. With
 /// `deserialize_with`, serde stops treating a missing `Option` member as
 /// `None`, so absence is an error instead of becoming `null` on encoding.
@@ -98,6 +173,19 @@ where
             "null where the protocol sends a value or nothing",
         )),
     }
+}
+
+/// For an optional member that may also be `null`: absent is `None`, `null`
+/// is `Some(None)` and a value is `Some(Some(v))`, so all three survive a
+/// round trip. Use with
+/// `#[serde(default, deserialize_with = "...::optional_nullable", skip_serializing_if = "Option::is_none")]`
+/// on an `Option<Option<T>>`.
+pub fn optional_nullable<'de, T, D>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    <Option<T> as serde::Deserialize>::deserialize(d).map(Some)
 }
 
 #[cfg(test)]
@@ -134,6 +222,30 @@ mod tests {
         p: Option<u8>,
         #[serde(deserialize_with = "nullable")]
         n: Option<u8>,
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+    struct Tri {
+        #[serde(
+            default,
+            deserialize_with = "optional_nullable",
+            skip_serializing_if = "Option::is_none"
+        )]
+        m: Option<Option<u8>>,
+    }
+
+    #[test]
+    fn optional_nullable_keeps_absent_null_and_value_apart() {
+        for (v, want) in [
+            (json!({}), None),
+            (json!({"m": null}), Some(None)),
+            (json!({"m": 4}), Some(Some(4))),
+        ] {
+            let t: Tri = serde_json::from_value(v.clone()).unwrap();
+            assert_eq!(t.m, want);
+            assert_eq!(serde_json::to_value(&t).unwrap(), v);
+        }
+        assert!(serde_json::from_value::<Tri>(json!({"m": "x"})).is_err());
     }
 
     #[test]
