@@ -450,7 +450,8 @@ pub enum Record {
         policy: PolicyRevision,
     },
     /// The session's grant was revoked, by the owner or by its own expiry.
-    #[serde(rename = "session.grant_revoked")]
+    /// Named as section 3.12's event list names it.
+    #[serde(rename = "grant.revoked")]
     GrantRevoked {
         /// The session.
         session: SessionId,
