@@ -303,7 +303,8 @@ pub enum Refusal {
     Revoked,
     /// Step 9, and row 1a.
     Capacity,
-    /// Section 3.8: a limit (here, a turn's input above the content limit).
+    /// Section 3.8: a configured limit for the session is reached, or a
+    /// turn's input is above the content limit.
     Limit,
     /// Row T1: an operation of the session is `outcome_unknown`; the owner
     /// acknowledges it first (row 19; section 5).

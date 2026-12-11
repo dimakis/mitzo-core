@@ -82,6 +82,10 @@ pub struct Replayed {
     pub torn_tail: bool,
     /// The current generation.
     pub generation: Generation,
+    /// Uncommitted generation files found and removed at open.
+    pub removed_uncommitted: Vec<u64>,
+    /// Clean-ups at open that failed: the name and the error.
+    pub cleanup_failures: Vec<(String, String)>,
 }
 
 /// Why the log could not be opened.
@@ -159,7 +163,15 @@ impl<S: Storage + Clone> KernelLog<S> {
         };
         let mut steps = Vec::new();
         let mut torn_tail = false;
+        let mut removed_uncommitted = Vec::new();
+        let mut cleanup_failures = Vec::new();
         if let Some(rec) = recovery {
+            removed_uncommitted = rec.removed_uncommitted.clone();
+            cleanup_failures = rec
+                .cleanup_failures
+                .iter()
+                .map(|c| (c.name.clone(), format!("{:?}: {}", c.kind, c.detail)))
+                .collect();
             torn_tail = matches!(rec.current.tail, Tail::Torn { .. });
             for r in rec.current.records {
                 if r.envelope.version != STEP_VERSION {
@@ -187,6 +199,8 @@ impl<S: Storage + Clone> KernelLog<S> {
                 steps,
                 torn_tail,
                 generation,
+                removed_uncommitted,
+                cleanup_failures,
             },
         ))
     }
@@ -233,9 +247,11 @@ impl<S: Storage> KernelLog<S> {
 
 fn store_error(e: StoreError) -> OpenError {
     match e {
-        StoreError::Recovery { .. } | StoreError::SequenceGap { .. } => {
-            OpenError::Untrusted(e.to_string())
-        }
+        // Step R0: the log's structure cannot be trusted.
+        StoreError::Recovery { .. }
+        | StoreError::SequenceGap { .. }
+        | StoreError::MissingGeneration(_)
+        | StoreError::WrongGeneration { .. } => OpenError::Untrusted(e.to_string()),
         StoreError::Open {
             source: mitzo_journal::OpenError::Recovery(_),
             ..

@@ -101,6 +101,9 @@ pub enum StartError {
     /// Step R0: the store could not be opened, or the epoch write failed
     /// (trace F5). Every earlier session's processes were ended.
     StorageFailed(String),
+    /// Step R1 could not record a recovery outcome, for a reason other than
+    /// storage. Every earlier session's processes were ended.
+    Recovery(String),
     /// Section 3.10: this start cannot pay for its own recovery pass. Every
     /// earlier session's processes were ended; raise the bound.
     NoRoom {
@@ -116,6 +119,7 @@ impl fmt::Display for StartError {
         match self {
             Self::Untrusted(why) => write!(f, "the log cannot be trusted: {why}"),
             Self::StorageFailed(why) => write!(f, "storage failed at start: {why}"),
+            Self::Recovery(why) => write!(f, "recovery could not be recorded: {why}"),
             Self::NoRoom { needed, free } => write!(
                 f,
                 "the start needs {needed} bytes for its recovery pass and {free} are free; raise the bound"
@@ -208,7 +212,7 @@ impl<S: Storage + Clone> Kernel<S> {
         storage: S,
         lock: DataDirLock,
         latch: FailStop,
-        cfg: Config,
+        mut cfg: Config,
         ports: Ports,
         now: u64,
     ) -> Result<(Self, StartReport), StartError> {
@@ -218,10 +222,18 @@ impl<S: Storage + Clone> Kernel<S> {
             transport,
             policy,
         } = ports;
+        // Section 3.10: every charge includes a step's framing for this owner.
+        cfg.reserve.step_framing = Step::framing(&cfg.owner);
         // Step R0: the lock is held (the caller took it); read the log.
         let (log, replayed) = match KernelLog::open(storage, latch, cfg.capacity) {
             Ok(x) => x,
-            Err(OpenError::Untrusted(why)) => return Err(StartError::Untrusted(why)),
+            // Interim, see r20 question: the note says only that nothing is
+            // admitted. Nothing can manage the earlier sessions either, so
+            // their processes are ended, as for every other failed start.
+            Err(OpenError::Untrusted(why)) => {
+                backend.kill_all();
+                return Err(StartError::Untrusted(why));
+            }
             Err(OpenError::Storage(why)) => {
                 backend.kill_all();
                 return Err(StartError::StorageFailed(why));
@@ -230,6 +242,7 @@ impl<S: Storage + Clone> Kernel<S> {
         let mut state = State::new(cfg.owner.clone());
         for (pos, step) in &replayed.steps {
             if step.owner != cfg.owner {
+                backend.kill_all();
                 return Err(StartError::Untrusted(format!(
                     "step {pos} names another owner"
                 )));
@@ -246,7 +259,7 @@ impl<S: Storage + Clone> Kernel<S> {
             transport,
             policy,
             failed: None,
-            diagnostics: Vec::new(),
+            diagnostics: start_diagnostics(&replayed),
             gates: BTreeMap::new(),
             waiters: HashMap::new(),
             allowed: HashMap::new(),
@@ -271,9 +284,18 @@ impl<S: Storage + Clone> Kernel<S> {
         if let Err(e) = kernel.commit(vec![Record::KernelStarted { epoch }], now) {
             return Err(StartError::StorageFailed(format!("epoch write: {e:?}")));
         }
-        let self_test = kernel
-            .recover_sessions(now)
-            .map_err(|e| StartError::StorageFailed(format!("recovery: {e:?}")))?;
+        let self_test = match kernel.recover_sessions(now) {
+            Ok(report) => report,
+            Err(Refusal::StorageFailed) => {
+                return Err(StartError::StorageFailed(
+                    kernel.failed.clone().unwrap_or_default(),
+                ));
+            }
+            Err(other) => {
+                kernel.backend.kill_all();
+                return Err(StartError::Recovery(format!("{other:?}")));
+            }
+        };
         Ok((
             kernel,
             StartReport {
@@ -333,13 +355,12 @@ impl<S: Storage> Kernel<S> {
     fn recover_sessions(&mut self, now: u64) -> Result<SelfTestReport, Refusal> {
         let quarantined = self.state.quarantined();
         let report = self.backend.self_test(&quarantined);
-        self.commit(
-            vec![Record::SelfTest {
-                passed: report.passed,
-                unbound: report.unbound.clone(),
-            }],
-            now,
-        )?;
+        let record = self_test_record(
+            report.passed,
+            &report.unbound,
+            self.cfg.reserve.record_bound,
+        );
+        self.commit(vec![record], now)?;
         let ids: Vec<SessionId> = self.state.sessions.keys().copied().collect();
         for id in ids {
             let Some(s) = self.state.sessions.get(&id).cloned() else {
@@ -377,7 +398,7 @@ impl<S: Storage> Kernel<S> {
                         },
                         (true, ContainOutcome::Unavailable(why)) => Record::SessionUnavailable {
                             session: id,
-                            reason: UnavailableReason::Containment(why),
+                            reason: UnavailableReason::Containment(bounded(&why)),
                         },
                     };
                     let quiesced = matches!(record, Record::SessionQuiesced { .. });
@@ -388,13 +409,17 @@ impl<S: Storage> Kernel<S> {
                         // Recorded quiesced: its reservation, bound again by
                         // the self-test, leaves the quarantine (section 3.5).
                         self.backend.release(&s.launch);
-                        self.cleanup_launch(id, now)?;
+                        self.retry_cleanup(id, now)?;
                     }
                 }
                 // R1: a launch recorded quiesced whose clean-up is not
-                // recorded.
-                SessionState::Quiesced => self.cleanup_launch(id, now)?,
-                SessionState::Closed | SessionState::Abandoned => {}
+                // recorded. Its requested close waits for step R5a, after
+                // steps R2 to R5.
+                SessionState::Quiesced => self.retry_cleanup(id, now)?,
+                // R1: a closed session's launch whose clean-up failed before
+                // the close is still owed its removal.
+                SessionState::Closed => self.retry_cleanup(id, now)?,
+                SessionState::Abandoned => {}
             }
         }
         self.recover_operations(now)?;
@@ -551,8 +576,15 @@ impl<S: Storage> Kernel<S> {
             // Steps 9 and 10: commit decides capacity from each record's payer.
             Plan::Write { records, then } => {
                 let receipt = receipt_of(&records);
+                let closes = records.iter().find_map(|r| match r {
+                    Record::SessionClosed { session } => Some(*session),
+                    _ => None,
+                });
                 self.commit(records, now)?;
                 self.then(then);
+                if let Some(session) = closes {
+                    self.retry_cleanup(session, now)?;
+                }
                 Ok(Answer::Admitted(receipt))
             }
         }
@@ -590,6 +622,14 @@ impl<S: Storage> Kernel<S> {
                 config: Some(Box::new(config.clone())),
             },
         ];
+        // A record over its bound (a long command ID, a large overrides
+        // list) is refused before anything is reserved.
+        if probe
+            .iter()
+            .any(|r| r.encoded_len() > self.cfg.reserve.record_bound)
+        {
+            return Err(Refusal::Invalid);
+        }
         if !self.fits(&probe, self.cfg.reserve.record_bound) {
             return Err(Refusal::Capacity);
         }
@@ -718,6 +758,10 @@ impl<S: Storage> Kernel<S> {
                     expired: false,
                     policy,
                 };
+                // Closed or abandoned and not yet revoked: recorded, as the
+                // command table says. Its allowance is gone, so the step is
+                // paid from free space (Ledger::payer) and can be refused
+                // `capacity` at the bound.
                 match &s.state {
                     _ if s.revoked => Plan::NoEffect,
                     St::Opening => with(
@@ -739,6 +783,11 @@ impl<S: Storage> Kernel<S> {
             },
             // Row S7.
             Command::RetryContainment { .. } => match &s.state {
+                // Section 3.8: containment retries per session are limited,
+                // and the session's allowance pays for that many.
+                St::Unavailable(_) if s.retries >= self.cfg.reserve.containment_retries => {
+                    Plan::Refuse(Refusal::Limit)
+                }
                 St::Unavailable(_) => {
                     with(vec![stop(StopCause::Retry)], Then::Stop(sid, s.instance))
                 }
@@ -850,22 +899,12 @@ impl<S: Storage> Kernel<S> {
                 // Row S5: the launch is recorded quiesced, so its reservation
                 // leaves the quarantine.
                 self.backend.release(&launch);
-                self.cleanup_launch(session, now)?;
-                // Row S9 after row S5.
-                if self
-                    .state
-                    .sessions
-                    .get(&session)
-                    .is_some_and(|s| s.close_requested)
-                {
-                    self.commit(vec![Record::SessionClosed { session }], now)?;
-                }
-                Ok(())
+                self.after_quiesced(session, now)
             }
             ContainOutcome::Rebooted => {
                 self.unavailable(session, "restart evidence outside recovery".to_owned(), now)
             }
-            ContainOutcome::Unavailable(why) => self.unavailable(session, why, now),
+            ContainOutcome::Unavailable(why) => self.unavailable(session, bounded(&why), now),
         }
     }
 
@@ -928,31 +967,44 @@ impl<S: Storage> Kernel<S> {
         Ok(())
     }
 
-    /// Row S5's action: the backend's clean-up, recorded.
-    fn cleanup_launch(&mut self, session: SessionId, now: u64) -> Result<(), Refusal> {
-        let Some(s) = self.state.sessions.get(&session).cloned() else {
+    /// Row S5's action and row S9: clean up, then close if a close was
+    /// requested. A close does not wait for the clean-up: the session can
+    /// still be closed (section 3.5), and the removal stays owed.
+    fn after_quiesced(&mut self, session: SessionId, now: u64) -> Result<(), Refusal> {
+        self.retry_cleanup(session, now)?;
+        let close = self
+            .state
+            .sessions
+            .get(&session)
+            .is_some_and(|s| s.close_requested);
+        if close {
+            self.commit(vec![Record::SessionClosed { session }], now)?;
+        }
+        Ok(())
+    }
+
+    /// The backend's clean-up for the current launch, if it is owed: tried
+    /// at row S5, again at each start (step R1) and, once built, at the next
+    /// submit (row S8). A failure is counted and the session's state does
+    /// not change.
+    fn retry_cleanup(&mut self, session: SessionId, now: u64) -> Result<(), Refusal> {
+        let Some(s) = self.state.sessions.get(&session) else {
             return Ok(());
         };
-        if !s.cleaned {
-            match self.backend.cleanup(session, s.instance) {
-                Ok(()) => {
-                    self.commit(
-                        vec![Record::SessionCleanup {
-                            session,
-                            instance: s.instance,
-                        }],
-                        now,
-                    )?;
-                }
-                // Row S5: still quiesced; the removal is tried again at the
-                // next submit (row S8) and the next start (step R1).
-                Err(e) => self.diagnose(Diagnostic {
-                    stage: "cleanup",
-                    code: "markers_not_removed",
-                    session: Some(session),
-                    detail: e.0,
-                }),
+        if s.cleaned || !matches!(s.state, SessionState::Quiesced | SessionState::Closed) {
+            return Ok(());
+        }
+        let instance = s.instance;
+        match self.backend.cleanup(session, instance) {
+            Ok(()) => {
+                self.commit(vec![Record::SessionCleanup { session, instance }], now)?;
             }
+            Err(e) => self.diagnose(Diagnostic {
+                stage: "cleanup",
+                code: "markers_not_removed",
+                session: Some(session),
+                detail: bounded(&e.0),
+            }),
         }
         Ok(())
     }
@@ -1021,7 +1073,7 @@ impl<S: Storage> Kernel<S> {
                 .session()
                 .and_then(|s| self.state.sessions.get(&s))
                 .map(|s| s.instance);
-            admission |= Ledger::payer(r, instance) == Payer::Admission;
+            admission |= ledger.payer(r, instance) == Payer::Admission;
             match r {
                 Record::SessionOpening {
                     instance: InstanceNo(1),
@@ -1093,4 +1145,80 @@ fn receipt_of(records: &[Record]) -> Receipt {
         Some(Record::CommandAdmitted { receipt, .. }) => receipt.clone(),
         _ => unreachable!("a command's step starts with its receipt"),
     }
+}
+
+/// The longest reason text a record carries from another component, in
+/// bytes. Longer text is cut at a character boundary and marked, so a long
+/// error can never stop its outcome from being recorded. Control characters
+/// are replaced first, so JSON escaping cannot grow the text past six times
+/// this bound.
+pub const REASON_BOUND: usize = 256;
+
+fn bounded(text: &str) -> String {
+    let clean: String = text
+        .chars()
+        .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
+        .collect();
+    if clean.len() <= REASON_BOUND {
+        return clean;
+    }
+    let mut end = REASON_BOUND - 3;
+    while !clean.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &clean[..end])
+}
+
+/// Step R1's self-test record, with its list of unbound reservations cut
+/// until the record's encoding fits `record_bound`. Dropped entries are
+/// counted in a last "more" entry, so the record always says how many there
+/// were, and the start is never stopped by a long list.
+fn self_test_record(passed: bool, unbound: &[String], record_bound: u64) -> Record {
+    let make = |items: Vec<String>| Record::SelfTest {
+        passed,
+        unbound: items,
+    };
+    let mut kept: Vec<String> = unbound.iter().map(|i| bounded(i)).collect();
+    loop {
+        let dropped = unbound.len() - kept.len();
+        let mut items = kept.clone();
+        if dropped > 0 {
+            items.push(format!("... and {dropped} more"));
+        }
+        let record = make(items);
+        if record.encoded_len() <= record_bound || kept.is_empty() {
+            return record;
+        }
+        kept.pop();
+    }
+}
+
+/// Step R0's store clean-up, counted rather than recorded.
+fn start_diagnostics(replayed: &crate::log::Replayed) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    if replayed.torn_tail {
+        out.push(Diagnostic {
+            stage: "start",
+            code: "torn_tail_discarded",
+            session: None,
+            detail: String::new(),
+        });
+    }
+    for g in &replayed.removed_uncommitted {
+        out.push(Diagnostic {
+            stage: "start",
+            code: "uncommitted_generation_removed",
+            session: None,
+            detail: format!("generation {g}"),
+        });
+    }
+    for (name, why) in &replayed.cleanup_failures {
+        out.push(Diagnostic {
+            stage: "start",
+            code: "store_cleanup_failed",
+            session: None,
+            detail: bounded(&format!("{name}: {why}")),
+        });
+    }
+    out
 }

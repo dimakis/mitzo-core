@@ -48,6 +48,20 @@ impl Step {
         serde_json::to_vec(self).unwrap_or_else(|e| unreachable!("step encodes: {e}"))
     }
 
+    /// The bytes a step adds around its records, at most, for `owner`: the
+    /// header fields at their longest, the list's brackets, and one separator
+    /// per record. The reserve charges this to every record, so the charges
+    /// of a step's records always cover the whole step.
+    pub fn framing(owner: &OwnerId) -> u64 {
+        let empty = Self {
+            owner: owner.clone(),
+            epoch: Epoch(u64::MAX),
+            at: u64::MAX,
+            records: Vec::new(),
+        };
+        empty.encode().len() as u64 + 1
+    }
+
     /// Decode a journal payload.
     pub fn decode(payload: &[u8]) -> Result<Self, serde_json::Error> {
         serde_json::from_slice(payload)
@@ -87,13 +101,20 @@ impl Serialize for Digest {
 impl<'de> Deserialize<'de> for Digest {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
-        if s.len() != 64 {
+        // Bytes, never string slices: a multibyte character must be refused,
+        // not split. Only lowercase hex digits are accepted.
+        let bytes = s.as_bytes();
+        if bytes.len() != 64 {
             return Err(serde::de::Error::custom("digest is not 64 hex digits"));
         }
+        let digit = |b: u8| match b {
+            b'0'..=b'9' => Ok(b - b'0'),
+            b'a'..=b'f' => Ok(b - b'a' + 10),
+            _ => Err(serde::de::Error::custom("digest is not lowercase hex")),
+        };
         let mut out = [0u8; 32];
-        for (i, byte) in out.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
-                .map_err(|_| serde::de::Error::custom("digest is not hex"))?;
+        for (byte, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+            *byte = digit(pair[0])? << 4 | digit(pair[1])?;
         }
         Ok(Self(out))
     }
@@ -809,6 +830,38 @@ mod tests {
         );
         let back: Digest = serde_json::from_str(&json).expect("decodes");
         assert_eq!(back, d);
+    }
+
+    #[test]
+    fn a_malformed_digest_is_refused_and_never_panics() {
+        let mut multibyte = String::from("a\u{e9}");
+        multibyte.push_str(&"a".repeat(61));
+        assert_eq!(multibyte.len(), 64);
+        let plus = format!("+{}", "a".repeat(63));
+        let upper = "A".repeat(64);
+        for bad in [multibyte, plus, upper, "a".repeat(63), "g".repeat(64)] {
+            let json = serde_json::to_string(&bad).expect("encodes");
+            assert!(serde_json::from_str::<Digest>(&json).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_steps_framing_covers_its_header_and_separators() {
+        let owner = OwnerId::new("o".repeat(500));
+        let records: Vec<Record> = (0..3)
+            .map(|i| Record::KernelStarted { epoch: Epoch(i) })
+            .collect();
+        let step = Step {
+            owner: owner.clone(),
+            epoch: Epoch(u64::MAX),
+            at: u64::MAX,
+            records: records.clone(),
+        };
+        let charged: u64 = records
+            .iter()
+            .map(|r| r.encoded_len() + Step::framing(&owner))
+            .sum();
+        assert!(charged >= step.encode().len() as u64);
     }
 
     #[test]

@@ -18,9 +18,11 @@
 //! keeps it while running ([`Ledger::account`]), so the formula is an oracle:
 //! the judge can compute the same answer.
 //!
-//! **Charging.** A record is charged `record_size(its encoded length)`, as if
-//! it were alone in a journal record. A step holds several records under one
-//! header, so the sum of the charges is never less than the step's size.
+//! **Charging.** A record is charged `record_size(its encoded length plus
+//! the step framing)`, as if it were alone in a step of its own: each record
+//! pays for a journal header and for a step's header fields and separator.
+//! A step holds several records under one of each, so the sum of the charges
+//! is never less than the step's size.
 
 use std::collections::BTreeMap;
 
@@ -55,6 +57,10 @@ pub struct ReserveConfig {
     pub providers: u64,
     /// Records of one recovery pass, for one live session (steps R1 to R5a).
     pub recovery_pass: u64,
+    /// What a step adds around its records, at most
+    /// ([`Step::framing`](crate::record::Step::framing)). Set by the kernel
+    /// from the owner at start; it is part of every charge.
+    pub step_framing: u64,
 }
 
 impl Default for ReserveConfig {
@@ -70,6 +76,7 @@ impl Default for ReserveConfig {
             further_starts: 2,
             providers: 1,
             recovery_pass: 4,
+            step_framing: 0,
         }
     }
 }
@@ -77,7 +84,7 @@ impl Default for ReserveConfig {
 impl ReserveConfig {
     /// One control record at its maximum size.
     pub fn record(&self) -> u64 {
-        record_size(self.record_bound)
+        record_size(self.record_bound + self.step_framing)
     }
 
     /// A launch (rows S1 and S8): opening and open; stopping; quiesced or
@@ -91,7 +98,8 @@ impl ReserveConfig {
     /// A session (row S1): its close (receipt, request and close) or its
     /// abandonment (receipt, record and the later marker removal); one
     /// revocation (receipt and record); the containment retries, three
-    /// records each.
+    /// records each (receipt, stopping, and the outcome). Section 3.8 limits
+    /// the retries to `containment_retries`, so the allowance covers them.
     pub fn session(&self) -> u64 {
         (3 + 2 + 3 * self.containment_retries) * self.record()
     }
@@ -106,7 +114,7 @@ impl ReserveConfig {
     /// `outcome_unknown` record itself; it is counted here.
     pub fn operation(&self) -> u64 {
         (1 + 1 + 1 + 1 + 1 + self.query_answers + 2 + 1) * self.record()
-            + 2 * record_size(self.result_bound + self.record_bound)
+            + 2 * record_size(self.result_bound + self.record_bound + self.step_framing)
     }
 
     /// A turn (row T1): its waiting record; its start; its cancelling and the
@@ -114,7 +122,7 @@ impl ReserveConfig {
     /// per reason; and its content, up to the content limit.
     pub fn turn(&self) -> u64 {
         (5 + self.budget_reasons + self.upstream_reasons) * self.record()
-            + record_size(self.content_limit + self.record_bound)
+            + record_size(self.content_limit + self.record_bound + self.step_framing)
     }
 
     /// What an abandoned session keeps: one record.
@@ -153,6 +161,9 @@ pub enum Payer {
 pub struct Ledger {
     sessions: BTreeMap<SessionId, u64>,
     launches: BTreeMap<(SessionId, InstanceNo), u64>,
+    /// What an abandoned session keeps: room for its markers' removal after
+    /// a reboot, and for nothing else.
+    kept: BTreeMap<SessionId, u64>,
     ops: BTreeMap<OpId, u64>,
     turns: BTreeMap<TurnId, u64>,
     /// Bytes charged beyond an allowance. A correct kernel keeps this zero.
@@ -165,6 +176,7 @@ impl Ledger {
     pub fn held(&self, cfg: &ReserveConfig, live: u64) -> u64 {
         let allowances: u64 = self.sessions.values().sum::<u64>()
             + self.launches.values().sum::<u64>()
+            + self.kept.values().sum::<u64>()
             + self.ops.values().sum::<u64>()
             + self.turns.values().sum::<u64>();
         allowances + cfg.further_starts * cfg.start(live)
@@ -176,7 +188,19 @@ impl Ledger {
     }
 
     /// The payer of `record`, given the session's current instance.
-    pub fn payer(record: &Record, instance: Option<InstanceNo>) -> Payer {
+    ///
+    /// A record that a session's allowance would pay, about a session that no
+    /// longer has one (closed or abandoned), is paid from free space instead:
+    /// a finished session's allowance is never drawn on again (section 3.10,
+    /// "Everything that can still be written about a finished thing").
+    pub fn payer(&self, record: &Record, instance: Option<InstanceNo>) -> Payer {
+        match Self::table_payer(record, instance) {
+            Payer::Session(s) if !self.sessions.contains_key(&s) => Payer::Admission,
+            p => p,
+        }
+    }
+
+    fn table_payer(record: &Record, instance: Option<InstanceNo>) -> Payer {
         use Record::*;
         match record {
             KernelStarted { .. } | SelfTest { .. } => Payer::Start,
@@ -186,9 +210,11 @@ impl Ledger {
                 subject,
                 ..
             } => match (method, scope, subject) {
-                (Method::Close | Method::Revoke | Method::Abandon, crate::Scope::Session(s), _) => {
-                    Payer::Session(*s)
-                }
+                (
+                    Method::Close | Method::Revoke | Method::Abandon | Method::RetryContainment,
+                    crate::Scope::Session(s),
+                    _,
+                ) => Payer::Session(*s),
                 (Method::CancelTurn, _, Some(Subject::Turn(t))) => Payer::Turn(*t),
                 (
                     Method::Approve | Method::Reject | Method::Acknowledge,
@@ -224,6 +250,11 @@ impl Ledger {
             SessionOpening {
                 session, instance, ..
             } => Payer::Launch(*session, *instance),
+            // Row S7: a retry's stop is paid by the session's retries.
+            SessionStopping {
+                session,
+                cause: crate::record::StopCause::Retry,
+            } => Payer::Session(*session),
             SessionOpen { session, .. }
             | SessionStopping { session, .. }
             | SessionQuiesced { session, .. }
@@ -268,8 +299,8 @@ impl Ledger {
             }
             _ => {}
         }
-        let size = record_size(record.encoded_len());
-        match Self::payer(record, instance) {
+        let size = record_size(record.encoded_len() + cfg.step_framing);
+        match self.payer(record, instance) {
             Payer::Admission | Payer::Start => {}
             Payer::Session(s) => self.charge_session(s, size),
             Payer::Op(o) => Self::charge(&mut self.ops, o, size, &mut self.overdrawn),
@@ -283,6 +314,9 @@ impl Ledger {
                         *left = 0;
                         self.charge_session(s, rest);
                     }
+                    // An abandoned session's launch: its one owed record,
+                    // the markers' removal after a reboot, is what it kept.
+                    None if self.kept.contains_key(&s) => self.charge_kept(s, size),
                     None => self.charge_session(s, size),
                 }
             }
@@ -305,18 +339,39 @@ impl Ledger {
                 session, instance, ..
             } => {
                 self.launches.remove(&(*session, *instance));
+                // Written once: nothing more is owed for an abandoned
+                // session (section 3.10), so what it kept is given back.
+                self.kept.remove(session);
             }
             Record::SessionClosed { session } => {
                 self.sessions.remove(session);
-                self.launches.retain(|(s, _), _| s != session);
+                // A launch whose clean-up is not yet recorded keeps room for
+                // that one record (rows S5 and S8, step R1): its removal is
+                // still owed after the close.
+                for ((s, _), left) in self.launches.iter_mut() {
+                    if s == session {
+                        *left = (*left).min(cfg.record());
+                    }
+                }
             }
             Record::SessionAbandoned { session } => {
                 self.launches.retain(|(s, _), _| s != session);
-                if let Some(left) = self.sessions.get_mut(session) {
-                    *left = (*left).min(cfg.abandoned_keeps());
+                if let Some(left) = self.sessions.remove(session) {
+                    self.kept.insert(*session, left.min(cfg.abandoned_keeps()));
                 }
             }
             _ => {}
+        }
+    }
+
+    fn charge_kept(&mut self, s: SessionId, size: u64) {
+        if let Some(left) = self.kept.get_mut(&s) {
+            if *left >= size {
+                *left -= size;
+            } else {
+                self.overdrawn += size - *left;
+                *left = 0;
+            }
         }
     }
 
@@ -372,6 +427,14 @@ mod tests {
         assert_eq!(l.held(&cfg, 0), after);
         l.account(
             &cfg,
+            &Record::SessionCleanup {
+                session: SessionId(1),
+                instance: InstanceNo(1),
+            },
+            Some(InstanceNo(1)),
+        );
+        l.account(
+            &cfg,
             &Record::SessionClosed {
                 session: SessionId(1),
             },
@@ -394,6 +457,62 @@ mod tests {
             Some(InstanceNo(1)),
         );
         assert_eq!(l.held(&cfg, 0), cfg.abandoned_keeps() + 2 * cfg.start(0));
+        // A later record about it is paid from free space, not by what it kept.
+        let revoked = Record::GrantRevoked {
+            session: SessionId(1),
+            expired: false,
+            policy: crate::ids::PolicyRevision(2),
+        };
+        assert_eq!(l.payer(&revoked, None), Payer::Admission);
+    }
+
+    #[test]
+    fn an_abandoned_sessions_marker_removal_draws_on_what_it_kept_and_releases_it() {
+        let cfg = ReserveConfig::default();
+        let mut l = Ledger::default();
+        l.account(&cfg, &opening(1, 1), Some(InstanceNo(1)));
+        l.account(
+            &cfg,
+            &Record::SessionAbandoned {
+                session: SessionId(1),
+            },
+            Some(InstanceNo(1)),
+        );
+        l.account(
+            &cfg,
+            &Record::SessionCleanup {
+                session: SessionId(1),
+                instance: InstanceNo(1),
+            },
+            Some(InstanceNo(1)),
+        );
+        assert_eq!(l.held(&cfg, 0), 2 * cfg.start(0));
+        assert_eq!(l.overdrawn(), 0);
+    }
+
+    #[test]
+    fn a_closed_session_whose_clean_up_failed_keeps_one_record_for_it() {
+        let cfg = ReserveConfig::default();
+        let mut l = Ledger::default();
+        l.account(&cfg, &opening(1, 1), Some(InstanceNo(1)));
+        l.account(
+            &cfg,
+            &Record::SessionClosed {
+                session: SessionId(1),
+            },
+            Some(InstanceNo(1)),
+        );
+        assert_eq!(l.held(&cfg, 0), cfg.record() + 2 * cfg.start(0));
+        l.account(
+            &cfg,
+            &Record::SessionCleanup {
+                session: SessionId(1),
+                instance: InstanceNo(1),
+            },
+            Some(InstanceNo(1)),
+        );
+        assert_eq!(l.held(&cfg, 0), 2 * cfg.start(0));
+        assert_eq!(l.overdrawn(), 0);
     }
 
     #[test]

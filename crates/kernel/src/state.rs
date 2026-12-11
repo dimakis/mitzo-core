@@ -75,6 +75,8 @@ pub struct Session {
     pub close_requested: bool,
     /// A restart was requested and the session has not yet quiesced.
     pub restart_requested: bool,
+    /// Containment retries so far (row S7; limited by section 3.8).
+    pub retries: u64,
     /// When the current launch's `session.opening` was written (row S3's
     /// launch deadline runs from it).
     pub opening_at: u64,
@@ -367,6 +369,7 @@ impl State {
                             cleaned: false,
                             close_requested: false,
                             restart_requested: false,
+                            retries: 0,
                             opening_at: at,
                             turn: None,
                             pause_accum: 0,
@@ -380,7 +383,14 @@ impl State {
                 }
             }
             SessionOpen { session, .. } => self.set(*session, SessionState::Open),
-            SessionStopping { session, .. } => self.set(*session, SessionState::Stopping),
+            SessionStopping { session, cause } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    if *cause == crate::record::StopCause::Retry {
+                        s.retries += 1;
+                    }
+                    s.set_state(SessionState::Stopping);
+                }
+            }
             SessionQuiesced { session, .. } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.restart_requested = false;

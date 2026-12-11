@@ -1,15 +1,20 @@
 //! The relay's listener and per-request policy pipeline.
 
 use crate::credential::{Clock, Credential, SystemClock};
+use crate::host::{Decision, HostLink};
 use crate::http::{self, DeadlineReader, ReadError};
 use crate::log::{AccessLog, AccessRecord, Outcome, method_label};
 use crate::policy::{self, BodyRefusal, RequestPolicy, TargetForm};
 use crate::standin::StandIn;
 use crate::upstream::{self, Upstream};
+use mitzo_relay_control::{
+    self as control, Answer, FinalReport, LocalBudget, LocalReason, LocalRefusal, NoReason, Report,
+    UpstreamRefusal,
+};
 use std::io::{self, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -63,8 +68,9 @@ pub struct RelayConfig {
     pub stand_in: StandIn,
     pub credential: Credential,
     pub upstream: Upstream,
-    /// Maximum requests forwarded upstream for the session's lifetime.
-    pub budget: u64,
+    /// Where the relay asks before each forward and reports after it. The
+    /// relay keeps no budget of its own.
+    pub host: HostLink,
     /// Models, betas, tools, fields, blocks and sources the session may use.
     pub policy: RequestPolicy,
     pub limits: Limits,
@@ -72,6 +78,8 @@ pub struct RelayConfig {
 }
 
 impl RelayConfig {
+    /// A relay whose host is a [`LocalBudget`] of `budget` requests: for
+    /// tests and the test harness. The kernel uses [`RelayConfig::with_host`].
     pub fn new(
         name: &str,
         stand_in: StandIn,
@@ -80,12 +88,25 @@ impl RelayConfig {
         budget: u64,
         policy: RequestPolicy,
     ) -> Self {
+        let host = HostLink::embedded(Arc::new(LocalBudget::new(budget)));
+        Self::with_host(name, stand_in, credential, upstream, host, policy)
+    }
+
+    /// A relay that asks `host` before each forward.
+    pub fn with_host(
+        name: &str,
+        stand_in: StandIn,
+        credential: Credential,
+        upstream: Upstream,
+        host: HostLink,
+        policy: RequestPolicy,
+    ) -> Self {
         RelayConfig {
             name: name.to_string(),
             stand_in,
             credential,
             upstream,
-            budget,
+            host,
             policy,
             limits: Limits::default(),
             clock: Arc::new(SystemClock),
@@ -100,7 +121,7 @@ impl std::fmt::Debug for RelayConfig {
             .field("stand_in", &self.stand_in)
             .field("credential", &self.credential)
             .field("upstream", &self.upstream)
-            .field("budget", &self.budget)
+            .field("host", &self.host)
             .field("policy", &self.policy)
             .field("limits", &self.limits)
             .finish()
@@ -110,10 +131,134 @@ impl std::fmt::Debug for RelayConfig {
 struct Shared {
     config: RelayConfig,
     log: Arc<dyn AccessLog>,
-    forwarded: AtomicU64,
+    /// The relay's own totals, for the final report.
+    totals: Totals,
+    /// Whether the final report has been sent. Asks and reports hold it for
+    /// reading, the final report for writing, so nothing reaches the host
+    /// after it and its in-flight count is exact.
+    finished: RwLock<bool>,
+    /// Whether the host has been told the credential expired.
+    expiry_told: AtomicBool,
     active: AtomicUsize,
     busy_closers: AtomicUsize,
     stop: AtomicBool,
+}
+
+#[derive(Debug, Default)]
+struct Totals {
+    asks: AtomicU64,
+    yes: AtomicU64,
+    no: AtomicU64,
+    unanswered: AtomicU64,
+    reported: AtomicU64,
+}
+
+impl Shared {
+    fn read_finished(&self) -> RwLockReadGuard<'_, bool> {
+        self.finished.read().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Ask the host, unless the relay has sent its final report.
+    fn ask(&self, route: policy::Route) -> (u64, Decision) {
+        let finished = self.read_finished();
+        if *finished {
+            return (0, Decision::Closed);
+        }
+        let (id, d) = self.config.host.0.ask(control_route(route));
+        if id == 0 {
+            return (0, d);
+        }
+        self.totals.asks.fetch_add(1, Ordering::SeqCst);
+        let counter = match d {
+            Decision::Answer(Answer::Yes) => &self.totals.yes,
+            Decision::Answer(Answer::No(_)) => &self.totals.no,
+            Decision::Unanswered | Decision::Closed => &self.totals.unanswered,
+        };
+        counter.fetch_add(1, Ordering::SeqCst);
+        (id, d)
+    }
+
+    fn report(&self, id: u64, outcome: control::Outcome) {
+        let finished = self.read_finished();
+        if !*finished {
+            self.config.host.0.report(&Report::request(id, outcome));
+            self.totals.reported.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Tell the host, once in a launch, that the credential has expired.
+    fn tell_expired(&self) {
+        let finished = self.read_finished();
+        if !*finished && !self.expiry_told.swap(true, Ordering::SeqCst) {
+            self.config.host.0.refused_locally(&LocalRefusal {
+                reason: LocalReason::CredentialExpired,
+            });
+        }
+    }
+
+    /// Send the final report, once. Waits for asks and reports in progress.
+    fn finish(&self) {
+        let mut finished = self.finished.write().unwrap_or_else(|p| p.into_inner());
+        if *finished {
+            return;
+        }
+        *finished = true;
+        let t = &self.totals;
+        let yes = t.yes.load(Ordering::SeqCst);
+        let reported = t.reported.load(Ordering::SeqCst);
+        self.config.host.0.finish(&FinalReport {
+            unit: control::Unit::Requests,
+            asks: t.asks.load(Ordering::SeqCst),
+            yes,
+            no: t.no.load(Ordering::SeqCst),
+            unanswered: t.unanswered.load(Ordering::SeqCst),
+            late_yes: 0,
+            reported,
+            in_flight: yes.saturating_sub(reported),
+        });
+    }
+}
+
+fn control_route(r: policy::Route) -> control::Route {
+    match r {
+        policy::Route::Messages => control::Route::Messages,
+        policy::Route::CountTokens => control::Route::CountTokens,
+        policy::Route::ModelsList => control::Route::ModelsList,
+        policy::Route::ModelGet => control::Route::ModelGet,
+    }
+}
+
+/// What the host is told became of a forwarded request.
+fn report_outcome(fwd: &upstream::Forwarded) -> control::Outcome {
+    use control::Outcome as C;
+    if let Some(s) = fwd.upstream_status
+        && let Some(reason) = UpstreamRefusal::from_status(s)
+    {
+        return C::UpstreamRefused {
+            reason,
+            upstream_status: s,
+        };
+    }
+    match (fwd.outcome, fwd.upstream_status) {
+        (Outcome::Forwarded, Some(s)) => C::Completed { upstream_status: s },
+        (Outcome::UpstreamTimeout, _) => C::UpstreamTimeout,
+        (Outcome::ClientError, _) => C::ClientGone,
+        (Outcome::ResponseTooLarge, _) => C::ResponseTooLarge,
+        (_, s) => C::UpstreamError { upstream_status: s },
+    }
+}
+
+/// The status and outcome for a request the relay did not forward because
+/// of the host.
+fn host_refusal(d: Decision) -> (u16, Outcome) {
+    match d {
+        Decision::Answer(Answer::No(NoReason::SessionBudget)) => (429, Outcome::SessionBudget),
+        Decision::Answer(Answer::No(NoReason::DailyCap)) => (429, Outcome::DailyCap),
+        Decision::Answer(Answer::No(NoReason::GateClosed)) => (503, Outcome::GateClosed),
+        Decision::Answer(Answer::No(NoReason::Capacity)) => (503, Outcome::Capacity),
+        Decision::Unanswered => (503, Outcome::HostUnanswered),
+        Decision::Closed | Decision::Answer(Answer::Yes) => (503, Outcome::HostUnavailable),
+    }
 }
 
 /// A bound relay that is not yet serving.
@@ -130,7 +275,7 @@ impl std::fmt::Debug for Shared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Shared")
             .field("config", &self.config)
-            .field("forwarded", &self.forwarded)
+            .field("totals", &self.totals)
             .field("active", &self.active)
             .field("stop", &self.stop)
             .finish_non_exhaustive()
@@ -183,7 +328,9 @@ impl Relay {
             shared: Arc::new(Shared {
                 config,
                 log,
-                forwarded: AtomicU64::new(0),
+                totals: Totals::default(),
+                finished: RwLock::new(false),
+                expiry_told: AtomicBool::new(false),
                 active: AtomicUsize::new(0),
                 busy_closers: AtomicUsize::new(0),
                 stop: AtomicBool::new(false),
@@ -284,13 +431,16 @@ impl RelayHandle {
         self.addr
     }
 
-    /// Requests forwarded upstream so far (budget consumed).
+    /// Asks the host answered yes so far: requests forwarded or being
+    /// forwarded.
     pub fn forwarded(&self) -> u64 {
-        self.shared.forwarded.load(Ordering::SeqCst)
+        self.shared.totals.yes.load(Ordering::SeqCst)
     }
 
-    /// Stop accepting and wait for the accept loop to end. Requests already
-    /// in progress run to their own limits.
+    /// Stop accepting, wait for the accept loop to end, and send the host the
+    /// final report. Requests already in progress run to their own limits,
+    /// but ask and report nothing more: the final report counts them as in
+    /// flight.
     pub fn shutdown(mut self) {
         self.stop();
     }
@@ -302,6 +452,7 @@ impl RelayHandle {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        self.shared.finish();
     }
 }
 
@@ -557,18 +708,16 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
         refuse_named(sock, &mut rec, status, outcome, r.item);
         return rec;
     }
+    // Checked before asking, so an expired credential spends no count.
     if cfg.credential.is_expired(cfg.clock.now()) {
+        shared.tell_expired();
         refuse(sock, &mut rec, 503, Outcome::CredentialExpired);
         return rec;
     }
-    let reserved = shared
-        .forwarded
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-            (n < cfg.budget).then_some(n + 1)
-        })
-        .is_ok();
-    if !reserved {
-        refuse(sock, &mut rec, 429, Outcome::BudgetExhausted);
+    let (id, decision) = shared.ask(route);
+    if decision != Decision::Answer(Answer::Yes) {
+        let (status, outcome) = host_refusal(decision);
+        refuse(sock, &mut rec, status, outcome);
         return rec;
     }
 
@@ -583,6 +732,7 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
         started,
     );
     rec.upstream_status = fwd.upstream_status;
+    shared.report(id, report_outcome(&fwd));
     if fwd.response_bytes == 0 && fwd.outcome != Outcome::Forwarded {
         // Nothing reached the agent yet, so it can still get a clean refusal.
         refuse(sock, &mut rec, fwd.status_to_agent, fwd.outcome);

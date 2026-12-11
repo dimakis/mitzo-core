@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_journal::Storage;
 
-use super::{Diagnostic, Kernel};
+use super::{Diagnostic, Kernel, bounded};
 use crate::admission::{Answer, Command, Refusal};
 use crate::ids::{InstanceNo, ProviderName, SessionId, ToolName, TurnId};
 use crate::op::{
@@ -43,14 +43,6 @@ fn deny_code(r: DenyReason) -> DenyCode {
         DenyReason::StaleAuthority | DenyReason::KernelRestart => DenyCode::StaleAuthority,
         DenyReason::ProviderUnavailable => DenyCode::ProviderUnavailable,
     }
-}
-
-fn bounded(detail: &str) -> String {
-    let mut cut = detail.len().min(256);
-    while !detail.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    detail[..cut].to_owned()
 }
 
 impl<S: Storage> Kernel<S> {
