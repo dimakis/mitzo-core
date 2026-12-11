@@ -193,6 +193,9 @@ pub enum Delivery {
 enum End {
     Dropped,
     Closed(CloseReason),
+    /// Ended by a publisher that broke the seam's rules; the subscription
+    /// holds the fault.
+    Faulted,
 }
 
 #[derive(Debug)]
@@ -664,7 +667,7 @@ impl Subscription {
         while self.catching_up() {
             let st_end = lock(&self.shared.state).end;
             if let Some(End::Closed(reason)) = st_end {
-                return Ok(Some(self.end(End::Closed(reason))));
+                return self.end(End::Closed(reason));
             }
             let (events, next) = self.hub.scan(
                 &self.shared.reader,
@@ -691,7 +694,7 @@ impl Subscription {
                     }
                     if let Some(end) = st.end {
                         drop(st);
-                        return Ok(Some(self.end(end)));
+                        return self.end(end);
                     }
                     match deadline {
                         None => {
@@ -734,6 +737,9 @@ impl Subscription {
                     );
                     self.finished = true;
                     self.fault = Some(fault.clone());
+                    // Ended for the hub too: it no longer counts against the
+                    // limit, and publish stops feeding it.
+                    lock(&self.shared.state).end = Some(End::Faulted);
                     // Deliver what was valid before it; the fault comes next.
                     if out.is_empty() {
                         return Err(fault);
@@ -751,9 +757,9 @@ impl Subscription {
         }
     }
 
-    fn end(&mut self, end: End) -> Delivery {
+    fn end(&mut self, end: End) -> Result<Option<Delivery>, ReadRefusal> {
         self.finished = true;
-        match end {
+        Ok(Some(match end {
             End::Dropped => Delivery::Dropped {
                 resume_after: self.cursor,
             },
@@ -761,7 +767,13 @@ impl Subscription {
                 reason,
                 resume_after: self.cursor,
             },
-        }
+            End::Faulted => {
+                // Set only with `self.fault`, which `next` returns first.
+                return Err(self.fault.clone().unwrap_or_else(|| {
+                    broken("publish_order", "ended by a fault with no record".into())
+                }));
+            }
+        }))
     }
 
     /// Whether it has ended (dropped, closed, or ended by a fault).

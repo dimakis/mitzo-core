@@ -657,6 +657,11 @@ fn seam_violations_are_reported_as_read_failed() {
     );
     assert_eq!(sub.next(NOW).unwrap_err(), fault, "the fault is sticky");
     assert!(sub.is_finished());
+    assert_eq!(
+        hub.subscriber_count(),
+        0,
+        "a faulted subscription no longer counts"
+    );
 }
 
 #[test]
