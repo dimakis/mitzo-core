@@ -51,6 +51,9 @@ crates/
   codex-protocol/     typed codec for the Codex CLI app-server JSON-RPC
                       protocol, with fixtures captured from the pinned version
                       against a stub model and its schema summary
+  harness/            the harness seam: harness kinds, capabilities, launch
+                      plans and the neutral command and event set shared by
+                      the kernel, the adapters and the admission suites
   journal/            durable append-only record log: checksummed versioned
                       envelopes, explicit flush, honest recovery, fail-stop
                       latch, preallocated reserve, byte-level storage seam
