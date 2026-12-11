@@ -12,10 +12,10 @@ use crate::ids::{
     CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, ProviderName, SessionId,
     SessionRevision, ToolName, TurnId,
 };
-use crate::op::{ApprovalId, OpId, OpKind, OpState, TurnState};
+use crate::op::{ApprovalId, OpId, OpKind, OpState, Origin, SteerState, TurnState};
 use crate::record::{
-    Digest, LaunchParams, Mode, Opener, PendingLaunch, Receipt, Record, Scope, Step,
-    UnavailableReason,
+    Digest, LaunchParams, LaunchStart, Mode, Opener, PendingLaunch, PendingSeed, Receipt, Record,
+    Scope, Step, UnavailableReason,
 };
 use crate::reserve::{Ledger, ReserveConfig};
 
@@ -75,6 +75,8 @@ pub struct Session {
     /// Rule `START-kind`: the pending launch configuration, patched by
     /// commands and emptied by every `session.opening`.
     pub pending: PendingLaunch,
+    /// Row S8: what the newest launch was given.
+    pub launch_start: Option<LaunchStart>,
     /// Seed texts, by digest, as their `content.seed` records stored them.
     pub seeds: BTreeMap<Digest, String>,
     /// Section 2, "Turn ID": every input identifier the session has
@@ -148,6 +150,8 @@ pub struct State {
     pub ops: BTreeMap<OpId, Operation>,
     /// Every turn.
     pub turns: BTreeMap<TurnId, Turn>,
+    /// Every steer.
+    pub steers: BTreeMap<TurnId, Steer>,
     /// Proposal keys (section 2): session, harness instance and tool-call ID.
     pub proposals: HashMap<(SessionId, InstanceNo, String), OpId>,
     /// The next operation number.
@@ -210,6 +214,36 @@ pub struct Turn {
     pub session: SessionId,
     /// Its state.
     pub state: TurnState,
+    /// Where its input came from.
+    pub origin: Origin,
+    /// Row T10: it began as the steer of the same ID.
+    pub from_steer: bool,
+    /// When it started running (row T10a's steer deadline runs from it).
+    pub started_at: u64,
+    /// Its prompt, as recorded (rendered from the record, never redrawn).
+    pub prompt: Option<String>,
+    /// Row S8: the seed delivered in front of its prompt, with its supplier.
+    pub seed: Option<PendingSeed>,
+    /// Content counted against its content limit, by escaped size
+    /// (section 3.10): its input, its seed, steers into it and output.
+    pub content: u64,
+}
+
+/// One steer (section 3.5, "Steering").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Steer {
+    /// Its ID, which is also its input's identifier.
+    pub id: TurnId,
+    /// Its session.
+    pub session: SessionId,
+    /// The turn it was written for.
+    pub turn: TurnId,
+    /// Where it came from.
+    pub origin: Origin,
+    /// Its text.
+    pub text: String,
+    /// Its state.
+    pub state: SteerState,
 }
 
 impl State {
@@ -225,6 +259,7 @@ impl State {
             ledger: Ledger::default(),
             ops: BTreeMap::new(),
             turns: BTreeMap::new(),
+            steers: BTreeMap::new(),
             proposals: HashMap::new(),
             next_op: 1,
             next_approval: 1,
@@ -348,6 +383,7 @@ impl State {
                 instructions,
                 opener,
                 config,
+                launched,
             } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     // Row S8: a new instance of an existing session.
@@ -357,8 +393,12 @@ impl State {
                     s.cleaned = false;
                     s.restart_requested = false;
                     // Rule `START-kind`: every launch empties the pending
-                    // launch configuration.
+                    // launch configuration, and records what it was given.
                     s.pending = PendingLaunch::default();
+                    if let Some(l) = launched {
+                        s.account = l.account.clone();
+                    }
+                    s.launch_start = launched.clone();
                     s.backend = backend.clone();
                     s.manifest = *manifest;
                     s.instructions = *instructions;
@@ -383,6 +423,7 @@ impl State {
                             account: cfg.account.clone(),
                             model: cfg.model.clone(),
                             pending: PendingLaunch::default(),
+                            launch_start: None,
                             seeds: BTreeMap::new(),
                             used_ids: BTreeSet::new(),
                             instance: *instance,
@@ -605,19 +646,117 @@ impl State {
             ProviderViolation { provider, .. } => {
                 self.provider_violations.insert((provider.clone(), epoch));
             }
-            TurnStarted { session, turn, .. } => {
+            TurnStarted {
+                session,
+                turn,
+                origin,
+                from_steer,
+            } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    // Row S2: a waiting turn starts.
+                    t.state = TurnState::Running;
+                    t.started_at = at;
+                } else {
+                    self.turns.insert(
+                        *turn,
+                        Turn {
+                            id: *turn,
+                            session: *session,
+                            state: TurnState::Running,
+                            origin: origin.clone(),
+                            from_steer: *from_steer,
+                            started_at: at,
+                            prompt: None,
+                            seed: None,
+                            content: 0,
+                        },
+                    );
+                }
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.used_ids.insert(*turn);
+                    if s.turn != Some(*turn) {
+                        s.turn = Some(*turn);
+                        s.revision.0 += 1;
+                    }
+                }
+            }
+            TurnWaiting {
+                session,
+                turn,
+                origin,
+            } => {
+                let seed = self.sessions.get(session).and_then(|s| {
+                    let l = s.launch_start.as_ref()?;
+                    let seed = l.seed.clone()?;
+                    let text = s.seeds.get(&seed.digest)?;
+                    Some((seed, crate::op::escaped_len(text)))
+                });
                 self.turns.insert(
                     *turn,
                     Turn {
                         id: *turn,
                         session: *session,
-                        state: TurnState::Running,
+                        state: TurnState::Waiting,
+                        origin: origin.clone(),
+                        from_steer: false,
+                        started_at: at,
+                        prompt: None,
+                        // Rule `START-kind`: the seed counts against the
+                        // first turn's content limit.
+                        content: seed.as_ref().map_or(0, |(_, n)| *n),
+                        seed: seed.map(|(s, _)| s),
                     },
                 );
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.used_ids.insert(*turn);
                     s.turn = Some(*turn);
                     s.revision.0 += 1;
+                }
+            }
+            TurnSteer {
+                session,
+                turn,
+                steer,
+                origin,
+                ..
+            } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.used_ids.insert(*steer);
+                }
+                self.steers.insert(
+                    *steer,
+                    Steer {
+                        id: *steer,
+                        session: *session,
+                        turn: *turn,
+                        origin: origin.clone(),
+                        text: String::new(),
+                        state: SteerState::Accepted,
+                    },
+                );
+            }
+            ContentSteer { steer, text, .. } => {
+                let turn = self.steers.get(steer).map(|st| st.turn);
+                if let Some(st) = self.steers.get_mut(steer) {
+                    st.text = text.clone();
+                }
+                if let Some(t) = turn.and_then(|t| self.turns.get_mut(&t)) {
+                    t.content += crate::op::escaped_len(text);
+                }
+            }
+            SteerWritten { steer, .. } => self.set_steer(steer, SteerState::Written),
+            SteerTaken { steer, .. } => self.set_steer(steer, SteerState::Taken),
+            SteerBecameTurn { steer, .. } => self.set_steer(steer, SteerState::BecameTurn),
+            SteerDiscarded { steer, cause, .. } => {
+                self.set_steer(steer, SteerState::Discarded { cause: *cause })
+            }
+            SteerNotDelivered { steer, .. } => self.set_steer(steer, SteerState::NotDelivered),
+            SteerDeliveryUnknown { steer, .. } => {
+                self.set_steer(steer, SteerState::DeliveryUnknown)
+            }
+            ContentOutput { turn, text, .. } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    t.content += crate::op::escaped_len(text);
                 }
             }
             TurnCancelling {
@@ -648,13 +787,24 @@ impl State {
                     s.revision.0 += 1;
                 }
             }
-            ContentInput { .. } => {}
+            ContentInput { turn, text, .. } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    t.content += crate::op::escaped_len(text);
+                    t.prompt = Some(text.clone());
+                }
+            }
             BudgetCap { value, .. } => self.daily_cap = *value,
             BudgetSession { session, value, .. } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.budget = *value;
                 }
             }
+        }
+    }
+
+    fn set_steer(&mut self, steer: &TurnId, state: SteerState) {
+        if let Some(st) = self.steers.get_mut(steer) {
+            st.state = state;
         }
     }
 

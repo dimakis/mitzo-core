@@ -331,6 +331,9 @@ pub enum TurnEndReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum TurnState {
+    /// Row T1 on a quiesced session (row S8): submitted, waiting for the
+    /// launch's handshake (row S2).
+    Waiting,
     /// The instance is working on it.
     Running,
     /// An interrupt was sent; the turn waits for the instance to end it.
@@ -345,6 +348,51 @@ pub enum TurnState {
         /// Why.
         reason: TurnEndReason,
     },
+}
+
+/// Why a written steer was discarded (section 3.12's closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscardCause {
+    /// Row S4 with cause `steer_unresolved`: it was left over.
+    LeftOver,
+    /// Row S4 for any other cause: its instance was ended.
+    Stopped,
+    /// Step R5.
+    KernelRestart,
+    /// Row T9b: the harness refused it and will never run it.
+    Refused,
+}
+
+/// A steer's state (section 3.5, "Steering"). A steer is **pending** from
+/// `accepted` until its first outcome record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum SteerState {
+    /// Recorded, not yet written.
+    Accepted,
+    /// Written to the instance while its turn was running.
+    Written,
+    /// Row T9a: completed inside its turn.
+    Taken,
+    /// Row T10: it became the next turn.
+    BecameTurn,
+    /// Its instance was ended with it left over, or the harness refused it.
+    Discarded {
+        /// Why.
+        cause: DiscardCause,
+    },
+    /// Taken back before it could be written.
+    NotDelivered,
+    /// Step R5: the kernel restarted between its two records.
+    DeliveryUnknown,
+}
+
+impl SteerState {
+    /// Whether it has no outcome record yet (rule `STEER-one`).
+    pub fn pending(&self) -> bool {
+        matches!(self, Self::Accepted | Self::Written)
+    }
 }
 
 #[cfg(test)]

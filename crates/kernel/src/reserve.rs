@@ -125,6 +125,14 @@ impl ReserveConfig {
             + record_size(self.content_limit + self.record_bound + self.step_framing)
     }
 
+    /// A steer (row T9): its records (accepted; written or not delivered;
+    /// taken, became a turn or discarded) and the start and end of the turn
+    /// it may become. The rest of that turn's allowance is paid for when it
+    /// becomes one (row T10).
+    pub fn steer(&self) -> u64 {
+        5 * self.record()
+    }
+
     /// What an abandoned session keeps: one record.
     pub fn abandoned_keeps(&self) -> u64 {
         self.record()
@@ -154,6 +162,8 @@ pub enum Payer {
     Op(OpId),
     /// A turn's allowance.
     Turn(TurnId),
+    /// A steer's allowance.
+    Steer(TurnId),
 }
 
 /// The allowances still held.
@@ -166,6 +176,7 @@ pub struct Ledger {
     kept: BTreeMap<SessionId, u64>,
     ops: BTreeMap<OpId, u64>,
     turns: BTreeMap<TurnId, u64>,
+    steers: BTreeMap<TurnId, u64>,
     /// Bytes charged beyond an allowance. A correct kernel keeps this zero.
     overdrawn: u64,
 }
@@ -178,7 +189,8 @@ impl Ledger {
             + self.launches.values().sum::<u64>()
             + self.kept.values().sum::<u64>()
             + self.ops.values().sum::<u64>()
-            + self.turns.values().sum::<u64>();
+            + self.turns.values().sum::<u64>()
+            + self.steers.values().sum::<u64>();
         allowances + cfg.further_starts * cfg.start(live)
     }
 
@@ -244,9 +256,22 @@ impl Ledger {
             } => Payer::Launch(*session, *instance),
             ProviderViolation { .. } => Payer::Start,
             TurnStarted { turn, .. }
+            | TurnWaiting { turn, .. }
             | TurnCancelling { turn, .. }
             | TurnEnded { turn, .. }
-            | ContentInput { turn, .. } => Payer::Turn(*turn),
+            | ContentInput { turn, .. }
+            | ContentOutput { turn, .. } => Payer::Turn(*turn),
+            // Row T9: a steer is paid for from free space when admitted, and
+            // its records from the allowance it is given then. Row T10 pays
+            // the rest of a turn's allowance from free space: its step is an
+            // admission, so it must fit, or the instance is ended instead.
+            TurnSteer { steer, .. }
+            | SteerWritten { steer, .. }
+            | SteerTaken { steer, .. }
+            | SteerDiscarded { steer, .. }
+            | SteerNotDelivered { steer, .. }
+            | SteerDeliveryUnknown { steer, .. } => Payer::Steer(*steer),
+            ContentSteer { .. } | SteerBecameTurn { .. } => Payer::Admission,
             SessionOpening {
                 session, instance, ..
             } => Payer::Launch(*session, *instance),
@@ -295,8 +320,11 @@ impl Ledger {
             Record::OpProposed { op, .. } => {
                 self.ops.insert(*op, cfg.operation());
             }
-            Record::TurnStarted { turn, .. } => {
-                self.turns.insert(*turn, cfg.turn());
+            Record::TurnStarted { turn, .. } | Record::TurnWaiting { turn, .. } => {
+                self.turns.entry(*turn).or_insert(cfg.turn());
+            }
+            Record::TurnSteer { steer, .. } => {
+                self.steers.insert(*steer, cfg.steer());
             }
             _ => {}
         }
@@ -306,6 +334,7 @@ impl Ledger {
             Payer::Session(s) => self.charge_session(s, size),
             Payer::Op(o) => Self::charge(&mut self.ops, o, size, &mut self.overdrawn),
             Payer::Turn(t) => Self::charge(&mut self.turns, t, size, &mut self.overdrawn),
+            Payer::Steer(t) => Self::charge(&mut self.steers, t, size, &mut self.overdrawn),
             Payer::Launch(s, i) => {
                 let left = self.launches.get_mut(&(s, i));
                 match left {
@@ -335,6 +364,14 @@ impl Ledger {
             }
             Record::TurnEnded { turn, .. } => {
                 self.turns.remove(turn);
+            }
+            // A steer's reservation is given back at its outcome.
+            Record::SteerTaken { steer, .. }
+            | Record::SteerBecameTurn { steer, .. }
+            | Record::SteerDiscarded { steer, .. }
+            | Record::SteerNotDelivered { steer, .. }
+            | Record::SteerDeliveryUnknown { steer, .. } => {
+                self.steers.remove(steer);
             }
             Record::SessionCleanup {
                 session, instance, ..
@@ -414,6 +451,7 @@ mod tests {
             instructions: Digest::of(b"i"),
             opener: None,
             config: None,
+            launched: None,
         }
     }
 

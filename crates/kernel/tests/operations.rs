@@ -37,10 +37,21 @@ fn cancelled(reason: CancelCause) -> OpState {
 #[test]
 fn row_1_a_native_proposal_is_recorded_and_row_4_allows_it() {
     let (mut rig, s, t) = ready();
-    assert!(rig.harness_sent().contains(&HarnessAction::Prompt {
-        turn: t,
-        text: "do it".into()
-    }));
+    // Row T1: the prompt is written as one frame under the turn's
+    // identifier (section 3.5, the origin rule).
+    let id = mitzo_harness::InputId::new(t.to_string()).unwrap();
+    let frames = mitzo_harness::frame::render(
+        &id,
+        &[mitzo_harness::InputPart {
+            origin: mitzo_harness::Origin::Owner,
+            text: "do it".into(),
+        }],
+    )
+    .unwrap();
+    assert!(
+        rig.harness_sent()
+            .contains(&HarnessAction::Prompt { input: t, frames })
+    );
     rig.hook(s, "c1", "Bash");
     let op = rig.op(s, "c1");
     assert_eq!(rig.op_state(op), OpState::Dispatching);

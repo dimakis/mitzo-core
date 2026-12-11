@@ -1,0 +1,686 @@
+//! Rows S8, S2 (a waiting turn), T4a, T7, the content limit, and the steer
+//! rows T9, T9a, T9b, T10 and T10a, with step R5 for steers, input framing
+//! (rule `INPUT-ID`) and origins (rule `ORIGIN`), to kernel note revision 20.
+
+mod common;
+
+use common::{ACCOUNT_B, HARNESS, Rig, SERVICE, provider, receipt, test_manifest};
+use mitzo_kernel::fake::BackendCall;
+use mitzo_kernel::ids::{InstanceNo, ProviderName, SessionId, TurnId};
+use mitzo_kernel::op::{
+    DiscardCause, Origin, SteerState, TurnCancelCause, TurnEndReason, TurnState,
+};
+use mitzo_kernel::ports::{ContainOutcome, Dest, HarnessAction, HarnessEvent, ProviderMsg};
+use mitzo_kernel::record::{StartKind, StopCause};
+use mitzo_kernel::state::SessionState;
+use mitzo_kernel::{Answer, Caller, Record, Refusal};
+use serde_json::json;
+
+/// A kernel whose manifest declares steering on.
+fn steering() -> Rig {
+    Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        let mut m = test_manifest(true);
+        m.capabilities.steering = true;
+        c.manifests.insert(HARNESS.to_owned(), m);
+    })
+}
+
+fn records(rig: &Rig) -> Vec<Record> {
+    rig.events
+        .steps()
+        .into_iter()
+        .flat_map(|(_, st)| st.records)
+        .collect()
+}
+
+fn steer_cmd(rig: &Rig, s: SessionId, t: TurnId, text: &str) -> serde_json::Value {
+    json!({"method": "turn.steer", "session": s, "turn": t, "instance": rig.instance(s), "text": text})
+}
+
+/// Admit a steer and return its ID.
+fn steer(rig: &mut Rig, s: SessionId, t: TurnId, text: &str) -> TurnId {
+    receipt(rig.send(steer_cmd(rig, s, t, text)));
+    last_steer(rig)
+}
+
+fn last_steer(rig: &Rig) -> TurnId {
+    records(rig)
+        .iter()
+        .rev()
+        .find_map(|r| match r {
+            Record::TurnSteer { steer, .. } => Some(*steer),
+            _ => None,
+        })
+        .expect("a steer")
+}
+
+fn steer_state(rig: &Rig, st: TurnId) -> SteerState {
+    rig.kernel.state().steers[&st].state
+}
+
+/// Stop-only restart then a clean containment: quiesced.
+fn quiesce(rig: &mut Rig, s: SessionId) {
+    receipt(rig.send(json!({"method": "session.restart", "session": s, "expect": rig.rev(s)})));
+    let i = rig.instance(s);
+    rig.kernel
+        .containment_returned(s, i, ContainOutcome::Quiesced, rig.now)
+        .unwrap();
+    assert_eq!(rig.session(s).state, SessionState::Quiesced);
+}
+
+fn submit(rig: &mut Rig, s: SessionId, body: serde_json::Value) -> Result<Answer, Refusal> {
+    let mut cmd = json!({"method": "turn.submit", "session": s, "expect": rig.rev(s)});
+    for (k, v) in body.as_object().unwrap() {
+        cmd[k] = v.clone();
+    }
+    rig.send(cmd)
+}
+
+fn frames_of(rig: &Rig, input: TurnId) -> Vec<String> {
+    rig.harness_sent()
+        .into_iter()
+        .find_map(|a| match a {
+            HarnessAction::Prompt { input: i, frames } if i == input => Some(frames),
+            HarnessAction::Steer { steer, frames } if steer == input => Some(frames),
+            _ => None,
+        })
+        .expect("written")
+}
+
+fn decoded(frames: &[String]) -> Vec<(String, String)> {
+    frames
+        .iter()
+        .map(|f| {
+            let open = f.split('\n').next().unwrap();
+            let id = open
+                .split("id=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let origin = open
+                .split("origin=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            (id.to_owned(), origin.to_owned())
+        })
+        .collect()
+}
+
+// ---- Row S8 -------------------------------------------------------------------
+
+#[test]
+fn row_s8_a_submit_reopens_a_quiesced_session_with_resume_and_the_turn_waits() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    quiesce(&mut rig, s);
+    receipt(submit(&mut rig, s, json!({"prompt": "again"})));
+    let sess = rig.session(s);
+    assert_eq!(sess.state, SessionState::Opening);
+    assert_eq!(sess.instance, InstanceNo(2));
+    let launched = sess.launch_start.expect("launched");
+    assert_eq!(launched.start, StartKind::Resume);
+    let t = sess.turn.unwrap();
+    assert_eq!(rig.turn_state(t), TurnState::Waiting);
+    assert!(
+        rig.backend
+            .calls()
+            .contains(&BackendCall::Launch(s, InstanceNo(2)))
+    );
+    assert!(
+        rig.harness_sent().is_empty(),
+        "nothing before the handshake"
+    );
+    // Row S2: the handshake starts the waiting turn and writes its prompt.
+    rig.ready(s, InstanceNo(2));
+    assert_eq!(rig.turn_state(t), TurnState::Running);
+    let frames = frames_of(&rig, t);
+    assert_eq!(decoded(&frames), vec![(t.to_string(), "owner".into())]);
+}
+
+#[test]
+fn row_s8_fresh_with_a_seed_delivers_two_frames_each_under_its_own_origin() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    assert_eq!(s, SessionId(1));
+    quiesce(&mut rig, s);
+    // Decision D2: the service supplies the seed; the owner submits.
+    receipt(rig.send_as(
+        &Caller::Service(ProviderName::new(SERVICE)),
+        json!({"method": "session.restart", "session": s, "expect": rig.rev(s), "start": "fresh", "seed": "you are the reviewer"}),
+    ));
+    rig.random.queue(&[0x5eed]);
+    receipt(submit(&mut rig, s, json!({"prompt": "review this"})));
+    let t = rig.session(s).turn.unwrap();
+    // The value is drawn at the input's last part, the submit; the seed
+    // has no identifier of its own.
+    assert_eq!(t, TurnId(0x5eed));
+    assert_eq!(rig.session(s).launch_start.unwrap().start, StartKind::Fresh);
+    assert!(
+        rig.session(s).pending.is_empty(),
+        "session.opening empties it"
+    );
+    rig.ready(s, InstanceNo(2));
+    let frames = frames_of(&rig, t);
+    assert_eq!(
+        decoded(&frames),
+        vec![
+            (t.to_string(), format!("service:{SERVICE}")),
+            (t.to_string(), "owner".into()),
+        ]
+    );
+    assert!(frames[0].contains("you are the reviewer"));
+    assert!(frames[1].contains("review this"));
+}
+
+#[test]
+fn row_s8_a_refused_submit_leaves_the_configuration_unchanged() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    quiesce(&mut rig, s);
+    receipt(rig.send(
+        json!({"method": "session.restart", "session": s, "expect": rig.rev(s), "account": ACCOUNT_B}),
+    ));
+    let before = rig.session(s).pending;
+    let steps = rig.events.steps().len();
+    // `resume` with a changed account.
+    assert_eq!(
+        submit(&mut rig, s, json!({"prompt": "x", "start": "resume"})),
+        Err(Refusal::Unsupported)
+    );
+    assert_eq!(rig.session(s).pending, before);
+    assert_eq!(rig.events.steps().len(), steps);
+    // An account change alone launches fresh under it, with no seed.
+    receipt(submit(&mut rig, s, json!({"prompt": "x"})));
+    let l = rig.session(s).launch_start.unwrap();
+    assert_eq!(
+        (l.start, l.seed, l.account.as_str()),
+        (StartKind::Fresh, None, ACCOUNT_B)
+    );
+    assert_eq!(rig.session(s).account, ACCOUNT_B);
+}
+
+#[test]
+fn row_s8_markers_not_removed_refuse_the_submit() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    rig.backend.script(|f| f.cleanup_fails = true);
+    quiesce(&mut rig, s);
+    assert_eq!(
+        submit(&mut rig, s, json!({"prompt": "x"})),
+        Err(Refusal::Markers)
+    );
+    assert_eq!(rig.session(s).state, SessionState::Quiesced);
+    // The removal is tried again at the next submit.
+    rig.backend.script(|f| f.cleanup_fails = false);
+    receipt(submit(&mut rig, s, json!({"prompt": "x"})));
+    assert_eq!(rig.session(s).state, SessionState::Opening);
+}
+
+#[test]
+fn row_s8_refuses_by_the_code_table() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    quiesce(&mut rig, s);
+    receipt(rig.send(json!({"method": "session.revoke", "session": s, "expect": rig.rev(s)})));
+    assert_eq!(
+        submit(&mut rig, s, json!({"prompt": "x"})),
+        Err(Refusal::Revoked)
+    );
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    quiesce(&mut rig, s);
+    let huge = "x".repeat(2 << 20);
+    assert_eq!(
+        submit(
+            &mut rig,
+            s,
+            json!({"prompt": "x", "start": "fresh", "seed": huge})
+        ),
+        Err(Refusal::Limit)
+    );
+}
+
+// ---- Rows T4a and T7 for a waiting turn -------------------------------------------
+
+#[test]
+fn row_t4a_a_waiting_turn_is_cancelled_and_nothing_is_sent() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    quiesce(&mut rig, s);
+    receipt(submit(&mut rig, s, json!({"prompt": "x"})));
+    let t = rig.session(s).turn.unwrap();
+    receipt(rig.cancel(s, t));
+    assert_eq!(
+        rig.turn_state(t),
+        TurnState::Ended {
+            reason: TurnEndReason::Cancelled
+        }
+    );
+    // The launch goes on, and the session opens with no turn.
+    rig.ready(s, InstanceNo(2));
+    assert_eq!(rig.session(s).state, SessionState::Open);
+    assert_eq!(rig.session(s).turn, None);
+    assert!(rig.harness_sent().is_empty());
+}
+
+#[test]
+fn row_t7_a_waiting_turn_ends_when_the_launch_stops() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    quiesce(&mut rig, s);
+    receipt(submit(&mut rig, s, json!({"prompt": "x"})));
+    let t = rig.session(s).turn.unwrap();
+    receipt(rig.send(json!({"method": "session.close", "session": s, "expect": rig.rev(s)})));
+    assert_eq!(
+        rig.turn_state(t),
+        TurnState::Ended {
+            reason: TurnEndReason::Cancelled
+        }
+    );
+    assert_eq!(rig.session(s).state, SessionState::Stopping);
+}
+
+#[test]
+fn input_id_a_crash_before_the_handshake_replays_the_recorded_value_never_drawing_again() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    quiesce(&mut rig, s);
+    rig.random.queue(&[0xfeed]);
+    receipt(submit(&mut rig, s, json!({"prompt": "x"})));
+    let rig = rig.restart().expect("restarts");
+    assert_eq!(rig.random.draws(), 0, "replay never draws");
+    let t = TurnId(0xfeed);
+    assert!(rig.session(s).used_ids.contains(&t));
+    // Step R5: a waiting turn that never started ends.
+    assert_eq!(
+        rig.turn_state(t),
+        TurnState::Ended {
+            reason: TurnEndReason::KernelRestart
+        }
+    );
+}
+
+// ---- The content limit -------------------------------------------------------
+
+#[test]
+fn content_limit_output_over_the_limit_cancels_the_turn_and_it_ends_limit() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    rig.ev(
+        s,
+        HarnessEvent::Content {
+            text: "a".repeat(600 * 1024),
+        },
+    );
+    assert_eq!(rig.turn_state(t), TurnState::Running);
+    rig.ev(
+        s,
+        HarnessEvent::Content {
+            text: "b".repeat(600 * 1024),
+        },
+    );
+    assert!(matches!(
+        rig.turn_state(t),
+        TurnState::Cancelling {
+            cause: TurnCancelCause::Limit,
+            ..
+        }
+    ));
+    rig.turn_result(s, t, true);
+    assert_eq!(
+        rig.turn_state(t),
+        TurnState::Ended {
+            reason: TurnEndReason::Limit
+        }
+    );
+    assert_eq!(rig.session(s).state, SessionState::Open);
+}
+
+// ---- Row T9 and its refusals --------------------------------------------------
+
+#[test]
+fn row_t9_a_steer_is_accepted_written_and_framed_under_its_own_identifier() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let st = steer(&mut rig, s, t, "also do y");
+    assert_eq!(steer_state(&rig, st), SteerState::Written);
+    let frames = frames_of(&rig, st);
+    assert_eq!(decoded(&frames), vec![(st.to_string(), "owner".into())]);
+    // Rule `STEER-one`: one pending steer at a time.
+    assert_eq!(
+        rig.send(steer_cmd(&rig, s, t, "and z")),
+        Err(Refusal::SteerPending)
+    );
+}
+
+#[test]
+fn row_t9_refusals_unsupported_stale_no_running_turn_and_limit() {
+    // Steering off in the manifest.
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    assert_eq!(
+        rig.send(steer_cmd(&rig, s, t, "y")),
+        Err(Refusal::Unsupported)
+    );
+
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    // Another instance, or another turn: stale.
+    assert_eq!(
+        rig.send(
+            json!({"method": "turn.steer", "session": s, "turn": t, "instance": 9, "text": "y"})
+        ),
+        Err(Refusal::Stale)
+    );
+    assert_eq!(
+        rig.send(json!({"method": "turn.steer", "session": s, "turn": TurnId(42), "instance": 1, "text": "y"})),
+        Err(Refusal::Stale)
+    );
+    // The steer limit (rule `LIM-steers`): three per turn here.
+    for i in 0..3 {
+        let st = steer(&mut rig, s, t, &format!("s{i}"));
+        rig.ev(s, HarnessEvent::InputQueued { input: st });
+        rig.ev(s, HarnessEvent::InputCompleted { input: st });
+        assert_eq!(steer_state(&rig, st), SteerState::Taken);
+    }
+    assert_eq!(rig.send(steer_cmd(&rig, s, t, "s3")), Err(Refusal::Limit));
+    // A cancelling turn has no running turn.
+    receipt(rig.cancel(s, t));
+    assert_eq!(
+        rig.send(steer_cmd(&rig, s, t, "late")),
+        Err(Refusal::NoRunningTurn)
+    );
+}
+
+#[test]
+fn row_t9a_a_steer_is_taken_only_on_positive_evidence() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let st = steer(&mut rig, s, t, "y");
+    // Completed without a report that it was queued: counted, not taken.
+    rig.ev(s, HarnessEvent::InputCompleted { input: st });
+    assert_eq!(steer_state(&rig, st), SteerState::Written);
+    rig.ev(s, HarnessEvent::InputQueued { input: st });
+    rig.ev(s, HarnessEvent::InputCompleted { input: st });
+    assert_eq!(steer_state(&rig, st), SteerState::Taken);
+    rig.turn_result(s, t, false);
+    assert_eq!(rig.session(s).state, SessionState::Open);
+}
+
+#[test]
+fn row_t9b_a_refused_steer_is_discarded_the_instance_stays_and_a_second_is_admitted() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let st = steer(&mut rig, s, t, "y");
+    rig.ev(s, HarnessEvent::InputRefused { input: st });
+    assert_eq!(
+        steer_state(&rig, st),
+        SteerState::Discarded {
+            cause: DiscardCause::Refused
+        }
+    );
+    let second = steer(&mut rig, s, t, "z");
+    assert_eq!(steer_state(&rig, second), SteerState::Written);
+    // A late refusal for a steer with an outcome is dropped and counted.
+    rig.ev(s, HarnessEvent::InputRefused { input: st });
+    assert_eq!(rig.session(s).state, SessionState::Open);
+}
+
+#[test]
+fn row_t9_a_steer_still_queued_when_its_turn_ends_is_not_delivered() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    rig.full(Dest::Harness, true);
+    let st = steer(&mut rig, s, t, "y");
+    assert_eq!(steer_state(&rig, st), SteerState::Accepted);
+    rig.turn_result(s, t, false);
+    assert_eq!(steer_state(&rig, st), SteerState::NotDelivered);
+    rig.full(Dest::Harness, false);
+    rig.kernel.transport_ready(s, &Dest::Harness).unwrap();
+    assert!(
+        !rig.harness_sent()
+            .iter()
+            .any(|a| matches!(a, HarnessAction::Steer { .. }))
+    );
+    assert_eq!(rig.session(s).state, SessionState::Open);
+}
+
+// ---- Rows T10 and T10a ----------------------------------------------------------
+
+#[test]
+fn row_t10_a_queued_steer_left_over_becomes_the_next_turn_in_the_same_step() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let st = steer(&mut rig, s, t, "next");
+    rig.ev(s, HarnessEvent::InputQueued { input: st });
+    rig.turn_result(s, t, false);
+    assert_eq!(steer_state(&rig, st), SteerState::BecameTurn);
+    assert_eq!(rig.session(s).turn, Some(st), "its ID is the steer's");
+    assert_eq!(rig.turn_state(st), TurnState::Running);
+    let (_, last) = rig.events.steps().pop().unwrap();
+    assert!(
+        last.records
+            .iter()
+            .any(|r| matches!(r, Record::TurnEnded { .. }))
+    );
+    assert!(
+        last.records
+            .iter()
+            .any(|r| matches!(r, Record::SteerBecameTurn { .. }))
+    );
+    // Row T10a holds when the instance reports it started and announces it.
+    rig.ev(s, HarnessEvent::InputStarted { input: st });
+    rig.ev(s, HarnessEvent::TurnAnnounced);
+    rig.at(rig.now + 10_000);
+    assert_eq!(rig.session(s).state, SessionState::Open);
+    rig.turn_result(s, st, false);
+    assert_eq!(rig.session(s).turn, None);
+}
+
+#[test]
+fn row_t10a_a_steers_turn_not_started_within_the_deadline_stops_the_instance() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let st = steer(&mut rig, s, t, "next");
+    rig.ev(s, HarnessEvent::InputQueued { input: st });
+    rig.turn_result(s, t, false);
+    rig.at(rig.now + 2_000);
+    assert_eq!(rig.session(s).state, SessionState::Stopping);
+    assert_eq!(
+        rig.turn_state(st),
+        TurnState::Ended {
+            reason: TurnEndReason::Failed
+        }
+    );
+}
+
+#[test]
+fn row_t10a_a_turn_announced_for_another_input_stops_the_instance() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    rig.ev(s, HarnessEvent::InputStarted { input: TurnId(77) });
+    rig.ev(s, HarnessEvent::TurnAnnounced);
+    assert_eq!(rig.session(s).state, SessionState::Stopping);
+    let _ = t;
+}
+
+#[test]
+fn row_t10_a_steer_becomes_a_turn_the_store_reaches_its_bound_and_a_cancel_succeeds() {
+    let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        let mut m = test_manifest(true);
+        m.capabilities.steering = true;
+        c.manifests.insert(HARNESS.to_owned(), m);
+        c.capacity = 3 << 20;
+    });
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let st = steer(&mut rig, s, t, "next");
+    rig.ev(s, HarnessEvent::InputQueued { input: st });
+    rig.turn_result(s, t, false);
+    assert_eq!(rig.session(s).turn, Some(st));
+    let mut n = 1u64;
+    loop {
+        match rig.send(json!({"method": "budget.set_cap", "value": n})) {
+            Ok(Answer::Admitted(_)) => n += 1,
+            Err(Refusal::Capacity) => break,
+            other => panic!("{other:?}"),
+        }
+        assert!(n < 100_000, "the store never filled");
+    }
+    receipt(rig.cancel(s, st));
+    assert!(matches!(rig.turn_state(st), TurnState::Cancelling { .. }));
+    assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
+}
+
+// ---- The steer table: the instance is ended ----------------------------------------
+
+#[test]
+fn a_cancel_that_leaves_a_steer_queued_ends_the_instance() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let st = steer(&mut rig, s, t, "y");
+    rig.ev(s, HarnessEvent::InputQueued { input: st });
+    receipt(rig.cancel(s, t));
+    rig.turn_result(s, t, true);
+    assert_eq!(rig.session(s).state, SessionState::Stopping);
+    assert!(records(&rig).contains(&Record::SessionStopping {
+        session: s,
+        cause: StopCause::SteerUnresolved
+    }));
+    assert_eq!(
+        steer_state(&rig, st),
+        SteerState::Discarded {
+            cause: DiscardCause::LeftOver
+        }
+    );
+    assert_eq!(
+        rig.turn_state(t),
+        TurnState::Ended {
+            reason: TurnEndReason::Cancelled
+        }
+    );
+}
+
+#[test]
+fn a_left_over_steer_never_reported_queued_ends_the_instance() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let st = steer(&mut rig, s, t, "y");
+    rig.turn_result(s, t, false);
+    assert_eq!(rig.session(s).state, SessionState::Stopping);
+    assert_eq!(
+        steer_state(&rig, st),
+        SteerState::Discarded {
+            cause: DiscardCause::LeftOver
+        }
+    );
+}
+
+#[test]
+fn the_instance_exiting_with_a_written_steer_discards_it_in_the_stops_step() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let st = steer(&mut rig, s, t, "y");
+    rig.ev(s, HarnessEvent::Exited);
+    assert_eq!(
+        steer_state(&rig, st),
+        SteerState::Discarded {
+            cause: DiscardCause::Stopped
+        }
+    );
+}
+
+// ---- Step R5 for steers ---------------------------------------------------------
+
+#[test]
+fn step_r5_a_steer_recorded_and_not_written_is_delivery_unknown_and_never_sent_again() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    rig.full(Dest::Harness, true);
+    let st = steer(&mut rig, s, t, "y");
+    let rig = rig.restart().expect("restarts");
+    assert_eq!(steer_state(&rig, st), SteerState::DeliveryUnknown);
+    assert!(
+        !rig.harness_sent()
+            .iter()
+            .any(|a| matches!(a, HarnessAction::Steer { .. }))
+    );
+
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let st = steer(&mut rig, s, t, "y");
+    let rig = rig.restart().expect("restarts");
+    assert_eq!(
+        steer_state(&rig, st),
+        SteerState::Discarded {
+            cause: DiscardCause::KernelRestart
+        }
+    );
+}
+
+// ---- Rule `ORIGIN` ------------------------------------------------------------------
+
+#[test]
+fn origin_a_providers_steer_names_its_operation_and_takes_that_sessions_origin() {
+    let mut rig = steering();
+    let a = rig.open_ready();
+    rig.connect();
+    let ta = rig.turn(a, "x");
+    rig.inband(a, "k1", "post");
+    let op = rig.op(a, "k1");
+    rig.provider_msg(ProviderMsg::Result {
+        op,
+        ok: true,
+        content: "done".into(),
+        not_applied: false,
+    })
+    .unwrap();
+    let b = rig.open_ready();
+    let tb = rig.turn(b, "y");
+    let mut cmd = steer_cmd(&rig, b, tb, "from a");
+    cmd["operation"] = serde_json::to_value(op).unwrap();
+    receipt(rig.send_as(&Caller::Provider(provider()), cmd));
+    let st = last_steer(&rig);
+    assert_eq!(
+        rig.kernel.state().steers[&st].origin,
+        Origin::Agent { session: a }
+    );
+    let frames = frames_of(&rig, st);
+    assert_eq!(decoded(&frames)[0].1, format!("agent:{a}"));
+    let _ = ta;
+}
+
+#[test]
+fn the_steer_allowance_is_given_back_at_each_outcome() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let held = rig.kernel.held();
+    let st = steer(&mut rig, s, t, "y");
+    assert!(rig.kernel.held() > held);
+    rig.ev(s, HarnessEvent::InputQueued { input: st });
+    rig.ev(s, HarnessEvent::InputCompleted { input: st });
+    assert_eq!(rig.kernel.held(), held);
+    assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
+    let _ = ACCOUNT_B;
+}

@@ -33,12 +33,10 @@
 //!
 //! The version 1 policy table (section 3.11) and the recovery hold (section
 //! 5, row 3a) sit behind the [`Policy`](ports::Policy) port and a hook that
-//! reports no hold; steers (rows T9 to T10a, T9b), a submit that reopens a
-//! quiesced session (row S8, which consumes the pending launch
-//! configuration this crate already records), a provider's open for an
-//! approved operation (`opened_for`, rules `OPEN-*`), the content limit,
-//! the budget rows (B1 to B5's relay half) and the client-event mapping
-//! follow in later slices. Row S10 is reserved by the note and is not built.
+//! reports no hold; a provider's open for an approved operation
+//! (`opened_for`, rules `OPEN-*`), the budget rows (B1 to B5's relay half)
+//! and the client-event mapping follow in later slices. Row S10 is reserved
+//! by the note and is not built.
 
 pub mod admission;
 pub mod fake;

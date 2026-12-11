@@ -182,6 +182,22 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         operation: Option<OpId>,
     },
+    /// Row T9. Names the turn and the instance, whoever sends it (section
+    /// 3.6, step 6, revision 20).
+    #[serde(rename = "turn.steer")]
+    SteerTurn {
+        /// The session.
+        session: SessionId,
+        /// The turn it is for.
+        turn: TurnId,
+        /// The instance it is for.
+        instance: InstanceNo,
+        /// The input.
+        text: String,
+        /// Rule `ORIGIN`: a provider names the operation it is serving.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation: Option<OpId>,
+    },
     /// Rows T4 and T8. Names the turn's ID, not a revision (section 2).
     #[serde(rename = "turn.cancel")]
     CancelTurn {
@@ -241,6 +257,7 @@ impl Command {
             Self::Approve { .. } => Method::Approve,
             Self::Reject { .. } => Method::Reject,
             Self::Acknowledge { .. } => Method::Acknowledge,
+            Self::SteerTurn { .. } => Method::Steer,
         }
     }
 
@@ -260,7 +277,8 @@ impl Command {
             | Self::CancelTurn { session, .. }
             | Self::Approve { session, .. }
             | Self::Reject { session, .. }
-            | Self::Acknowledge { session, .. } => Some(*session),
+            | Self::Acknowledge { session, .. }
+            | Self::SteerTurn { session, .. } => Some(*session),
         }
     }
 
@@ -284,6 +302,7 @@ impl Command {
     pub fn instance(&self) -> Option<InstanceNo> {
         match self {
             Self::Restart { instance, .. } => *instance,
+            Self::SteerTurn { instance, .. } => Some(*instance),
             _ => None,
         }
     }
@@ -336,7 +355,7 @@ impl Command {
     /// The turn it names, for a cancel.
     pub fn turn(&self) -> Option<TurnId> {
         match self {
-            Self::CancelTurn { turn, .. } => Some(*turn),
+            Self::CancelTurn { turn, .. } | Self::SteerTurn { turn, .. } => Some(*turn),
             _ => None,
         }
     }
