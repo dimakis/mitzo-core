@@ -187,11 +187,19 @@
       ]
     },
     "cancelled_reason": {
-      "description": "Why an operation was cancelled (rows 10 and 29).",
+      "description": "Why an operation was cancelled before dispatch (row 10).",
       "enum": [
         "turn_cancelled",
         "turn_ended",
         "session_stopped",
+        "withdrawn"
+      ]
+    },
+    "not_sent_cause": {
+      "description": "Why the send gate took back a dispatched action before it left (row 29). gate_closed whenever the gate closed, whatever closed it.",
+      "enum": [
+        "turn_cancelled",
+        "turn_ended",
         "withdrawn",
         "in_band_cancelled",
         "deadline",
@@ -200,8 +208,17 @@
         "result_before_send"
       ]
     },
+    "discard_cause": {
+      "description": "Why a written steer was discarded (section 3.5; row T9b; step R5).",
+      "enum": [
+        "left_over",
+        "stopped",
+        "kernel_restart",
+        "refused"
+      ]
+    },
     "unknown_reason": {
-      "description": "Why an operation's outcome is unknown.",
+      "description": "Why an operation's outcome is unknown. External (K): timeout, provider_protocol, kernel_restart. Local (N): the rest and kernel_restart.",
       "enum": [
         "timeout",
         "provider_protocol",
@@ -250,10 +267,12 @@
       ]
     },
     "upstream_refusal": {
-      "description": "Why the upstream refused the model credential (row B3).",
+      "description": "Why the model credential could not be used (row B3).",
       "enum": [
-        "credential_rejected",
-        "credential_expired"
+        "credential_refused",
+        "permission_refused",
+        "credential_expired",
+        "limit_reached"
       ]
     },
     "group": {

@@ -1,9 +1,12 @@
 # Client wire, version 1: events
 
 What a client of the Mitzo kernel reads: the events, and the methods that read
-and subscribe to them. The kernel design note's section 3.12 is the source.
-Three kinds of client use it: the Mitzo application, Symposium rooms, and
-background services (timers, pull-request triggers, pipelines).
+and subscribe to them. The source is the kernel design note's section 3.12,
+as revision 20 states it. Revision 20 is proposed and not yet accepted;
+revision 19 governs until it is. Revision 20 adopts this schema's names and
+lists, and changes five things that this schema already follows. Three kinds
+of client use it: the Mitzo application, Symposium rooms, and background
+services (timers, pull-request triggers, pipelines).
 
 | File | Contents |
 |---|---|
@@ -33,14 +36,26 @@ check its recorded examples against these lists.
 - `session` and `session_revision` are present exactly on session-scoped
   events. The revision is the session's revision after the step. A command
   about the session names the revision it expects.
+- `command_id` is on every event that a command's step wrote. A caller that
+  lost the kernel's answer learns from it whether its command was admitted,
+  without sending the command again. Sending it again would admit it if the
+  first attempt never arrived.
 - An event is delivered only after its record is durable.
 
 ## The closed lists
 
-The list of `type`s is closed, and so is every reason list in
+The list of 50 `type`s is closed, and so is every reason list in
 `common.schema.json`. A value outside them is a protocol violation by the
 kernel, and the judge checks that none is ever emitted. Unknown members are
-refused too.
+refused too. A few events tie one field to another, and the schema checks
+those too:
+
+- `op.cancelled` carries `reason` (row 10) when `not_sent` is false, and
+  `cause` (row 29) when it is true.
+- An `op.outcome_unknown` reason matches its `locality`: `external` for a
+  Mitzo tool, `local` for a native one.
+- `op.reconciled` has `not_applied` only with `failed`.
+- `relay.upstream_refused` has `resets_at` only with `limit_reached`.
 
 One set is open. `turn.content` is the display-only envelope of section 3.7,
 and its `data.kind` is open: `assistant`, `tool_use`, `tool_result`, `usage`
@@ -118,24 +133,32 @@ with no cursor. After the kernel restarts, clients read from their cursors.
 
 ## Where the lists come from
 
-Section 3.12 says the closed lists of reasons are part of the schemas. The
-note does not spell all of them out. These lists were enumerated here from
-the transition table's rows, and the kernel core emits exactly these:
+Revision 20 states every list in section 3.12's table of reasons. Revision 19
+named only some of them. This schema enumerated the rest from the transition
+table's rows, and revision 20 adopted them after checking each value against
+the row that writes it. Revision 20 also changed five things, all of which
+this schema follows:
 
-| List | Values | From |
-|---|---|---|
-| `stop_cause` | `launch_failed`, `launch_deadline`, `close`, `restart`, `revoked`, `grant_expired`, `cancel_deadline`, `steer_unresolved`, `protocol_violation`, `harness_lost`, `relay_failed`, `retry` | Rows S3, S4 (with rows 17, 20a, 22, 24, 26, 29, 30, T6 and T10a) and S7 |
-| `unavailable_reason` | `not_quiesced`, `membership_unknown`, `self_test`, `relay` | Row S6, step R1. `storage` is never recorded: it reaches clients only as `kernel.failing`. |
-| `cancelled_reason` | `turn_cancelled`, `turn_ended`, `session_stopped`, `withdrawn`, `in_band_cancelled`, `deadline`, `provider_disconnected`, `gate_closed`, `result_before_send`, with `not_sent` | Rows 10 and 29 |
-| `unknown_reason` | `timeout`, `provider_protocol`, `no_result`, `harness_lost`, `revoked`, `protocol_violation`, `session_stopped`, `kernel_restart`, with `locality` | Rows 13, 16a, 17, 22, 24, 26 and 30, steps R3 and R4 |
-| `cancel_cause` | `owner`, `close`, `restart`, `op_deadline`, `content_limit` | Rows T4, 23 and 25 |
-| `upstream_refusal` | `credential_rejected`, `credential_expired` | Row B3, which says only "the upstream refused the credential" |
+- `relay.upstream_refused` has four reasons: `credential_refused`,
+  `permission_refused`, `credential_expired` and `limit_reached`. The
+  last carries `resets_at` when the provider gives one.
+- `op.reconciled` has `not_applied` (row 18).
+- `steer.discarded` has a `cause`: `left_over`, `stopped`,
+  `kernel_restart` or `refused` (row T9b).
+- Events carry `command_id`.
+- `op.cancelled` separates row 10's `reason` from row 29's not-sent
+  `cause`. The cause is `gate_closed` whenever the gate closed, whatever
+  closed it.
 
-Names this schema uses where the note names no record: `session.mode_changed`,
+The event names that revision 19 did not give are this schema's, and
+revision 20 adopts them: `session.mode_changed`,
 `session.overrides_changed`, `grant.revoked`, `session.cleaned_up`,
-`kernel.started`, `kernel.self_test`, `storage.threshold`, `store.rotated`,
-`provider.protocol_violation` and `turn.content`. The recovery event uses
-section 5's record name, `session.recovery_released`.
+`kernel.started`, `kernel.self_test`, `storage.threshold`,
+`store.rotated`, `provider.protocol_violation` and `turn.content`. The
+recovery event uses section 5's record name, `session.recovery_released`.
+
+Command refusal codes (revision 20, section 3.5) belong with the client
+command schemas, which are not in this directory yet.
 
 ## Versioning
 
