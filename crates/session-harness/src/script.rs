@@ -1,14 +1,15 @@
 //! A scripted stub model: what the model "says", written once and rendered in
 //! the model API a harness speaks.
 //!
-//! A [`ModelScript`] is a list of [`Scene`]s. Each request picks the scene
-//! whose marker appears in the text of the conversation's **first** user
-//! message (so a sub-agent, whose conversation starts with the prompt its
-//! parent gave it, can have a scene of its own), and the reply for the
-//! request's **step**: the number of assistant messages already in the
-//! conversation. Past the end of a scene, or with no scene, the reply is
-//! [`ModelScript::otherwise`]. The choice depends only on the request, so
-//! retries and resumed conversations get the same answer for the same state.
+//! A [`ModelScript`] is a list of [`Scene`]s. A scene starts at the
+//! **latest** user message whose text carries its marker: a prompt, or the
+//! prompt a parent gave a sub-agent, which starts the sub-agent's own
+//! conversation. The reply is the scene's entry for the request's **step**:
+//! the number of assistant messages after that user message. So a prompt
+//! sent to a resumed conversation can start a scene of its own, whatever
+//! history came before it. Past the end of a scene, or with no scene, the
+//! reply is [`ModelScript::otherwise`]. The choice depends only on the
+//! request, so a retry gets the same answer for the same state.
 //!
 //! [`script_responder`] returns the [`Responder`] and a [`ScriptLog`] of every
 //! request, stamped on arrival, which tests use as a witness outside the
@@ -65,7 +66,7 @@ impl Reply {
 /// The replies for one conversation, by step.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
-    /// Text that marks the conversation, in its first user message.
+    /// Text that starts the scene, in a user message.
     pub marker: String,
     pub replies: Vec<Reply>,
 }
@@ -179,14 +180,20 @@ fn text_of(content: &Value) -> String {
 
 fn pick<'a>(script: &'a ModelScript, body: &Value) -> (Option<&'a Scene>, usize) {
     let messages = body["messages"].as_array().cloned().unwrap_or_default();
-    let first = messages
-        .iter()
-        .find(|m| m["role"] == "user")
-        .map(|m| text_of(&m["content"]))
-        .unwrap_or_default();
-    let step = messages.iter().filter(|m| m["role"] == "assistant").count();
-    let scene = script.scenes.iter().find(|s| first.contains(&s.marker));
-    (scene, step)
+    for (i, m) in messages.iter().enumerate().rev() {
+        if m["role"] != "user" {
+            continue;
+        }
+        let text = text_of(&m["content"]);
+        if let Some(scene) = script.scenes.iter().find(|s| text.contains(&s.marker)) {
+            let step = messages[i..]
+                .iter()
+                .filter(|m| m["role"] == "assistant")
+                .count();
+            return (Some(scene), step);
+        }
+    }
+    (None, 0)
 }
 
 fn anthropic(
@@ -270,6 +277,7 @@ fn render(
             "end_turn",
             model,
             stream,
+            &msg_id(ids),
         ),
         Reply::Calls(cs) => {
             let blocks = cs
@@ -280,9 +288,16 @@ fn render(
                     json!({"type": "tool_use", "id": id, "name": c.name, "input": c.input})
                 })
                 .collect();
-            message(blocks, "tool_use", model, stream)
+            message(blocks, "tool_use", model, stream, &msg_id(ids))
         }
     }
+}
+
+/// A message ID unique within this stub. Claude Code merges assistant
+/// messages that share an ID into one, so a fixed ID would make every reply
+/// look like part of the first.
+fn msg_id(ids: &AtomicU64) -> String {
+    format!("msg_mitzo_stub_{:04}", ids.fetch_add(1, Ordering::SeqCst))
 }
 
 fn sse(out: &mut String, name: &str, data: &Value) {
@@ -290,11 +305,11 @@ fn sse(out: &mut String, name: &str, data: &Value) {
 }
 
 /// A Messages API response with `blocks`, whole or as a stream.
-fn message(blocks: Vec<Value>, stop: &str, model: &str, stream: bool) -> StubResponse {
+fn message(blocks: Vec<Value>, stop: &str, model: &str, stream: bool, id: &str) -> StubResponse {
     if !stream {
         return StubResponse::json(
             200,
-            json!({"id": "msg_stub", "type": "message", "role": "assistant", "model": model,
+            json!({"id": id, "type": "message", "role": "assistant", "model": model,
                 "content": blocks, "stop_reason": stop, "stop_sequence": null,
                 "usage": {"input_tokens": 10, "output_tokens": 5}})
             .to_string(),
@@ -305,7 +320,7 @@ fn message(blocks: Vec<Value>, stop: &str, model: &str, stream: bool) -> StubRes
         &mut out,
         "message_start",
         &json!({"type": "message_start", "message": {
-            "id": "msg_stub", "type": "message", "role": "assistant", "model": model,
+            "id": id, "type": "message", "role": "assistant", "model": model,
             "content": [], "stop_reason": null, "stop_sequence": null,
             "usage": {"input_tokens": 10, "output_tokens": 1}}}),
     );
@@ -412,6 +427,23 @@ mod tests {
         assert_eq!(seen[0].tools, ["Bash", "Read"]);
         assert_eq!(seen[1].step, 1);
         assert_eq!(seen[3].scene, None);
+    }
+
+    #[test]
+    fn a_later_prompt_starts_its_scene_after_any_history() {
+        let s = script().scene("[scene:b]", vec![Reply::text("b-first")]);
+        let (r, log) = script_responder(ModelApi::AnthropicMessages, s).unwrap();
+        // A resumed conversation: scene a's history, then a prompt for b.
+        let mut body = convo("[scene:a]", 2, false);
+        body["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role": "user", "content": "go on [scene:b]"}));
+        let reply: Value = serde_json::from_slice(&r(&req(body)).body).unwrap();
+        assert_eq!(reply["content"][0]["text"], "b-first");
+        let seen = log.model_requests();
+        assert_eq!(seen[0].scene.as_deref(), Some("[scene:b]"));
+        assert_eq!(seen[0].step, 0);
     }
 
     #[test]
