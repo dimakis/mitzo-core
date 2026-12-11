@@ -730,13 +730,57 @@ mod mac {
     use super::*;
     use mitzo_containment::journal::FileJournal;
     use mitzo_containment::macos::{
-        ApplyMode, Containment, LaunchRequest, Session, StdioSpec, wait_own_child,
+        ApplyMode, Containment, LaunchRequest, SelfTestConfig, SelfTestProof, Session, StdioSpec,
+        self_test, wait_own_child,
     };
     use mitzo_containment::markers::MarkerStore;
     use mitzo_containment::session::SessionId;
-    use mitzo_containment::terminate::EndOutcome;
+    use mitzo_containment::terminate::{EndOutcome, EndPolicy};
 
     use crate::capture::Collector;
+
+    /// Proofs of the self-test, one per gate and apply mode, for this process.
+    static PROOFS: std::sync::Mutex<Vec<SelfTestProof>> = std::sync::Mutex::new(Vec::new());
+
+    /// The proof that admits a containment instance: the self-test runs once
+    /// per process for each gate and mode, the first time a session needs it.
+    /// A failed self-test is a setup failure: nothing is launched.
+    fn proof(
+        gate: &Path,
+        mode: ApplyMode,
+        policy: &EndPolicy,
+    ) -> Result<SelfTestProof, HarnessError> {
+        let mut proofs = PROOFS.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(p) = proofs.iter().find(|p| p.gate() == gate && p.mode() == mode) {
+            return Ok(p.clone());
+        }
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let work_dir = std::env::temp_dir().join(format!(
+            "mitzo-harness-selftest-{}-{nanos}",
+            std::process::id()
+        ));
+        let report = self_test(&SelfTestConfig {
+            work_dir: work_dir.clone(),
+            gate: gate.to_path_buf(),
+            mode,
+            policy: policy.clone(),
+        });
+        let _ = std::fs::remove_dir_all(&work_dir);
+        let p = report.proof().cloned().ok_or_else(|| {
+            let failed: Vec<String> = report
+                .checks
+                .iter()
+                .filter(|c| !c.passed)
+                .map(|c| format!("{}: {}", c.name, c.detail))
+                .collect();
+            HarnessError::Setup("self-test", failed.join("; "))
+        })?;
+        proofs.push(p.clone());
+        Ok(p)
+    }
 
     fn end_of(o: &EndOutcome) -> End {
         match o {
@@ -853,15 +897,33 @@ mod mac {
             SessionId::new(spec.name.clone()).map_err(|e| HarnessError::Spec(format!("{e:?}")))?;
         let gate = std::fs::canonicalize(&spec.gate)
             .map_err(|e| HarnessError::Setup("gate", e.to_string()))?;
+        let mode = match spec.apply {
+            Apply::SandboxExec => ApplyMode::SandboxExec,
+            Apply::InGate => ApplyMode::InGate,
+        };
+        let proof = proof(&gate, mode, &spec.end_policy)?;
         let dirs = prepare(&spec)?;
+        let journal = FileJournal::open(&dirs.journal)
+            .map_err(|e| HarnessError::Setup("journal", format!("{e:?}")))?;
+        let markers = MarkerStore::open(&dirs.markers)
+            .map_err(|e| HarnessError::Setup("markers", format!("{e:?}")))?;
+        let mut containment = Containment::new(
+            journal,
+            markers,
+            gate,
+            vec![dirs.journal.clone()],
+            mode,
+            spec.end_policy.clone(),
+        );
+        containment
+            .admit(&proof)
+            .map_err(|e| HarnessError::Setup("admission", e.to_string()))?;
         let plumbing = Plumbing::start(
             &spec.name,
             spec.policy.clone(),
             spec.budget,
             spec.responder.clone(),
         )?;
-        // The launch adds the setid denials and protects the journal and the
-        // marker root itself.
         let client = match spec.client_setup.take() {
             None => plumbing.client_env(),
             Some(setup) => {
@@ -882,24 +944,10 @@ mod mac {
                 }
             }
         };
+        // The launch adds the setid denials and protects the journal and the
+        // marker root itself.
         let profile = profile_for(&spec, &dirs, plumbing.relay_port());
         let env = session_env(&spec, &profile, &dirs, client);
-        let journal = FileJournal::open(&dirs.journal)
-            .map_err(|e| HarnessError::Setup("journal", format!("{e:?}")))?;
-        let markers = MarkerStore::open(&dirs.markers)
-            .map_err(|e| HarnessError::Setup("markers", format!("{e:?}")))?;
-        let mode = match spec.apply {
-            Apply::SandboxExec => ApplyMode::SandboxExec,
-            Apply::InGate => ApplyMode::InGate,
-        };
-        let containment = Containment::new(
-            journal,
-            markers,
-            gate,
-            vec![dirs.journal.clone()],
-            mode,
-            spec.end_policy.clone(),
-        );
         let pipe = |stage| std::io::pipe().map_err(|e| HarnessError::Setup(stage, e.to_string()));
         let (out_r, out_w) = pipe("stdout pipe")?;
         let (err_r, err_w) = pipe("stderr pipe")?;

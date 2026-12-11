@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use libc::{c_char, c_int, c_void};
 
+use super::selftest::SelfTestProof;
 use super::sys::{MacHost, check_parts, cstrings, kill_own_child, wait_own_child};
 
 /// How the gate exited.
@@ -176,6 +177,65 @@ pub enum LaunchFailure {
     ExecUnconfirmed,
     /// Reading the gate's status pipe failed with this error.
     StatusPipe(i32),
+    /// This containment instance was not admitted: no passed self-test was
+    /// presented, or its lock was not taken ([`Containment::admit`]). Nothing
+    /// was created or spawned.
+    NotAdmitted,
+}
+
+/// Why [`Containment::admit`] refused.
+#[derive(Debug)]
+pub enum AdmitError {
+    /// The proof is for another gate executable.
+    GateMismatch {
+        /// The gate the self-test ran.
+        tested: PathBuf,
+        /// This instance's gate.
+        ours: PathBuf,
+    },
+    /// The proof is for the other way of applying the profile.
+    ModeMismatch {
+        /// The mode the self-test ran.
+        tested: ApplyMode,
+        /// This instance's mode.
+        ours: ApplyMode,
+    },
+    /// Another containment instance (in this or another process) holds the
+    /// lock on this marker root.
+    LockHeld(PathBuf),
+    /// The marker root could not be opened or locked.
+    Lock(PathBuf, std::io::Error),
+}
+
+impl fmt::Display for AdmitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GateMismatch { tested, ours } => write!(
+                f,
+                "the self-test ran gate {}, this instance uses {}",
+                tested.display(),
+                ours.display()
+            ),
+            Self::ModeMismatch { tested, ours } => {
+                write!(
+                    f,
+                    "the self-test ran {tested:?}, this instance uses {ours:?}"
+                )
+            }
+            Self::LockHeld(p) => write!(f, "another instance holds the lock on {}", p.display()),
+            Self::Lock(p, e) => write!(f, "locking {}: {e}", p.display()),
+        }
+    }
+}
+
+impl std::error::Error for AdmitError {}
+
+/// What admission holds for the instance's life: the exclusive lock on the
+/// marker root, which guards launches (see [`Containment::admit`] for what it
+/// does not cover). Released when the instance is dropped.
+#[derive(Debug)]
+struct Admission {
+    _lock: std::fs::File,
 }
 
 impl fmt::Display for LaunchFailure {
@@ -241,6 +301,7 @@ pub struct Containment<J: LaunchJournal> {
     mode: ApplyMode,
     policy: EndPolicy,
     failpoint: Option<Failpoint>,
+    admission: Option<Admission>,
 }
 
 impl<J: LaunchJournal + fmt::Debug> fmt::Debug for Containment<J> {
@@ -253,6 +314,7 @@ impl<J: LaunchJournal + fmt::Debug> fmt::Debug for Containment<J> {
             .field("mode", &self.mode)
             .field("policy", &self.policy)
             .field("failpoint", &self.failpoint.is_some())
+            .field("admitted", &self.admission.is_some())
             .finish()
     }
 }
@@ -512,6 +574,9 @@ impl<J: LaunchJournal> Containment<J> {
     /// the kernel's records (its journal among them): every launch protects
     /// them and the marker root, whatever the request's profile says, and a
     /// launch is refused while `records` is empty.
+    ///
+    /// The instance launches nothing until it is admitted
+    /// ([`admit`](Self::admit)) with the proof of a passed self-test.
     pub fn new(
         journal: J,
         markers: MarkerStore,
@@ -529,7 +594,67 @@ impl<J: LaunchJournal> Containment<J> {
             mode,
             policy,
             failpoint: None,
+            admission: None,
         }
+    }
+
+    /// Admit this instance: from now on it may launch sessions. Needs the
+    /// proof of a self-test that passed on this machine with this instance's
+    /// gate and apply mode ([`SelfTestReport::proof`](super::SelfTestReport::proof)),
+    /// and takes an exclusive lock on the marker root, held until the
+    /// instance is dropped. The admission of a second instance over the same
+    /// marker root, in this process or another, is refused, so it can launch
+    /// nothing.
+    ///
+    /// **What the lock does not cover.** It is taken at admission and guards
+    /// launches only. It does not cover what a caller does before admitting:
+    /// opening the journal (`FileJournal::open` truncates a trailing partial
+    /// record, which could be another kernel's write in progress) or running
+    /// [`recover`](crate::recovery::recover) on the journal and markers. It
+    /// does not exclude two instances that share a journal but not a marker
+    /// root. Those are excluded by the kernel's lock on its data directory,
+    /// which holds the journal and the marker root and is taken (step R0)
+    /// before the kernel opens anything; a caller of this crate that is not
+    /// the kernel must hold an equivalent lock before opening the journal.
+    /// This lock is the second, local guarantee that no instance launches
+    /// without a proof and that two admitted instances never launch over one
+    /// marker root.
+    pub fn admit(&mut self, proof: &SelfTestProof) -> Result<(), AdmitError> {
+        if proof.gate() != self.gate {
+            return Err(AdmitError::GateMismatch {
+                tested: proof.gate().to_path_buf(),
+                ours: self.gate.clone(),
+            });
+        }
+        if proof.mode() != self.mode {
+            return Err(AdmitError::ModeMismatch {
+                tested: proof.mode(),
+                ours: self.mode,
+            });
+        }
+        if self.admission.is_some() {
+            return Ok(());
+        }
+        let root = self.markers.root().to_path_buf();
+        // The lock is on the marker root directory itself, not on a file in
+        // it: recovery removes every stray file it finds there.
+        let dir = std::fs::File::open(&root).map_err(|e| AdmitError::Lock(root.clone(), e))?;
+        // SAFETY: flock on a descriptor this function owns.
+        if unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let e = std::io::Error::last_os_error();
+            return Err(if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                AdmitError::LockHeld(root)
+            } else {
+                AdmitError::Lock(root, e)
+            });
+        }
+        self.admission = Some(Admission { _lock: dir });
+        Ok(())
+    }
+
+    /// Whether [`admit`](Self::admit) succeeded.
+    pub fn is_admitted(&self) -> bool {
+        self.admission.is_some()
     }
 
     /// Install a hook called after each boundary.
@@ -570,8 +695,22 @@ impl<J: LaunchJournal> Containment<J> {
 
     /// Start a session through the gate. On success the session's program is
     /// running and the session is registered; on any failure, everything the
-    /// attempt started has been ended (see [`LaunchError::cleanup`]).
+    /// attempt started has been ended (see [`LaunchError::cleanup`]). Refused,
+    /// with nothing created, unless the instance was admitted.
     pub fn launch(&self, req: LaunchRequest) -> Result<Session, LaunchError> {
+        if self.admission.is_none() {
+            return Err(LaunchError {
+                stage: None,
+                failure: LaunchFailure::NotAdmitted,
+                cleanup: None,
+            });
+        }
+        self.launch_unadmitted(req)
+    }
+
+    /// The launch, without the admission check. Only the self-test, which is
+    /// what produces the proof, launches through this.
+    pub(crate) fn launch_unadmitted(&self, req: LaunchRequest) -> Result<Session, LaunchError> {
         let LaunchRequest {
             session,
             profile,
