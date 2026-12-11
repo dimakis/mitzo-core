@@ -26,8 +26,9 @@ use std::collections::BTreeMap;
 
 use mitzo_journal::record_size;
 
-use crate::ids::{InstanceNo, SessionId};
-use crate::record::{Method, Record};
+use crate::ids::{InstanceNo, SessionId, TurnId};
+use crate::op::OpId;
+use crate::record::{Method, Record, Subject};
 
 /// The formula's constants. Part of the configuration schema, so a reference
 /// model computes the same reserve.
@@ -95,6 +96,27 @@ impl ReserveConfig {
         (3 + 2 + 3 * self.containment_retries) * self.record()
     }
 
+    /// An operation (row 1): its decision (awaiting approval); one approval
+    /// answer (its receipt); its dispatch; its cancellation or denial; an
+    /// unknown outcome; its terminal result at the result bound; the query
+    /// answers; one reconciliation at the result bound; one acknowledgement
+    /// (receipt and record); one hold release.
+    ///
+    /// Interim, see r20 question: the note's list does not name the
+    /// `outcome_unknown` record itself; it is counted here.
+    pub fn operation(&self) -> u64 {
+        (1 + 1 + 1 + 1 + 1 + self.query_answers + 2 + 1) * self.record()
+            + 2 * record_size(self.result_bound + self.record_bound)
+    }
+
+    /// A turn (row T1): its waiting record; its start; its cancelling and the
+    /// cancel's receipt; its end; one budget refusal and one upstream refusal
+    /// per reason; and its content, up to the content limit.
+    pub fn turn(&self) -> u64 {
+        (5 + self.budget_reasons + self.upstream_reasons) * self.record()
+            + record_size(self.content_limit + self.record_bound)
+    }
+
     /// What an abandoned session keeps: one record.
     pub fn abandoned_keeps(&self) -> u64 {
         self.record()
@@ -120,6 +142,10 @@ pub enum Payer {
     Session(SessionId),
     /// A launch's allowance; when it is spent, the session's.
     Launch(SessionId, InstanceNo),
+    /// An operation's allowance.
+    Op(OpId),
+    /// A turn's allowance.
+    Turn(TurnId),
 }
 
 /// The allowances still held.
@@ -127,6 +153,8 @@ pub enum Payer {
 pub struct Ledger {
     sessions: BTreeMap<SessionId, u64>,
     launches: BTreeMap<(SessionId, InstanceNo), u64>,
+    ops: BTreeMap<OpId, u64>,
+    turns: BTreeMap<TurnId, u64>,
     /// Bytes charged beyond an allowance. A correct kernel keeps this zero.
     overdrawn: u64,
 }
@@ -135,8 +163,10 @@ impl Ledger {
     /// Bytes held by allowances, plus room for further starts with `live`
     /// live sessions.
     pub fn held(&self, cfg: &ReserveConfig, live: u64) -> u64 {
-        let allowances: u64 =
-            self.sessions.values().sum::<u64>() + self.launches.values().sum::<u64>();
+        let allowances: u64 = self.sessions.values().sum::<u64>()
+            + self.launches.values().sum::<u64>()
+            + self.ops.values().sum::<u64>()
+            + self.turns.values().sum::<u64>();
         allowances + cfg.further_starts * cfg.start(live)
     }
 
@@ -150,12 +180,47 @@ impl Ledger {
         use Record::*;
         match record {
             KernelStarted { .. } | SelfTest { .. } => Payer::Start,
-            CommandAdmitted { method, scope, .. } => match (method, scope) {
-                (Method::Close | Method::Revoke | Method::Abandon, crate::Scope::Session(s)) => {
+            CommandAdmitted {
+                method,
+                scope,
+                subject,
+                ..
+            } => match (method, scope, subject) {
+                (Method::Close | Method::Revoke | Method::Abandon, crate::Scope::Session(s), _) => {
                     Payer::Session(*s)
                 }
+                (Method::CancelTurn, _, Some(Subject::Turn(t))) => Payer::Turn(*t),
+                (
+                    Method::Approve | Method::Reject | Method::Acknowledge,
+                    _,
+                    Some(Subject::Op(o)),
+                ) => Payer::Op(*o),
                 _ => Payer::Admission,
             },
+            // Row 1 is paid from free space; everything after it from the
+            // operation's allowance.
+            OpProposed { .. } => Payer::Admission,
+            OpAwaitingApproval { op, .. }
+            | OpDispatching { op, .. }
+            | OpDenied { op, .. }
+            | OpCancelled { op, .. }
+            | OpCompleted { op, .. }
+            | OpFailed { op, .. }
+            | OpInterrupted { op, .. }
+            | OpOutcomeUnknown { op, .. }
+            | OpReconciled { op, .. }
+            | OpAcknowledged { op, .. }
+            | OpQueryAnswer { op, .. } => Payer::Op(*op),
+            // One per instance, paid by its launch; one per provider in an
+            // epoch, paid by the start's share.
+            AdapterViolation {
+                session, instance, ..
+            } => Payer::Launch(*session, *instance),
+            ProviderViolation { .. } => Payer::Start,
+            TurnStarted { turn, .. }
+            | TurnCancelling { turn, .. }
+            | TurnEnded { turn, .. }
+            | ContentInput { turn, .. } => Payer::Turn(*turn),
             SessionOpening {
                 session, instance, ..
             } => Payer::Launch(*session, *instance),
@@ -194,10 +259,21 @@ impl Ledger {
             }
             self.launches.insert((*session, *instance), cfg.launch());
         }
+        match record {
+            Record::OpProposed { op, .. } => {
+                self.ops.insert(*op, cfg.operation());
+            }
+            Record::TurnStarted { turn, .. } => {
+                self.turns.insert(*turn, cfg.turn());
+            }
+            _ => {}
+        }
         let size = record_size(record.encoded_len());
         match Self::payer(record, instance) {
             Payer::Admission | Payer::Start => {}
             Payer::Session(s) => self.charge_session(s, size),
+            Payer::Op(o) => Self::charge(&mut self.ops, o, size, &mut self.overdrawn),
+            Payer::Turn(t) => Self::charge(&mut self.turns, t, size, &mut self.overdrawn),
             Payer::Launch(s, i) => {
                 let left = self.launches.get_mut(&(s, i));
                 match left {
@@ -212,6 +288,19 @@ impl Ledger {
             }
         }
         match record {
+            // An operation's reservation is given back at a terminal state.
+            Record::OpCompleted { op, .. }
+            | Record::OpFailed { op, .. }
+            | Record::OpInterrupted { op, .. }
+            | Record::OpDenied { op, .. }
+            | Record::OpCancelled { op, .. }
+            | Record::OpReconciled { op, .. }
+            | Record::OpAcknowledged { op, .. } => {
+                self.ops.remove(op);
+            }
+            Record::TurnEnded { turn, .. } => {
+                self.turns.remove(turn);
+            }
             Record::SessionCleanup {
                 session, instance, ..
             } => {
@@ -228,6 +317,17 @@ impl Ledger {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn charge<K: Ord>(map: &mut BTreeMap<K, u64>, k: K, size: u64, overdrawn: &mut u64) {
+        match map.get_mut(&k) {
+            Some(left) if *left >= size => *left -= size,
+            Some(left) => {
+                *overdrawn += size - *left;
+                *left = 0;
+            }
+            None => *overdrawn += size,
         }
     }
 

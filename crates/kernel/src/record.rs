@@ -16,8 +16,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{
     CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, ProviderName, SessionId,
-    ToolName,
+    ToolName, TurnId,
 };
+use crate::op::{
+    ApprovalId, BoundedResult, CancelCause, DenyReason, OpId, OpKind, Origin, QueryAnswer,
+    TurnCancelCause, TurnEndReason, UnknownReason,
+};
+use crate::reserve::ReserveConfig;
 
 /// The envelope version of an encoded [`Step`].
 pub const STEP_VERSION: u16 = 1;
@@ -250,6 +255,10 @@ pub enum Record {
         digest: Digest,
         /// The receipt returned.
         receipt: Receipt,
+        /// The operation or turn the command acts on, if any. The reserve
+        /// charges its receipt to that thing's allowance.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject: Option<Subject>,
     },
     /// Rows S1 and S8: a harness instance is being launched.
     #[serde(rename = "session.opening")]
@@ -384,6 +393,227 @@ pub enum Record {
         /// Its unit.
         unit: Unit,
     },
+
+    /// Row 1: a proposal was recorded.
+    #[serde(rename = "op.proposed")]
+    OpProposed {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The harness instance that proposed it.
+        instance: InstanceNo,
+        /// The turn it belongs to.
+        turn: TurnId,
+        /// K or N.
+        op_kind: OpKind,
+        /// The tool's exact name.
+        tool: ToolName,
+        /// The harness's tool-call ID (for K, the in-band request's ID).
+        tool_call: String,
+        /// The canonical arguments.
+        args: serde_json::Value,
+        /// The canonical operation's digest (section 2).
+        digest: Digest,
+        /// The policy revision it is decided under.
+        policy: PolicyRevision,
+    },
+    /// Rows 3 and 3a.
+    #[serde(rename = "op.awaiting_approval")]
+    OpAwaitingApproval {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The approval's ID.
+        approval: ApprovalId,
+        /// When it expires (row 9).
+        expiry: u64,
+        /// The at-risk operations shown with it (row 3a; section 5).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        shown: Vec<OpId>,
+    },
+    /// Rows 4 and 6: the durable dispatch record.
+    #[serde(rename = "op.dispatching")]
+    OpDispatching {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The epoch that dispatched it.
+        epoch: Epoch,
+        /// The policy revision it was decided under.
+        policy: PolicyRevision,
+        /// K: the provider identity it is sent to.
+        provider: Option<ProviderName>,
+        /// The harness instance it answers (N) or serves (K).
+        instance: InstanceNo,
+        /// K: the provider deadline.
+        deadline: Option<u64>,
+        /// The approval it was dispatched on (row 6).
+        approval: Option<ApprovalId>,
+    },
+    /// Rows 2, 5, 7, 8, 9 and step R2.
+    #[serde(rename = "op.denied")]
+    OpDenied {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// Why.
+        reason: DenyReason,
+        /// The policy rule, for row 2.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule: Option<String>,
+    },
+    /// Rows 10 and 29.
+    #[serde(rename = "op.cancelled")]
+    OpCancelled {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// Why.
+        reason: CancelCause,
+        /// Row 29: its dispatch was recorded and its action never left.
+        not_sent: bool,
+    },
+    /// Rows 12 and 15.
+    #[serde(rename = "op.completed")]
+    OpCompleted {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The result, bounded.
+        result: BoundedResult,
+    },
+    /// Rows 12 and 15.
+    #[serde(rename = "op.failed")]
+    OpFailed {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The result, bounded.
+        result: BoundedResult,
+    },
+    /// Row 16.
+    #[serde(rename = "op.interrupted")]
+    OpInterrupted {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The error result, bounded.
+        result: BoundedResult,
+    },
+    /// Rows 13, 16a, 17, 22, 24, 26, 30 and steps R3 and R4.
+    #[serde(rename = "op.outcome_unknown")]
+    OpOutcomeUnknown {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// Why.
+        reason: UnknownReason,
+        /// `local` (a native tool, inside the session) or `external` (at a
+        /// provider).
+        local: bool,
+    },
+    /// Row 18.
+    #[serde(rename = "op.reconciled")]
+    OpReconciled {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// Whether the provider reported success.
+        ok: bool,
+        /// The result, bounded.
+        result: BoundedResult,
+    },
+    /// Row 19.
+    #[serde(rename = "op.unknown_acknowledged")]
+    OpAcknowledged {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+    },
+    /// Row 28.
+    #[serde(rename = "op.query_answer")]
+    OpQueryAnswer {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The provider's answer.
+        answer: QueryAnswer,
+    },
+    /// Section 3.7: a harness instance broke the protocol. Once per
+    /// instance; later ones are counted in memory.
+    #[serde(rename = "adapter.protocol_violation")]
+    AdapterViolation {
+        /// The session.
+        session: SessionId,
+        /// The instance.
+        instance: InstanceNo,
+        /// What it did, bounded.
+        detail: String,
+    },
+    /// Section 3.7 and row 20: a provider broke the protocol. Once per
+    /// provider in an epoch.
+    #[serde(rename = "provider.protocol_violation")]
+    ProviderViolation {
+        /// The provider.
+        provider: ProviderName,
+        /// What it did, bounded.
+        detail: String,
+    },
+    /// Row T1.
+    #[serde(rename = "turn.started")]
+    TurnStarted {
+        /// The session.
+        session: SessionId,
+        /// The turn.
+        turn: TurnId,
+        /// Where its input came from.
+        origin: Origin,
+    },
+    /// Row T4.
+    #[serde(rename = "turn.cancelling")]
+    TurnCancelling {
+        /// The session.
+        session: SessionId,
+        /// The turn.
+        turn: TurnId,
+        /// Why.
+        cause: TurnCancelCause,
+        /// The cancel deadline.
+        deadline: u64,
+    },
+    /// Rows T2, T3, T5, T6, T7 and step R5.
+    #[serde(rename = "turn.ended")]
+    TurnEnded {
+        /// The session.
+        session: SessionId,
+        /// The turn.
+        turn: TurnId,
+        /// Why.
+        reason: TurnEndReason,
+    },
+    /// A turn's input, as content (section 3.12): counted against the
+    /// turn's content limit.
+    #[serde(rename = "content.input")]
+    ContentInput {
+        /// The session.
+        session: SessionId,
+        /// The turn.
+        turn: TurnId,
+        /// The prompt.
+        text: String,
+    },
 }
 
 /// A session's configuration: exactly the payload of `session.open`
@@ -432,6 +662,26 @@ pub enum Method {
     SetDailyCap,
     /// Change a session's budget.
     SetSessionBudget,
+    /// Submit a turn (row T1).
+    SubmitTurn,
+    /// Cancel a turn (rows T4 and T8).
+    CancelTurn,
+    /// Approve an operation (rows 6, 7 and 11).
+    Approve,
+    /// Reject an operation (rows 8 and 11).
+    Reject,
+    /// Acknowledge an unknown outcome (row 19).
+    Acknowledge,
+}
+
+/// The operation or turn a command acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Subject {
+    /// An operation.
+    Op(OpId),
+    /// A turn.
+    Turn(TurnId),
 }
 
 impl Record {
@@ -439,7 +689,10 @@ impl Record {
     pub fn session(&self) -> Option<SessionId> {
         use Record::*;
         match self {
-            KernelStarted { .. } | SelfTest { .. } | BudgetCap { .. } => None,
+            KernelStarted { .. }
+            | SelfTest { .. }
+            | BudgetCap { .. }
+            | ProviderViolation { .. } => None,
             CommandAdmitted { scope, .. } => match scope {
                 Scope::Installation => None,
                 Scope::Session(s) => Some(*s),
@@ -457,7 +710,59 @@ impl Record {
             | ModeChanged { session, .. }
             | OverridesChanged { session, .. }
             | GrantRevoked { session, .. }
-            | BudgetSession { session, .. } => Some(*session),
+            | BudgetSession { session, .. }
+            | OpProposed { session, .. }
+            | OpAwaitingApproval { session, .. }
+            | OpDispatching { session, .. }
+            | OpDenied { session, .. }
+            | OpCancelled { session, .. }
+            | OpCompleted { session, .. }
+            | OpFailed { session, .. }
+            | OpInterrupted { session, .. }
+            | OpOutcomeUnknown { session, .. }
+            | OpReconciled { session, .. }
+            | OpAcknowledged { session, .. }
+            | OpQueryAnswer { session, .. }
+            | AdapterViolation { session, .. }
+            | TurnStarted { session, .. }
+            | TurnCancelling { session, .. }
+            | TurnEnded { session, .. }
+            | ContentInput { session, .. } => Some(*session),
+        }
+    }
+
+    /// The operation a record is about, if any.
+    pub fn op(&self) -> Option<OpId> {
+        use Record::*;
+        match self {
+            OpProposed { op, .. }
+            | OpAwaitingApproval { op, .. }
+            | OpDispatching { op, .. }
+            | OpDenied { op, .. }
+            | OpCancelled { op, .. }
+            | OpCompleted { op, .. }
+            | OpFailed { op, .. }
+            | OpInterrupted { op, .. }
+            | OpOutcomeUnknown { op, .. }
+            | OpReconciled { op, .. }
+            | OpAcknowledged { op, .. }
+            | OpQueryAnswer { op, .. } => Some(*op),
+            _ => None,
+        }
+    }
+
+    /// The largest encoded size this record may have (section 3.10,
+    /// "Bounded records"): a result-bearing record may hold a result at the
+    /// result bound, a turn's input up to the content limit, and every other
+    /// record the record bound.
+    pub fn bound(&self, cfg: &ReserveConfig) -> u64 {
+        use Record::*;
+        match self {
+            OpCompleted { .. } | OpFailed { .. } | OpInterrupted { .. } | OpReconciled { .. } => {
+                cfg.result_bound + cfg.record_bound
+            }
+            ContentInput { .. } => cfg.content_limit + cfg.record_bound,
+            _ => cfg.record_bound,
         }
     }
 

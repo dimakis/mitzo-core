@@ -23,9 +23,10 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{
-    CommandId, Generation, OwnerId, ProviderName, SessionId, SessionRevision, ToolName,
+    CommandId, Generation, OwnerId, ProviderName, SessionId, SessionRevision, ToolName, TurnId,
 };
-use crate::record::{Method, Mode, Receipt, Scope, SessionConfig};
+use crate::op::{ApprovalId, OpId};
+use crate::record::{Method, Mode, Receipt, Scope, SessionConfig, Subject};
 
 /// Who is calling, as the transport authenticated it (step 1). How each
 /// caller's credential is provisioned is outside the kernel.
@@ -141,6 +142,53 @@ pub enum Command {
         /// The budget in requests, or none.
         value: Option<u64>,
     },
+    /// Row T1.
+    #[serde(rename = "turn.submit")]
+    SubmitTurn {
+        /// The session.
+        session: SessionId,
+        /// The revision the caller expects.
+        expect: SessionRevision,
+        /// The input.
+        prompt: String,
+    },
+    /// Rows T4 and T8. Names the turn's ID, not a revision (section 2).
+    #[serde(rename = "turn.cancel")]
+    CancelTurn {
+        /// The session.
+        session: SessionId,
+        /// The turn.
+        turn: TurnId,
+    },
+    /// Rows 6, 7 and 11. Decided by the operation's state alone, so it names
+    /// no session revision (interim, see r20 question Q9).
+    #[serde(rename = "op.approve")]
+    Approve {
+        /// The operation's session.
+        session: SessionId,
+        /// The operation.
+        op: OpId,
+        /// The approval it answers.
+        approval: ApprovalId,
+    },
+    /// Rows 8 and 11.
+    #[serde(rename = "op.reject")]
+    Reject {
+        /// The operation's session.
+        session: SessionId,
+        /// The operation.
+        op: OpId,
+        /// The approval it answers.
+        approval: ApprovalId,
+    },
+    /// Row 19, in every session state.
+    #[serde(rename = "op.acknowledge")]
+    Acknowledge {
+        /// The operation's session.
+        session: SessionId,
+        /// The operation.
+        op: OpId,
+    },
 }
 
 impl Command {
@@ -157,34 +205,73 @@ impl Command {
             Self::Abandon { .. } => Method::Abandon,
             Self::SetDailyCap { .. } => Method::SetDailyCap,
             Self::SetSessionBudget { .. } => Method::SetSessionBudget,
+            Self::SubmitTurn { .. } => Method::SubmitTurn,
+            Self::CancelTurn { .. } => Method::CancelTurn,
+            Self::Approve { .. } => Method::Approve,
+            Self::Reject { .. } => Method::Reject,
+            Self::Acknowledge { .. } => Method::Acknowledge,
         }
     }
 
-    /// The session it is about, and the revision it expects.
-    pub fn session(&self) -> Option<(SessionId, SessionRevision)> {
+    /// The session it is about.
+    pub fn session_id(&self) -> Option<SessionId> {
         match self {
             Self::SessionOpen { .. } | Self::SetDailyCap { .. } => None,
-            Self::SetMode {
-                session, expect, ..
+            Self::SetMode { session, .. }
+            | Self::SetOverrides { session, .. }
+            | Self::Close { session, .. }
+            | Self::Revoke { session, .. }
+            | Self::Restart { session, .. }
+            | Self::RetryContainment { session, .. }
+            | Self::Abandon { session, .. }
+            | Self::SetSessionBudget { session, .. }
+            | Self::SubmitTurn { session, .. }
+            | Self::CancelTurn { session, .. }
+            | Self::Approve { session, .. }
+            | Self::Reject { session, .. }
+            | Self::Acknowledge { session, .. } => Some(*session),
+        }
+    }
+
+    /// The session revision it expects, if it names one (section 2).
+    pub fn expected(&self) -> Option<SessionRevision> {
+        match self {
+            Self::SetMode { expect, .. }
+            | Self::SetOverrides { expect, .. }
+            | Self::Close { expect, .. }
+            | Self::Revoke { expect, .. }
+            | Self::Restart { expect, .. }
+            | Self::RetryContainment { expect, .. }
+            | Self::Abandon { expect, .. }
+            | Self::SetSessionBudget { expect, .. }
+            | Self::SubmitTurn { expect, .. } => Some(*expect),
+            _ => None,
+        }
+    }
+
+    /// The turn it names, for a cancel.
+    pub fn turn(&self) -> Option<TurnId> {
+        match self {
+            Self::CancelTurn { turn, .. } => Some(*turn),
+            _ => None,
+        }
+    }
+
+    /// The operation or turn it acts on.
+    pub fn subject(&self) -> Option<Subject> {
+        match self {
+            Self::CancelTurn { turn, .. } => Some(Subject::Turn(*turn)),
+            Self::Approve { op, .. } | Self::Reject { op, .. } | Self::Acknowledge { op, .. } => {
+                Some(Subject::Op(*op))
             }
-            | Self::SetOverrides {
-                session, expect, ..
-            }
-            | Self::Close { session, expect }
-            | Self::Revoke { session, expect }
-            | Self::Restart { session, expect }
-            | Self::RetryContainment { session, expect }
-            | Self::Abandon { session, expect }
-            | Self::SetSessionBudget {
-                session, expect, ..
-            } => Some((*session, *expect)),
+            _ => None,
         }
     }
 
     /// The scope its ID is unique in.
     pub fn scope(&self) -> Scope {
-        match self.session() {
-            Some((s, _)) => Scope::Session(s),
+        match self.session_id() {
+            Some(s) => Scope::Session(s),
             None => Scope::Installation,
         }
     }
@@ -216,6 +303,11 @@ pub enum Refusal {
     Revoked,
     /// Step 9, and row 1a.
     Capacity,
+    /// Section 3.8: a limit (here, a turn's input above the content limit).
+    Limit,
+    /// Row T1: an operation of the session is `outcome_unknown`; the owner
+    /// acknowledges it first (row 19; section 5).
+    OutcomeUnknown,
     /// The command table: the session is busy (opening, or has a turn).
     Busy,
     /// The command table: the session is closed or abandoned.

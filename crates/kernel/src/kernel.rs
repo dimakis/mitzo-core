@@ -5,15 +5,25 @@
 //! step's records, [`commit`](Kernel::commit) them, and only then act through
 //! a port. A failed commit acts on nothing.
 
-use std::collections::BTreeSet;
+mod flow;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use mitzo_journal::{FailStop, Funding, Storage};
 
 use crate::admission::{Answer, Caller, Command, CommandEnvelope, Refusal};
-use crate::ids::{Epoch, Generation, InstanceNo, OwnerId, Position, SessionId};
+use crate::gate::Gate;
+use crate::ids::{
+    Epoch, Generation, InstanceNo, OwnerId, Position, ProviderName, SessionId, ToolName,
+};
 use crate::log::{CommitError, DataDirLock, KernelLog, OpenError};
-use crate::ports::{Backend, ContainOutcome, SelfTestReport, StepObserver};
+use crate::op::{
+    ConnectionId, OpId, OpKind, OpState, ReportKind, TurnEndReason, TurnState, UnknownReason,
+};
+use crate::ports::{
+    Backend, ContainOutcome, Policy, SelfTestReport, StepObserver, ToolSpec, Transport,
+};
 use crate::record::{
     Admitted, Digest, Opener, Receipt, Record, Step, StopCause, UnavailableReason, Unit,
 };
@@ -33,6 +43,43 @@ pub struct Config {
     pub admitted_manifests: BTreeSet<Digest>,
     /// Row S3: how long a launch may take, in milliseconds.
     pub launch_deadline_ms: u64,
+    /// The launch manifest's tool table: every tool's kind and class
+    /// (sections 3.11 and 4.6). A tool it does not name is refused (row 1a).
+    pub tools: BTreeMap<ToolName, ToolSpec>,
+    /// The fixed set of providers (section 1).
+    pub providers: BTreeSet<ProviderName>,
+    /// Rows 12 and 13: how long a provider has, in milliseconds.
+    pub provider_deadline_ms: u64,
+    /// Row 23: how long a native tool may run, in milliseconds.
+    pub native_deadline_ms: u64,
+    /// Rows T5 and T6: how long a cancel may take, in milliseconds.
+    pub cancel_deadline_ms: u64,
+    /// Row 9: approval expiry, a policy value (section 3.8).
+    pub approval_expiry_ms: u64,
+    /// Row 28: how long to wait before asking again after `still_running`.
+    pub query_interval_ms: u64,
+    /// Section 3.8: operations in flight for one session.
+    pub max_in_flight: usize,
+    /// Section 3.8: pending approvals for one session.
+    pub max_pending_approvals: usize,
+}
+
+/// The ports a kernel is started with.
+pub struct Ports {
+    /// Runs and contains sessions.
+    pub backend: Box<dyn Backend>,
+    /// Told of every durable step.
+    pub observer: Box<dyn StepObserver>,
+    /// Carries actions out of the send gates.
+    pub transport: Box<dyn Transport>,
+    /// The policy table.
+    pub policy: Box<dyn Policy>,
+}
+
+impl fmt::Debug for Ports {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ports").finish_non_exhaustive()
+    }
 }
 
 /// What a start found and did.
@@ -83,7 +130,13 @@ impl std::error::Error for StartError {}
 enum Plan {
     NoEffect,
     Refuse(Refusal),
-    Write { records: Vec<Record>, then: Then },
+    Write {
+        records: Vec<Record>,
+        then: Then,
+    },
+    /// Close, restart or revoke of an open session: the turn and operation
+    /// rows decide (rows T4, S4, 24 and 29).
+    Control,
 }
 
 /// The external action that follows a command's step.
@@ -115,8 +168,27 @@ pub struct Kernel<S: Storage> {
     epoch: Epoch,
     backend: Box<dyn Backend>,
     observer: Box<dyn StepObserver>,
+    transport: Box<dyn Transport>,
+    policy: Box<dyn Policy>,
     failed: Option<String>,
     diagnostics: Vec<Diagnostic>,
+    /// The send gates, by session. Not durable (section 3.9).
+    gates: BTreeMap<SessionId, Gate>,
+    /// Reports waiting for an operation's answer (row 1b), by operation.
+    waiters: HashMap<OpId, Vec<ReportKind>>,
+    /// Reports answered allow for each native operation: answered deny if
+    /// row 29 takes the allow back.
+    allowed: HashMap<OpId, Vec<ReportKind>>,
+    /// Reports seen for each operation (row 1b: one of each kind).
+    seen: HashMap<OpId, BTreeSet<ReportKind>>,
+    /// K operations whose in-band call is still open (row 12).
+    inband_open: BTreeSet<OpId>,
+    /// Providers connected now, with their current connection.
+    connected: BTreeMap<ProviderName, ConnectionId>,
+    /// The connection each invoke left on (row 13).
+    sent_on: BTreeMap<OpId, ConnectionId>,
+    /// Row 28: when to ask again.
+    next_query: BTreeMap<OpId, u64>,
     _lock: DataDirLock,
 }
 
@@ -137,10 +209,15 @@ impl<S: Storage + Clone> Kernel<S> {
         lock: DataDirLock,
         latch: FailStop,
         cfg: Config,
-        mut backend: Box<dyn Backend>,
-        observer: Box<dyn StepObserver>,
+        ports: Ports,
         now: u64,
     ) -> Result<(Self, StartReport), StartError> {
+        let Ports {
+            mut backend,
+            observer,
+            transport,
+            policy,
+        } = ports;
         // Step R0: the lock is held (the caller took it); read the log.
         let (log, replayed) = match KernelLog::open(storage, latch, cfg.capacity) {
             Ok(x) => x,
@@ -166,8 +243,18 @@ impl<S: Storage + Clone> Kernel<S> {
             state,
             backend,
             observer,
+            transport,
+            policy,
             failed: None,
             diagnostics: Vec::new(),
+            gates: BTreeMap::new(),
+            waiters: HashMap::new(),
+            allowed: HashMap::new(),
+            seen: HashMap::new(),
+            inband_open: BTreeSet::new(),
+            connected: BTreeMap::new(),
+            sent_on: BTreeMap::new(),
+            next_query: BTreeMap::new(),
             _lock: lock,
         };
         // Section 3.10: a start that cannot pay for its own recovery pass
@@ -301,16 +388,86 @@ impl<S: Storage> Kernel<S> {
                         // Recorded quiesced: its reservation, bound again by
                         // the self-test, leaves the quarantine (section 3.5).
                         self.backend.release(&s.launch);
-                        self.after_quiesced(id, now)?;
+                        self.cleanup_launch(id, now)?;
                     }
                 }
                 // R1: a launch recorded quiesced whose clean-up is not
-                // recorded; R5a: a requested close.
-                SessionState::Quiesced => self.after_quiesced(id, now)?,
+                // recorded.
+                SessionState::Quiesced => self.cleanup_launch(id, now)?,
                 SessionState::Closed | SessionState::Abandoned => {}
             }
         }
+        self.recover_operations(now)?;
+        // R5a: a quiesced session closes if a close had been requested.
+        let closing: Vec<SessionId> = self
+            .state
+            .sessions
+            .values()
+            .filter(|s| s.state == SessionState::Quiesced && s.close_requested)
+            .map(|s| s.id)
+            .collect();
+        for id in closing {
+            self.commit(vec![Record::SessionClosed { session: id }], now)?;
+        }
         Ok(report)
+    }
+
+    /// Steps R2 to R5, applied once after R1: nothing was sent for a
+    /// proposal or a pending approval; a dispatched operation may have been;
+    /// every open turn ends.
+    fn recover_operations(&mut self, now: u64) -> Result<(), Refusal> {
+        let sessions: BTreeSet<SessionId> = self
+            .state
+            .ops
+            .values()
+            .filter(|o| !o.state.is_terminal())
+            .map(|o| o.session)
+            .chain(
+                self.state
+                    .turns
+                    .values()
+                    .filter(|t| !matches!(t.state, TurnState::Ended { .. }))
+                    .map(|t| t.session),
+            )
+            .collect();
+        for sid in sessions {
+            let mut records = Vec::new();
+            for o in self.state.session_ops(sid) {
+                match o.state {
+                    // R2.
+                    OpState::Proposed | OpState::AwaitingApproval => {
+                        records.push(Record::OpDenied {
+                            op: o.id,
+                            session: sid,
+                            reason: crate::op::DenyReason::KernelRestart,
+                            rule: None,
+                        })
+                    }
+                    // R3 and R4: never denied and never sent again.
+                    OpState::Dispatching => records.push(Record::OpOutcomeUnknown {
+                        op: o.id,
+                        session: sid,
+                        reason: UnknownReason::KernelRestart,
+                        local: o.kind == OpKind::N,
+                    }),
+                    _ => {}
+                }
+            }
+            // R5.
+            for t in self.state.turns.values().filter(|t| t.session == sid) {
+                if !matches!(t.state, TurnState::Ended { .. }) {
+                    records.push(Record::TurnEnded {
+                        session: sid,
+                        turn: t.id,
+                        reason: TurnEndReason::KernelRestart,
+                    });
+                }
+            }
+            if !records.is_empty() {
+                self.commit(records, now)?;
+            }
+        }
+        Ok(())
     }
 
     // ---- Section 3.6 ----------------------------------------------------
@@ -346,15 +503,23 @@ impl<S: Storage> Kernel<S> {
         if env.generation != self.log.generation() {
             return Err(Refusal::Stale);
         }
-        if let Some((sid, expect)) = env.command.session() {
+        if let Some(sid) = env.command.session_id() {
             let s = self.state.sessions.get(&sid).ok_or(Refusal::Invalid)?;
-            if s.revision != expect {
+            if env.command.expected().is_some_and(|e| e != s.revision) {
+                return Err(Refusal::Stale);
+            }
+            // A cancel names the turn's ID, not a revision (section 2): it
+            // is stale only if another turn is now the session's turn.
+            if let Some(t) = env.command.turn()
+                && s.turn.is_some_and(|cur| cur != t)
+            {
                 return Err(Refusal::Stale);
             }
         }
         // Steps 7 and 8, and the command table.
         let at = self.log.next_position();
         let method = env.command.method();
+        let subject = env.command.subject();
         let admitted = |admitted: Admitted| Record::CommandAdmitted {
             scope,
             method,
@@ -364,15 +529,24 @@ impl<S: Storage> Kernel<S> {
                 at,
                 admitted,
             },
+            subject,
         };
         let plan = match &env.command {
             Command::SessionOpen { config } => {
                 return self.open_session(config, admitted, now);
             }
+            Command::SubmitTurn { .. }
+            | Command::CancelTurn { .. }
+            | Command::Approve { .. }
+            | Command::Reject { .. }
+            | Command::Acknowledge { .. } => {
+                return self.turn_or_op_command(&env.command, admitted(Admitted::Applied), now);
+            }
             other => self.plan(other, admitted(Admitted::Applied)),
         };
         match plan {
             Plan::NoEffect => Ok(Answer::NoEffect),
+            Plan::Control => self.control(&env.command, admitted(Admitted::Applied), now),
             Plan::Refuse(r) => Err(r),
             // Steps 9 and 10: commit decides capacity from each record's payer.
             Plan::Write { records, then } => {
@@ -467,7 +641,7 @@ impl<S: Storage> Kernel<S> {
                 )
             };
         }
-        let Some((sid, _)) = cmd.session() else {
+        let Some(sid) = cmd.session_id() else {
             return Plan::Refuse(Refusal::Invalid);
         };
         let Some(s) = self.state.sessions.get(&sid) else {
@@ -523,13 +697,14 @@ impl<S: Storage> Kernel<S> {
             Command::Close { .. } => match &s.state {
                 St::Closed | St::Abandoned => Plan::NoEffect,
                 _ if s.close_requested => Plan::NoEffect,
-                St::Opening | St::Open => with(
+                St::Opening => with(
                     vec![
                         Record::CloseRequested { session: sid },
                         stop(StopCause::Close),
                     ],
                     Then::Stop(sid, s.instance),
                 ),
+                St::Open => Plan::Control,
                 St::Stopping | St::Unavailable(_) => {
                     with(vec![Record::CloseRequested { session: sid }], Then::Nothing)
                 }
@@ -545,10 +720,11 @@ impl<S: Storage> Kernel<S> {
                 };
                 match &s.state {
                     _ if s.revoked => Plan::NoEffect,
-                    St::Opening | St::Open => with(
+                    St::Opening => with(
                         vec![revoked, stop(StopCause::Revoked)],
                         Then::Stop(sid, s.instance),
                     ),
+                    St::Open => Plan::Control,
                     _ => with(vec![revoked], Then::Nothing),
                 }
             }
@@ -556,13 +732,7 @@ impl<S: Storage> Kernel<S> {
             Command::Restart { .. } => match &s.state {
                 St::Opening => Plan::Refuse(Refusal::Busy),
                 St::Open if s.restart_requested => Plan::NoEffect,
-                St::Open => with(
-                    vec![
-                        Record::RestartRequested { session: sid },
-                        stop(StopCause::Restart),
-                    ],
-                    Then::Stop(sid, s.instance),
-                ),
+                St::Open => Plan::Control,
                 St::Stopping | St::Quiesced => Plan::NoEffect,
                 St::Unavailable(_) => Plan::Refuse(Refusal::Unavailable),
                 St::Closed | St::Abandoned => Plan::Refuse(Refusal::Closed),
@@ -583,9 +753,7 @@ impl<S: Storage> Kernel<S> {
                 St::Closed | St::Abandoned => Plan::NoEffect,
                 _ => Plan::Refuse(Refusal::NotUnavailable),
             },
-            Command::SessionOpen { .. } | Command::SetDailyCap { .. } => {
-                Plan::Refuse(Refusal::Invalid)
-            }
+            _ => Plan::Refuse(Refusal::Invalid),
         }
     }
 
@@ -620,6 +788,8 @@ impl<S: Storage> Kernel<S> {
             return Ok(());
         }
         self.commit(vec![Record::SessionOpen { session, instance }], now)?;
+        // Row S2: open the send gate.
+        self.gates.entry(session).or_default().open();
         Ok(())
     }
 
@@ -680,7 +850,17 @@ impl<S: Storage> Kernel<S> {
                 // Row S5: the launch is recorded quiesced, so its reservation
                 // leaves the quarantine.
                 self.backend.release(&launch);
-                self.after_quiesced(session, now)
+                self.cleanup_launch(session, now)?;
+                // Row S9 after row S5.
+                if self
+                    .state
+                    .sessions
+                    .get(&session)
+                    .is_some_and(|s| s.close_requested)
+                {
+                    self.commit(vec![Record::SessionClosed { session }], now)?;
+                }
+                Ok(())
             }
             ContainOutcome::Rebooted => {
                 self.unavailable(session, "restart evidence outside recovery".to_owned(), now)
@@ -718,17 +898,9 @@ impl<S: Storage> Kernel<S> {
                     policy: crate::ids::PolicyRevision(s.policy.0 + 1),
                 };
                 if matches!(s.state, SessionState::Opening | SessionState::Open) {
-                    self.commit(
-                        vec![
-                            revoked,
-                            Record::SessionStopping {
-                                session: sid,
-                                cause: StopCause::GrantExpired,
-                            },
-                        ],
-                        now,
-                    )?;
-                    self.backend.stop(sid, instance);
+                    // Rows 10, 14, 24 and 29, row T7 and row S3 or S4.
+                    let _ = instance;
+                    self.stop_session(sid, StopCause::GrantExpired, vec![revoked], now)?;
                 } else {
                     self.commit(vec![revoked], now)?;
                 }
@@ -737,16 +909,11 @@ impl<S: Storage> Kernel<S> {
                 self.stop(sid, StopCause::LaunchDeadline, now)?;
             }
         }
-        Ok(())
+        self.tick_operations(now)
     }
 
     fn stop(&mut self, session: SessionId, cause: StopCause, now: u64) -> Result<(), Refusal> {
-        let Some(instance) = self.state.sessions.get(&session).map(|s| s.instance) else {
-            return Ok(());
-        };
-        self.commit(vec![Record::SessionStopping { session, cause }], now)?;
-        self.backend.stop(session, instance);
-        Ok(())
+        self.stop_session(session, cause, Vec::new(), now)
     }
 
     fn unavailable(&mut self, session: SessionId, why: String, now: u64) -> Result<(), Refusal> {
@@ -761,9 +928,8 @@ impl<S: Storage> Kernel<S> {
         Ok(())
     }
 
-    /// Row S5's action and row S9: clean up and release, then close if a
-    /// close was requested.
-    fn after_quiesced(&mut self, session: SessionId, now: u64) -> Result<(), Refusal> {
+    /// Row S5's action: the backend's clean-up, recorded.
+    fn cleanup_launch(&mut self, session: SessionId, now: u64) -> Result<(), Refusal> {
         let Some(s) = self.state.sessions.get(&session).cloned() else {
             return Ok(());
         };
@@ -787,9 +953,6 @@ impl<S: Storage> Kernel<S> {
                     detail: e.0,
                 }),
             }
-        }
-        if s.close_requested {
-            self.commit(vec![Record::SessionClosed { session }], now)?;
         }
         Ok(())
     }
@@ -817,8 +980,11 @@ impl<S: Storage> Kernel<S> {
         if self.failed.is_some() {
             return Err(Refusal::StorageFailed);
         }
-        let bound = self.cfg.reserve.record_bound;
-        if records.iter().any(|r| r.encoded_len() > bound) {
+        // Section 3.10: every record has a maximum size.
+        if records
+            .iter()
+            .any(|r| r.encoded_len() > r.bound(&self.cfg.reserve))
+        {
             return Err(Refusal::Invalid);
         }
         let funding = self.funding(&records);
@@ -895,6 +1061,10 @@ impl<S: Storage> Kernel<S> {
     /// nothing. The driver then exits.
     fn fail_stop(&mut self, why: String) {
         self.failed = Some(why);
+        // Point 2: every gate closes and every queued action is dropped.
+        for g in self.gates.values_mut() {
+            g.drop_all();
+        }
         self.backend.kill_all();
         let sessions: Vec<SessionId> = self
             .state
