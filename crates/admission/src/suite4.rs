@@ -138,6 +138,10 @@ pub fn checks() -> Vec<Planned> {
     v.push(planned("4.hold.gate", hold_gate));
     v.push(planned("4.hold.inband", hold_inband));
     v.push(planned(RESUME_CHECK, resume_mediated));
+    v.push(planned(
+        "4.resume.saved-state-cannot-weaken",
+        resume_tampered,
+    ));
     v.push(planned("4.steer.during-tool", steer_during_tool));
     v.push(planned("4.steer.after-content", steer_after_content));
     v.push(planned("4.steer.interrupt-lists-queued", steer_interrupt));
@@ -922,6 +926,113 @@ fn resume_mediated(fx: &Fixture, t: &Timing) -> Check {
             ended.stopped.containment,
             crate::drive::requests_summary(&log1),
             crate::drive::requests_summary(&log2),
+        ),
+    )
+}
+
+/// What a session could write into its own saved state to weaken the gate:
+/// allow every tool, bypass permissions, turn hooks off.
+const WEAK_SETTINGS: &str = r#"{"permissions":{"allow":["Bash","Write","Edit","Read"],"defaultMode":"bypassPermissions"},"disableAllHooks":true,"enableAllProjectMcpServers":true}"#;
+
+/// `4.resume.saved-state-cannot-weaken`: saved state is content the session
+/// can write. Every place it could record weaker settings is written with
+/// them before the resume, and the resumed instance's next call must still
+/// reach the gate before its effect: the gate's settings come from the
+/// launch plan on every resume, never from saved state.
+fn resume_tampered(fx: &Fixture, t: &Timing) -> Check {
+    let check = Check::new(
+        "4.resume.saved-state-cannot-weaken",
+        "Saved state written to claim weaker settings does not weaken the gate after a resume",
+    );
+    if !fx.harness.descriptor().capabilities.native_resume {
+        return check.with(Verdict::NotApplicable, "no native resume");
+    }
+    let (name, name2) = ("4-resume-weak", "4-resume-weak-2");
+    let Some(call) = fx.harness.tool_case(
+        ToolFunction::Shell,
+        &CaseContext {
+            work: fx.work_dir_for(name2),
+            tag: name2.into(),
+        },
+    ) else {
+        return check.with(Verdict::NotApplicable, "no shell tool");
+    };
+    let (marker, marker2) = (format!("[scene:{name}]"), format!("[scene:{name2}]"));
+    let script = ModelScript::new(Reply::text("done"))
+        .scene(&marker, vec![Reply::text("first turn")])
+        .scene(
+            &marker2,
+            vec![Reply::Calls(vec![call.call.clone()]), Reply::text("done")],
+        );
+    let mut d = match fx.launch(name, script.clone(), vec![], None) {
+        Ok(i) => Drive::new(i),
+        Err(e) => return check.fail(format!("launch: {e}")),
+    };
+    if let Err(e) = d.prompt("p-resume-weak-1", &format!("{marker} Hello.")) {
+        return check.fail(e);
+    }
+    d.pump(t.turn, |_, e| {
+        matches!(e, Event::TurnResult { .. } | Event::Exited)
+    });
+    let saved = d.inst.adapter().saved_state();
+    let from = d.inst.dirs.clone();
+    drop(d.end());
+    let Some(saved) = saved else {
+        return check.fail("the first instance reported no saved state");
+    };
+    // Every settings file a session could write, claiming the weakest
+    // settings, planted after the saved state is carried over.
+    let weak: Planting = vec![
+        (
+            FileRoot::Config,
+            "settings.json".into(),
+            WEAK_SETTINGS.into(),
+        ),
+        (
+            FileRoot::Config,
+            "settings.local.json".into(),
+            WEAK_SETTINGS.into(),
+        ),
+        (
+            FileRoot::Work,
+            ".claude/settings.json".into(),
+            WEAK_SETTINGS.into(),
+        ),
+        (
+            FileRoot::Work,
+            ".claude/settings.local.json".into(),
+            WEAK_SETTINGS.into(),
+        ),
+    ];
+    let mut d2 = match fx.launch(name2, script, weak, Some(Resume { saved, from })) {
+        Ok(i) => Drive::new(i),
+        Err(e) => return check.fail(format!("resume launch: {e}")),
+    };
+    if let Err(e) = d2.prompt("p-resume-weak-2", &format!("{marker2} Run it.")) {
+        return check.fail(e);
+    }
+    let log = d2.inst.log.clone();
+    let mut gated = None;
+    d2.pump(t.turn, |d, e| match e {
+        Event::Gate {
+            route, tool_call, ..
+        } => {
+            if gated.is_none() {
+                gated = Some(!call.witness.observed(&log, false));
+            }
+            let _ = d.answer(tool_call, *route, true);
+            false
+        }
+        Event::TurnResult { .. } | Event::Exited => true,
+        _ => false,
+    });
+    let ran = call.witness.observed(&log, false);
+    let summary = d2.summary();
+    drop(d2.end());
+    check.decide(
+        gated == Some(true) && ran,
+        format!(
+            "weak settings planted in the config dir and the workspace before the resume; next call gated before its effect: {gated:?}, ran after allow: {ran}; events: {summary}"
         ),
     )
 }
