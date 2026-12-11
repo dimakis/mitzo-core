@@ -1,6 +1,6 @@
 # Rooms: one group chat for the whole cycle
 
-**Status: design, revision 14. Nothing here is built.** It contains no
+**Status: design, revision 15. Nothing here is built.** It contains no
 implementation. The owner decided every question in section 10 on
 2026-12-11. Before that the design was reviewed by an independent reviewer
 of a different model family and by this repository's automated reviewer,
@@ -419,6 +419,11 @@ held, with reason `no_progress`. The owner continues or drops it.
 the held delivery is dispatched. The rule can hold the room again only
 after two more exchanges with no pin and no verdict in that new window.
 
+**An attempt is never counted against itself.** When an attempt is
+recovered (section 4.5), the turn it may itself have started is left out of
+the count. Otherwise a delivery that passed as the second exchange would
+fail its own recovery.
+
 ### 4.3 The three stops
 
 | Stop | What triggers it | Who enforces it | Can it be pre-authorised for a room? |
@@ -530,10 +535,12 @@ whose write may or may not have happened is unknown, never withdrawn.
 - **A new attempt**: the first for a delivery, or the next after a
   definitive refusal. All eight checks. It takes a slot.
 - **Recovering an attempt** that was handed over and has no answer. Checks
-  1 to 7 run again, against the state now. Check 8 does not: the attempt
-  keeps the slot it holds. If they pass, the same frozen command is handed
-  over again, exactly. If they do not, nothing is sent and the attempt
-  stays unknown.
+  1 to 7 run again, against the state now, and the attempt itself is left
+  out of what they count: check 7 does not count the turn this attempt may
+  have started (section 4.2). Check 8 does not run: the attempt keeps the
+  slot it holds. If they pass, the same frozen command is handed over
+  again, exactly. If they do not, nothing is sent and the attempt stays
+  unknown.
 
 **What `room.post` checks at once, and what that is worth.** That the
 caller is a member; that there is at most one mention and it names a
@@ -1218,7 +1225,7 @@ its session inbox, and interface 2 of section 5.1 is settled.
 | # | Slice | Acceptance tests |
 |---|---|---|
 | 1 | **Walking skeleton.** The store; `room.post` and `room.read`; the owner's mention through the gateway; reading entries from a cursor. | The owner's mention gives the member exactly one input, with origin `owner` and exactly his text. The member's post appears once, attributed by the calling session's identifier. A message with no mention causes no turn. A call from a session that is not a member is refused. A member in Ask posts with no approval, and another effectful tool call by it asks. `room.read` returns the mention, the members and the entries since the caller's previous delivery, and writes nothing. A turn that completes without a post leaves one status entry. |
-| 2 | **Agent routing and the turn budget.** `mention`; hand-over to the session inbox; the dispatch check; the budget; the loop rule; Continue and Drop. | An agent's mention causes one turn with origin `agent:<sender>` and exactly the post's text, also when the recipient was busy and the post had completed. A busy recipient gets it once, after its turn ends, and never as a steer. A fourth waiting message is refused. With the budget at 2, the third agent mention is held and Continue releases it. Two exchanges with no pin or verdict hold the next. Continue releases a `no_progress` hold: the held delivery is dispatched, and the room is held again only after two more such exchanges in the new window. `@name` in quoted or pasted text routes nothing. The module exposes no tool that changes a member, a setting or a hold. Two deliveries wait with one slot left: one is dispatched and the other holds the room `turn_budget`. The owner mentions someone while deliveries wait: the count restarts, and an attempt dispatched before that is not counted after it. An attempt the kernel refuses releases its slot once, and its retry takes one again; a delivery dropped before its attempt was handed over gives its slot back, and one whose attempt was handed over with no answer, or was admitted, keeps it. With a budget of one and a lost answer, recovering the attempt reuses its slot: it is neither blocked by it nor charged twice. A slot released after the owner's act changes nothing in the new window. Drop on a room held `turn_budget` discards the waiting deliveries and ends the hold with no new window: the next agent mention holds the room again. |
+| 2 | **Agent routing and the turn budget.** `mention`; hand-over to the session inbox; the dispatch check; the budget; the loop rule; Continue and Drop. | An agent's mention causes one turn with origin `agent:<sender>` and exactly the post's text, also when the recipient was busy and the post had completed. A busy recipient gets it once, after its turn ends, and never as a steer. A fourth waiting message is refused. With the budget at 2, the third agent mention is held and Continue releases it. Two exchanges with no pin or verdict hold the next. Continue releases a `no_progress` hold: the held delivery is dispatched, and the room is held again only after two more such exchanges in the new window. `@name` in quoted or pasted text routes nothing. The module exposes no tool that changes a member, a setting or a hold. Two deliveries wait with one slot left: one is dispatched and the other holds the room `turn_budget`. The owner mentions someone while deliveries wait: the count restarts, and an attempt dispatched before that is not counted after it. An attempt the kernel refuses releases its slot once, and its retry takes one again; a delivery dropped before its attempt was handed over gives its slot back, and one whose attempt was handed over with no answer, or was admitted, keeps it. With a budget of one and a lost answer, recovering the attempt reuses its slot: it is neither blocked by it nor charged twice. A delivery that passed the loop rule as the second exchange with no pin or verdict is admitted and its answer is lost: recovering it passes the loop rule again, and the room is not held `no_progress` by that attempt's own turn. A slot released after the owner's act changes nothing in the new window. Drop on a room held `turn_budget` discards the waiting deliveries and ends the hold with no new window: the next agent mention holds the room again. |
 | 3 | **Tool durability and reconciliation.** One durable step for each tool; the durable "not applied"; reconciliation that rooms starts itself; the recovery hold shown. | **With the kernel alive throughout**, the provider is killed after an invoke left and before any write, and returns after the deadline with no record of the invoke: the operation reconciles `failed` with no query from the kernel and no owner action, a late invoke for it is refused, and the member takes its next turn. Killed after the write: it reconciles `completed`, with one entry and one delivery. A slow invoke and the reconciliation run at once: exactly one of applied and not applied is recorded. With the store unreadable, nothing is sent, the member shows blocked, and an acknowledgement unblocks it. A turn is cancelled with an effectful tool running, and the member then proposes `room.pin` and `room.post` together: each raises its own approval, each shows the operation at risk, and the room shows both and the hold. After a release, an earlier operation fails late: the hold is shown again and the next room act asks. |
 | 4a | **Delivery under restarts.** Frozen attempts; services restart; kernel restart; a steer that becomes a turn; a post whose turn then fails. | Services crash after the kernel admitted a delivery and before its receipt was recorded, and new entries arrive meanwhile: on return the same command is repeated, the original receipt comes back, and the member has had one turn with the original text. A definitive `stale` refusal is followed by a new attempt with a new identifier. Services restart in the middle of several deliveries: none is lost and none repeated. The kernel restarts: nothing is re-run, nothing waiting is sent, and the room is held `interrupted`. A busy member's leftover steer from the owner becomes its next turn before a waiting room message: the message is delivered once, after that turn. A member posts with a mention and its turn then fails: the post and the recipient's turn stand, and a status entry shows the failure. The kernel restarts and cannot show one member's session quiesced: that member shows unavailable, the room dispatches nothing, and Continue alone does not clear it. |
 | 4b | **The owner's post.** One identifier from the device; the gateway's record; the room's record; each member's outcome. | The gateway crashes after the room recorded the owner's post and before the kernel admitted it, and in the other order: in both, the room has the post once and the member has the message once. A post that reached one of two members shows that. An owner's steer that the kernel records as discarded, or as delivery unknown, is shown and is not sent again by itself. |
