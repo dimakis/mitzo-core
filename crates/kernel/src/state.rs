@@ -15,7 +15,7 @@ use crate::ids::{
 use crate::op::{ApprovalId, OpId, OpKind, OpState, Origin, SteerState, TurnState};
 use crate::record::{
     Digest, LaunchParams, LaunchStart, Mode, Opener, PendingLaunch, PendingSeed, Receipt, Record,
-    Scope, Step, UnavailableReason,
+    RefusalScope, Scope, Step, UnavailableReason, UpstreamReason,
 };
 use crate::reserve::{Ledger, ReserveConfig};
 
@@ -71,6 +71,8 @@ pub struct Session {
     pub released_up_to: Option<Position>,
     /// The session's request budget. Revision 20: always a number.
     pub budget: u64,
+    /// Row B1 and step R1: the session's last written count.
+    pub count_written: u64,
     /// The harness kind its open named (revision 20).
     pub harness: String,
     /// The account its newest instance runs under (revision 20).
@@ -149,6 +151,13 @@ pub struct State {
     pub dedup: HashMap<(Scope, CommandId), (Digest, Receipt)>,
     /// The installation's daily cap (row B5).
     pub daily_cap: Option<u64>,
+    /// Row B4: the accounting day, in days since 1970-01-01; none until the
+    /// first request is answered yes.
+    pub day: Option<i64>,
+    /// Row B1 and step R1: the day's last written count.
+    pub day_written: u64,
+    /// Rows B2 and B3: the refusals recorded, by session, scope and reason.
+    pub refusals: BTreeSet<(SessionId, RefusalScope, RefusalKind)>,
     /// The reserve's allowances.
     pub ledger: Ledger,
     /// Every operation.
@@ -182,6 +191,40 @@ pub struct Child {
     pub config: Digest,
     /// The first open's receipt.
     pub receipt: Receipt,
+}
+
+/// Rows B2 and B3: what a refusal record was for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RefusalKind {
+    /// `budget.refused`, by its reason's code.
+    Budget(BudgetReason),
+    /// `relay.upstream_refused`.
+    Upstream(UpstreamReason),
+}
+
+/// Row B2's reasons, ordered so they can key a set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BudgetReason {
+    /// `session_budget`.
+    SessionBudget,
+    /// `daily_cap`.
+    DailyCap,
+    /// `gate_closed`.
+    GateClosed,
+    /// `capacity`.
+    Capacity,
+}
+
+impl From<mitzo_relay_control::NoReason> for BudgetReason {
+    fn from(r: mitzo_relay_control::NoReason) -> Self {
+        use mitzo_relay_control::NoReason as N;
+        match r {
+            N::SessionBudget => Self::SessionBudget,
+            N::DailyCap => Self::DailyCap,
+            N::GateClosed => Self::GateClosed,
+            N::Capacity => Self::Capacity,
+        }
+    }
 }
 
 /// One operation (section 3.1).
@@ -292,6 +335,9 @@ impl State {
             sessions: BTreeMap::new(),
             dedup: HashMap::new(),
             daily_cap: None,
+            day: None,
+            day_written: 0,
+            refusals: BTreeSet::new(),
             ledger: Ledger::default(),
             ops: BTreeMap::new(),
             turns: BTreeMap::new(),
@@ -483,6 +529,7 @@ impl State {
                             write_roots: cfg.write_roots.clone(),
                             released_up_to: None,
                             budget: cfg.budget,
+                            count_written: 0,
                             harness: cfg.harness.clone(),
                             account: cfg.account.clone(),
                             model: cfg.model.clone(),
@@ -904,6 +951,51 @@ impl State {
                 }
             }
             BudgetCap { value, .. } => self.daily_cap = *value,
+            BudgetCount {
+                session,
+                day,
+                session_count,
+                day_count,
+                ..
+            } => {
+                if let (Some(sid), Some(n)) = (session, session_count)
+                    && let Some(s) = self.sessions.get_mut(sid)
+                {
+                    s.count_written = *n;
+                }
+                if let Some(d) = crate::budget::parse_day(day) {
+                    self.day = self.day.max(Some(d));
+                }
+                self.day_written = *day_count;
+            }
+            BudgetDay { day, .. } => {
+                if let Some(d) = crate::budget::parse_day(day) {
+                    self.day = self.day.max(Some(d));
+                    self.day_written = 0;
+                }
+            }
+            BudgetRefused {
+                session,
+                instance,
+                turn,
+                reason,
+                ..
+            } => {
+                let scope = turn.map_or(RefusalScope::Launch(*instance), RefusalScope::Turn);
+                self.refusals
+                    .insert((*session, scope, RefusalKind::Budget((*reason).into())));
+            }
+            UpstreamRefused {
+                session,
+                instance,
+                turn,
+                reason,
+                ..
+            } => {
+                let scope = turn.map_or(RefusalScope::Launch(*instance), RefusalScope::Turn);
+                self.refusals
+                    .insert((*session, scope, RefusalKind::Upstream(*reason)));
+            }
             BudgetSession { session, value, .. } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.budget = *value;

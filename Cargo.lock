@@ -147,6 +147,7 @@ version = "0.0.0"
 dependencies = [
  "mitzo-harness",
  "mitzo-journal",
+ "mitzo-relay-control",
  "ring",
  "serde",
  "serde_json",
