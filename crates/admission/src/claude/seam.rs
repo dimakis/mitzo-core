@@ -25,9 +25,9 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use mitzo_claude_adapter::{
-    Adapter, Config, Event as CEvent, HostAnswer, HostRequestKind, Process as CProcess,
-    ProcessExit as CExit, RequestId, Stopped as CStopped, ToolOutcome, Transport as CTransport,
-    UserContent,
+    Adapter, CommandState, Config, Event as CEvent, HostAnswer, HostRequestKind,
+    Process as CProcess, ProcessExit as CExit, RequestId, Stopped as CStopped, ToolOutcome,
+    Transport as CTransport, UserContent,
 };
 use mitzo_claude_protocol::content::{ContentBlock, MessageContent, TextBlock};
 use mitzo_claude_protocol::control::{
@@ -283,21 +283,19 @@ impl ClaudeSeam {
                 let text = serde_json::to_string(&message.message).unwrap_or_default();
                 self.queue.push_back(Event::Content { text });
             }
-            CEvent::Unknown { message, .. }
-                if message.get("type").and_then(Value::as_str) == Some("command_lifecycle") =>
-            {
-                let uuid = message
-                    .get("command_uuid")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let state = match message.get("state").and_then(Value::as_str) {
-                    Some("queued") => Some(InputState::Queued),
-                    Some("started") => Some(InputState::Started),
-                    Some("completed") => Some(InputState::Completed),
-                    Some("cancelled") => Some(InputState::Cancelled),
-                    _ => None,
+            CEvent::InputState {
+                command_uuid,
+                state,
+                ..
+            } => {
+                let known = match &state {
+                    CommandState::Queued => Some(InputState::Queued),
+                    CommandState::Started => Some(InputState::Started),
+                    CommandState::Completed => Some(InputState::Completed),
+                    CommandState::Cancelled => Some(InputState::Cancelled),
+                    CommandState::Other(_) => None,
                 };
-                match (self.input_of.get(uuid).cloned(), state) {
+                match (self.input_of.get(&command_uuid).cloned(), known) {
                     (Some(input), Some(state)) => {
                         // A steer that starts with no turn running starts a
                         // turn of its own, named by it.
@@ -308,8 +306,7 @@ impl ClaudeSeam {
                     }
                     _ => self.queue.push_back(Event::Invalid {
                         detail: format!(
-                            "command_lifecycle for an input not sent here, or an unknown state: {}",
-                            Value::Object(message.clone())
+                            "command_lifecycle for an input not sent here, or an unknown state: {command_uuid} {state:?}"
                         ),
                     }),
                 }

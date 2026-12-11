@@ -15,7 +15,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{restore, scenarios};
+use common::scenarios;
 use mitzo_claude_protocol::content::ContentBlock;
 use mitzo_claude_protocol::control::{
     ControlRequestBody, ControlResponseBody, InitializeResponse, InterruptReceipt,
@@ -28,15 +28,8 @@ use mitzo_claude_protocol::{
 };
 use serde_json::Value;
 
-#[test]
-fn placeholders_restore_to_the_original_shapes() {
-    let uuid = format!("{:08x}-0000-4000-8000-{:012x}", 2, 2);
-    let hex = format!("{:016x}", 10);
-    assert_eq!(
-        restore(r#"{"a":"@uuid:2@","b":"x@y","c":"@hex16:10@","d":"@other:1@"}"#),
-        format!(r#"{{"a":"{uuid}","b":"x@y","c":"{hex}","d":"@other:1@"}}"#)
-    );
-}
+// Placeholder restore is tested with the shared loader in
+// mitzo-protocol-support.
 
 #[test]
 fn every_output_line_decodes_and_reencodes_to_the_same_json() {

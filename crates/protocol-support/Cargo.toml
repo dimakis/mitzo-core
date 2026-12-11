@@ -1,0 +1,25 @@
+[package]
+name = "mitzo-protocol-support"
+description = "Shared building blocks for the harness protocol codecs: tolerant tagged unions, open string sets, the one decode error, checked wire lines, and fixture support for their tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Test and capture support: fixture loading, placeholder restore, the capture
+# redactor and the property tests' random JSON. Codecs use it as a
+# dev-dependency only.
+fixtures = ["dep:fastrand"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# float_roundtrip parses every number a protocol sends exactly. Features
+# unify across the workspace, so this crate adds no feature that changes how
+# another crate reads JSON (preserve_order would change the relay's key order).
+serde_json = { version = "1", features = ["float_roundtrip"] }
+fastrand = { version = "2", optional = true }
