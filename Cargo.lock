@@ -109,6 +109,15 @@ name = "mitzo-claude-protocol"
 version = "0.0.0"
 dependencies = [
  "fastrand",
+ "mitzo-protocol-support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mitzo-client-events"
+version = "0.0.0"
+dependencies = [
  "serde",
  "serde_json",
 ]
@@ -121,8 +130,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-harness"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mitzo-journal"
 version = "0.0.0"
+
+[[package]]
+name = "mitzo-kernel"
+version = "0.0.0"
+dependencies = [
+ "mitzo-journal",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mitzo-protocol-support"
+version = "0.0.0"
+dependencies = [
+ "fastrand",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "mitzo-relay"

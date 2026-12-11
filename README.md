@@ -43,12 +43,22 @@ crates/
   session-harness/    runs one program as a contained session: gated launch,
                       relay in front of a stub provider, bounded output,
                       always-quiesced end (used by tests and the Judge runner)
+  protocol-support/   shared parts of the harness codecs: tolerant tagged
+                      unions, open string sets, the one decode error, checked
+                      wire lines, and fixture support for their tests
   claude-protocol/    typed codec for Claude Code's stdio stream-json
                       protocol, with fixtures captured from the pinned version
+  harness/            the harness seam: harness kinds, capabilities, launch
+                      plans and the neutral command and event set shared by
+                      the kernel, the adapters and the admission suites
   journal/            durable append-only record log: checksummed versioned
                       envelopes, explicit flush, honest recovery, fail-stop
                       latch, preallocated reserve, byte-level storage seam
                       with a fault-injecting device for the judge
+  client-events/      the kernel's events as clients see them: the closed
+                      event list, cursors, per-role read rules, event.read
+                      and event.subscribe with bounded subscriber buffers,
+                      over an event source the kernel implements
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenario runner, scenarios, reference model,
