@@ -812,8 +812,11 @@ fn step_r5_a_steer_recorded_and_not_written_is_delivery_unknown_and_never_sent_a
 /// dispatched to the provider; session 2 has a running turn.
 fn provider_steering() -> (Rig, SessionId, SessionId, TurnId, mitzo_kernel::op::OpId) {
     let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
-        let mut m = test_manifest(true);
-        m.capabilities.steering = true;
+        let m = manifest_with(Capabilities {
+            interrupt_stops_tools: true,
+            steering: true,
+            resume_across_accounts: false,
+        });
         c.manifests.insert(HARNESS.to_owned(), m);
         c.providers.insert(ProviderName::new("other"));
         for name in [common::PROVIDER, "other"] {

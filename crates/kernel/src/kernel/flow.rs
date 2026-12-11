@@ -874,12 +874,21 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// Which sessions a provider's input may go to: those the installation's
-    /// configuration names for its name (see [`origin`](Self::origin)).
+    /// configuration names for its name (see [`origin`](Self::origin)), and
+    /// those it opened itself for an approved operation (section 3.5, rule
+    /// 3), whose `session.opening` names it as the opener. Interim, see r21
+    /// question: these are the sessions the service read rule says a name
+    /// serves (section 3.12, "One namespace of names").
     pub(super) fn provider_may_reach(&self, name: &ProviderName, target: SessionId) -> bool {
-        self.cfg
+        let configured = self
+            .cfg
             .services
             .get(name)
-            .is_some_and(|sessions| sessions.contains(&target))
+            .is_some_and(|sessions| sessions.contains(&target));
+        let opened = self.state.sessions.get(&target).is_some_and(
+            |s| matches!(&s.opener, crate::record::Opener::Provider { name: by, .. } if by == name),
+        );
+        configured || opened
     }
 
     /// Section 2, "Turn ID" (rule `INPUT-ID`, revision 20): 128 bits from
