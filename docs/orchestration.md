@@ -335,7 +335,7 @@ a session the owner opened**, by handing one message to the application's
 inbox. It is always a pipeline's last stage. The inbox, and only the inbox,
 delivers turns to sessions. Its hand-over protocol is specified where it is
 owned, in the application spec (`docs/app.md`, section 5.1;
-dimakis/mitzo-core#45 at `612bca4`). This document states only what a
+dimakis/mitzo-core#45 at `827a1b6`). This document states only what a
 pipeline requires of it.
 
 - **One message for each stage, for one session.** The session is the one
@@ -352,6 +352,10 @@ pipeline requires of it.
   nothing in the session, and a turn that later fails does not fail the
   run. If the inbox refuses the message, the stage fails with
   `inbox_refused`.
+- **An authenticated caller.** The application's services accept a
+  pipeline's requests only from the orchestrator, named by a credential of
+  its own (section 5.1), and only the four a pipeline makes: hand over,
+  read, cancel and remove.
 - **An unknown hand-over is settled with the inbox, by the key.** If one
   was sent and its answer lost, the orchestrator repeats it. If the run
   has a stop intent it cancels the key instead, and records which of the
@@ -562,8 +566,12 @@ it claims nothing about the kernel's (section 6.2).
 A run may do what its binding says and nothing else.
 
 - **The binding is the grant.** The orchestrator runs as a supervised
-  service under the owner's operating-system account. It holds no login and
-  no credential. Its whole authority is the set of enabled bindings. Each
+  service under the owner's operating-system account. It holds no login,
+  no owner credential and no model credential. Once pipelines have agent
+  stages it holds one credential, in the operating system's keychain: the
+  one that names it to the application's services (section 3). That
+  credential lets it make a pipeline's four requests and nothing else.
+  Its whole authority is the set of enabled bindings. Each
   was approved by the owner under a login at the time, and each is also
   recorded with the custodian, which releases a key only against that
   record (section 4.1). Pausing a pipeline stops its new automatic runs;
@@ -951,7 +959,7 @@ that pass in CI against stubs. No slice makes a live model call in CI.
 | 12 | **Failure rule, day cap and attention** | Three failures pause the pipeline and raise one item; no fourth run starts; a success before the third resets the count; resuming clears the item; a run whose whole budget does not fit under the day cap is skipped with `day_cap`; two pipelines admitted at the same moment cannot together exceed the cap; a run that crosses midnight stays on its day of admission; a reservation is settled exactly once, also when recovery ends the run; an abandoned run is charged its whole reservation |
 | 13 | **First adopter** (in its own repository): the definition, the split, the attempt count; shadow run and cut-over | The shadow run's deterministic results equal the old job's; with the stub model, an accepted batch is committed once across a forced restart |
 | 14 | **Interface** (in the application's repository): the section in 7 | Every element is rendered from recorded events alone; the picker shows an unusable account as disabled with its reason |
-| 15 | **Agent stage**: hand one message to the new application's inbox. The inbox's own behaviour is tested with the application spec | The same run and stage key gives one inbox entry, also across an orchestrator restart; a hand-over names the pipeline's generation; a refusal by the inbox fails the stage with `inbox_refused`; a stop while the outcome is unknown cancels the key, and each of the inbox's three answers settles the run as section 5.4 says; a lost cancel answer is asked for again; a restart while delivery is unknown leaves the run `waiting`, starts no new run of that pipeline, and settles it when the inbox does; a stop by the time limit, then delivery unknown, then a restart, then not delivered ends the stage as `failed {timeout}` and counts towards the failure rule; a session the binding does not name cannot be woken; the run ends at acceptance and holds nothing in the session |
+| 15 | **Agent stage**: hand one message to the new application's inbox. The inbox's own behaviour is tested with the application spec | A hand-over with no credential, or with another caller's, is refused; the same run and stage key gives one inbox entry, also across an orchestrator restart; a hand-over names the pipeline's generation; a refusal by the inbox fails the stage with `inbox_refused`; a stop while the outcome is unknown cancels the key, and each of the inbox's three answers settles the run as section 5.4 says; a lost cancel answer is asked for again; a restart while delivery is unknown leaves the run `waiting`, starts no new run of that pipeline, and settles it when the inbox does; a stop by the time limit, then delivery unknown, then a restart, then not delivered ends the stage as `failed {timeout}` and counts towards the failure rule; a session the binding does not name cannot be woken; the run ends at acceptance and holds nothing in the session |
 | 16 | **Event triggers**: an authenticated source and its cursor | A duplicate, a reordered and a forged event start nothing extra; a crash between an event and its record neither loses nor repeats it; while a pipeline is paused its cursor does not move, and on resume the waiting events, up to a fixed position, make one catch-up run that is still subject to the overlap rule and the day cap; a source that cannot honour the cursor stops the trigger and tells the owner; an event cannot change the pin, the target session or anything else in the binding |
 | 17 | **Following the merge gate**, if the owner chooses it. Needs slice 16 and a check that a commit is an accepted one | A new commit with the same authority digest is adopted as a new revision and its model stage enrols with no new approval; a commit with a different digest, one that newly declares personal data, and one that is not an accepted commit, are not adopted |
 | 18 | **Kernel hosting.** Not a build slice yet. First the kernel note answers the four questions of section 6.2; then a design for moving the first host onto it; only then implementation | None until that design exists |
@@ -997,6 +1005,10 @@ the rule in section 4.
   pipeline does not stop the custodian answering; only removing it does.
 - **The custodian's side of the enrolment interface** has not been
   reviewed by the application's maintainers.
+- **The orchestrator's credential for the application's services** is
+  named in section 5.1 and not specified: how it is made, kept and
+  replaced is open, here and in the application spec. It is needed only
+  once pipelines have agent stages.
 - **The application's inbox** that an agent stage hands its message to is
   specified in the application spec, not here. The two documents were
   agreed on what a pipeline requires of it (section 3). That spec is
