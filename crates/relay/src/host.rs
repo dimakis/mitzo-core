@@ -204,8 +204,21 @@ impl PipeHost {
         let Some(mut out) = taken else {
             return Err(std::io::Error::other("control_ready_repeated"));
         };
-        write_frame(&mut *out, &RelayFrame::Ready { port })?;
+        // The queue is in place before `ready` is written, so an ask that a
+        // client sends the moment it reads the port is queued, not refused.
+        // The writer starts after `ready`, so `ready` is still first.
         let (tx, rx) = mpsc::sync_channel::<RelayFrame>(FRAME_QUEUE);
+        {
+            let mut s = self.state();
+            if s.finished {
+                return Err(std::io::Error::other("control_finished"));
+            }
+            s.queue = Some(tx);
+        }
+        if let Err(e) = write_frame(&mut *out, &RelayFrame::Ready { port }) {
+            self.state().close_output();
+            return Err(e);
+        }
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let weak: Weak<PipeHost> = Arc::downgrade(self);
         std::thread::Builder::new()
@@ -221,12 +234,9 @@ impl PipeHost {
                         return;
                     }
                 }
-            })?;
+            })
+            .inspect_err(|_| self.state().close_output())?;
         *self.writer_done.lock().unwrap_or_else(|p| p.into_inner()) = Some(done_rx);
-        let mut s = self.state();
-        if !s.finished {
-            s.queue = Some(tx);
-        }
         Ok(())
     }
 
@@ -402,6 +412,40 @@ mod tests {
         let t = Instant::now();
         host.finish(&FinalReport::default());
         assert!(t.elapsed() <= FINAL_FLUSH_TIMEOUT + Duration::from_secs(1));
+    }
+
+    /// Holds the first write (the `ready` frame) until released.
+    struct Gated(Option<Receiver<()>>);
+
+    impl Write for Gated {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if let Some(release) = self.0.take() {
+                let _ = release.recv();
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_ask_while_ready_is_being_written_is_queued_not_refused() {
+        // A client that reads the port can ask before `ready` returns; on
+        // Linux CI it did. The ask must wait for an answer, not be refused.
+        let (release, gate) = mpsc::channel();
+        let host = PipeHost::new(Box::new(Gated(Some(gate))), Duration::from_millis(300));
+        let readying = {
+            let host = host.clone();
+            std::thread::spawn(move || host.ready(1))
+        };
+        while host.state().queue.is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (id, d) = host.ask(Route::Messages);
+        assert_eq!((id, d), (1, Decision::Unanswered));
+        release.send(()).unwrap();
+        readying.join().unwrap().unwrap();
     }
 
     #[test]
