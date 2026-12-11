@@ -206,6 +206,10 @@ fn trace_f7_at_the_bound_a_proposal_is_refused_and_a_cancel_still_succeeds() {
         allow: false,
         reason: Some(DenyCode::Capacity),
     }));
+    // The harness echoes the deny as an error result: expected, counted, and
+    // not a violation (review of slice 2).
+    rig.tool_result(s, "c1", true);
+    assert_eq!(rig.session(s).state, SessionState::Open);
     receipt(rig.cancel(s, t));
     rig.turn_result(s, t, true);
     assert_eq!(

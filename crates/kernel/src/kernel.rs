@@ -7,7 +7,7 @@
 
 mod flow;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 
 use mitzo_journal::{FailStop, Funding, Storage};
@@ -190,7 +190,16 @@ pub struct Kernel<S: Storage> {
     /// The command whose step is being written, for rule `EV-command-id`.
     command_id: Option<crate::ids::CommandId>,
     failed: Option<String>,
-    diagnostics: Vec<Diagnostic>,
+    /// The newest diagnostics, at most [`DIAGNOSTICS_BOUND`].
+    diagnostics: VecDeque<Diagnostic>,
+    /// How many diagnostics there have been, by stage and code, including
+    /// those no longer kept.
+    diagnostic_counts: BTreeMap<(&'static str, &'static str), u64>,
+    /// Tool calls the kernel answered without creating an operation (a row
+    /// 1a deny, or the allow for a Mitzo tool's hook or permission request),
+    /// by session and instance: their error echo is expected (row 20a's
+    /// reasoning). Bounded by [`ANSWERED_BOUND`] for each instance.
+    answered: BTreeMap<(SessionId, InstanceNo), Answered>,
     /// The send gates, by session. Not durable (section 3.9).
     gates: BTreeMap<SessionId, Gate>,
     /// Reports waiting for an operation's answer (row 1b), by operation.
@@ -260,6 +269,7 @@ impl<S: Storage + Clone> Kernel<S> {
             }
             state.apply_step(&cfg.reserve, *pos, step);
         }
+        let start = start_diagnostics(&replayed);
         let mut kernel = Self {
             epoch: Epoch(state.max_epoch.0 + 1),
             cfg,
@@ -272,7 +282,9 @@ impl<S: Storage + Clone> Kernel<S> {
             random,
             command_id: None,
             failed: None,
-            diagnostics: start_diagnostics(&replayed),
+            diagnostics: VecDeque::new(),
+            diagnostic_counts: BTreeMap::new(),
+            answered: BTreeMap::new(),
             gates: BTreeMap::new(),
             waiters: HashMap::new(),
             allowed: HashMap::new(),
@@ -282,6 +294,9 @@ impl<S: Storage + Clone> Kernel<S> {
             sent_on: BTreeMap::new(),
             _lock: lock,
         };
+        for d in start {
+            kernel.diagnose(d);
+        }
         // Section 3.10: a start that cannot pay for its own recovery pass
         // ends every session's processes, records nothing and admits nothing.
         let needed = kernel.cfg.reserve.start(kernel.state.live_sessions());
@@ -348,12 +363,37 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// What was counted rather than recorded, in order.
-    pub fn diagnostics(&self) -> &[Diagnostic] {
+    /// The newest diagnostics, at most [`DIAGNOSTICS_BOUND`] of them.
+    pub fn diagnostics(&self) -> &VecDeque<Diagnostic> {
         &self.diagnostics
     }
 
+    /// How many diagnostics there have been, by stage and code.
+    pub fn diagnostic_counts(&self) -> &BTreeMap<(&'static str, &'static str), u64> {
+        &self.diagnostic_counts
+    }
+
+    /// Count a diagnostic and keep it, dropping the oldest past the bound, so
+    /// a misbehaving session cannot grow the kernel's memory without limit.
     fn diagnose(&mut self, d: Diagnostic) {
-        self.diagnostics.push(d);
+        *self.diagnostic_counts.entry((d.stage, d.code)).or_default() += 1;
+        if self.diagnostics.len() >= DIAGNOSTICS_BOUND {
+            self.diagnostics.pop_front();
+        }
+        self.diagnostics.push_back(d);
+    }
+
+    /// How many in-memory entries the kernel holds for operations: reports
+    /// seen and waiting, allows answered, open in-band calls, connections
+    /// invokes left on, and actions that left a gate. Operations that reached
+    /// a terminal state hold none.
+    pub fn tracked_operations(&self) -> usize {
+        self.seen.len()
+            + self.waiters.len()
+            + self.allowed.len()
+            + self.inband_open.len()
+            + self.sent_on.len()
+            + self.gates.values().map(|g| g.tracked()).sum::<usize>()
     }
 
     /// Why the kernel is fail-stopped, if it is. The driver exits with a
@@ -1136,6 +1176,7 @@ impl<S: Storage> Kernel<S> {
             Ok(pos) => {
                 self.state.apply_step(&self.cfg.reserve, pos, &step);
                 self.observer.durable(pos, &step);
+                self.forget_finished(&step);
                 Ok(pos)
             }
             Err(CommitError::Capacity) => Err(Refusal::Capacity),
@@ -1224,6 +1265,36 @@ impl<S: Storage> Kernel<S> {
 fn untrusted_exit(backend: &mut dyn Backend) {
     if backend.self_test(&[]).passed {
         backend.kill_all();
+    }
+}
+
+/// The most diagnostics kept in memory.
+pub const DIAGNOSTICS_BOUND: usize = 1024;
+
+/// The most tool calls remembered as answered without an operation, for one
+/// harness instance. Past it the oldest is forgotten, and an echo of it is
+/// then judged as a result that no allow explains.
+pub const ANSWERED_BOUND: usize = 1024;
+
+/// Tool calls answered without an operation, for one instance, oldest first.
+#[derive(Debug, Default)]
+struct Answered {
+    order: VecDeque<String>,
+    /// For each call: `true` if it was allowed (a Mitzo tool's pre-allow),
+    /// `false` if row 1a denied it.
+    calls: HashMap<String, bool>,
+}
+
+impl Answered {
+    fn insert(&mut self, call: &str, allowed: bool) {
+        if self.calls.insert(call.to_owned(), allowed).is_none() {
+            self.order.push_back(call.to_owned());
+            if self.order.len() > ANSWERED_BOUND
+                && let Some(old) = self.order.pop_front()
+            {
+                self.calls.remove(&old);
+            }
+        }
     }
 }
 

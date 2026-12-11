@@ -1123,28 +1123,71 @@ fn a_restart_while_a_turn_is_cancelling_waits_for_it() {
 // ---- Section 3.12 ------------------------------------------------------------
 
 #[test]
-fn section_3_12_a_client_going_away_mid_turn_changes_nothing() {
+fn section_3_12_with_no_client_the_turn_and_its_operations_go_on() {
+    // The kernel has no "client disconnected" input (section 3.12): a client
+    // that goes away is simply one that sends nothing. Here no command is
+    // sent at all while the harness and the provider keep working and the
+    // clock moves on, short of every deadline. Nothing is cancelled or
+    // stopped, and the work ends as the harness and provider report it.
     let (mut rig, s, t) = ready();
+    let commands_before = rig
+        .events
+        .steps()
+        .iter()
+        .filter(|(_, st)| {
+            st.records
+                .iter()
+                .any(|r| matches!(r, mitzo_kernel::Record::CommandAdmitted { .. }))
+        })
+        .count();
+    let steps_before = rig.events.steps().len();
     rig.hook(s, "c1", "Bash");
-    let before = rig.events.steps().len();
-    // Every client connection closes: the kernel has no such input. A
-    // client comes back and reads from its cursor.
-    let after: Vec<String> = rig.kinds();
-    assert_eq!(rig.events.steps().len(), before);
-    assert!(
-        !after
-            .iter()
-            .any(|k| k == "session.stopping" || k == "turn.cancelling")
-    );
+    rig.inband(s, "k1", "post");
+    rig.at(rig.now + PROVIDER_DEADLINE - 1);
+    rig.at(rig.now + 1_000.min(NATIVE_DEADLINE / 4));
+    let (native, mitzo) = (rig.op(s, "c1"), rig.op(s, "k1"));
+    assert_eq!(rig.op_state(native), OpState::Dispatching);
     assert_eq!(rig.turn_state(t), TurnState::Running);
     rig.tool_result(s, "c1", false);
+    rig.provider_msg(ProviderMsg::Result {
+        op: mitzo,
+        ok: true,
+        content: "posted".into(),
+        not_applied: false,
+    })
+    .unwrap();
     rig.turn_result(s, t, false);
+    // A client comes back and reads from its cursor: every event since is
+    // there, none is a stop or a cancel, and none was a command.
+    let steps = rig.events.steps();
+    let since: Vec<&mitzo_kernel::Record> = steps[steps_before..]
+        .iter()
+        .flat_map(|(_, st)| st.records.iter())
+        .collect();
+    assert!(!since.iter().any(|r| matches!(
+        r,
+        mitzo_kernel::Record::SessionStopping { .. }
+            | mitzo_kernel::Record::TurnCancelling { .. }
+            | mitzo_kernel::Record::CommandAdmitted { .. }
+    )));
+    let commands_after = steps
+        .iter()
+        .filter(|(_, st)| {
+            st.records
+                .iter()
+                .any(|r| matches!(r, mitzo_kernel::Record::CommandAdmitted { .. }))
+        })
+        .count();
+    assert_eq!(commands_after, commands_before);
+    assert_eq!(rig.op_state(native), OpState::Completed);
+    assert_eq!(rig.op_state(mitzo), OpState::Completed);
     assert_eq!(
         rig.turn_state(t),
         TurnState::Ended {
             reason: TurnEndReason::Completed
         }
     );
+    assert_eq!(rig.session(s).state, SessionState::Open);
 }
 
 #[test]
@@ -1181,4 +1224,154 @@ fn the_reserve_is_given_back_when_operations_and_turns_finish() {
     rig.turn_result(s, t, false);
     assert!(rig.kernel.held() < held);
     assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
+}
+
+// ---- Review of slice 2 -----------------------------------------------------
+
+/// Content full of characters that JSON escapes: quotes, backslashes, line
+/// breaks, and control characters that become six bytes each.
+fn escapes(n: usize) -> String {
+    "\"\\\n\u{1}\u{1b}[31m".repeat(n)
+}
+
+#[test]
+fn review_a_result_full_of_escapes_is_recorded_bounded_by_its_encoded_size() {
+    let (mut rig, s, t) = ready();
+    rig.hook(s, "c1", "Bash");
+    rig.ev(
+        s,
+        HarnessEvent::ToolResult {
+            tool_call: "c1".into(),
+            is_error: false,
+            content: escapes(20_000),
+        },
+    );
+    let native = rig.op(s, "c1");
+    assert_eq!(rig.op_state(native), OpState::Completed);
+    rig.inband(s, "k1", "post");
+    let mitzo = rig.op(s, "k1");
+    rig.provider_msg(ProviderMsg::Result {
+        op: mitzo,
+        ok: true,
+        content: escapes(20_000),
+        not_applied: false,
+    })
+    .unwrap();
+    assert_eq!(rig.op_state(mitzo), OpState::Completed);
+    for (_, st) in rig.events.steps() {
+        for r in st.records {
+            if let mitzo_kernel::Record::OpCompleted { result, .. } = r {
+                let encoded = serde_json::to_string(&result.content).unwrap();
+                assert!(encoded.len() as u64 - 2 <= 64 * 1024);
+                assert!(result.truncated);
+                assert_eq!(result.len, escapes(20_000).len() as u64);
+            }
+        }
+    }
+    rig.turn_result(s, t, false);
+    assert_eq!(rig.session(s).state, SessionState::Open);
+}
+
+#[test]
+fn review_a_prompt_within_the_limit_raw_but_over_it_escaped_is_refused_limit() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    // 400 000 raw bytes, 2 400 000 escaped: over the 1 MiB content limit.
+    let prompt = "\u{1}".repeat(400_000);
+    assert_eq!(
+        rig.send(
+            json!({"method": "turn.submit", "session": s, "expect": rig.rev(s), "prompt": prompt})
+        ),
+        Err(Refusal::Limit)
+    );
+    // Escape-heavy and within the limit once escaped: admitted and recorded.
+    let prompt = escapes(10_000);
+    rig.turn(s, &prompt);
+}
+
+#[test]
+fn review_the_error_echo_of_a_row_1a_deny_or_a_mitzo_pre_allow_is_counted() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    // Row 1a with no running turn, then Claude Code's error echo.
+    rig.hook(s, "d1", "Bash");
+    rig.tool_result(s, "d1", true);
+    assert_eq!(rig.session(s).state, SessionState::Open);
+    // A Mitzo tool's pre-allowed hook, under an ID the in-band call does not
+    // share, and the kernel's own result coming back.
+    let t = rig.turn(s, "x");
+    rig.connect();
+    rig.hook(s, "pre", "post");
+    rig.tool_result(s, "pre", false);
+    assert_eq!(rig.session(s).state, SessionState::Open);
+    assert_eq!(
+        rig.kernel
+            .diagnostic_counts()
+            .get(&("harness", "echo_of_answered_call")),
+        Some(&2)
+    );
+    // A result that is not an error, for a call row 1a denied: the instance
+    // ran what it was refused.
+    rig.hook(s, "u1", "mcp__other__thing");
+    rig.tool_result(s, "u1", false);
+    assert_eq!(rig.session(s).state, SessionState::Stopping);
+    let _ = t;
+}
+
+#[test]
+fn review_diagnostics_are_bounded_in_number_and_size() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    let n = mitzo_kernel::DIAGNOSTICS_BOUND + 500;
+    for i in 0..n {
+        rig.hook(s, &format!("{i}-{}", "x".repeat(10_000)), "Bash");
+    }
+    assert!(rig.kernel.diagnostics().len() <= mitzo_kernel::DIAGNOSTICS_BOUND);
+    assert!(
+        rig.kernel
+            .diagnostics()
+            .iter()
+            .all(|d| d.detail.len() <= mitzo_kernel::REASON_BOUND)
+    );
+    assert_eq!(
+        rig.kernel
+            .diagnostic_counts()
+            .get(&("row_1a", "no_running_turn")),
+        Some(&(n as u64))
+    );
+}
+
+#[test]
+fn review_finished_operations_hold_no_memory() {
+    let (mut rig, s, t) = ready();
+    for i in 0..20 {
+        let c = format!("c{i}");
+        rig.hook(s, &c, "Bash");
+        rig.permission(s, &c, "Bash");
+        rig.tool_result(s, &c, i % 2 == 0);
+        let k = format!("k{i}");
+        rig.inband(s, &k, "post");
+        let op = rig.op(s, &k);
+        rig.provider_msg(ProviderMsg::Result {
+            op,
+            ok: true,
+            content: "ok".into(),
+            not_applied: false,
+        })
+        .unwrap();
+    }
+    assert_eq!(rig.kernel.tracked_operations(), 0);
+    // Row 1b still denies a later report for a finished operation, and row
+    // 20 still tells an identical repeat from a contradiction.
+    rig.permission(s, "c1", "Bash");
+    assert!(rig.denies("c1") >= 1);
+    // An identical repeat is nothing.
+    rig.tool_result(s, "c1", false);
+    assert_eq!(rig.session(s).state, SessionState::Open);
+    assert_eq!(rig.kernel.tracked_operations(), 0);
+    // Revision 20: a contradiction of its own recorded result stops the
+    // session, which needs nothing but the recorded digest.
+    rig.tool_result(s, "c1", true);
+    assert_eq!(rig.session(s).state, SessionState::Stopping);
+    let _ = t;
 }

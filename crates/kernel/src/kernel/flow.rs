@@ -406,7 +406,10 @@ impl<S: Storage> Kernel<S> {
             self.waiters.remove(op);
             self.allowed.remove(op);
             self.inband_open.remove(op);
+            self.seen.remove(op);
         }
+        // The instance is detached: nothing more is read from it.
+        self.answered.retain(|(s, _), _| *s != sid);
         if let Some(g) = self.gates.get_mut(&sid) {
             let closed = g.close(sid, self.transport.as_mut());
             for op in closed.cancels_dropped {
@@ -838,8 +841,9 @@ impl<S: Storage> Kernel<S> {
         if s.revoked || s.grant_expiry.is_some_and(|e| now >= e) {
             return Err(Refusal::Revoked);
         }
-        // Step 9.
-        if prompt.len() as u64 > self.cfg.reserve.content_limit {
+        // Step 9. Section 3.10: the content limit is on the encoded size,
+        // the size its record is checked against (review of slice 2).
+        if crate::op::escaped_len(prompt) > self.cfg.reserve.content_limit {
             return Err(Refusal::Limit);
         }
         let turn = self.draw_id(sid, &[prompt])?;
@@ -1117,7 +1121,6 @@ impl<S: Storage> Kernel<S> {
         }
     }
 
-    /// Row 1a: deny with a stable reason; nothing is recorded; counted.
     /// The session's running turn, if it has one.
     fn running_turn(&self, sid: SessionId) -> Option<TurnId> {
         self.state.sessions.get(&sid)?.turn.filter(|t| {
@@ -1128,7 +1131,58 @@ impl<S: Storage> Kernel<S> {
         })
     }
 
+    /// Remember a tool call answered without an operation, so that its echo
+    /// is expected (finding of the review of slice 2; row 20a's reasoning).
+    fn remember_answered(&mut self, sid: SessionId, call: &str, allowed: bool) {
+        if let Some(instance) = self.state.sessions.get(&sid).map(|s| s.instance) {
+            self.answered
+                .entry((sid, instance))
+                .or_default()
+                .insert(call, allowed);
+        }
+    }
+
+    /// Forget what the kernel kept in memory for operations a step has made
+    /// terminal: the reports seen (row 1b denies every report for a terminal
+    /// operation without them), the connection an invoke left on (row 13
+    /// looks only at operations still dispatching), whether an action left
+    /// the gate, and the reports a native allow answered. Rows 20, 20a and
+    /// 27 decide by the recorded state and result digest alone.
+    pub(super) fn forget_finished(&mut self, step: &crate::record::Step) {
+        for r in &step.records {
+            let Some(op) = r.op() else { continue };
+            let Some(o) = self.state.ops.get(&op) else {
+                continue;
+            };
+            // The reports answered allow are still needed by row 29 to answer
+            // deny for an allow it takes back, which the caller does after
+            // the step; they go with every other ending.
+            let result = matches!(
+                r,
+                Record::OpCompleted { .. }
+                    | Record::OpFailed { .. }
+                    | Record::OpInterrupted { .. }
+                    | Record::OpOutcomeUnknown { .. }
+                    | Record::OpReconciled { .. }
+                    | Record::OpAcknowledged { .. }
+            );
+            if result {
+                self.allowed.remove(&op);
+            }
+            if o.state.is_terminal() {
+                let sid = o.session;
+                self.seen.remove(&op);
+                self.sent_on.remove(&op);
+                if let Some(g) = self.gates.get_mut(&sid) {
+                    g.forget(op);
+                }
+            }
+        }
+    }
+
+    /// Row 1a: deny with a stable reason; nothing is recorded; counted.
     fn deny_1a(&mut self, sid: SessionId, report: ReportKind, call: &str, code: DenyCode) {
+        self.remember_answered(sid, call, false);
         self.diagnose(Diagnostic {
             stage: "row_1a",
             code: match code {
@@ -1140,7 +1194,7 @@ impl<S: Storage> Kernel<S> {
                 _ => "other",
             },
             session: Some(sid),
-            detail: call.to_owned(),
+            detail: bounded(call),
         });
         let action = match report {
             ReportKind::InBand => HarnessAction::InBandNotRun {
@@ -1504,6 +1558,7 @@ impl<S: Storage> Kernel<S> {
         // the in-band call is the proposal.
         if let (OpKind::K, ReportKind::Hook | ReportKind::Permission) = (spec.kind, report) {
             {
+                self.remember_answered(sid, call, true);
                 self.push_harness(
                     sid,
                     None,
@@ -1554,7 +1609,10 @@ impl<S: Storage> Kernel<S> {
                 now,
             );
         }
-        let first_of_kind = self.seen.entry(op).or_default().insert(report);
+        // Any terminal state, or an unknown outcome: deny, without keeping
+        // anything more about an operation that is finished.
+        let finished = o.state.is_terminal() || matches!(o.state, OpState::OutcomeUnknown { .. });
+        let first_of_kind = finished || self.seen.entry(op).or_default().insert(report);
         let deny = |k: &mut Self| {
             k.diagnose(Diagnostic {
                 stage: "row_1b",
@@ -1638,6 +1696,25 @@ impl<S: Storage> Kernel<S> {
         else {
             // Section 3.2, notes (revision 20, kernel core Q20): a native
             // result that no allow explains is a violation by the instance.
+            // A call the kernel answered without an operation: a row 1a deny,
+            // whose error echo is expected as row 20a expects it after a
+            // recorded deny; or a Mitzo tool's pre-allowed hook or permission
+            // request, whose result is the kernel's own answer coming back.
+            // Counted, not a violation. A result that is not an error for a
+            // call row 1a denied means the instance ran it: a violation.
+            let answered = self
+                .answered
+                .get(&(sid, instance))
+                .and_then(|a| a.calls.get(call).copied());
+            if answered == Some(true) || (answered == Some(false) && is_error) {
+                self.diagnose(Diagnostic {
+                    stage: "harness",
+                    code: "echo_of_answered_call",
+                    session: Some(sid),
+                    detail: bounded(call),
+                });
+                return Ok(());
+            }
             return self.harness_violation(
                 sid,
                 instance,

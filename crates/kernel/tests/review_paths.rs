@@ -35,7 +35,7 @@ fn row_s3_a_failed_launch_stops_the_session() {
     // A report for another instance is counted, not applied.
     rig.kernel.launch_failed(s, InstanceNo(2), 0).unwrap();
     assert_eq!(
-        rig.kernel.diagnostics().last().map(|d| d.code),
+        rig.kernel.diagnostics().back().map(|d| d.code),
         Some("stale_instance")
     );
 }
@@ -53,7 +53,7 @@ fn row_s5_a_failed_clean_up_leaves_it_owed_after_the_close_until_a_start_removes
     assert_eq!(rig.session(s).state, SessionState::Closed);
     assert!(!rig.session(s).cleaned);
     assert_eq!(
-        rig.kernel.diagnostics().last().map(|d| d.code),
+        rig.kernel.diagnostics().back().map(|d| d.code),
         Some("markers_not_removed")
     );
     // The reservation left the quarantine when quiescence was recorded.
@@ -236,7 +236,7 @@ fn a_long_backend_reason_is_bounded_and_still_recorded() {
     let why = &rig
         .kernel
         .diagnostics()
-        .last()
+        .back()
         .expect("a diagnostic")
         .detail;
     assert!(why.len() <= mitzo_kernel::REASON_BOUND);
