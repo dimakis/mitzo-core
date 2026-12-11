@@ -36,15 +36,22 @@
 //!
 //! ### 2. The credential is enrolled with an explicit kind
 //!
-//! - [`Credential::enrol`] takes a [`CredentialKind`]: [`CredentialKind::OAuthBearer`]
-//!   (sent as `authorization: Bearer`, with the provider's OAuth beta flag) or
-//!   [`CredentialKind::ApiKey`] (sent as `x-api-key`). The relay **never infers
-//!   the kind from the token's text**. The prototype did, and a mis-pasted
-//!   value was sent as the wrong kind.
+//! - [`Credential::enrol`] takes a [`CredentialKind`], which names the kind
+//!   of account, and the kind alone fixes how the credential is sent:
+//!   [`CredentialKind::AnthropicApiKey`] (`anthropic-api-key`, sent as
+//!   `x-api-key`), [`CredentialKind::AnthropicOauth`] (`anthropic-oauth`, a
+//!   Claude subscription's long-lived token, sent as `authorization: Bearer`
+//!   with the provider's OAuth beta flag) and [`CredentialKind::OpenAiApiKey`]
+//!   (`openai-api-key`, sent as `authorization: Bearer`). Which kinds a
+//!   provider accepts is a separate check when the relay starts
+//!   ([`Provider::credential_kinds`]). The relay **never infers the kind from
+//!   the token's text**. The prototype did, and a mis-pasted value was sent
+//!   as the wrong kind.
 //! - As a consistency check only, enrolment refuses a value whose well-known
 //!   provider prefix contradicts the declared kind (`sk-ant-oat` declared as
-//!   an API key, or `sk-ant-api` declared as OAuth). A value with no
-//!   recognised prefix is accepted and sent as the declared kind.
+//!   an Anthropic API key, `sk-ant-api` declared as OAuth, or any `sk-ant-`
+//!   value declared as an OpenAI key). A value with no recognised prefix is
+//!   accepted and sent as the declared kind.
 //! - Fail closed: enrolment refuses an empty value, a value with whitespace,
 //!   control or non-ASCII bytes, one shorter than [`credential::MIN_LEN`] or
 //!   longer than [`credential::MAX_LEN`], and one whose declared expiry is
@@ -61,12 +68,13 @@
 //!
 //! - The upstream ([`Upstream`]) is fixed when the relay is built: one host
 //!   and port over TLS with certificate verification. There is no plain-text
-//!   mode. The binary's upstream is `api.anthropic.com:443` with the
-//!   `webpki-roots` trust store.
-//! - Allowed: `POST /v1/messages`, `POST /v1/messages/count_tokens`,
-//!   `GET /v1/models` and `GET /v1/models/{id}`. A query string of
-//!   `[A-Za-z0-9._~=&-]`, at most 256 bytes, is passed through (Claude Code
-//!   sends `?beta=true`). Anything else is refused with 403.
+//!   mode. The binary's upstream is its provider's base URL (section 3b) with
+//!   the `webpki-roots` trust store.
+//! - Allowed for Anthropic: `POST /v1/messages`, `POST
+//!   /v1/messages/count_tokens`, `GET /v1/models` and `GET /v1/models/{id}`;
+//!   for OpenAI, section 3b. A query string of `[A-Za-z0-9._~=&-]`, at most
+//!   256 bytes, is passed through (Claude Code sends `?beta=true`). Anything
+//!   else is refused with 403.
 //! - `CONNECT` is refused with 405; absolute-form and asterisk-form targets
 //!   with 403. The relay is not a general proxy.
 //! - Redirects are not followed: an upstream 3xx is replaced with 502 and its
@@ -204,6 +212,48 @@
 //! when it is a short plain identifier, so a failing turn can be diagnosed.
 //! The item is never written to the access log.
 //!
+//! ### 3b. The provider and its address are start settings
+//!
+//! A relay serves one [`Provider`], named in its [`RequestPolicy`], at one
+//! [`BaseUrl`], both fixed when it starts. Neither is ever chosen by the
+//! session, and there is no fallback to another provider, address or model.
+//!
+//! - **Base URL**: `https://host[:port][/prefix]`, defaulting to the
+//!   provider's public address. No user information, query, fragment,
+//!   escapes or dot segments; the host is a DNS name or an IPv4 address.
+//!   Every route is sent after the prefix, so an account's gateway can sit
+//!   at a path. The kernel takes it from the account's custodian and records
+//!   it with the launch.
+//! - **Anthropic Messages** (`anthropic-messages`, the default) keeps every
+//!   rule in sections 3 and 3a. A provider is named for its wire API, so the
+//!   launch manifest can check that it equals its harness's model API.
+//! - **OpenAI Chat Completions** (`openai-chat`; the provider names its
+//!   wire API, and the Responses API will be a separate provider): `POST
+//!   /v1/chat/completions`, `GET /v1/models` and `GET /v1/models/{id}`;
+//!   every other route, including `/v1/messages` and `/v1/responses`, is
+//!   refused. Exactly one model, so a session uses the model it was given
+//!   or fails. Only an `openai-api-key` credential, sent as `authorization:
+//!   Bearer`; a relay will not start with another kind or with any beta, and
+//!   an `sk-ant-` value cannot be enrolled as that kind. Headers are an allowlist
+//!   ([`provider::OPENAI_HEADERS`]): `openai-organization` and
+//!   `openai-project`, which choose who pays, are refused. The body is
+//!   checked by type, default deny, with duplicate keys refused at any
+//!   depth: only [`provider::OPENAI_FIELDS`] at the top level (so `store`,
+//!   `metadata`, `web_search_options`, `service_tier` and any later field
+//!   are refused); only the message fields in
+//!   [`provider::OPENAI_MESSAGE_FIELDS`] and the five roles; only `function`
+//!   and `custom` tools and tool calls (so `web_search`, `file_search`,
+//!   `mcp` and other provider-run tools are refused); only `text` and
+//!   `refusal` content parts by default. An `image_url` part, if enabled, must
+//!   carry an inline `data:` URL, and a `file` part never a stored `file_id`.
+//!   Refusals use OpenAI's error shape, with the outcome code in
+//!   `error.code`.
+//!
+//! A provider accepts only the credential kinds it lists
+//! ([`Provider::credential_kinds`]): `anthropic-messages` takes `anthropic-api-key`
+//! and `anthropic-oauth`; `openai-chat` takes `openai-api-key`. Any other
+//! pairing refuses to start (`credential_kind_not_supported`).
+//!
 //! ### 4. Ask before each forward, report after it
 //!
 //! The relay keeps no budget. Its host (the kernel) does, and the relay
@@ -259,15 +309,17 @@ mod host;
 mod http;
 pub mod log;
 pub mod policy;
+pub mod provider;
 mod server;
 pub mod standin;
 mod upstream;
 
 pub use credential::{Clock, Credential, CredentialKind, EnrolError, SystemClock};
-pub use host::{DEFAULT_ANSWER_TIMEOUT, HostLink, PipeHost};
+pub use host::{DEFAULT_ANSWER_TIMEOUT, FINAL_FLUSH_TIMEOUT, FRAME_QUEUE, HostLink, PipeHost};
 pub use log::{AccessLog, AccessRecord, JsonLinesLog, MemoryLog, Outcome};
 pub use mitzo_relay_control as control;
 pub use policy::{BodyRefusal, Profile, Refused, RequestPolicy, Route, Widening};
+pub use provider::{BaseUrl, BaseUrlError, Provider};
 pub use server::{Limits, Relay, RelayConfig, RelayHandle};
 pub use standin::StandIn;
 pub use upstream::Upstream;
