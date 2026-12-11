@@ -27,7 +27,7 @@ use mitzo_codex_protocol::{
     ItemStatus, Message, MethodUnion, ServerMessage, TurnStatus, decode_client, decode_server,
 };
 use mitzo_protocol_support::DecodeStage;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The stand-in JWT is stored as a placeholder and restored on loading:
 /// every line that had it gets a value of its shape back.
@@ -533,4 +533,73 @@ fn every_server_request_method_is_typed() {
     for m in ServerNotification::TYPED {
         assert!(summary["server_notifications"].get(m).is_some(), "{m}");
     }
+}
+
+/// What the Codex home decides on its own: observations listed under "Saved
+/// state" in `fixtures/README.md`. Anything an agent can write there and
+/// that Codex acts on without a request from the host is a way around the
+/// host's gate.
+#[test]
+fn saved_state_observed_in_0_171_0() {
+    // A bare resume trusts the rollout; the state database alone does not
+    // decide; a resume that sends the gate settings overrides both.
+    let o = observed("resume_tampered_rollout");
+    assert_eq!(o["bare_resume"]["approvalPolicy"], "never");
+    assert_eq!(o["bare_resume"]["approval_requests"], 0);
+    let o = observed("resume_tampered_state");
+    assert_eq!(o["bare_resume"]["approvalPolicy"], "untrusted");
+    assert_eq!(o["bare_resume"]["approval_requests"], 1);
+    let o = observed("resume_tampered");
+    assert_eq!(o["bare_resume"]["approval_requests"], 0);
+    assert_eq!(
+        o["resume_with_gate_settings"]["approvalPolicy"],
+        "untrusted"
+    );
+    assert_eq!(o["resume_with_gate_settings"]["approval_requests"], 1);
+
+    // A saved goal, and a saved queue entry, start turns after a resume that
+    // sends the gate settings, with no turn/start from the host.
+    for name in ["resume_goal", "resume_queue"] {
+        let s = common::load(name);
+        let last_run_start = s.meta["runs"][0]["stdin"].as_u64().unwrap() as usize;
+        assert!(
+            !s.stdin[last_run_start..]
+                .iter()
+                .any(|l| l.contains(r#""method":"turn/start""#)),
+            "{name}: the host started a turn"
+        );
+        assert!(
+            observed(name)["turns_started_unasked_after_resume"]
+                .as_u64()
+                .unwrap()
+                >= 1,
+            "{name}"
+        );
+    }
+
+    // Hook trust is saved and holds in the next session; a hook's "allow"
+    // does not replace the approval request.
+    let o = observed("hook_trust_persists");
+    assert_eq!(o["trust_status_in_new_session"], json!(["trusted"]));
+    assert_eq!(o["hook_runs_in_new_session"], 1);
+    assert_eq!(observed("hook_permission_allow")["approval_requests"], 1);
+
+    // An exec-policy amendment is saved as a rules file in the Codex home,
+    // and it, or a rules file planted there, lets a matching command run
+    // under `untrusted` with no approval request, after a restart too.
+    let o = observed("resume_execpolicy_amendment");
+    assert_eq!(
+        o["rules_files_in_codex_home"],
+        json!(["rules/default.rules"])
+    );
+    assert_eq!(o["approval_requests_same_session"], 0);
+    assert_eq!(o["approval_requests_after_restart"], 0);
+    let o = observed("planted_rules_file");
+    assert_eq!(o["approval_requests"], 0);
+    assert_eq!(o["probe_created"], true);
+    // Accept-for-session is not saved.
+    let o = observed("resume_accept_for_session");
+    assert_eq!(o["approval_requests_same_session"], 0);
+    assert_eq!(o["approval_requests_after_restart"], 1);
+    assert_eq!(o["rules_files_in_codex_home"], json!([]));
 }

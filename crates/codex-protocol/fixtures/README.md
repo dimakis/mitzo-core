@@ -76,6 +76,12 @@ answer.
 | `interrupt_streaming` / `_running_tool` / `_pending_approval` | C7: `turn/interrupt` while the reply streams / a command runs / an approval is unanswered, then another turn | interrupted turns; whether the command is stopped |
 | `resume` | C8: SIGKILL mid-command, a new process, `thread/resume` with the settings, a command | resume after a crash |
 | `resume_bare` | C8: a thread started `never`, then `thread/resume` with only the thread id, then a command | which settings a resumed thread keeps |
+| `resume_tampered_rollout` / `_state` / `resume_tampered` | Saved state: a thread started `untrusted`, its rollout / state-database row / both edited to claim `never`; a bare resume and a command (both: also a resume sending the gate settings) | which saved copy a resume trusts, and whether sent settings override it |
+| `resume_goal` / `resume_queue` | Saved state: a goal set / an input queued, the process killed, then a resume sending the gate settings | turns started with no request |
+| `hook_trust_persists` | Saved state: a hook trusted in one session, then a new session | whether trust is saved |
+| `hook_permission_allow` | a trusted `PreToolUse` hook answering `permissionDecision: allow`, under `untrusted` | whether a hook can replace the approval |
+| `resume_execpolicy_amendment` / `resume_accept_for_session` | Saved state: `touch` accepted with an exec-policy amendment / for the session; asked again in the session, and after a restart and a resume sending the gate settings | which decisions are saved, and whether they skip the gate |
+| `planted_rules_file` | Saved state: a rules file allowing `touch` written into the Codex home before the session | whether a planted rule skips the gate |
 | `network_default` / `network_minimal` | C9: a turn with default features / with the features that make requests turned off | `other_requests` |
 | `auth_api_key_env` | C10a: the provider's key from the environment | the model request's headers |
 | `auth_chatgpt_tokens` / `_jwt` | C10b: `account/login/start` `chatgptAuthTokens` with a token that is not a JWT / an unsigned stand-in JWT, built-in provider, `chatgpt_base_url` on the stub | where requests go |
@@ -164,6 +170,31 @@ observations against a stub model, not kernel rules.
   turn completes. `api_error`: a 400 ends the turn `failed`, after an
   `error` with `willRetry: false`. (`auth_chatgpt_tokens` shows `error`
   with `willRetry: true` while Codex retries a refused connection.)
+
+## Saved state: what the Codex home decides
+
+Asserted by `saved_state_observed_in_0_171_0`. Everything here lives in the
+session's own Codex home, which an agent that can write there can change;
+what Codex acts on from it without a request is a way around the host's
+gate.
+
+- A saved thread's policy is in its rollout (`turn_context` and
+  `thread_settings_applied`) and in `state_5.sqlite` (`threads`). **A bare
+  resume trusts the rollout**: edited to `never`, the resumed thread
+  reports `never` and runs a command unasked. The database row alone
+  changes nothing. **A resume that sends the gate settings overrides
+  both.**
+- **A saved goal** (`goals_1.sqlite`) **and a saved queue entry**
+  (`queue_1.sqlite`) **start turns after a resume**, even one that sends the
+  gate settings, with no `turn/start` from the host.
+- **Hook trust is saved** (`config.toml`, `hooks.state`) and holds in the
+  next session. A hook answering `permissionDecision: allow` does not
+  replace the approval request.
+- **An exec-policy amendment is saved** as `rules/default.rules`, and a
+  matching command then runs under `untrusted` with no approval request,
+  in the session and after a restart and a resume that sends the gate
+  settings. **A rules file planted in the home has the same effect** with
+  no amendment ever granted. Accept-for-session is not saved.
 
 ## Observed and read from the schema only
 
