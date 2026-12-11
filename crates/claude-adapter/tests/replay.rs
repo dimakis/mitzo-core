@@ -1,22 +1,25 @@
-//! The 16 captured 2.1.322 scenarios, replayed through the adapter's
+//! The 21 captured 2.1.322 scenarios, replayed through the adapter's
 //! protocol state.
 //!
 //! Each fixture holds what the host wrote (`stdin.jsonl`) and what Claude
 //! Code wrote (`stdout.jsonl`), but not how the two interleaved. The replay
 //! rebuilds an order that respects causality: a request is written before
-//! its answer appears, a prompt when no turn is running, an answer once its
-//! request has arrived. Every host line is then re-made from an adapter
-//! command and must equal the captured line byte for byte, so the adapter
-//! writes exactly what the capture wrote.
+//! its answer appears, an answer once its request has arrived, and a user
+//! message with a `uuid` just before Claude Code reports it `queued` (so a
+//! steer is written into the running turn, where the capture wrote it). A
+//! user message with no `uuid` is written when no turn is running. Every
+//! host line is then re-made from an adapter command and must equal the
+//! captured line byte for byte, so the adapter writes exactly what the
+//! capture wrote.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 
 use mitzo_claude_adapter::protocol::Protocol;
 use mitzo_claude_adapter::{
-    Command, Event, HostAnswer, HostRequestKind, Line, RefusalRoute, RequestId, ToolOutcome,
-    TurnOrigin, TurnOutcome, UncertainCause, UserContent,
+    Command, CommandState, Event, HostAnswer, HostRequestKind, Line, RefusalRoute, RequestId,
+    ToolOutcome, TurnId, TurnOrigin, TurnOutcome, UncertainCause, UserContent,
 };
 use mitzo_claude_protocol::control::{ControlResponseBody, HookOutput, PermissionResult};
 use mitzo_claude_protocol::{
@@ -102,6 +105,8 @@ struct Replay {
     events: Vec<Event>,
     /// Host lines that no adapter command can express.
     unsendable: Vec<String>,
+    /// The uuids of the user messages written as [`Command::Steer`].
+    steers: Vec<String>,
 }
 
 /// The id of the answer `line` carries, if it is a control response.
@@ -112,6 +117,11 @@ fn answer_id(line: &str) -> Option<String> {
     }
 }
 
+/// Whether `line` is a `command_lifecycle` message about the input `uuid`.
+fn is_lifecycle_of(line: &str, uuid: &str) -> bool {
+    matches!(decode_output(line), Ok(OutputMessage::CommandLifecycle(c)) if c.command_uuid == uuid)
+}
+
 fn replay(s: &Scenario) -> Replay {
     let mut p = Protocol::default();
     let mut queue = VecDeque::new();
@@ -119,6 +129,7 @@ fn replay(s: &Scenario) -> Replay {
     // Claude Code's requests by id, and what kind each was.
     let mut asked: BTreeMap<String, &'static str> = BTreeMap::new();
     let mut unsendable = Vec::new();
+    let mut steers = Vec::new();
     let mut o = 0;
 
     let feed = |p: &mut Protocol,
@@ -160,7 +171,15 @@ fn replay(s: &Scenario) -> Replay {
                     !answered_later
                         || s.stdout.get(o).and_then(|l| answer_id(l)).as_deref() == Some(id)
                 }
-                InputMessage::User(_) => p.status().ready && p.status().turn.is_none(),
+                InputMessage::User(u) => match u
+                    .uuid
+                    .as_deref()
+                    .and_then(|id| s.stdout[o..].iter().position(|l| is_lifecycle_of(l, id)))
+                {
+                    // Written just before Claude Code first reports it.
+                    Some(at) => at == 0,
+                    None => p.status().ready && p.status().turn.is_none(),
+                },
                 InputMessage::ControlResponse(r) => p
                     .status()
                     .awaiting_caller
@@ -175,6 +194,9 @@ fn replay(s: &Scenario) -> Replay {
             o += 1;
         }
         let cmd = command_for(&msg, &p, &asked);
+        if let Command::Steer(UserContent { uuid: Some(u), .. }) = &cmd {
+            steers.push(u.clone());
+        }
         let written = p
             .prepare(&cmd)
             .unwrap_or_else(|e| panic!("{}: {line}: refused: {e:?}", s.name));
@@ -192,7 +214,11 @@ fn replay(s: &Scenario) -> Replay {
         feed(&mut p, &mut queue, &mut events, &mut asked, &s.stdout[o]);
         o += 1;
     }
-    Replay { events, unsendable }
+    Replay {
+        events,
+        unsendable,
+        steers,
+    }
 }
 
 /// The adapter command that writes `msg`.
@@ -283,7 +309,7 @@ fn count(r: &Replay, f: impl Fn(&Event) -> bool) -> usize {
 #[test]
 fn every_scenario_replays_without_violation_and_byte_for_byte() {
     let names = scenario_names();
-    assert_eq!(names.len(), 16, "{names:?}");
+    assert_eq!(names.len(), 21, "{names:?}");
     for name in names {
         let r = replay(&load(&name));
         let violations: Vec<_> = r
@@ -308,19 +334,170 @@ fn every_scenario_replays_without_violation_and_byte_for_byte() {
             assert_eq!(started, ended, "{name}");
             assert!(r.unsendable.is_empty(), "{name}: {:?}", r.unsendable);
         }
-        // No turn was started by Claude Code itself.
+        // Claude Code started a turn itself only for a steer it took up
+        // between turns: reported `started` with no turn running, and named
+        // by that turn's result.
+        for (i, e) in r.events.iter().enumerate() {
+            let Event::TurnStarted {
+                turn,
+                origin: TurnOrigin::Unrequested,
+            } = e
+            else {
+                continue;
+            };
+            let steer = r.events[..i].iter().rev().find_map(|e| match e {
+                Event::InputState {
+                    turn: None,
+                    command_uuid,
+                    state: CommandState::Started,
+                } => Some(command_uuid.clone()),
+                _ => None,
+            });
+            let steer = steer.unwrap_or_else(|| panic!("{name}: {turn:?} started by no input"));
+            assert!(r.steers.contains(&steer), "{name}: {steer} is no steer");
+            assert_eq!(result_names(&r, *turn).as_deref(), Some(&*steer), "{name}");
+        }
+        // Every input the host wrote with a uuid is reported, by uuid; none
+        // reaches the caller as an unknown message.
         assert_eq!(
-            count(&r, |e| matches!(
-                e,
-                Event::TurnStarted {
-                    origin: TurnOrigin::Unrequested,
-                    ..
-                }
-            )),
+            count(&r, |e| matches!(e, Event::Unknown { message, .. }
+                if message.get("type") == Some(&Value::from("command_lifecycle")))),
             0,
             "{name}"
         );
+        let mut reported = BTreeSet::new();
+        for e in &r.events {
+            if let Event::InputState { command_uuid, .. } = e {
+                reported.insert(command_uuid.clone());
+            }
+        }
+        assert_eq!(reported, input_uuids(&load(&name)), "{name}");
     }
+}
+
+/// The uuids the host gave its user messages.
+fn input_uuids(s: &Scenario) -> BTreeSet<String> {
+    s.stdin
+        .iter()
+        .filter_map(|l| match decode_input(l).ok()? {
+            InputMessage::User(u) => u.uuid,
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `user_message_uuid` on the result of `turn`.
+fn result_names(r: &Replay, turn: TurnId) -> Option<String> {
+    r.events.iter().find_map(|e| match e {
+        Event::TurnEnded {
+            turn: t, result, ..
+        } if *t == turn => result
+            .extra
+            .get("user_message_uuid")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        _ => None,
+    })
+}
+
+/// Where `uuid` is reported in `state`, among the replay's events.
+fn input_state(r: &Replay, uuid: &str, state: CommandState) -> Option<(usize, Option<TurnId>)> {
+    r.events.iter().enumerate().find_map(|(i, e)| match e {
+        Event::InputState {
+            turn,
+            command_uuid,
+            state: s,
+        } if command_uuid == uuid && *s == state => Some((i, *turn)),
+        _ => None,
+    })
+}
+
+/// Where each turn ended, in order.
+fn turn_ends(r: &Replay) -> Vec<(usize, TurnId)> {
+    r.events
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| match e {
+            Event::TurnEnded { turn, .. } => Some((i, *turn)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn steers_are_written_into_the_running_turn_and_reported_by_uuid() {
+    // Written while a tool runs, a steer joins that turn: queued, started
+    // and completed inside it, before its one result.
+    for name in ["steer_during_tool", "steer_during_tool_no_replay"] {
+        let r = replay(&load(name));
+        let [steer] = &r.steers[..] else {
+            panic!("{name}: {:?}", r.steers)
+        };
+        let ends = turn_ends(&r);
+        assert_eq!(ends.len(), 1, "{name}");
+        let (end, turn) = ends[0];
+        let (q, qt) = input_state(&r, steer, CommandState::Queued).unwrap();
+        let (s, st) = input_state(&r, steer, CommandState::Started).unwrap();
+        let (c, ct) = input_state(&r, steer, CommandState::Completed).unwrap();
+        assert!(q < s && s < c && c < end, "{name}");
+        assert_eq!((qt, st, ct), (Some(turn), Some(turn), Some(turn)), "{name}");
+        assert_eq!(outcomes(&r), vec![TurnOutcome::Completed], "{name}");
+    }
+
+    // Written while the reply streams, or before the result, a steer waits:
+    // the turn ends, the steer is started with no turn running, and the
+    // turn Claude Code runs for it is named by it.
+    for name in ["steer_during_model_request", "steer_before_result"] {
+        let r = replay(&load(name));
+        let [steer] = &r.steers[..] else {
+            panic!("{name}: {:?}", r.steers)
+        };
+        let ends = turn_ends(&r);
+        assert_eq!(ends.len(), 2, "{name}");
+        let (s, st) = input_state(&r, steer, CommandState::Started).unwrap();
+        assert!(ends[0].0 < s && s < ends[1].0, "{name}");
+        assert_eq!(st, None, "{name}");
+        assert_eq!(result_names(&r, ends[1].1).as_deref(), Some(&**steer));
+        let (c, _) = input_state(&r, steer, CommandState::Completed).unwrap();
+        assert!(c > ends[1].0, "{name}");
+    }
+
+    // An interrupt reports the interrupted prompt cancelled, keeps the
+    // steer queued (the receipt lists it), and the steer then runs.
+    let s = load("steer_then_interrupt");
+    let r = replay(&s);
+    let [steer] = &r.steers[..] else {
+        panic!("{:?}", r.steers)
+    };
+    let first = input_uuids(&s)
+        .into_iter()
+        .find(|u| u != steer)
+        .expect("the first prompt");
+    let receipt = r.events.iter().find_map(|e| match e {
+        Event::Answered {
+            kind: HostRequestKind::Interrupt,
+            answer: HostAnswer::InterruptAcknowledged(receipt),
+            ..
+        } => Some(receipt.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        receipt.and_then(|r| r.still_queued),
+        Some(vec![steer.clone()])
+    );
+    let ends = turn_ends(&r);
+    assert_eq!(
+        outcomes(&r),
+        vec![TurnOutcome::Interrupted, TurnOutcome::Completed]
+    );
+    let (cancelled, _) = input_state(&r, &first, CommandState::Cancelled).unwrap();
+    let (started, _) = input_state(&r, steer, CommandState::Started).unwrap();
+    assert!(ends[0].0 < cancelled && cancelled < started && started < ends[1].0);
+    assert_eq!(result_names(&r, ends[1].1).as_deref(), Some(&**steer));
+
+    // An input with no uuid is not reported.
+    let r = replay(&load("plain"));
+    assert_eq!(count(&r, |e| matches!(e, Event::InputState { .. })), 0);
 }
 
 #[test]

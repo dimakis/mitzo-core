@@ -13,7 +13,7 @@ use mitzo_claude_protocol::control::{
 use mitzo_claude_protocol::output::{
     ApiRetry, AssistantMessage, ResultMessage, StreamEvent, SystemInit, UserMessage,
 };
-use mitzo_claude_protocol::{DecodeError, PermissionMode};
+use mitzo_claude_protocol::{CommandState, DecodeError, PermissionMode};
 use serde_json::{Map, Value};
 
 use crate::process::ProcessExit;
@@ -272,6 +272,19 @@ pub enum Event {
         kind: HostRequestKind,
         answer: HostAnswer,
         withdrawn: bool,
+    },
+    /// `command_lifecycle`: what has become of an input the caller wrote
+    /// with a `uuid` ([`UserContent::uuid`]). An input with no `uuid` is not
+    /// reported. `command_uuid` is that `uuid`. `turn` is the turn running
+    /// when Claude Code reported it, if any: a steer that stayed queued past
+    /// the end of its turn is reported `started` with no turn running, and
+    /// the turn Claude Code then runs for it is [`TurnOrigin::Unrequested`]
+    /// (its result names the steer as `user_message_uuid`). Reported in
+    /// stream order with the turn's other events.
+    InputState {
+        turn: Option<TurnId>,
+        command_uuid: String,
+        state: CommandState,
     },
     /// Claude Code reported its permission mode (`system/status`).
     PermissionModeReported { mode: PermissionMode },
