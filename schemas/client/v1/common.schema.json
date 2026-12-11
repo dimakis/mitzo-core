@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/client/v1/common.schema.json",
+  "title": "Mitzo kernel client wire, version 1: shared definitions",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "A kernel identifier."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+      "description": "A configured caller name. Services and providers share one namespace."
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "origin": {
+      "type": "string",
+      "pattern": "^(owner|agent:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|service:[a-z0-9][a-z0-9_-]{0,62})$",
+      "description": "Where a turn's input came from (section 3.5). Set by the kernel from the authenticated caller."
+    },
+    "principal": {
+      "type": "string",
+      "pattern": "^(owner|provider:[a-z0-9][a-z0-9_-]{0,62})$",
+      "description": "Who opened a session (section 3.5, rule 4)."
+    },
+    "cursor": {
+      "type": "string",
+      "pattern": "^c1\\.(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,9})$",
+      "description": "A position in the installation's log: c1.<journal seq of the step>.<index within the step>. Treat as a token. seq fits in 64 bits and index in 32."
+    },
+    "after": {
+      "description": "Where a read or a subscription starts.",
+      "anyOf": [
+        {
+          "enum": [
+            "start",
+            "head"
+          ]
+        },
+        {
+          "$ref": "#/$defs/cursor"
+        }
+      ]
+    },
+    "millis": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Milliseconds since the Unix epoch, from the kernel's clock."
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "u64": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "day": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "content_kind": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Open set (display-only envelope, section 3.7). Known: assistant, tool_use, tool_result, usage, compaction.",
+      "examples": [
+        "assistant",
+        "tool_use",
+        "tool_result",
+        "usage",
+        "compaction"
+      ]
+    },
+    "filter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/id"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/group"
+          },
+          "uniqueItems": true
+        }
+      },
+      "description": "Only this session (installation events left out), and only these groups."
+    },
+    "mode": {
+      "description": "A session's permission mode (section 3.11).",
+      "enum": [
+        "ask",
+        "agent",
+        "auto"
+      ]
+    },
+    "start_kind": {
+      "description": "How a new harness instance starts (row S8).",
+      "enum": [
+        "resume",
+        "fresh"
+      ]
+    },
+    "stop_cause": {
+      "description": "Why a session is stopping (rows S3, S4 and S7).",
+      "enum": [
+        "launch_failed",
+        "launch_deadline",
+        "close",
+        "restart",
+        "revoked",
+        "grant_expired",
+        "cancel_deadline",
+        "steer_unresolved",
+        "protocol_violation",
+        "harness_lost",
+        "relay_failed",
+        "retry"
+      ]
+    },
+    "unavailable_reason": {
+      "description": "Why a session is unavailable (row S6, step R1).",
+      "enum": [
+        "not_quiesced",
+        "membership_unknown",
+        "self_test",
+        "relay"
+      ]
+    },
+    "revoke_cause": {
+      "description": "What ended a grant.",
+      "enum": [
+        "owner",
+        "expiry"
+      ]
+    },
+    "cancel_cause": {
+      "description": "Why a turn is being cancelled (row T4).",
+      "enum": [
+        "owner",
+        "close",
+        "restart",
+        "op_deadline",
+        "content_limit"
+      ]
+    },
+    "turn_end_reason": {
+      "description": "Why a turn ended (section 3.5).",
+      "enum": [
+        "completed",
+        "cancelled",
+        "failed",
+        "limit",
+        "kernel_restart"
+      ]
+    },
+    "op_kind": {
+      "description": "K (a Mitzo tool) or N (a native tool), section 2.",
+      "enum": [
+        "kernel",
+        "native"
+      ]
+    },
+    "effect_class": {
+      "description": "A tool's effect class, from the launch manifest.",
+      "enum": [
+        "read_only",
+        "effectful"
+      ]
+    },
+    "deny_reason": {
+      "description": "Why an operation was denied (section 3.1).",
+      "enum": [
+        "policy",
+        "approver",
+        "expired",
+        "stale_authority",
+        "provider_unavailable",
+        "kernel_restart"
+      ]
+    },
+    "cancelled_reason": {
+      "description": "Why an operation was cancelled (rows 10 and 29).",
+      "enum": [
+        "turn_cancelled",
+        "turn_ended",
+        "session_stopped",
+        "withdrawn",
+        "in_band_cancelled",
+        "deadline",
+        "provider_disconnected",
+        "gate_closed",
+        "result_before_send"
+      ]
+    },
+    "unknown_reason": {
+      "description": "Why an operation's outcome is unknown.",
+      "enum": [
+        "timeout",
+        "provider_protocol",
+        "no_result",
+        "harness_lost",
+        "revoked",
+        "protocol_violation",
+        "session_stopped",
+        "kernel_restart"
+      ]
+    },
+    "locality": {
+      "description": "Where an unknown outcome's effect may be.",
+      "enum": [
+        "local",
+        "external"
+      ]
+    },
+    "outcome": {
+      "description": "How a reconciled operation ended (row 18).",
+      "enum": [
+        "completed",
+        "failed"
+      ]
+    },
+    "query_answer": {
+      "description": "A provider's answer to provider.query (row 28).",
+      "enum": [
+        "not_found",
+        "still_running"
+      ]
+    },
+    "budget_unit": {
+      "description": "The unit of a budget (section 4.3).",
+      "enum": [
+        "requests"
+      ]
+    },
+    "budget_refusal": {
+      "description": "Why a relay request was refused (row B2).",
+      "enum": [
+        "session_budget",
+        "daily_cap",
+        "gate_closed",
+        "capacity"
+      ]
+    },
+    "upstream_refusal": {
+      "description": "Why the upstream refused the model credential (row B3).",
+      "enum": [
+        "credential_rejected",
+        "credential_expired"
+      ]
+    },
+    "group": {
+      "description": "An event's group (section 3.12).",
+      "enum": [
+        "session",
+        "turn",
+        "operation",
+        "budget",
+        "recovery",
+        "content",
+        "installation"
+      ]
+    }
+  }
+}
