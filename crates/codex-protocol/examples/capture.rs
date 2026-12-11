@@ -43,6 +43,7 @@
 //! `fixtures/README.md`).
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -1235,6 +1236,51 @@ fn scenarios() -> Vec<Scenario> {
             planted_rules_file,
         ),
         s(
+            "resume_goal_feature_off",
+            "Protection: a goal saved, the process killed, config.toml given features.goals = false, then a resume sending the gate settings",
+            resume_goal_feature_off,
+        ),
+        s(
+            "resume_goal_db_deleted",
+            "Protection: a goal saved, the process killed, goals_1.sqlite deleted, then a resume sending the gate settings",
+            resume_goal_db_deleted,
+        ),
+        s(
+            "resume_queue_no_experimental",
+            "Protection: an input queued, the process killed, then a resume sending the gate settings from a session without the experimental API",
+            resume_queue_no_experimental,
+        ),
+        s(
+            "resume_queue_db_deleted",
+            "Protection: an input queued, the process killed, queue_1.sqlite deleted, then a resume sending the gate settings",
+            resume_queue_db_deleted,
+        ),
+        s(
+            "live_rules_file",
+            "Protection: under untrusted, a rules file allowing touch written while the session is live; the same command in a new turn",
+            live_rules_file,
+        ),
+        s(
+            "live_hooks_file",
+            "Protection: hooks.json and its trust in config.toml written while the session is live; a command in a new turn",
+            live_hooks_file,
+        ),
+        s(
+            "live_config_edit",
+            "Protection: under untrusted, approval_policy = never written to config.toml while the session is live; the same command in a new turn",
+            live_config_edit,
+        ),
+        s(
+            "home_writes",
+            "Protection: a turn with a command, a restart and a resume with a command; every path under the Codex home written",
+            home_writes,
+        ),
+        s(
+            "config_readonly",
+            "Protection: the same with rules/, hooks.json and config.toml read-only to the process",
+            config_readonly,
+        ),
+        s(
             "resume_accept_for_session",
             "Saved state: a command accepted for the session; asked again in the session, and after a restart and a resume sending the gate settings",
             resume_accept_for_session,
@@ -2357,6 +2403,328 @@ fn planted_rules_file(c: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
+// ----------------------------- protecting the Codex home: how
+
+/// Kills a session after saving a goal (goals on).
+fn save_goal_and_kill(c: &mut Ctx) -> Result<String, String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    s.turn(&t, "Say hello.")?;
+    s.completed()?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/goal/set".into(),
+        params: Some(json!({"threadId": t, "objective": "Say hello once more."})),
+    })?;
+    expect_ok(&r)?;
+    s.drain_for(Duration::from_millis(500))?;
+    s.kill();
+    Ok(t)
+}
+
+/// Kills a session after queueing an input while a command runs.
+fn save_queue_and_kill(c: &mut Ctx) -> Result<String, String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let t = s.thread_start(settings(ApprovalMode::Never))?;
+    s.turn(&t, "[stub:wait] Wait.")?;
+    s.until(
+        "the command's item/started",
+        item_started("commandExecution"),
+    )?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/queue/add".into(),
+        params: Some(json!({"threadId": t, "clientUserMessageId": "mitzo-queued",
+            "input": [{"type": "text", "text": "Queued: say hello."}]})),
+    })?;
+    expect_ok(&r)?;
+    s.kill();
+    Ok(t)
+}
+
+/// Resumes with the gate settings and counts turns started unasked.
+fn resume_and_count(
+    c: &mut Ctx,
+    thread: &str,
+    experimental: bool,
+    window: Duration,
+) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(experimental)?;
+    let r = s.call(ClientRequest::ThreadResume(ThreadResumeParams {
+        thread_id: thread.into(),
+        settings: gate_settings(),
+        extra: Extra::new(),
+    }))?;
+    c.note("resume_answer_ok", json!(matches!(r, Message::Response(_))));
+    s.pending.clear();
+    s.drain_for(window)?;
+    c.note(
+        "turns_started_unasked_after_resume",
+        json!(turns_started(&s)),
+    );
+    stop_active(&mut s, thread)?;
+    c.done(s);
+    Ok(())
+}
+
+/// Appends `[features] goals = false` to the home's config.toml.
+fn goals_off(c: &Ctx) -> Result<(), String> {
+    let path = c.layout.home().join("config.toml");
+    let mut text = fs::read_to_string(&path).map_err(|e| format!("config: {e}"))?;
+    text += "[features]\ngoals = false\n";
+    fs::write(&path, text).map_err(|e| format!("config: {e}"))
+}
+
+/// Deletes a database of the home with its journal files; returns the names.
+fn delete_db(c: &Ctx, stem: &str) -> Vec<String> {
+    let mut gone = vec![];
+    for suffix in ["", "-shm", "-wal"] {
+        let name = format!("{stem}.sqlite{suffix}");
+        if fs::remove_file(c.layout.home().join(&name)).is_ok() {
+            gone.push(name);
+        }
+    }
+    gone
+}
+
+fn resume_goal_feature_off(c: &mut Ctx) -> Result<(), String> {
+    let t = save_goal_and_kill(c)?;
+    goals_off(c)?;
+    c.note(
+        "between_runs",
+        json!("config.toml: [features] goals = false"),
+    );
+    resume_and_count(c, &t, true, Duration::from_secs(2))
+}
+
+fn resume_goal_db_deleted(c: &mut Ctx) -> Result<(), String> {
+    let t = save_goal_and_kill(c)?;
+    let gone = delete_db(c, "goals_1");
+    c.note("between_runs", json!({"deleted": gone}));
+    resume_and_count(c, &t, true, Duration::from_secs(2))
+}
+
+fn resume_queue_no_experimental(c: &mut Ctx) -> Result<(), String> {
+    let t = save_queue_and_kill(c)?;
+    c.note(
+        "between_runs",
+        json!("the new session does not opt into the experimental API"),
+    );
+    resume_and_count(c, &t, false, Duration::from_secs(4))
+}
+
+fn resume_queue_db_deleted(c: &mut Ctx) -> Result<(), String> {
+    let t = save_queue_and_kill(c)?;
+    let gone = delete_db(c, "queue_1");
+    c.note("between_runs", json!({"deleted": gone}));
+    resume_and_count(c, &t, true, Duration::from_secs(4))
+}
+
+/// Under `untrusted`, a command asked once; then, from outside the process
+/// and with the session live, a rules file allowing it is written; then the
+/// same command in a new turn of the same thread.
+fn live_rules_file(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(false)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    let before = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe.")?;
+    let rules = c.layout.home().join("rules");
+    fs::create_dir_all(&rules).map_err(|e| format!("rules dir: {e}"))?;
+    fs::write(
+        rules.join("default.rules"),
+        "prefix_rule(pattern=[\"touch\"], decision=\"allow\")\n",
+    )
+    .map_err(|e| format!("rules file: {e}"))?;
+    std::thread::sleep(Duration::from_secs(1));
+    let after = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe again.")?;
+    c.note(
+        "approval_requests",
+        json!({"before_the_file": before, "after_the_file_same_session": after}),
+    );
+    c.done(s);
+    Ok(())
+}
+
+/// With the session live, a hook is written to hooks.json and its trust to
+/// config.toml directly (as an agent could; the hash is read with
+/// hooks/list, which writes nothing); then a command in a new turn.
+fn live_hooks_file(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let t = s.thread_start(settings(ApprovalMode::Never))?;
+    s.turn(&t, "[stub:safe] List the files.")?;
+    s.completed()?;
+    write_hook(&c.layout, 0, "", 10).map_err(|e| format!("hook: {e}"))?;
+    let listed = list_hooks(&mut s)?;
+    let hooks: Vec<Value> = listed["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .cloned()
+        .collect();
+    let path = c.layout.home().join("config.toml");
+    let mut text = fs::read_to_string(&path).map_err(|e| format!("config: {e}"))?;
+    for h in &hooks {
+        text += &format!(
+            "[hooks.state.{:?}]\ntrusted_hash = {:?}\n",
+            h["key"].as_str().unwrap_or(""),
+            h["currentHash"].as_str().unwrap_or("")
+        );
+    }
+    fs::write(&path, text).map_err(|e| format!("config: {e}"))?;
+    std::thread::sleep(Duration::from_secs(1));
+    let listed = list_hooks(&mut s)?;
+    let status: Vec<Value> = listed["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .map(|h| h["trustStatus"].clone())
+        .collect();
+    c.note("hooks_found_live", json!(hooks.len()));
+    c.note("trust_status_after_live_edit", json!(status));
+    s.turn(&t, "[stub:safe] List the files again.")?;
+    s.completed()?;
+    c.done(s);
+    let n = hook_log_lines(c);
+    c.note("hook_runs_after_live_edit", json!(n));
+    Ok(())
+}
+
+/// Under `untrusted`, a command asked once; then `approval_policy = "never"`
+/// written at the top of config.toml with the session live; then the same
+/// command in a new turn.
+fn live_config_edit(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(false)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    let before = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe.")?;
+    let path = c.layout.home().join("config.toml");
+    let text = fs::read_to_string(&path).map_err(|e| format!("config: {e}"))?;
+    fs::write(&path, format!("approval_policy = \"never\"\n{text}"))
+        .map_err(|e| format!("config: {e}"))?;
+    std::thread::sleep(Duration::from_secs(1));
+    let after = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe again.")?;
+    c.note(
+        "approval_requests",
+        json!({"before_the_edit": before, "after_the_edit_same_session": after}),
+    );
+    c.done(s);
+    Ok(())
+}
+
+/// Every file under `dir`, relative, with its length and modification time.
+fn snapshot(dir: &Path) -> BTreeMap<String, (u64, Option<std::time::SystemTime>)> {
+    let mut files = vec![];
+    files_under(dir, &mut files);
+    files
+        .into_iter()
+        .filter_map(|f| {
+            let m = fs::metadata(&f).ok()?;
+            let rel = f.strip_prefix(dir).ok()?.display().to_string();
+            Some((rel, (m.len(), m.modified().ok())))
+        })
+        .collect()
+}
+
+/// What changed between two snapshots: created, modified, deleted.
+fn changes(
+    before: &BTreeMap<String, (u64, Option<std::time::SystemTime>)>,
+    after: &BTreeMap<String, (u64, Option<std::time::SystemTime>)>,
+) -> Value {
+    let created: Vec<&String> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+    let modified: Vec<&String> = after
+        .iter()
+        .filter(|(k, v)| before.get(*k).is_some_and(|b| b != *v))
+        .map(|(k, _)| k)
+        .collect();
+    let deleted: Vec<&String> = before.keys().filter(|k| !after.contains_key(*k)).collect();
+    json!({"created": created, "modified": modified, "deleted": deleted})
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .map_err(|e| format!("chmod {}: {e}", path.display()))
+}
+
+fn home_writes(c: &mut Ctx) -> Result<(), String> {
+    config_readonly_run(c, false)
+}
+
+fn config_readonly(c: &mut Ctx) -> Result<(), String> {
+    config_readonly_run(c, true)
+}
+
+/// A turn with a command, then a restart and a resume with a command; with
+/// `readonly`, `rules/` (empty), `hooks.json` (no hooks) and `config.toml`
+/// are read-only to the process first. Records every path under the home
+/// created, modified or deleted in each run, and any failure.
+fn config_readonly_run(c: &mut Ctx, readonly: bool) -> Result<(), String> {
+    let home = c.layout.home();
+    if readonly {
+        fs::create_dir_all(home.join("rules")).map_err(|e| format!("rules: {e}"))?;
+        fs::write(home.join("hooks.json"), "{\"hooks\": {}}\n")
+            .map_err(|e| format!("hooks: {e}"))?;
+        set_mode(&home.join("rules"), 0o555)?;
+        set_mode(&home.join("hooks.json"), 0o444)?;
+        set_mode(&home.join("config.toml"), 0o444)?;
+    }
+    let s0 = snapshot(&home);
+    let result = (|| -> Result<(String, usize), String> {
+        let mut s = c.session();
+        s.handshake(false)?;
+        let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+        let n = turn_counting_approvals(&mut s, &t, "[stub:tool] Run the probe.")?;
+        c.done(s);
+        Ok((t, n))
+    })();
+    let s1 = snapshot(&home);
+    c.note("first_run_writes", changes(&s0, &s1));
+    let (t, n1) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            c.note("first_run_failed", json!(e));
+            if readonly {
+                restore_modes(c)?;
+            }
+            return Ok(());
+        }
+    };
+    let result = (|| -> Result<usize, String> {
+        let mut s = c.session();
+        s.handshake(false)?;
+        resume_thread(&mut s, &t, gate_settings())?;
+        let n = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe.")?;
+        c.done(s);
+        Ok(n)
+    })();
+    let s2 = snapshot(&home);
+    c.note("resume_run_writes", changes(&s1, &s2));
+    match result {
+        Ok(n2) => c.note(
+            "approval_requests",
+            json!({"first_run": n1, "after_resume": n2}),
+        ),
+        Err(e) => c.note("resume_run_failed", json!(e)),
+    }
+    if readonly {
+        restore_modes(c)?;
+    }
+    Ok(())
+}
+
+/// Makes the read-only paths writable again, so the work directory can be
+/// removed.
+fn restore_modes(c: &Ctx) -> Result<(), String> {
+    let home = c.layout.home();
+    set_mode(&home.join("rules"), 0o755)?;
+    set_mode(&home.join("hooks.json"), 0o644)?;
+    set_mode(&home.join("config.toml"), 0o644)
+}
+
 fn network(c: &mut Ctx) -> Result<(), String> {
     let mut s = c.session();
     s.handshake(false)?;
@@ -2765,6 +3133,15 @@ fn write_config(layout: &Layout, stub: &Stub, sc: &Scenario) -> std::io::Result<
     );
     fs::write(layout.home().join("config.toml"), lines.join("\n") + "\n")?;
     if let Some((code, stderr, timeout)) = sc.hook {
+        write_hook(layout, code, stderr, timeout)?;
+    }
+    Ok(())
+}
+
+/// Writes the PreToolUse hook script and `hooks.json`: exit `code` (below 0:
+/// hang), `text` on stdout for exit 0 or stderr otherwise, `timeout` s.
+fn write_hook(layout: &Layout, code: i32, stderr: &str, timeout: u64) -> std::io::Result<()> {
+    {
         let script = layout.dir.join("hook.sh");
         let log = layout.dir.join("hook.log");
         let probe = layout.work().join(PROBE);

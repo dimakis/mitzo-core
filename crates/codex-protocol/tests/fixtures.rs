@@ -603,3 +603,72 @@ fn saved_state_observed_in_0_171_0() {
     assert_eq!(o["approval_requests_after_restart"], 1);
     assert_eq!(o["rules_files_in_codex_home"], json!([]));
 }
+
+/// How the Codex home can be protected: observations listed under
+/// "Protecting the Codex home" in `fixtures/README.md`.
+#[test]
+fn protecting_the_codex_home_in_0_171_0() {
+    let unasked = |n: &str| {
+        observed(n)["turns_started_unasked_after_resume"]
+            .as_u64()
+            .unwrap()
+    };
+    // A saved goal is stopped by features.goals = false, or by deleting its
+    // database; a saved queue entry only by deleting its database. Resume
+    // still works after either deletion.
+    assert_eq!(unasked("resume_goal_feature_off"), 0);
+    assert_eq!(unasked("resume_goal_db_deleted"), 0);
+    assert_eq!(unasked("resume_queue_no_experimental"), 1);
+    assert_eq!(unasked("resume_queue_db_deleted"), 0);
+    for n in ["resume_goal_db_deleted", "resume_queue_db_deleted"] {
+        assert_eq!(observed(n)["resume_answer_ok"], true, "{n}");
+    }
+
+    // Rules, hooks and config.toml written while a session is live do not
+    // take effect in it.
+    let o = observed("live_rules_file")["approval_requests"].clone();
+    assert_eq!(
+        (
+            o["before_the_file"].as_u64(),
+            o["after_the_file_same_session"].as_u64()
+        ),
+        (Some(1), Some(1))
+    );
+    let o = observed("live_hooks_file");
+    assert_eq!(o["trust_status_after_live_edit"], json!(["trusted"]));
+    assert_eq!(o["hook_runs_after_live_edit"], 0);
+    let o = observed("live_config_edit")["approval_requests"].clone();
+    assert_eq!(
+        (
+            o["before_the_edit"].as_u64(),
+            o["after_the_edit_same_session"].as_u64()
+        ),
+        (Some(1), Some(1))
+    );
+
+    // Codex runs, and resumes, with rules/, hooks.json and config.toml
+    // read-only, and never writes them in a normal turn.
+    for n in ["home_writes", "config_readonly"] {
+        let o = observed(n);
+        assert!(
+            o.get("first_run_failed").is_none() && o.get("resume_run_failed").is_none(),
+            "{n}: {o}"
+        );
+        assert_eq!(
+            o["approval_requests"],
+            json!({"first_run": 1, "after_resume": 1}),
+            "{n}"
+        );
+        for run in ["first_run_writes", "resume_run_writes"] {
+            for kind in ["created", "modified", "deleted"] {
+                for p in o[run][kind].as_array().unwrap() {
+                    let p = p.as_str().unwrap();
+                    assert!(
+                        !(p == "config.toml" || p == "hooks.json" || p.starts_with("rules/")),
+                        "{n}: {run} {kind} {p}"
+                    );
+                }
+            }
+        }
+    }
+}
