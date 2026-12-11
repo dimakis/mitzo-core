@@ -34,17 +34,38 @@ pub const SERVER: &str = "mitzo";
 /// The hook callback the seam registers for every tool.
 pub const HOOK_ID: &str = "mitzo-gate";
 
-/// What Claude Code 2.1.322 can do, as the kernel relies on it.
+/// What Claude Code 2.1.322 can do, as the kernel relies on it. Each `true`
+/// rests on a check in these suites or on the codec's captures; each
+/// `false` is either known absent or not yet shown.
 pub static DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
     kind: HarnessKind::ClaudeCode,
     version: VERSION,
     model_api: ModelApi::AnthropicMessages,
     capabilities: Capabilities {
+        // 4.steer.*.
         steer: true,
+        // A steer can be queued and never answered until its turn ends.
+        steer_answered: false,
+        // 4.resume.mediated-no-replay.
         native_resume: true,
+        // Not shown.
+        resume_across_accounts: false,
+        // 4.gate.sub-agent.*, 4.sub-agent.inner-call.
+        sub_agents: true,
+        // 4.inband.route.
         in_band_tools: true,
+        // 4.cancel.stops-running-tool shows the command's later effect never
+        // appears; claimed only once that check passes under the profile.
+        interrupt_stops_tools: false,
+        // 4.gate.*.
         gate_hook: true,
+        // Seen on 2.1.322 in permission mode `default` without a profile;
+        // under the profile on CI no permission request followed a hook
+        // allow, so the hook is the route the suites rely on.
         gate_permission: true,
+        // The result message carries usage; compaction is a system message.
+        reports_usage: true,
+        reports_compaction: true,
     },
 };
 
