@@ -232,6 +232,9 @@ fn known_messages_missing_a_required_member_are_refused() {
                 OutputMessage::ControlRequest(_) => &["request_id", "request"],
                 OutputMessage::ControlResponse(_) => &["response"],
                 OutputMessage::ControlCancelRequest(_) => &["request_id"],
+                OutputMessage::CommandLifecycle(_) => {
+                    &["command_uuid", "state", "session_id", "uuid"]
+                }
                 _ => &[],
             };
             for member in required {

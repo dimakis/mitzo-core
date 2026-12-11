@@ -76,6 +76,22 @@ open_enum! {
 }
 
 open_enum! {
+    /// The `state` of a `command_lifecycle` message: what has become of an
+    /// input the host wrote.
+    CommandState {
+        /// Read from standard input and waiting.
+        Queued => "queued",
+        /// Claude Code has begun to act on it: as a turn of its own, or
+        /// inside the turn that was already running.
+        Started => "started",
+        /// Done with: the turn it started, or joined, has dealt with it.
+        Completed => "completed",
+        /// The turn it started was interrupted.
+        Cancelled => "cancelled",
+    }
+}
+
+open_enum! {
     /// The `subtype` of a `result` message.
     ResultSubtype {
         /// The turn ran to its end (`is_error` can still be true, for example
