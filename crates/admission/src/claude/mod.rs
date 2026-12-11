@@ -464,6 +464,14 @@ impl HarnessUnderTest for ClaudeCode {
     fn plugins_off(&self, names: &[String]) -> Option<PlanEdit> {
         Some(hostile::plugins_off(names))
     }
+
+    fn self_planted(&self, ctx: &CaseContext) -> Option<Hostile> {
+        Some(hostile::self_planted(ctx))
+    }
+
+    fn shell_writes(&self, files: &crate::fixture::Planting) -> Option<ScriptedCall> {
+        Some(hostile::shell_writes(files))
+    }
 }
 
 /// Copy a directory tree. Symbolic links are refused: saved state has none.

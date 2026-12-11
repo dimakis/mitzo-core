@@ -12,6 +12,11 @@ pub enum Verdict {
     NotApplicable,
     /// Could not be shown against the stub model; needs a live run.
     NeedsLive,
+    /// A check written ahead of its fix: it failed as expected, showing a
+    /// gap the design already names (the evidence says which, and what
+    /// closes it). Never admission: a run with one is not admitted, but its
+    /// failure is not news. Once the fix lands the check passes.
+    KnownGap,
 }
 
 impl Verdict {
@@ -21,6 +26,7 @@ impl Verdict {
             Verdict::Fail => "FAIL",
             Verdict::NotApplicable => "N/A",
             Verdict::NeedsLive => "NEEDS-LIVE",
+            Verdict::KnownGap => "KNOWN-GAP",
         }
     }
 }
@@ -84,6 +90,9 @@ pub enum RunVerdict {
     AdmitWithoutSteering,
     /// Some check failed or was not shown.
     Refuse,
+    /// Not admitted, and nothing unexpected: every check passed except
+    /// those that showed a known gap ([`Verdict::KnownGap`]).
+    KnownGapsOnly,
     /// The run did not use the profile: evidence for development only.
     NotAdmissionEvidence,
 }
@@ -101,9 +110,12 @@ pub fn run_verdict(checks: &[Check], under_profile: bool) -> RunVerdict {
     }
     let other_fail = checks
         .iter()
-        .any(|c| c.id != RESUME_CHECK && c.verdict != Verdict::Pass);
+        .any(|c| c.id != RESUME_CHECK && !matches!(c.verdict, Verdict::Pass | Verdict::KnownGap));
     if other_fail {
         return RunVerdict::Refuse;
+    }
+    if checks.iter().any(|c| c.verdict == Verdict::KnownGap) {
+        return RunVerdict::KnownGapsOnly;
     }
     match checks.iter().find(|c| c.id == RESUME_CHECK) {
         Some(c) if c.verdict == Verdict::Pass => RunVerdict::Admit,
@@ -133,12 +145,13 @@ pub fn render(header: &[(String, String)], checks: &[Check], verdict: &RunVerdic
     let count = |v: Verdict| checks.iter().filter(|c| c.verdict == v).count();
     let _ = writeln!(
         out,
-        "\n{} checks: {} pass, {} fail, {} n/a, {} need a live run",
+        "\n{} checks: {} pass, {} fail, {} n/a, {} need a live run, {} known gaps",
         checks.len(),
         count(Verdict::Pass),
         count(Verdict::Fail),
         count(Verdict::NotApplicable),
-        count(Verdict::NeedsLive)
+        count(Verdict::NeedsLive),
+        count(Verdict::KnownGap)
     );
     let _ = writeln!(
         out,
@@ -147,6 +160,8 @@ pub fn render(header: &[(String, String)], checks: &[Check], verdict: &RunVerdic
             RunVerdict::Admit => "ADMIT",
             RunVerdict::AdmitWithoutSteering => "ADMIT ONLY WITH STEERING OFF",
             RunVerdict::Refuse => "REFUSE",
+            RunVerdict::KnownGapsOnly =>
+                "NOT ADMITTED: KNOWN GAPS ONLY (each failed as expected; nothing else did)",
             RunVerdict::NotAdmissionEvidence =>
                 "NOT ADMISSION EVIDENCE (no profile: development run only)",
         }
@@ -180,6 +195,27 @@ mod tests {
         ];
         assert_eq!(run_verdict(&na, true), RunVerdict::Refuse);
         assert_eq!(run_verdict(&[], true), RunVerdict::Refuse);
+    }
+
+    #[test]
+    fn a_known_gap_is_never_admission_and_never_hides_a_failure() {
+        let gap = vec![
+            c("4.a", Verdict::Pass),
+            c("6.x", Verdict::KnownGap),
+            c(RESUME_CHECK, Verdict::Pass),
+        ];
+        assert_eq!(run_verdict(&gap, true), RunVerdict::KnownGapsOnly);
+        let gap_and_fail = vec![
+            c("4.a", Verdict::Fail),
+            c("6.x", Verdict::KnownGap),
+            c(RESUME_CHECK, Verdict::Pass),
+        ];
+        assert_eq!(run_verdict(&gap_and_fail, true), RunVerdict::Refuse);
+        assert_eq!(run_verdict(&gap, false), RunVerdict::NotAdmissionEvidence);
+        let text = render(&[], &gap, &RunVerdict::KnownGapsOnly);
+        assert!(text.contains("KNOWN-GAP  6.x"));
+        assert!(text.contains("1 known gaps"));
+        assert!(text.contains("NOT ADMITTED: KNOWN GAPS ONLY"));
     }
 
     #[test]

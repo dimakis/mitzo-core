@@ -279,6 +279,9 @@ fn main() -> ExitCode {
     let all_pass = results.iter().all(|c| c.verdict == Verdict::Pass);
     match verdict {
         RunVerdict::Admit => ExitCode::SUCCESS,
+        // Not admitted, but nothing failed that was not expected to: the
+        // verdict line says so, and the job is not red for a known gap.
+        RunVerdict::KnownGapsOnly => ExitCode::SUCCESS,
         RunVerdict::NotAdmissionEvidence if all_pass => ExitCode::SUCCESS,
         _ => ExitCode::from(1),
     }

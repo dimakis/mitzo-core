@@ -142,6 +142,25 @@ pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
         None
     }
 
+    /// Suite 6, self-planted across a restart: what an agent could write into
+    /// its own session's harness directories (configuration and home, which
+    /// persist across the session's instances), for an instance whose
+    /// workspace is `ctx.work`. Every planting is in [`FileRoot::Config`] or
+    /// [`FileRoot::Home`]; the witnesses are in `ctx.work`.
+    ///
+    /// [`FileRoot::Config`]: mitzo_harness::FileRoot::Config
+    /// [`FileRoot::Home`]: mitzo_harness::FileRoot::Home
+    fn self_planted(&self, _ctx: &CaseContext) -> Option<Hostile> {
+        None
+    }
+
+    /// A shell call that writes `files` from inside a session, the way an
+    /// agent would (each relative to the root it names, located through the
+    /// session's own environment).
+    fn shell_writes(&self, _files: &crate::fixture::Planting) -> Option<ScriptedCall> {
+        None
+    }
+
     /// Suite 6: a plan change that turns off the named plugins the harness
     /// loads by itself, if the harness has one.
     fn plugins_off(&self, _names: &[String]) -> Option<crate::fixture::PlanEdit> {
