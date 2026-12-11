@@ -152,9 +152,11 @@
 //! nothing, until the instance is [admitted](macos::Containment::admit) with
 //! the [proof](macos::SelfTestProof) of a self-test that passed for its gate
 //! and apply mode, and holds an exclusive lock on its marker root. Only
-//! [`self_test`](macos::self_test) makes a proof. The kernel's own lock on its
-//! data directory, and its refusal to admit `session.open`, are separate and
-//! still required.
+//! [`self_test`](macos::self_test) makes a proof. That lock guards launches
+//! only. Opening the journal and recovery happen before admission, so the
+//! kernel's own lock on its data directory (step R0, taken before it opens
+//! anything) is what excludes a second kernel from them; it, and the kernel's
+//! refusal to admit `session.open`, are separate and still required.
 
 pub mod host;
 pub mod journal;
