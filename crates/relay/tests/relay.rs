@@ -3,6 +3,10 @@
 mod common;
 
 use common::*;
+use mitzo_relay::control::{
+    Answer, Ask, FinalReport, LocalBudget, LocalReason, LocalRefusal, NoReason,
+    Outcome as ControlOutcome, RelayHost, Report, Route, UpstreamRefusal,
+};
 use mitzo_relay::{
     AccessLog, CredentialKind, JsonLinesLog, Limits, MemoryLog, Outcome, Relay, RelayConfig,
     RelayHandle, RequestPolicy, StandIn,
@@ -633,10 +637,309 @@ fn concurrent_connections_are_capped() {
     drop(hold);
 }
 
-// ---- 4. Budget ----
+// ---- 4. Ask before each forward, report after it ----
+
+/// A host that gives one fixed answer and records everything.
+struct Fixed {
+    answer: Answer,
+    told: LocalBudget,
+}
+
+impl Fixed {
+    fn new(answer: Answer) -> Arc<Fixed> {
+        Arc::new(Fixed {
+            answer,
+            told: LocalBudget::new(0),
+        })
+    }
+}
+
+impl RelayHost for Fixed {
+    fn ask(&self, ask: &Ask) -> Answer {
+        self.told.ask(ask);
+        self.answer
+    }
+    fn report(&self, r: &Report) {
+        self.told.report(r)
+    }
+    fn refused_locally(&self, r: &LocalRefusal) {
+        self.told.refused_locally(r)
+    }
+    fn finish(&self, f: &FinalReport) {
+        self.told.finish(f)
+    }
+}
+
+fn with_host(host: Arc<dyn RelayHost>) -> Fixture {
+    fixture(Options {
+        host: Some(host),
+        ..Default::default()
+    })
+}
 
 #[test]
-fn the_budget_refuses_past_the_cap_with_429() {
+fn every_forward_is_asked_first_and_reported_after() {
+    let host = Arc::new(LocalBudget::new(10));
+    let f = with_host(host.clone());
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    // Refused locally: nothing is asked.
+    assert_eq!(post(a, "/v1/messages", None, MSG).status, 401);
+    assert_eq!(post(a, "/v1/files", Some(&auth), MSG).status, 403);
+    assert_eq!(
+        post(
+            a,
+            "/v1/messages",
+            Some(&auth),
+            r#"{"model":"other","messages":[]}"#
+        )
+        .status,
+        403
+    );
+    assert!(host.state().asks.is_empty());
+    // Every route asks for one request, including token counts and model reads.
+    assert_eq!(post(a, "/v1/messages", Some(&auth), MSG).status, 200);
+    assert_eq!(
+        post(a, "/v1/messages/count_tokens", Some(&auth), MSG).status,
+        200
+    );
+    assert_eq!(get(a, "/v1/models", Some(&auth)).status, 200);
+    assert_eq!(get(a, "/v1/models/test-model-a", Some(&auth)).status, 200);
+    let s = host.state();
+    let routes = [
+        Route::Messages,
+        Route::CountTokens,
+        Route::ModelsList,
+        Route::ModelGet,
+    ];
+    let expected: Vec<Ask> = routes
+        .iter()
+        .enumerate()
+        .map(|(i, r)| Ask::request(i as u64 + 1, *r))
+        .collect();
+    assert_eq!(s.asks, expected);
+    let reports: Vec<Report> = (1..=4)
+        .map(|id| {
+            Report::request(
+                id,
+                ControlOutcome::Completed {
+                    upstream_status: 200,
+                },
+            )
+        })
+        .collect();
+    assert_eq!(s.reports, reports);
+    assert_eq!(f.stub.seen().len(), 4);
+}
+
+#[test]
+fn a_no_is_refused_with_its_reason_and_nothing_reaches_the_upstream() {
+    for (reason, status) in [
+        (NoReason::SessionBudget, 429),
+        (NoReason::DailyCap, 429),
+        (NoReason::GateClosed, 503),
+        (NoReason::Capacity, 503),
+    ] {
+        let host = Fixed::new(Answer::No(reason));
+        let f = with_host(host.clone());
+        let r = post(
+            f.relay.local_addr(),
+            "/v1/messages",
+            Some(&bearer(&f.stand_in)),
+            MSG,
+        );
+        assert_eq!(r.status, status, "{reason:?}");
+        assert!(r.head.contains("x-should-retry: false"));
+        assert!(r.body_text().contains(reason.code()), "{}", r.body_text());
+        assert!(f.stub.seen().is_empty());
+        assert_eq!(f.relay.forwarded(), 0);
+        let s = host.told.state();
+        assert_eq!(s.asks.len(), 1);
+        assert!(s.reports.is_empty(), "a no is never reported");
+        assert_eq!(
+            f.log.records().last().unwrap().outcome.code(),
+            reason.code()
+        );
+    }
+}
+
+#[test]
+fn asks_at_once_with_one_request_left_get_one_yes() {
+    let host = Arc::new(LocalBudget::new(1));
+    let f = with_host(host.clone());
+    let (a, auth) = (f.relay.local_addr(), bearer(&f.stand_in));
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let auth = auth.clone();
+            std::thread::spawn(move || post(a, "/v1/messages", Some(&auth), MSG).status)
+        })
+        .collect();
+    let mut statuses: Vec<u16> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    statuses.sort();
+    assert_eq!(statuses, [200, 429, 429, 429, 429, 429, 429, 429]);
+    assert_eq!(f.stub.seen().len(), 1);
+    let s = host.state();
+    assert_eq!(s.asks.len(), 8);
+    let mut ids: Vec<u64> = s.asks.iter().map(|a| a.id).collect();
+    ids.sort();
+    assert_eq!(ids, (1..=8).collect::<Vec<_>>(), "ask IDs are unique");
+}
+
+#[test]
+fn the_report_says_what_became_of_the_request() {
+    let host = Arc::new(LocalBudget::new(10));
+    let f = with_host(host.clone());
+    let (a, auth) = (f.relay.local_addr(), bearer(&f.stand_in));
+    let cases = [
+        (
+            Mode::Status(401),
+            ControlOutcome::UpstreamRefused {
+                reason: UpstreamRefusal::CredentialRefused,
+                upstream_status: 401,
+            },
+        ),
+        (
+            Mode::Status(403),
+            ControlOutcome::UpstreamRefused {
+                reason: UpstreamRefusal::PermissionRefused,
+                upstream_status: 403,
+            },
+        ),
+        // A rate limit or a server error is not a refusal of the credential.
+        (
+            Mode::Status(429),
+            ControlOutcome::Completed {
+                upstream_status: 429,
+            },
+        ),
+        (
+            Mode::Status(529),
+            ControlOutcome::Completed {
+                upstream_status: 529,
+            },
+        ),
+        (
+            Mode::Redirect,
+            ControlOutcome::UpstreamError {
+                upstream_status: Some(302),
+            },
+        ),
+    ];
+    for (mode, _) in &cases {
+        f.stub.set(mode.clone());
+        post(a, "/v1/messages", Some(&auth), MSG);
+    }
+    let got: Vec<ControlOutcome> = host.state().reports.iter().map(|r| r.outcome).collect();
+    let want: Vec<ControlOutcome> = cases.iter().map(|(_, o)| *o).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn an_upstream_timeout_and_a_cut_response_are_reported() {
+    let host = Arc::new(LocalBudget::new(10));
+    let f = fixture(Options {
+        host: Some(host.clone()),
+        limits: Limits {
+            upstream_idle_timeout: Duration::from_millis(300),
+            max_response_bytes: 1000,
+            ..Limits::default()
+        },
+        ..Default::default()
+    });
+    let (a, auth) = (f.relay.local_addr(), bearer(&f.stand_in));
+    f.stub.set(Mode::Stall(Duration::from_secs(2)));
+    post(a, "/v1/messages", Some(&auth), MSG);
+    f.stub.set(Mode::Big(5000));
+    post(a, "/v1/messages", Some(&auth), MSG);
+    let got: Vec<ControlOutcome> = host.state().reports.iter().map(|r| r.outcome).collect();
+    assert_eq!(
+        got,
+        [
+            ControlOutcome::UpstreamTimeout,
+            ControlOutcome::ResponseTooLarge
+        ]
+    );
+}
+
+#[test]
+fn an_expired_credential_is_told_once_and_spends_no_ask() {
+    let clock = ManualClock::new();
+    let host = Arc::new(LocalBudget::new(10));
+    let f = fixture(Options {
+        host: Some(host.clone()),
+        expires_at: Some(clock.now_plus(Duration::from_secs(3600))),
+        clock: Some(clock.clone()),
+        ..Default::default()
+    });
+    clock.advance(Duration::from_secs(3600));
+    for _ in 0..3 {
+        let r = post(
+            f.relay.local_addr(),
+            "/v1/messages",
+            Some(&bearer(&f.stand_in)),
+            MSG,
+        );
+        assert_eq!(r.status, 503);
+        assert!(r.body_text().contains("credential_expired"));
+    }
+    let s = host.state();
+    assert!(s.asks.is_empty());
+    assert_eq!(
+        s.local_refusals,
+        [LocalRefusal {
+            reason: LocalReason::CredentialExpired
+        }]
+    );
+}
+
+#[test]
+fn shutdown_sends_one_final_report_and_the_host_hears_nothing_after() {
+    let host = Arc::new(LocalBudget::new(1));
+    let f = with_host(host.clone());
+    let (a, auth) = (f.relay.local_addr(), bearer(&f.stand_in));
+    assert_eq!(post(a, "/v1/messages", Some(&auth), MSG).status, 200);
+    assert_eq!(post(a, "/v1/messages", Some(&auth), MSG).status, 429);
+    let Fixture { relay, stub, .. } = f;
+    relay.shutdown();
+    let s = host.state();
+    assert_eq!(s.finals.len(), 1);
+    let last = s.finals[0];
+    assert_eq!(
+        (last.asks, last.yes, last.no, last.reported, last.in_flight),
+        (2, 1, 1, 1, 0)
+    );
+    drop(stub);
+}
+
+#[test]
+fn a_forward_in_progress_at_shutdown_is_in_flight_and_never_reported() {
+    let host = Arc::new(LocalBudget::new(5));
+    let f = with_host(host.clone());
+    f.stub.set(Mode::HeadThenStall(Duration::from_secs(2)));
+    let (a, auth) = (f.relay.local_addr(), bearer(&f.stand_in));
+    let request = std::thread::spawn(move || post(a, "/v1/messages", Some(&auth), MSG));
+    let start = Instant::now();
+    while f.stub.seen().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never forwarded");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let Fixture { relay, stub, .. } = f;
+    relay.shutdown();
+    let last = host.state().finals[0];
+    assert_eq!(
+        (last.asks, last.yes, last.reported, last.in_flight),
+        (1, 1, 0, 1)
+    );
+    // The request ends after the final report; the host hears nothing more.
+    request.join().unwrap();
+    let s = host.state();
+    assert!(s.reports.is_empty());
+    assert_eq!(s.finals.len(), 1);
+    drop(stub);
+}
+
+#[test]
+fn the_local_budget_host_refuses_past_its_cap_with_429() {
     let f = fixture(Options {
         budget: 2,
         ..Default::default()
@@ -652,7 +955,7 @@ fn the_budget_refuses_past_the_cap_with_429() {
         let r = post(a, "/v1/messages", Some(&auth), MSG);
         assert_eq!(r.status, 429);
         assert!(r.head.contains("x-should-retry: false"));
-        assert!(r.body_text().contains("budget_exhausted"));
+        assert!(r.body_text().contains("session_budget"));
     }
     assert_eq!(f.stub.seen().len(), 2);
     assert_eq!(f.relay.forwarded(), 2);
