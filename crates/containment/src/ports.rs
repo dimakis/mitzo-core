@@ -1,0 +1,266 @@
+//! Relay ports and their quarantine (kernel-v1 r19 section 3.5; rows S1, S5,
+//! S8 and step R1): the reservation half of the kernel's macOS `Backend`.
+//!
+//! A session's processes may connect to one loopback port, its relay's. While
+//! a process of that launch could still be alive, no other session's relay may
+//! be given that port, in any epoch. The kernel decides which ports are
+//! quarantined (every port recorded for a launch not recorded quiesced, from
+//! its durable log) and passes them here as reservation strings: exactly the
+//! decimal port, `"40123"`. This type keeps no quarantine state of its own
+//! beyond the sockets that hold the ports.
+//!
+//! - [`RelayPorts::rebind`] (step R1, before any session opens): bind every
+//!   quarantined port again, on loopback, **without listening**, and hold it.
+//!   A process of an abandoned launch that dials its old relay is then
+//!   refused, and no program, including a later relay, can be given the port.
+//!   The ports that another program had already taken are returned, so the
+//!   kernel can report them with the self-test result; they are never handed
+//!   out here either.
+//! - [`RelayPorts::reserve`] (rows S1 and S8): bind a fresh loopback port for a
+//!   relay, never one in the quarantine.
+//! - [`RelayPorts::release`] (row S5, once the launch is recorded quiesced):
+//!   drop the hold on a port.
+//! - [`RelayPorts::is_quarantined`]: the gated launch refuses a profile whose
+//!   relay port is quarantined.
+//!
+//! Unsafe code is allowed in this module only for `socket`, `setsockopt` and
+//! `bind` on a descriptor it owns: the standard library cannot bind a TCP
+//! socket without also listening on it.
+#![allow(unsafe_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+/// Why a port could not be reserved.
+#[derive(Debug)]
+pub enum PortError {
+    /// Binding a fresh loopback port failed.
+    Bind(io::Error),
+    /// The system kept offering quarantined ports.
+    Exhausted,
+}
+
+impl fmt::Display for PortError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bind(e) => write!(f, "binding a relay port failed: {e}"),
+            Self::Exhausted => write!(f, "no relay port outside the quarantine was offered"),
+        }
+    }
+}
+
+impl std::error::Error for PortError {}
+
+/// Parse a reservation string: exactly a decimal port, 1 to 65535.
+pub fn parse_reservation(s: &str) -> Option<u16> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0'))
+    {
+        return None;
+    }
+    s.parse::<u16>().ok().filter(|p| *p != 0)
+}
+
+/// The reservation string for a port.
+pub fn reservation(port: u16) -> String {
+    port.to_string()
+}
+
+/// Relay ports held for the quarantine. See the module documentation.
+#[derive(Debug, Default)]
+pub struct RelayPorts {
+    /// Quarantined ports this process holds bound and not listening.
+    held: BTreeMap<u16, OwnedFd>,
+    /// Every port in the last quarantine list the kernel passed, held or not.
+    quarantine: BTreeSet<u16>,
+}
+
+impl RelayPorts {
+    /// Nothing held.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Step R1: bind every quarantined port again without listening, and hold
+    /// it. Returns the reservations that could not be bound (another program
+    /// holds the port, or the string is not a port); those stay quarantined.
+    pub fn rebind(&mut self, quarantined: &[String]) -> Vec<String> {
+        let mut unbound = Vec::new();
+        for r in quarantined {
+            let Some(port) = parse_reservation(r) else {
+                unbound.push(r.clone());
+                continue;
+            };
+            self.quarantine.insert(port);
+            if self.held.contains_key(&port) {
+                continue;
+            }
+            match hold(port) {
+                Ok(fd) => {
+                    self.held.insert(port, fd);
+                }
+                Err(_) => unbound.push(r.clone()),
+            }
+        }
+        unbound
+    }
+
+    /// Rows S1 and S8: bind a fresh loopback port for a relay, outside
+    /// `quarantined`, and return its listener. The relay serves on it.
+    pub fn reserve(&mut self, quarantined: &[String]) -> Result<TcpListener, PortError> {
+        self.quarantine
+            .extend(quarantined.iter().filter_map(|r| parse_reservation(r)));
+        // The system will not offer a port this process holds, but a
+        // quarantined port another program held may have been freed since.
+        // Keep any such offer bound until done, so it is not offered again.
+        let mut refused = Vec::new();
+        for _ in 0..64 {
+            let l = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+                .map_err(PortError::Bind)?;
+            let port = l.local_addr().map_err(PortError::Bind)?.port();
+            if !self.quarantine.contains(&port) {
+                return Ok(l);
+            }
+            refused.push(l);
+        }
+        Err(PortError::Exhausted)
+    }
+
+    /// Whether `port` is in the quarantine this instance was last told of.
+    pub fn is_quarantined(&self, port: u16) -> bool {
+        self.quarantine.contains(&port)
+    }
+
+    /// Whether this process holds `port` bound for the quarantine.
+    pub fn holds(&self, port: u16) -> bool {
+        self.held.contains_key(&port)
+    }
+
+    /// Row S5: the launch that owned `reservation` is recorded quiesced; stop
+    /// holding its port. An unknown or malformed reservation is ignored.
+    pub fn release(&mut self, reservation: &str) {
+        if let Some(port) = parse_reservation(reservation) {
+            self.held.remove(&port);
+            self.quarantine.remove(&port);
+        }
+    }
+}
+
+/// Bind `127.0.0.1:port` without listening: connections to it are refused, and
+/// no other socket can bind it. `SO_REUSEADDR` lets the bind succeed while the
+/// dead relay's connections linger in TIME_WAIT; it never lets it share the
+/// port with a live listener.
+fn hold(port: u16) -> io::Result<OwnedFd> {
+    // SAFETY: plain socket calls on a descriptor owned from creation; the
+    // sockaddr_in is fully initialised and its size passed.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = OwnedFd::from_raw_fd(fd);
+        libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        let one: libc::c_int = 1;
+        if libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR,
+            (&one as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mut sa: libc::sockaddr_in = std::mem::zeroed();
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            sa.sin_len = std::mem::size_of::<libc::sockaddr_in>() as u8;
+        }
+        sa.sin_family = libc::AF_INET as libc::sa_family_t;
+        sa.sin_port = port.to_be();
+        sa.sin_addr = libc::in_addr {
+            s_addr: u32::from(Ipv4Addr::LOCALHOST).to_be(),
+        };
+        if libc::bind(
+            fd.as_raw_fd(),
+            (&sa as *const libc::sockaddr_in).cast(),
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(fd)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpStream;
+
+    #[test]
+    fn reservations_are_exactly_decimal_ports() {
+        assert_eq!(parse_reservation("40123"), Some(40123));
+        assert_eq!(parse_reservation("1"), Some(1));
+        for bad in ["", "0", "65536", "040123", "+1", " 1", "relay:1", "1.0"] {
+            assert_eq!(parse_reservation(bad), None, "{bad:?}");
+        }
+        assert_eq!(reservation(40123), "40123");
+    }
+
+    /// A free loopback port, released before use (a test may race another
+    /// program for it; the assertions allow for that only where noted).
+    fn free_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    #[test]
+    fn a_rebound_port_refuses_connections_and_is_never_offered() {
+        let p = free_port();
+        let mut ports = RelayPorts::new();
+        let unbound = ports.rebind(&[reservation(p), "nonsense".into()]);
+        if unbound.contains(&reservation(p)) {
+            eprintln!("port {p} was taken between probing and rebinding; skipping");
+            return;
+        }
+        assert_eq!(unbound, vec!["nonsense".to_string()]);
+        assert!(ports.holds(p) && ports.is_quarantined(p));
+        // Held, not listening: a dial is refused ...
+        let e = TcpStream::connect(("127.0.0.1", p)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused);
+        // ... and no listener can take it.
+        assert!(TcpListener::bind(("127.0.0.1", p)).is_err());
+        // A reservation is never the quarantined port.
+        for _ in 0..16 {
+            let l = ports.reserve(&[reservation(p)]).unwrap();
+            assert_ne!(l.local_addr().unwrap().port(), p);
+        }
+        // Rebinding again is idempotent.
+        assert!(ports.rebind(&[reservation(p)]).is_empty());
+        // Released: no longer held or quarantined, and bindable again.
+        ports.release(&reservation(p));
+        assert!(!ports.holds(p) && !ports.is_quarantined(p));
+        assert!(TcpListener::bind(("127.0.0.1", p)).is_ok());
+    }
+
+    #[test]
+    fn a_port_another_program_holds_is_reported_unbound_and_stays_quarantined() {
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = other.local_addr().unwrap().port();
+        let mut ports = RelayPorts::new();
+        assert_eq!(ports.rebind(&[reservation(p)]), vec![reservation(p)]);
+        assert!(!ports.holds(p) && ports.is_quarantined(p));
+        drop(other);
+        // Freed by the other program: still never reserved.
+        for _ in 0..16 {
+            let l = ports.reserve(&[]).unwrap();
+            assert_ne!(l.local_addr().unwrap().port(), p);
+        }
+    }
+}

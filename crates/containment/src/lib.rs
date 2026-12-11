@@ -159,6 +159,7 @@
 pub mod host;
 pub mod journal;
 pub mod markers;
+pub mod ports;
 pub mod profile;
 pub mod recovery;
 pub mod session;
