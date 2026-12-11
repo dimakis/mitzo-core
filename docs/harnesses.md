@@ -222,11 +222,21 @@ steer is left over that was never reported queued, because nothing shows
 that it will not run later. Codex gives that evidence: a steer whose turn
 has ended is refused by precondition and never enters a queue. Without a
 `refused` state, every Codex steer that loses the race with the end of its
-turn would end the instance. Section 8 asks for the row. The row holds
-only if the refusal reaches the kernel before the turn's result: a steer
-with no outcome when its turn ends is still left over, and still ends the
-instance. Whether Codex can report the end of a turn before it answers a
-steer written during that turn is [NV], and is part of experiment X6.
+turn would end the instance. Section 8 asks for the row.
+
+The order matters, and the likely order is the awkward one. When a steer
+loses that race, the turn's result is already on its way, so the kernel
+sees the result first, with the steer written and no report of it, and the
+refusal a moment later. A row that acts only on a refusal seen before the
+result would then miss the common case. What Codex offers that Claude Code
+does not is that a steer is a request, and every request gets exactly one
+answer. So for a harness that answers every steer, a written steer with
+no report at its turn's end can be held **pending its answer**, up to the
+steer deadline the design note already has, with no turn admitted
+meanwhile: refused, it is discarded and the session goes on; accepted, or
+no answer in time, the instance ends as today. Which orders really occur
+is [NV], and is part of experiment X6. Until then a Codex manifest
+declares steering off, so nothing can reach this.
 
 **The descriptor** is static data for a harness kind. It holds what other
 components need to know without running anything.
