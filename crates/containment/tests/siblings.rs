@@ -62,7 +62,7 @@ mod mac {
         ApplyMode, Containment, LaunchRequest, MacHost, StdioSpec, self_is_sandboxed,
     };
     use mitzo_containment::markers::MarkerStore;
-    use mitzo_containment::profile::{AgentProfile, MACH_SERVICES, REMOVED_MACH_SERVICES};
+    use mitzo_containment::profile::{self, AgentProfile};
     use mitzo_containment::session::SessionId;
     use mitzo_containment::terminate::{EndOutcome, EndPolicy};
 
@@ -113,6 +113,26 @@ mod mac {
     const LOG_STORE: &[(&str, &str)] = &[
         ("log-store-diagnostics", "/private/var/db/diagnostics"),
         ("log-store-uuidtext", "/private/var/db/uuidtext"),
+    ];
+
+    /// The Mach services the base may allow, fixed here and not read from the
+    /// profile: a change to the profile's list fails the suite (check "the
+    /// profile allows exactly the Mach services this suite expects") until
+    /// this protected file changes with it.
+    const MACH_SERVICES: &[&str] = &[
+        "com.apple.logd",
+        "com.apple.system.logger",
+        "com.apple.system.opendirectoryd.libinfo",
+        "com.apple.bsd.dirhelper",
+        "com.apple.system.opendirectoryd.membership",
+        "com.apple.lsd.mapdb",
+    ];
+
+    /// Removed from the base in manifest version 3: each must be refused.
+    const REMOVED_MACH_SERVICES: &[&str] = &[
+        "com.apple.FontObjectsServer",
+        "com.apple.fonts",
+        "com.apple.PowerManagement.control",
     ];
 
     const REFUSED_MACH_SERVICES: &[&str] = &[
@@ -1422,6 +1442,24 @@ mod mac {
         }
 
         // --- Mach services.
+        let sorted = |v: &[&str]| {
+            let mut v: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+            v.sort();
+            v
+        };
+        let (profile_allows, expected) = (sorted(profile::MACH_SERVICES), sorted(MACH_SERVICES));
+        let removed_back: Vec<&&str> = REMOVED_MACH_SERVICES
+            .iter()
+            .chain(REFUSED_MACH_SERVICES)
+            .filter(|m| profile::MACH_SERVICES.contains(m))
+            .collect();
+        rep.check(
+            "the profile allows exactly the Mach services this suite expects",
+            profile_allows == expected && removed_back.is_empty(),
+            format!(
+                "profile {profile_allows:?}; suite {expected:?}; refused services the profile allows: {removed_back:?}"
+            ),
+        );
         for m in MACH_SERVICES {
             let r = get(&ra, &format!("mach-{m}"));
             rep.check(
