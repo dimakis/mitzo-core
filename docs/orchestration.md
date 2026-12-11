@@ -323,7 +323,7 @@ a session the owner opened**, by handing one message to the application's
 inbox. It is always a pipeline's last stage. The inbox, and only the inbox,
 delivers turns to sessions. Its hand-over protocol is specified where it is
 owned, in the application spec (`docs/app.md`, section 5.1;
-dimakis/mitzo-core#45 at `1a3f6ba6`). This document states only what a
+dimakis/mitzo-core#45 at `fdf655e`). This document states only what a
 pipeline requires of it.
 
 - **One message for each stage, for one session.** The session is the one
@@ -938,7 +938,7 @@ the rule in section 4.
 | 1 | How does the first adopter run before the kernel can host it? | (a) On a bounded first host with its own contract, retired when the kernel can host runs; (b) wait for the kernel's hosting contract; (c) in the existing application's server | **(a)**. The cross-family reviewer prefers (b), and (a) only in this bounded form. Section 6.1. |
 | 2 | May a pipeline open agent sessions of its own? | (a) Not now: an agent stage only wakes a session the owner opened; (b) yes, by a standing approval, once the kernel has a rule for it; (c) the owner approves each open | **(a)**, with (b) put to the kernel note's next revision. Section 6.2. |
 | 3 | Who makes the model call? | (a) Mitzo, from a neutral request file; (b) domain code, through a per-run endpoint | **(a)**. Section 3. |
-| 4 | Agent stages: when one is finished, and what bounds what a woken session spends. | These are decided in the application spec, which owns the inbox (`docs/app.md`, section 10) | No recommendation here. This document only requires what section 3 lists: success is durable inbox acceptance, and the inbox keeps the finite-budget condition. |
+| 4 | Agent stages: when one is finished, and what bounds what a woken session spends. | These are decided in the application spec, which owns the inbox (`docs/app.md`, section 12.1, decisions A and B) | No recommendation here. This document only requires what section 3 lists: success is durable inbox acceptance, and the inbox keeps the finite-budget condition. |
 | 5 | How does a pinned commit move? | (a) The owner moves each one; (b) code follows the merge gate and authority follows the owner | **(a)** now. (b) later, only with an authenticated source of accepted commits. Section 5.2. |
 | 6 | How is a run's work published? | (a) The run ends at "committed locally" and hands off; (b) the run pushes with the owner's token | **(a)**. Never (b). Section 5.1. |
 | 7 | Request budgets for program and model stages. | (a) A request budget for each run is required and is a hard maximum, and the owner may set a day cap across pipelines; (b) budgets optional, as for chats | **(a)**. These budgets do not cap what a woken session uses. What bounds a woken session is decided with decision 4. Section 4.2. |
