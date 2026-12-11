@@ -29,14 +29,37 @@ fn enrolment(kind: &str, expires: &str, stand_in: &str, credential: &str) -> Str
     )
 }
 
+/// Longest any one relay process may live in these tests. A watchdog kills
+/// it then, so a test blocked reading its output fails instead of hanging.
+const WATCHDOG: Duration = Duration::from_secs(60);
+
 fn spawn(args: &[&str]) -> Child {
-    Command::new(BIN)
+    let child = Command::new(BIN)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap()
+        .unwrap();
+    let pid = child.id().to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(WATCHDOG);
+        // Kill only a process that is still this test's child: a relay that
+        // exited and was reaped may have had its process ID reused.
+        let parent = Command::new("ps")
+            .args(["-o", "ppid=", "-p", &pid])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<u32>().ok());
+        if parent == Some(std::process::id()) {
+            let _ = Command::new("kill")
+                .args(["-9", &pid])
+                .stderr(Stdio::null())
+                .status();
+        }
+    });
+    child
 }
 
 fn wait(mut child: Child, limit: Duration) -> (i32, String, String) {
