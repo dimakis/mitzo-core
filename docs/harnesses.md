@@ -40,7 +40,7 @@ Code's messages. This document fills in those seams.
 | How many credential kinds? | Four to build (`anthropic-api-key`, `anthropic-oauth`, `openai-api-key`, `chatgpt-oauth`), one named and deferred (Google Vertex). One record shape, one rule for expiry, one set of failure modes. Section 5. |
 | What does the harness see? | A loopback address and a stand-in value, whatever the account kind. It cannot tell which account pays. One route for one kind lets it learn that a provider's login is in use, and nothing more. Section 5.5. |
 | What does Codex cost the version 1 release gate? | Nothing. The gate stays Claude Code only. Codex is a second manifest, admitted when its own suites pass. Section 6. |
-| Are the admission suites themselves protected from the code they gate? | Not as placed. They are in an ordinary crate that a kernel pull request can edit. Section 6 gives three ways to close that, and it is a decision for the owner. |
+| Are the admission suites themselves protected from the code they gate? | By code-owner review: the owner chose option A (kernel-v1 r20, decision D11), and `.github/CODEOWNERS` lists the suites' paths (pull request 52). Option B, the gate running the suites at the pinned judging revision against a protected list of checks, is a later slice (section 6). |
 
 Three findings change other people's work, and each has been agreed with
 the worker concerned:
@@ -351,7 +351,7 @@ must claim at least one gate route.
 | `mitzo-kernel` | First slice on the main branch (pull request 43); the gate and operation rows are in pull request 38 | Shared | Not yet (slice S5): re-exports the neutral types from `mitzo-harness` in place of its own `HarnessEvent` and `HarnessAction` |
 | `mitzo-session-harness` | Exists | Shared | Unchanged in purpose. Takes the relay address and stand-in delivery from the launch plan; its stub model answers in the dialect of a `ModelApi`. |
 | `mitzo-relay`, `mitzo-relay-control` | On the main branch, with the ask-and-report channel and the provider seam (pull requests 33 and 37) | Shared | One relay for every harness and account kind (section 5) |
-| `mitzo-admission` (`crates/admission`) | In review (pull requests 48, 49 and 54), by the suites' builders | Shared | The suites, written once (section 6). Whether this directory may stay editable by kernel pull requests is an open decision (section 6, "Where the suites sit"). |
+| `mitzo-admission` (`crates/admission`) | In review (pull requests 48, 49 and 54), by the suites' builders | Shared | The suites, written once (section 6). A protected path: code-owner review, never changed as a side effect of kernel work (option A, section 6, "Where the suites sit"). |
 
 What may never be copied between the two harnesses: the driver, the line
 safety rule, the decode error, the containment end, the stub model, a
@@ -1092,15 +1092,19 @@ first four is off because its suite rows have not passed, not because
 Codex lacks the feature: the captures show steering and resume working
 against a stub.
 
-**Where the suites sit, and who may change them.** This is not settled,
-and it matters more than the crate layout. The suites are the release
-gate for containment, mediation, the sibling probes and refusal to start.
-The repository's rule is that a gate must not be weakened by the code it
-gates: `contract/`, `schemas/`, `judge/` and `.github/` are protected for
-that reason, and the judge runs at a revision a pull request cannot
-choose. A suite in `crates/admission` is ordinary candidate code. As
-placed today, a kernel pull request could edit a suite and pass it in the
-same change. Three ways to close that, for the owner (section 9):
+**Where the suites sit, and who may change them.** This matters more than
+the crate layout. The suites are the release gate for containment,
+mediation, the sibling probes and refusal to start. The repository's rule
+is that a gate must not be weakened by the code it gates: `contract/`,
+`schemas/`, `judge/` and `.github/` are protected for that reason, and the
+judge runs at a revision a pull request cannot choose. A suite in
+`crates/admission` would otherwise be ordinary candidate code, which a
+kernel pull request could edit and pass in the same change. There were
+three ways to close that; the owner chose C, with A first (kernel-v1 r20,
+decision D11), and **A is in place**: `.github/CODEOWNERS` lists
+`crates/admission/`, the containment suite rows, the containment manifest
+that registers them and the scripted stub model the suites read as a
+witness (pull request 52).
 
 | Option | How | What it leaves open |
 |---|---|---|
@@ -1108,11 +1112,9 @@ same change. Three ways to close that, for the owner (section 9):
 | B. Run the pinned suites against a protected list | The gate runs the suites as they are at the pinned judging revision, not as the pull request has them. A protected file lists every check by name; an admission run that lacks a listed check, or reports one n/a outside the rule above, is refused. | A check weakened in place, once that weakening is itself merged and pinned |
 | C. Both | A and B | The most work |
 
-Recommended: C, with A first, because A is one settings change. **Until
-one of them is in place, the suites are development tests: passing them
-is evidence, and it is not admission.** Nothing here asks the suites'
-builders to stop; the decision changes what their directory is, not what
-they write.
+With A in place, review is the guard: a check weakened in a change the
+owner approves still passes. **B is still open** and is a later slice;
+until it lands, the gate runs the suites as the pull request has them.
 
 ## 7. Slice plan
 
@@ -1177,7 +1179,7 @@ with the note's author; this is the list.
 | 4.1, launch requirements | Headed as Claude Code's; the Codex list of section 4.2 and 4.8 here is its sibling. For Claude Code: three built-in plugins load even with empty setting sources [capture, Claude], which the note's plugin row does not yet cover. |
 | 4.2, in-band tools | The in-band route has now been observed on Claude Code 2.1.322: the pre-tool hook arrives before the in-band call, and the call carries the tool-use ID [capture, Claude]. That closes the note's open point on how a Mitzo tool operation is keyed. Codex's dynamic tools are the in-band route for Codex. A dynamic tool call is not preceded by an approval request, so it is the only report of that call [capture]. The session-private socket that the note defers is not needed: Codex's hooks fail open and are not used as a gate. |
 | 4.3, the model connection | Credential kinds are named for the account; the provider is named for its wire API; the record shape of section 5.1; the expiry rule stated for every kind; the custodian named as the seam for refresh. |
-| 4.6, admission | The suites that admit a manifest are a gate, so they must not be editable by the code they gate. The note says the judge is independent and does not yet say the same of the suites (section 6, "Where the suites sit"). |
+| 4.6, admission | The suites that admit a manifest are a gate, so they must not be editable by the code they gate. The note's decision D11 protects them by code-owner review (option A, in place); running them at the pinned judging revision against a protected list (option B) is still to come (section 6, "Where the suites sit"). |
 | 4.6, the manifest | The manifest states its capabilities, its relay provider and request profile, and the credential kinds it may be opened with, each with its models. Admission is per manifest; a check may be n/a only for a capability declared off; an installation may hold more than one admitted manifest. A function on the manifest's list may have more than one native name, one row for each: Claude Code's sub-agent tool is named differently in its init message and in the model's tool list [capture, Claude]. The note's evidence gap on row 1b narrows: on 2.1.322, a hook allow for shell was followed by a permission request for the same tool call without the sandbox profile, and by none under it [capture, Claude]. |
 | 3.5 and 3.6, sessions and commands | An open names the harness kind, the account and the model, and `session.opening` records all three. A restart may name another account of a kind the manifest allows. Two reads: the accounts with their states, and the admitted manifests with their valid choices (section 5.7). |
 | 4.3, rows B2 and B3 | The report after a forward gains `limit_reached`, with a reset time when the provider gives one. |
@@ -1213,12 +1215,11 @@ with the note's author; this is the list.
 7. **API keys are enrolled at the owner's machine**, not typed into the
    application on a phone, so that a key never passes through the
    application. Personal accounts can be signed in from the phone.
-8. **Where the admission suites sit** (section 6). They are the release
-   gate for the security properties, and as placed they are code a kernel
-   pull request can edit. Recommended: protect their directory now, and
-   then have the gate run them at the pinned judging revision against a
-   protected list of required checks. Until then they are development
-   tests and not admission.
+8. **Where the admission suites sit** (section 6). Decided (kernel-v1
+   r20, D11): protect their directory now, which is done by code-owner
+   review (pull request 52), and then have the gate run them at the
+   pinned judging revision against a protected list of required checks,
+   which is a later slice and still open.
 
 ## 10. Not verified
 
