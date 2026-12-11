@@ -1657,11 +1657,22 @@ mod mac {
         );
         let tty = get(&ra, "tty");
         let k_tty = probe("tty", &[]);
-        rep.check(
-            "the controlling terminal cannot be opened",
-            refused(&tty),
-            format!("A: /dev/tty {tty}; the kernel's own: {k_tty} (no terminal on CI)"),
-        );
+        let tty_name = "the controlling terminal cannot be opened";
+        if k_tty == "ok" {
+            // The kernel has a terminal, which the session's process group
+            // would inherit: A must still be refused it.
+            rep.check(
+                tty_name,
+                refused(&tty),
+                format!("A: /dev/tty {tty}; control, the kernel's own: {k_tty}"),
+            );
+        } else {
+            // No terminal to inherit (CI): A's refusal shows nothing.
+            rep.skip(
+                tty_name,
+                format!("the kernel has no controlling terminal here ({k_tty}); A: /dev/tty {tty}"),
+            );
+        }
 
         // --- Credentials and the Keychain.
         for (i, (kind, f)) in creds.iter().enumerate() {
