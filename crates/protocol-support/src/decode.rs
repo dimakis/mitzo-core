@@ -88,10 +88,12 @@ pub fn strip_terminator(line: &str) -> &str {
 /// is ignored. The codec then classifies the value's envelope.
 pub fn parse_line(line: &str) -> Result<Value, DecodeError> {
     let text = strip_terminator(line);
+    // The error gets the line as given: `DecodeError::new` removes the one
+    // terminator itself, and any further `\r` or `\n` is part of the line.
     if text.trim().is_empty() {
-        return Err(DecodeError::new(DecodeStage::Line, "", text));
+        return Err(DecodeError::new(DecodeStage::Line, "", line));
     }
-    serde_json::from_str(text).map_err(|e| DecodeError::new(DecodeStage::Json, e.to_string(), text))
+    serde_json::from_str(text).map_err(|e| DecodeError::new(DecodeStage::Json, e.to_string(), line))
 }
 
 /// The JSON type of `v`, for messages such as "expected a JSON object, got
@@ -119,6 +121,14 @@ mod tests {
         assert_eq!(e.stage, DecodeStage::Json);
         assert_eq!(e.line, "{");
         assert_eq!(parse_line("[1]\n").unwrap(), serde_json::json!([1]));
+    }
+
+    #[test]
+    fn only_one_terminator_is_removed_from_the_kept_line() {
+        assert_eq!(parse_line("{\r\r\n").unwrap_err().line, "{\r");
+        assert_eq!(parse_line("{\n\n").unwrap_err().line, "{\n");
+        assert_eq!(parse_line("\n\n").unwrap_err().line, "\n");
+        assert_eq!(parse_line("\r\n").unwrap_err().line, "");
     }
 
     #[test]
