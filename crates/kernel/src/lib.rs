@@ -20,26 +20,38 @@
 //! - [`reserve`]: section 3.10's formula, kept as a ledger of allowances that
 //!   is rebuilt from the log.
 //! - [`admission`]: section 3.6's wire types and closed refusal list.
-//! - [`Kernel`]: start-up (steps R0, R1 and R5a), the admission pipeline and
-//!   the session rows that need no turn.
+//! - [`op`]: operations and turns, their states and closed reason lists
+//!   (sections 3.1 and 3.5).
+//! - [`gate`]: a session's send gate, one queue per destination, where
+//!   handing over and taking back are one choice (section 3.9, row 29).
+//! - [`Kernel`]: start-up (steps R0 to R5a), the admission pipeline, the
+//!   session rows, the operation rows 1 to 30 and the turn rows T1 to T8.
 //!
-//! # What this slice does not do yet
+//! # What is not built yet
 //!
-//! The send gate and operation rows (1 to 30, R2 to R4), the policy table
-//! (section 3.11) and recovery hold (section 5), turns and steers (T rows),
-//! and the budget rows (B1 to B4) follow in later slices. Row S10 and the
-//! `fresh` start kind are reserved by the note and are not built.
+//! The version 1 policy table (section 3.11) and the recovery hold (section
+//! 5, row 3a) sit behind the [`Policy`](ports::Policy) port and a hook that
+//! reports no hold; steers (rows T9 to T10a), a submit that reopens a
+//! quiesced session (row S8), origins other than the owner, the content
+//! limit, and the budget rows (B1 to B5's relay half) follow in later
+//! slices. Row S10 and the `fresh` start kind are reserved by the note and
+//! are not built.
 
 pub mod admission;
 pub mod fake;
+pub mod gate;
 pub mod ids;
 mod kernel;
 pub mod log;
+pub mod op;
 pub mod ports;
 pub mod record;
 pub mod reserve;
 pub mod state;
 
 pub use admission::{Answer, Caller, Command, CommandEnvelope, Refusal};
-pub use kernel::{Config, Diagnostic, Kernel, REASON_BOUND, StartError, StartReport};
+pub use kernel::{
+    ANSWERED_BOUND, Config, DIAGNOSTICS_BOUND, Diagnostic, Kernel, Ports, REASON_BOUND, StartError,
+    StartReport,
+};
 pub use record::{Record, Scope, Step};

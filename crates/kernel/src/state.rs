@@ -9,9 +9,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::ids::{
-    CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, SessionId, SessionRevision,
-    ToolName,
+    CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, ProviderName, SessionId,
+    SessionRevision, ToolName, TurnId,
 };
+use crate::op::{ApprovalId, OpId, OpKind, OpState, TurnState};
 use crate::record::{
     Digest, LaunchParams, Mode, Opener, Receipt, Record, Scope, Step, UnavailableReason,
 };
@@ -87,9 +88,22 @@ pub struct Session {
     pub manifest: Digest,
     /// The session instructions' digest.
     pub instructions: Digest,
+    /// The turn that is running or cancelling, if any.
+    pub turn: Option<TurnId>,
+    /// Row 23: milliseconds during which an operation of the session was
+    /// awaiting approval, before `pause_since`.
+    pub pause_accum: u64,
+    /// Row 23: since when an operation has been awaiting approval.
+    pub pause_since: Option<u64>,
 }
 
 impl Session {
+    /// Row 23: the time the native deadline's clock has been paused, up to
+    /// `now`.
+    pub fn paused(&self, now: u64) -> u64 {
+        self.pause_accum + self.pause_since.map_or(0, |s| now.saturating_sub(s))
+    }
+
     fn set_state(&mut self, state: SessionState) {
         if self.state != state {
             self.state = state;
@@ -115,6 +129,74 @@ pub struct State {
     pub daily_cap: Option<u64>,
     /// The reserve's allowances.
     pub ledger: Ledger,
+    /// Every operation.
+    pub ops: BTreeMap<OpId, Operation>,
+    /// Every turn.
+    pub turns: BTreeMap<TurnId, Turn>,
+    /// Proposal keys (section 2): session, harness instance and tool-call ID.
+    pub proposals: HashMap<(SessionId, InstanceNo, String), OpId>,
+    /// The next operation number.
+    pub next_op: u64,
+    /// The next turn number.
+    pub next_turn: u64,
+    /// The next approval number.
+    pub next_approval: u64,
+    /// Harness instances whose violation is recorded (section 3.7).
+    pub instance_violations: BTreeSet<(SessionId, InstanceNo)>,
+    /// Providers whose violation is recorded, by epoch (section 3.7).
+    pub provider_violations: BTreeSet<(ProviderName, Epoch)>,
+}
+
+/// One operation (section 3.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Operation {
+    /// Its ID.
+    pub id: OpId,
+    /// Its session.
+    pub session: SessionId,
+    /// The instance that proposed it.
+    pub instance: InstanceNo,
+    /// Its turn.
+    pub turn: TurnId,
+    /// K or N.
+    pub kind: OpKind,
+    /// The tool.
+    pub tool: ToolName,
+    /// The tool-call ID.
+    pub tool_call: String,
+    /// The canonical arguments.
+    pub args: serde_json::Value,
+    /// The canonical operation's digest.
+    pub digest: Digest,
+    /// The policy revision of its decision.
+    pub policy: PolicyRevision,
+    /// Its state.
+    pub state: OpState,
+    /// Its approval and expiry, while one is open or was given.
+    pub approval: Option<(ApprovalId, u64)>,
+    /// K: the provider it was dispatched to.
+    pub provider: Option<ProviderName>,
+    /// K: the provider deadline.
+    pub deadline: Option<u64>,
+    /// When it was dispatched.
+    pub dispatched_at: Option<u64>,
+    /// The session's paused time when it was dispatched (row 23).
+    pub paused_at_dispatch: u64,
+    /// The digest of its recorded result (row 20).
+    pub result: Option<Digest>,
+    /// Query answers recorded (row 28).
+    pub queries: u64,
+}
+
+/// One turn (section 3.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    /// Its ID.
+    pub id: TurnId,
+    /// Its session.
+    pub session: SessionId,
+    /// Its state.
+    pub state: TurnState,
 }
 
 impl State {
@@ -128,7 +210,33 @@ impl State {
             dedup: HashMap::new(),
             daily_cap: None,
             ledger: Ledger::default(),
+            ops: BTreeMap::new(),
+            turns: BTreeMap::new(),
+            proposals: HashMap::new(),
+            next_op: 1,
+            next_turn: 1,
+            next_approval: 1,
+            instance_violations: BTreeSet::new(),
+            provider_violations: BTreeSet::new(),
         }
+    }
+
+    /// The operations of a session, in order.
+    pub fn session_ops(&self, session: SessionId) -> impl Iterator<Item = &Operation> {
+        self.ops.values().filter(move |o| o.session == session)
+    }
+
+    /// Whether any operation of the session is `outcome_unknown` (rows T1
+    /// and S8; section 5).
+    pub fn has_unknown(&self, session: SessionId) -> bool {
+        self.session_ops(session)
+            .any(|o| matches!(o.state, OpState::OutcomeUnknown { .. }))
+    }
+
+    fn awaiting(&self, session: SessionId) -> usize {
+        self.session_ops(session)
+            .filter(|o| o.state == OpState::AwaitingApproval)
+            .count()
     }
 
     /// Sessions that are neither closed nor abandoned.
@@ -178,6 +286,28 @@ impl State {
             .session()
             .and_then(|s| self.sessions.get(&s))
             .map(|s| s.instance);
+        let paused_before = record.op().and(record.session()).map(|s| self.awaiting(s));
+        self.apply_inner(epoch, at, record);
+        // Row 23: the native deadline's clock stops while any operation of
+        // the session awaits approval.
+        if let (Some(before), Some(sid)) = (paused_before, record.session()) {
+            let after = self.awaiting(sid);
+            if let Some(s) = self.sessions.get_mut(&sid) {
+                if before == 0 && after > 0 {
+                    s.pause_since = Some(at);
+                } else if before > 0
+                    && after == 0
+                    && let Some(since) = s.pause_since.take()
+                {
+                    s.pause_accum += at.saturating_sub(since);
+                }
+            }
+        }
+        // The instance before this record: a launch's own records name theirs.
+        self.ledger.account(cfg, record, instance);
+    }
+
+    fn apply_inner(&mut self, epoch: Epoch, at: u64, record: &Record) {
         use Record::*;
         match record {
             KernelStarted { epoch } => {
@@ -241,6 +371,9 @@ impl State {
                             restart_requested: false,
                             retries: 0,
                             opening_at: at,
+                            turn: None,
+                            pause_accum: 0,
+                            pause_since: None,
                             opener: opener.clone().unwrap_or(Opener::Owner),
                             backend: backend.clone(),
                             manifest: *manifest,
@@ -319,6 +452,167 @@ impl State {
                     s.policy = *policy;
                 }
             }
+            OpProposed {
+                op,
+                session,
+                instance,
+                turn,
+                op_kind,
+                tool,
+                tool_call,
+                args,
+                digest,
+                policy,
+            } => {
+                self.next_op = self.next_op.max(op.n + 1);
+                self.proposals
+                    .insert((*session, *instance, tool_call.clone()), *op);
+                self.ops.insert(
+                    *op,
+                    Operation {
+                        id: *op,
+                        session: *session,
+                        instance: *instance,
+                        turn: *turn,
+                        kind: *op_kind,
+                        tool: tool.clone(),
+                        tool_call: tool_call.clone(),
+                        args: args.clone(),
+                        digest: *digest,
+                        policy: *policy,
+                        state: OpState::Proposed,
+                        approval: None,
+                        provider: None,
+                        deadline: None,
+                        dispatched_at: None,
+                        paused_at_dispatch: 0,
+                        result: None,
+                        queries: 0,
+                    },
+                );
+            }
+            OpAwaitingApproval {
+                op,
+                approval,
+                expiry,
+                ..
+            } => {
+                self.next_approval = self.next_approval.max(approval.0 + 1);
+                if let Some(o) = self.ops.get_mut(op) {
+                    o.state = OpState::AwaitingApproval;
+                    o.approval = Some((*approval, *expiry));
+                }
+            }
+            OpDispatching {
+                op,
+                session,
+                policy,
+                provider,
+                deadline,
+                ..
+            } => {
+                let paused = self.sessions.get(session).map_or(0, |s| s.paused(at));
+                if let Some(o) = self.ops.get_mut(op) {
+                    o.state = OpState::Dispatching;
+                    o.policy = *policy;
+                    o.provider = provider.clone();
+                    o.deadline = *deadline;
+                    o.dispatched_at = Some(at);
+                    o.paused_at_dispatch = paused;
+                }
+            }
+            OpDenied { op, reason, .. } => self.set_op(op, OpState::Denied { reason: *reason }),
+            OpCancelled { op, reason, .. } => {
+                self.set_op(op, OpState::Cancelled { reason: *reason })
+            }
+            OpCompleted { op, result, .. } | OpFailed { op, result, .. } => {
+                let ok = matches!(record, OpCompleted { .. });
+                if let Some(o) = self.ops.get_mut(op) {
+                    o.state = if ok {
+                        OpState::Completed
+                    } else {
+                        OpState::Failed
+                    };
+                    o.result = Some(result.digest);
+                }
+            }
+            OpInterrupted { op, result, .. } => {
+                if let Some(o) = self.ops.get_mut(op) {
+                    o.state = OpState::Interrupted;
+                    o.result = Some(result.digest);
+                }
+            }
+            OpOutcomeUnknown { op, reason, .. } => {
+                self.set_op(op, OpState::OutcomeUnknown { reason: *reason })
+            }
+            OpReconciled { op, ok, result, .. } => {
+                if let Some(o) = self.ops.get_mut(op) {
+                    o.state = if *ok {
+                        OpState::Completed
+                    } else {
+                        OpState::Failed
+                    };
+                    o.result = Some(result.digest);
+                }
+            }
+            OpAcknowledged { op, .. } => self.set_op(op, OpState::UnknownAcknowledged),
+            OpQueryAnswer { op, .. } => {
+                if let Some(o) = self.ops.get_mut(op) {
+                    o.queries += 1;
+                }
+            }
+            AdapterViolation {
+                session, instance, ..
+            } => {
+                self.instance_violations.insert((*session, *instance));
+            }
+            ProviderViolation { provider, .. } => {
+                self.provider_violations.insert((provider.clone(), epoch));
+            }
+            TurnStarted { session, turn, .. } => {
+                self.next_turn = self.next_turn.max(turn.0 + 1);
+                self.turns.insert(
+                    *turn,
+                    Turn {
+                        id: *turn,
+                        session: *session,
+                        state: TurnState::Running,
+                    },
+                );
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.turn = Some(*turn);
+                    s.revision.0 += 1;
+                }
+            }
+            TurnCancelling {
+                turn,
+                cause,
+                deadline,
+                ..
+            } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    t.state = TurnState::Cancelling {
+                        cause: *cause,
+                        deadline: *deadline,
+                    };
+                }
+            }
+            TurnEnded {
+                session,
+                turn,
+                reason,
+            } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    t.state = TurnState::Ended { reason: *reason };
+                }
+                if let Some(s) = self.sessions.get_mut(session)
+                    && s.turn == Some(*turn)
+                {
+                    s.turn = None;
+                    s.revision.0 += 1;
+                }
+            }
+            ContentInput { .. } => {}
             BudgetCap { value, .. } => self.daily_cap = *value,
             BudgetSession { session, value, .. } => {
                 if let Some(s) = self.sessions.get_mut(session) {
@@ -326,8 +620,12 @@ impl State {
                 }
             }
         }
-        // The instance before this record: a launch's own records name theirs.
-        self.ledger.account(cfg, record, instance);
+    }
+
+    fn set_op(&mut self, op: &OpId, state: OpState) {
+        if let Some(o) = self.ops.get_mut(op) {
+            o.state = state;
+        }
     }
 
     fn set(&mut self, session: SessionId, state: SessionState) {
