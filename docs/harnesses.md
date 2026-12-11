@@ -163,6 +163,7 @@ to tell which account pays (section 5.5).
 | `next_event(limit) -> Option<Event>` | The next fact, waiting at most `limit` |
 | `close_input()` | Closes the harness's input |
 | `saved_state() -> Option<SavedState>` | What a later instance needs in order to resume this one natively, once the harness has said it: Claude Code's session ID from its init message, Codex's thread ID. It is the input to `resume_plan`. |
+| `announced() -> Option<Announced>` | What the harness most recently said it loaded: its tools, servers, plugins, commands, and the name of where its key came from. Evidence only: the hostile-surroundings suite reads it, and no row decides from it. It never holds a value from the environment, the stand-in least of all. Claude Code announces at the start of every turn, so it can change between turns. |
 | `stop() -> Stopped` | Consumes the adapter, ends the process through containment and says what containment showed |
 
 An instance is driven on one thread. Neither an adapter nor its process
