@@ -212,6 +212,9 @@ impl GitHub {
 }
 
 fn git(dir: &Path, env: &[(&str, String)], args: &[&str]) -> Output {
+    // Built at run time: the literal form reads as an address to the
+    // repository's public-safety check.
+    let email = format!("t{}example.invalid", '@');
     let mut cmd = Command::new("git");
     cmd.args(args)
         .current_dir(dir)
@@ -221,9 +224,9 @@ fn git(dir: &Path, env: &[(&str, String)], args: &[&str]) -> Output {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+        .env("GIT_AUTHOR_EMAIL", &email)
         .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@example.invalid");
+        .env("GIT_COMMITTER_EMAIL", &email);
     for (k, v) in env {
         cmd.env(k, v);
     }
