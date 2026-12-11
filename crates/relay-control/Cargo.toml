@@ -1,0 +1,17 @@
+[package]
+name = "mitzo-relay-control"
+description = "The control channel between a Mitzo relay and its host: ask before each forward, report after it, and a final report, as types, a trait and a line-delimited JSON codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Serde only, so the kernel and the judge can speak the channel without
+# depending on the relay's TLS stack.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

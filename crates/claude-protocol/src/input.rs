@@ -9,7 +9,8 @@ use crate::control::{
     ControlCancelRequest, ControlRequest, ControlRequestBody, ControlResponse, KeepAlive,
 };
 use crate::output::{UserBody, UserRole};
-use crate::tagged::{from_fields, serde_via_value, tag_of, to_tagged};
+use mitzo_protocol_support::serde_via_value;
+use mitzo_protocol_support::tagged::{from_fields, tag_of, to_tagged};
 
 /// One line of Claude Code's standard input, tagged by `type`.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,13 +36,13 @@ pub struct UserInput {
     /// The message.
     pub message: UserBody,
     /// Null for the main conversation.
-    #[serde(deserialize_with = "crate::tagged::nullable")]
+    #[serde(deserialize_with = "mitzo_protocol_support::tagged::nullable")]
     pub parent_tool_use_id: Option<String>,
     /// The session's id; Claude Code fills in its own when this is empty.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub session_id: Option<String>,
     /// The host's id for this message, echoed on the turn's result as
@@ -49,7 +50,7 @@ pub struct UserInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub uuid: Option<String>,
     /// Other members (`priority`, `origin`, ...).

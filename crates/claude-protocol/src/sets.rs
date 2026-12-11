@@ -1,60 +1,7 @@
 //! String sets the protocol documents as open: known values get a variant,
 //! any other value is kept verbatim as `Other`.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-macro_rules! open_enum {
-    (
-        $(#[$meta:meta])*
-        $name:ident { $( $(#[$vmeta:meta])* $variant:ident => $text:literal ),* $(,)? }
-    ) => {
-        $(#[$meta])*
-        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-        pub enum $name {
-            $( $(#[$vmeta])* $variant, )*
-            /// A value this version of the codec does not know, kept verbatim.
-            Other(String),
-        }
-
-        impl $name {
-            /// The protocol's spelling.
-            pub fn as_str(&self) -> &str {
-                match self {
-                    $( Self::$variant => $text, )*
-                    Self::Other(s) => s,
-                }
-            }
-        }
-
-        impl From<&str> for $name {
-            fn from(s: &str) -> Self {
-                match s {
-                    $( $text => Self::$variant, )*
-                    other => Self::Other(other.to_string()),
-                }
-            }
-        }
-
-        impl std::fmt::Display for $name {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str(self.as_str())
-            }
-        }
-
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-                s.serialize_str(self.as_str())
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                let s = String::deserialize(d)?;
-                Ok(Self::from(s.as_str()))
-            }
-        }
-    };
-}
+use mitzo_protocol_support::open_enum;
 
 open_enum! {
     /// How Claude Code handles tool permission checks: `permissionMode` on
@@ -72,6 +19,22 @@ open_enum! {
         DontAsk => "dontAsk",
         /// A classifier decides; escalates to a prompt when unsure.
         Auto => "auto",
+    }
+}
+
+open_enum! {
+    /// The `state` of a `command_lifecycle` message: what has become of an
+    /// input the host wrote.
+    CommandState {
+        /// Read from standard input and waiting.
+        Queued => "queued",
+        /// Claude Code has begun to act on it: as a turn of its own, or
+        /// inside the turn that was already running.
+        Started => "started",
+        /// Done with: the turn it started, or joined, has dealt with it.
+        Completed => "completed",
+        /// The turn it started was interrupted.
+        Cancelled => "cancelled",
     }
 }
 
