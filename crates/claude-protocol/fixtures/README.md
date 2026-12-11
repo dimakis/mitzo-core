@@ -100,7 +100,7 @@ only Bash and one exact allowed command (`--tools Bash
 model, so the model is given as little as they need.
 
 - **Every input that carries a `uuid` is reported by that uuid** in
-  `command_lifecycle` messages: `queued`, then `started`, then `completed`
+  `command_lifecycle` messages (typed as `CommandLifecycle`): `queued`, then `started`, then `completed`
   or `cancelled`. An input with no `uuid` gets none of them. They do not
   depend on `--replay-user-messages`; that flag adds an echo of the input
   (`isReplay: true`) just before `started`.
