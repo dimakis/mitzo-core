@@ -1,105 +1,37 @@
 //! Line decoding with errors that name the failing stage and keep the line.
+//!
+//! The line and JSON stages and the error type are shared with the other
+//! harness codecs ([`mitzo_protocol_support`]); the envelope, a JSON object
+//! with a string `type`, is this protocol's own.
 
+use mitzo_protocol_support::{DecodeError, WireMessage, json_kind, parse_line};
 use serde_json::Value;
 
 use crate::input::InputMessage;
 use crate::output::OutputMessage;
 
-/// Where decoding a line failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DecodeStage {
-    /// The line is empty or only whitespace.
-    Empty,
-    /// The line is not valid JSON.
-    Json,
-    /// The JSON is not an object with a string `type`.
-    Envelope,
-    /// A message of a known `type` does not have that type's shape.
-    Shape {
-        /// The message's `type`.
-        message_type: String,
-    },
-}
-
-/// A line that could not be decoded. The line is kept, so a caller can
-/// record exactly what arrived.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DecodeError {
-    /// Where decoding failed.
-    pub stage: DecodeStage,
-    /// What was wrong.
-    pub detail: String,
-    /// The line as given, without its line terminator.
-    pub line: String,
-}
-
-impl std::fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.stage {
-            DecodeStage::Empty => write!(f, "empty line"),
-            DecodeStage::Json => write!(f, "invalid JSON: {}", self.detail),
-            DecodeStage::Envelope => write!(f, "not a protocol message: {}", self.detail),
-            DecodeStage::Shape { message_type } => {
-                write!(f, "malformed `{message_type}` message: {}", self.detail)
-            }
-        }
-    }
-}
-
-impl std::error::Error for DecodeError {}
-
 /// Parses one line to a JSON object with a string `type`.
 fn envelope(line: &str) -> Result<(Value, String), DecodeError> {
-    let line = line.strip_suffix('\n').unwrap_or(line);
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    let err = |stage, detail: String| DecodeError {
-        stage,
-        detail,
-        line: line.to_string(),
-    };
-    if line.trim().is_empty() {
-        return Err(err(DecodeStage::Empty, String::new()));
-    }
-    let v: Value = serde_json::from_str(line).map_err(|e| err(DecodeStage::Json, e.to_string()))?;
+    let v = parse_line(line)?;
     let ty = match &v {
         Value::Object(m) => match m.get("type") {
             Some(Value::String(t)) => t.clone(),
             Some(other) => {
-                return Err(err(
-                    DecodeStage::Envelope,
+                return Err(DecodeError::envelope(
                     format!("`type` must be a string, not {other}"),
+                    line,
                 ));
             }
-            None => return Err(err(DecodeStage::Envelope, "no `type` member".into())),
+            None => return Err(DecodeError::envelope("no `type` member", line)),
         },
         other => {
-            return Err(err(
-                DecodeStage::Envelope,
-                format!("expected a JSON object, got {}", kind(other)),
+            return Err(DecodeError::envelope(
+                format!("expected a JSON object, got {}", json_kind(other)),
+                line,
             ));
         }
     };
     Ok((v, ty))
-}
-
-fn kind(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "null",
-        Value::Bool(_) => "a boolean",
-        Value::Number(_) => "a number",
-        Value::String(_) => "a string",
-        Value::Array(_) => "an array",
-        Value::Object(_) => "an object",
-    }
-}
-
-fn shape(line: &str, ty: String, e: serde_json::Error) -> DecodeError {
-    let line = line.strip_suffix('\n').unwrap_or(line);
-    DecodeError {
-        stage: DecodeStage::Shape { message_type: ty },
-        detail: e.to_string(),
-        line: line.strip_suffix('\r').unwrap_or(line).to_string(),
-    }
 }
 
 /// Decodes one line of Claude Code's standard output. A trailing `\n` or
@@ -109,31 +41,52 @@ fn shape(line: &str, ty: String, e: serde_json::Error) -> DecodeError {
 /// member survives, typed or in `extra`, and unknown messages are kept whole.
 pub fn decode_output(line: &str) -> Result<OutputMessage, DecodeError> {
     let (v, ty) = envelope(line)?;
-    OutputMessage::from_value(v).map_err(|e| shape(line, ty, e))
+    OutputMessage::from_value(v).map_err(|e| DecodeError::body(ty, e, line))
 }
 
 /// Decodes one line of Claude Code's standard input, as a host wrote it.
 pub fn decode_input(line: &str) -> Result<InputMessage, DecodeError> {
     let (v, ty) = envelope(line)?;
-    InputMessage::from_value(v).map_err(|e| shape(line, ty, e))
+    InputMessage::from_value(v).map_err(|e| DecodeError::body(ty, e, line))
+}
+
+impl WireMessage for InputMessage {
+    fn encode(&self) -> String {
+        InputMessage::encode(self)
+    }
+
+    fn decode(line: &str) -> Result<Self, DecodeError> {
+        decode_input(line)
+    }
+}
+
+impl WireMessage for OutputMessage {
+    fn encode(&self) -> String {
+        OutputMessage::encode(self)
+    }
+
+    fn decode(line: &str) -> Result<Self, DecodeError> {
+        decode_output(line)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mitzo_protocol_support::DecodeStage;
 
     #[test]
     fn stages_are_named() {
         let stage = |l: &str| decode_output(l).unwrap_err().stage;
-        assert_eq!(stage(""), DecodeStage::Empty);
-        assert_eq!(stage("  \r\n"), DecodeStage::Empty);
+        assert_eq!(stage(""), DecodeStage::Line);
+        assert_eq!(stage("  \r\n"), DecodeStage::Line);
         assert_eq!(stage("{"), DecodeStage::Json);
         assert_eq!(stage("[]"), DecodeStage::Envelope);
         assert_eq!(stage("{\"subtype\":\"init\"}"), DecodeStage::Envelope);
         assert_eq!(stage("{\"type\":7}"), DecodeStage::Envelope);
         assert_eq!(
             stage("{\"type\":\"result\"}"),
-            DecodeStage::Shape {
+            DecodeStage::Body {
                 message_type: "result".into()
             }
         );
@@ -144,6 +97,14 @@ mod tests {
         let e = decode_input("{\"type\":\"user\"}\r\n").unwrap_err();
         assert_eq!(e.line, "{\"type\":\"user\"}");
         assert!(e.to_string().contains("malformed `user` message"), "{e}");
+    }
+
+    #[test]
+    fn a_typed_input_passes_the_line_check() {
+        let line =
+            r#"{"request":{"subtype":"interrupt"},"request_id":"r1","type":"control_request"}"#;
+        let m = decode_input(line).unwrap();
+        assert_eq!(m.checked_line().unwrap(), line);
     }
 
     /// Claude Code writes keep_alive only while a long control request runs,
