@@ -33,7 +33,7 @@
 //!
 //! A line that is not a JSON-RPC message, or a typed message without its
 //! required members, fails with the shared
-//! [`DecodeError`](mitzo_protocol_support::DecodeError), which names the stage
+//! [`DecodeError`], which names the stage
 //! and keeps the line.
 //!
 //! Nothing is dropped: re-encoding a decoded line gives the same JSON value.
@@ -45,6 +45,17 @@
 //! the request it sent. Read a [`Response`] with [`Response::result_as`].
 //! To answer a server request, send a [`Response`] made with
 //! [`Response::new`], or refuse it with [`ErrorResponse::refuse`].
+//!
+//! # Debug
+//!
+//! Messages can carry credentials: `account/login/start` sends an API key or
+//! token, an answer to `account/chatgptAuthTokens/refresh` returns one. The
+//! encoding carries them as it must, but `Debug` does not print them:
+//! responses, error responses, requests, notifications, every method union
+//! and the shared `DecodeError` (whose kept line can hold one) print their
+//! JSON with the value of every credential-named member replaced by
+//! `<redacted>` (`mitzo_protocol_support::redact`). `tests/redaction.rs`
+//! checks each level.
 
 pub mod client;
 mod jsonrpc;

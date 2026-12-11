@@ -164,7 +164,7 @@ macro_rules! method_union {
         $( $(#[$vmeta:meta])* $variant:ident($ty:ty) => $method:literal ),* $(,)?
     ) => {
         $(#[$meta])*
-        #[derive(Clone, Debug, PartialEq)]
+        #[derive(Clone, PartialEq)]
         pub enum $name {
             $( $(#[$vmeta])* $variant($ty), )*
             /// A method of the pinned schema that this codec does not type.
@@ -179,6 +179,25 @@ macro_rules! method_union {
                 method: String,
                 params: Option<serde_json::Value>,
             },
+        }
+
+        /// Prints the method and its params with credentials hidden (see
+        /// [`mitzo_protocol_support::redact`]): `account/login/start`, for
+        /// one, carries an API key or a token.
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                use $crate::methods::MethodUnion;
+                let params = self.params();
+                f.debug_struct(stringify!($name))
+                    .field("method", &self.method())
+                    .field(
+                        "params",
+                        &params
+                            .as_ref()
+                            .map(mitzo_protocol_support::redact::Redacted),
+                    )
+                    .finish()
+            }
         }
 
         impl $name {

@@ -133,7 +133,24 @@ impl Checker {
                 self.removals += 1;
             }
         }
-        self.checked.insert(t.ty.clone());
+        // A union counts per variant (`ThreadItem:mcpToolCall`), so a typed
+        // variant that is never checked shows up as missing.
+        self.checked.insert(name);
+    }
+}
+
+/// The variants of each typed union this codec types; every other variant
+/// is kept whole as `Unknown`.
+fn typed_variants(summary: &Value, union: &str) -> Vec<String> {
+    match union {
+        "ThreadItem" => TYPED_ITEMS.iter().map(|s| s.to_string()).collect(),
+        "UserInput" => vec!["text".into()],
+        _ => summary["typed"][union]["variants"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect(),
     }
 }
 
@@ -452,21 +469,57 @@ fn typed_objects_require_exactly_the_schemas_required_members() {
         ty: "ThreadClosedNotification".into(),
         decodes: server_line(),
     });
-    let account = json!({"id": 1, "result": {"requiresOpenaiAuth": false, "account": {"type": "chatgpt", "email": null, "planType": "plus"}}});
+    // Variants no capture produced, built from their schema shapes.
+    for account in [
+        json!({"type": "chatgpt", "email": null, "planType": "plus"}),
+        json!({"type": "apiKey"}),
+        json!({"type": "amazonBedrock"}),
+        json!({"type": "gcp"}),
+    ] {
+        c.check(&Target {
+            at: format!("schema example account {}", account["type"]),
+            line: json!({"id": 1, "result": {"requiresOpenaiAuth": false, "account": account}}),
+            pointer: "/result/account".into(),
+            ty: "Account".into(),
+            decodes: answer::<GetAccountResponse>(true),
+        });
+    }
+    for status in [
+        json!({"type": "notLoaded"}),
+        json!({"type": "idle"}),
+        json!({"type": "systemError"}),
+        json!({"type": "active", "activeFlags": ["waitingOnApproval"]}),
+    ] {
+        c.check(&Target {
+            at: format!("schema example status {}", status["type"]),
+            line: json!({"method": "thread/status/changed", "params": {"threadId": "t", "status": status}}),
+            pointer: "/params/status".into(),
+            ty: "ThreadStatus".into(),
+            decodes: server_line(),
+        });
+    }
+    let mcp = json!({"method": "item/completed", "params": {"threadId": "t", "turnId": "u",
+        "completedAtMs": 1, "item": {"type": "mcpToolCall", "id": "i", "server": "s", "tool": "x",
+        "arguments": {"a": 1}, "status": "completed", "durationMs": 3}}});
     c.check(&Target {
-        at: "schema example account".into(),
-        line: account,
-        pointer: "/result/account".into(),
-        ty: "Account".into(),
-        decodes: answer::<GetAccountResponse>(true),
+        at: "schema example mcpToolCall item".into(),
+        line: mcp,
+        pointer: "/params/item".into(),
+        ty: "ThreadItem".into(),
+        decodes: server_line(),
     });
 
-    let all: BTreeSet<String> = summary["typed"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect();
+    // Every typed type, and every typed variant of a typed union.
+    let mut all = BTreeSet::new();
+    for (ty, spec) in summary["typed"].as_object().unwrap() {
+        if spec.get("union").is_some() {
+            for v in typed_variants(&summary, ty) {
+                all.insert(format!("{ty}:{v}"));
+            }
+        } else {
+            all.insert(ty.clone());
+        }
+    }
     let missing: Vec<&String> = all.difference(&c.checked).collect();
     assert!(missing.is_empty(), "typed types never checked: {missing:?}");
     assert!(c.removals > 1000, "only {} removals", c.removals);

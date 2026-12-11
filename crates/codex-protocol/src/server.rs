@@ -3,7 +3,8 @@
 //! the host acts on.
 //!
 //! Answers carrying a credential (`account/chatgptAuthTokens/refresh`,
-//! `attestation/generate`) print the credential as `<redacted>` in `Debug`.
+//! `attestation/generate`) print the credential as `<redacted>` in `Debug`,
+//! as does every message that carries them (see the crate's `# Debug`).
 
 use mitzo_protocol_support::Extra;
 use mitzo_protocol_support::tagged::optional_nullable;

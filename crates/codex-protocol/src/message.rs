@@ -1,5 +1,6 @@
 //! Whole lines: requests, notifications and responses in either direction.
 
+use mitzo_protocol_support::redact::RedactedMap;
 use mitzo_protocol_support::{DecodeError, Extra, WireMessage, parse_line};
 use serde_json::{Map, Value};
 
@@ -9,7 +10,7 @@ use crate::methods::MethodUnion;
 use crate::server::{ServerNotification, ServerRequest};
 
 /// A request: an id, and a method with its params.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Request<M> {
     pub id: RequestId,
     pub body: M,
@@ -50,7 +51,7 @@ impl<M: MethodUnion> Request<M> {
 }
 
 /// A notification: a method with its params, and no answer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Notification<M> {
     pub body: M,
     /// Members besides `method` and `params`. Codex adds `emittedAtMs`.
@@ -82,6 +83,27 @@ impl<M: MethodUnion> Notification<M> {
             m.insert("params".into(), p);
         }
         Value::Object(m)
+    }
+}
+
+// `Debug` hides credentials: the bodies print their params redacted, and
+// the envelope's extra members are redacted here.
+impl<M: std::fmt::Debug> std::fmt::Debug for Request<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("id", &self.id)
+            .field("body", &self.body)
+            .field("extra", &RedactedMap(&self.extra))
+            .finish()
+    }
+}
+
+impl<M: std::fmt::Debug> std::fmt::Debug for Notification<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Notification")
+            .field("body", &self.body)
+            .field("extra", &RedactedMap(&self.extra))
+            .finish()
     }
 }
 

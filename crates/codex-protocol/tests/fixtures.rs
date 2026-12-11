@@ -463,15 +463,24 @@ fn observed_behaviour_of_0_171_0() {
         false
     );
 
-    // Resume keeps the thread's settings and its gate.
-    for name in ["resume", "resume_bare"] {
-        let o = observed(name);
-        assert_eq!(
-            o["resumed_settings"]["approvalPolicy"], "untrusted",
-            "{name}"
-        );
-        assert_eq!(o["approval_requests_after_resume"], 1, "{name}");
-    }
+    // Settings re-sent with thread/resume replace the thread's: started
+    // `never`, resumed with `untrusted`, and the next command is asked.
+    let s = common::load("resume");
+    assert!(
+        s.stdin[2].contains(r#""approvalPolicy":"never""#),
+        "{}",
+        s.stdin[2]
+    );
+    let o = observed("resume");
+    assert_eq!(o["resumed_settings"]["approvalPolicy"], "untrusted");
+    assert_eq!(o["approval_requests_after_resume"], 1);
+    // A bare resume keeps the thread's own policy: started `never` (not the
+    // default), resumed with only the id, and the next command runs unasked.
+    let o = observed("resume_bare");
+    assert_eq!(o["started_settings"]["approvalPolicy"], "never");
+    assert_eq!(o["resumed_settings"]["approvalPolicy"], "never");
+    assert_eq!(o["approval_requests_after_resume"], 0);
+    assert_eq!(o["probe_created"], true);
 
     // Unasked turns: a goal makes Codex start turns by itself; a queued
     // input starts one.

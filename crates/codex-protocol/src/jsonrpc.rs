@@ -14,6 +14,7 @@
 //!
 //! [`DecodeStage::Envelope`]: mitzo_protocol_support::DecodeStage::Envelope
 
+use mitzo_protocol_support::redact::{Redacted, RedactedMap};
 use mitzo_protocol_support::tagged::optional_nullable;
 use mitzo_protocol_support::{DecodeError, Extra, json_kind};
 use serde::de::DeserializeOwned;
@@ -74,7 +75,7 @@ pub struct RpcError {
 pub const REFUSED: i64 = -32000;
 
 /// A successful answer to a request.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Response {
     pub id: RequestId,
     /// The method's result. Read it with [`Response::result_as`], knowing
@@ -125,7 +126,7 @@ impl Response {
 }
 
 /// A failed answer to a request.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ErrorResponse {
     pub id: RequestId,
     pub error: RpcError,
@@ -172,6 +173,31 @@ impl ErrorResponse {
             serde_json::to_value(&self.error).expect("an error serialises"),
         );
         Value::Object(m)
+    }
+}
+
+/// Prints the result with credentials hidden (see
+/// [`mitzo_protocol_support::redact`]): an answer to a token refresh carries
+/// one.
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Response")
+            .field("id", &self.id)
+            .field("result", &Redacted(&self.result))
+            .field("extra", &RedactedMap(&self.extra))
+            .finish()
+    }
+}
+
+/// Prints the error with credentials hidden.
+impl std::fmt::Debug for ErrorResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let error = serde_json::to_value(&self.error).expect("an error serialises");
+        f.debug_struct("ErrorResponse")
+            .field("id", &self.id)
+            .field("error", &Redacted(&error))
+            .field("extra", &RedactedMap(&self.extra))
+            .finish()
     }
 }
 

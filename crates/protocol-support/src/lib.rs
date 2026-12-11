@@ -15,6 +15,9 @@
 //! - [`WireMessage`]: a message a host writes, and the check every line
 //!   passes before it may be written (one line, and it reads back as the same
 //!   message).
+//! - [`redact`]: keeping credentials out of `Debug` output: the JSON of a
+//!   message printed with every credential-named member hidden.
+//!   [`DecodeError`]'s `Debug` prints its kept line that way.
 //! - `fixtures` (feature `fixtures`): loading captured fixtures, the
 //!   placeholders a capture writes, and random JSON for property tests.
 //!
@@ -25,6 +28,7 @@ mod decode;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
 mod open_enum;
+pub mod redact;
 pub mod tagged;
 mod wire;
 

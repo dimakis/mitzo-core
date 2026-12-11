@@ -1166,7 +1166,7 @@ fn scenarios() -> Vec<Scenario> {
         ),
         s(
             "resume_bare",
-            "C8: thread/resume with only the thread id, then a command",
+            "C8: a thread started with approvalPolicy never, then thread/resume with only the thread id, then a command",
             resume_bare,
         ),
         Scenario {
@@ -1860,10 +1860,13 @@ fn resume(c: &mut Ctx) -> Result<(), String> {
 fn resume_bare(c: &mut Ctx) -> Result<(), String> {
     let mut s = c.session();
     s.handshake(false)?;
-    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    // Started with a policy that is not the default, so the resumed policy
+    // tells a kept setting apart from a default one.
+    let t = s.thread_start(settings(ApprovalMode::Never))?;
     s.turn(&t, "Say hello.")?;
     s.completed()?;
     c.done(s);
+    c.note("started_settings", json!({"approvalPolicy": "never"}));
     let mut s = c.session();
     s.handshake(false)?;
     let r = s.call(ClientRequest::ThreadResume(ThreadResumeParams {
@@ -1880,6 +1883,8 @@ fn resume_bare(c: &mut Ctx) -> Result<(), String> {
     let n = turn_counting_approvals(&mut s, &t, "[stub:tool] Run the probe.")?;
     c.note("approval_requests_after_resume", json!(n));
     c.done(s);
+    let probe = c.layout.work().join(PROBE);
+    c.effect("probe_created", &probe);
     Ok(())
 }
 

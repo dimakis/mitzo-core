@@ -75,7 +75,7 @@ answer.
 | `turn_start_while_active` | `turn/start` while a turn runs | what a second `turn/start` does |
 | `interrupt_streaming` / `_running_tool` / `_pending_approval` | C7: `turn/interrupt` while the reply streams / a command runs / an approval is unanswered, then another turn | interrupted turns; whether the command is stopped |
 | `resume` | C8: SIGKILL mid-command, a new process, `thread/resume` with the settings, a command | resume after a crash |
-| `resume_bare` | C8: `thread/resume` with only the thread id | which settings a resumed thread keeps |
+| `resume_bare` | C8: a thread started `never`, then `thread/resume` with only the thread id, then a command | which settings a resumed thread keeps |
 | `network_default` / `network_minimal` | C9: a turn with default features / with the features that make requests turned off | `other_requests` |
 | `auth_api_key_env` | C10a: the provider's key from the environment | the model request's headers |
 | `auth_chatgpt_tokens` / `_jwt` | C10b: `account/login/start` `chatgptAuthTokens` with a token that is not a JWT / an unsigned stand-in JWT, built-in provider, `chatgpt_base_url` on the stub | where requests go |
@@ -133,9 +133,13 @@ observations against a stub model, not kernel rules.
   approval unanswered at the interrupt is withdrawn; a late accept runs
   nothing.
 - **Resume (C8).** After SIGKILL mid-command, a new process resumes the
-  thread; with or without the settings re-sent, the thread keeps its
-  approval policy and sandbox, and the next command is asked. No turn
-  started unasked after a resume.
+  thread. **Settings re-sent with `thread/resume` replace the thread's**:
+  in `resume` the thread was started `never`, resumed with `untrusted`, and
+  the next command was asked. **A bare resume keeps the thread's own
+  policy**: in `resume_bare` the thread was started `never` (not the
+  default), resumed with only its id, reported `never`, and the next
+  command ran without asking. So a host must re-send its gate settings on
+  every resume. No turn started unasked after a resume.
 - **Other requests (C9).** With default features and the custom provider,
   Codex tried `github.com`, `api.github.com` and `chatgpt.com` (refused; the
   turn was unaffected). With the features listed in `network_minimal`'s
@@ -183,5 +187,6 @@ optional one is not.
   `mcpServer/elicitation/request`, `item/permissions/requestApproval`,
   `account/chatgptAuthTokens/refresh`, `attestation/generate`,
   `applyPatchApproval`, `execCommandApproval` and their answers; the
-  notification `thread/closed`; the `chatgpt` account. The `mcpToolCall` item
-  is typed but not exercised.
+  notification `thread/closed`; the `mcpToolCall` item; the account kinds
+  and thread statuses no capture produced. The coverage check counts every
+  typed variant of a union, not only the union.
