@@ -121,6 +121,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-harness"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mitzo-journal"
 version = "0.0.0"
 
