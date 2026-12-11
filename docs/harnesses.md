@@ -1226,10 +1226,10 @@ stop; the decision changes what their directory is, not what they write.
 applicable), and the suites have since gained a fourth way to report: a
 failing check that a code-owned list names is reported as a known gap, so
 that a real gap can be tracked without turning every pull request red.
-The working rule, which is with the owner to confirm: a manifest with a
-known gap is **not admitted**; such a check may land on pull requests
-while it is tracked; and a release needs every check to pass, or a
-waiver the owner signs. The list counts only while it is itself
+The owner has decided what it means: a manifest with a known gap is
+**not admitted**; such a check may land on pull requests while it is
+tracked; and a release needs every check to pass, or a waiver the owner
+signs. The list counts only while it is itself
 protected. Without that rule the list would be where gate failures go to
 stop blocking.
 
@@ -1363,10 +1363,10 @@ What revision 20 took:
    their directory first, then have the gate run them at the pinned
    judging revision against a protected list of required checks. Until
    the first is in place they are development tests and not admission.
-9. **What a known gap means** (section 6). Asked: a manifest with a known
-   gap is not admitted; such a check may land on pull requests while it
-   is tracked; a release needs every check to pass or a waiver the owner
-   signs.
+9. **What a known gap means** (section 6). Decided: a manifest with a
+   known gap is not admitted; such a check may land on pull requests
+   while it is tracked; a release needs every check to pass or a waiver
+   the owner signs.
 
 ## 10. Not verified
 
