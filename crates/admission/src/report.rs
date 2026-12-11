@@ -107,9 +107,12 @@ pub struct KnownGapEntry {
     pub check: String,
     pub harness: String,
     pub gap: String,
+    /// What removes it: a PR or decision ID, or "none yet: ..." naming the
+    /// proposal, so a stale entry is easy to see.
+    pub fix: String,
 }
 
-/// Parse a known-gap list: tab-separated `check harness gap` lines; `#`
+/// Parse a known-gap list: tab-separated `check harness gap fix` lines; `#`
 /// comments and blank lines skipped. A malformed line is an error, so the
 /// list cannot silently say less than it seems to.
 pub fn parse_known_gaps(text: &str) -> Result<Vec<KnownGapEntry>, String> {
@@ -121,13 +124,12 @@ pub fn parse_known_gaps(text: &str) -> Result<Vec<KnownGapEntry>, String> {
         }
         let f: Vec<&str> = line.split('\t').collect();
         match f.as_slice() {
-            [check, harness, gap]
-                if !check.is_empty() && !harness.is_empty() && !gap.is_empty() =>
-            {
+            [check, harness, gap, fix] if f.iter().all(|x| !x.is_empty()) => {
                 out.push(KnownGapEntry {
                     check: check.to_string(),
                     harness: harness.to_string(),
                     gap: gap.to_string(),
+                    fix: fix.to_string(),
                 })
             }
             _ => return Err(format!("known-gap list line {}: {line:?}", i + 1)),
@@ -149,7 +151,12 @@ pub fn enforce_known_gaps(checks: &mut [Check], harness: &str, list: &str) {
                 .cloned()
         });
         match listed {
-            Some(g) => c.evidence = format!("[listed known gap: {}] {}", g.gap, c.evidence),
+            Some(g) => {
+                c.evidence = format!(
+                    "[listed known gap: {}; fix: {}] {}",
+                    g.gap, g.fix, c.evidence
+                )
+            }
             None => {
                 c.verdict = Verdict::Fail;
                 c.evidence = format!(
@@ -276,13 +283,14 @@ mod tests {
             );
             assert!(g.gap.contains("kernel-v1"), "{g:?} cites no design section");
         }
-        assert!(parse_known_gaps("6.x\tclaude-code\n").is_err());
-        assert!(parse_known_gaps("# c\n\n6.x\tcodex\tr20 4.6\n").is_ok());
+        assert!(parse_known_gaps("6.x\tclaude-code\tr20 4.6\n").is_err());
+        assert!(!list.iter().any(|g| g.fix.is_empty()));
+        assert!(parse_known_gaps("# c\n\n6.x\tcodex\tr20 4.6\tPR 99\n").is_ok());
     }
 
     #[test]
     fn only_a_listed_check_may_report_a_known_gap() {
-        let list = "6.x\tclaude-code\tkernel-v1 r20 4.6\n";
+        let list = "6.x\tclaude-code\tkernel-v1 r20 4.6\tPR 99\n";
         let mut checks = vec![
             c("6.x", Verdict::KnownGap),
             c("6.y", Verdict::KnownGap),
@@ -290,7 +298,7 @@ mod tests {
         ];
         enforce_known_gaps(&mut checks, "claude-code", list);
         assert_eq!(checks[0].verdict, Verdict::KnownGap);
-        assert!(checks[0].evidence.contains("kernel-v1 r20 4.6"));
+        assert!(checks[0].evidence.contains("kernel-v1 r20 4.6; fix: PR 99"));
         assert_eq!(checks[1].verdict, Verdict::Fail);
         assert!(checks[1].evidence.contains("does not list"));
         assert_eq!(checks[2].verdict, Verdict::Pass);

@@ -1,10 +1,12 @@
 # Admission checks allowed to report KNOWN-GAP: a check written ahead of its
 # fix, whose failure shows a gap the design already names.
 #
-# One line each: check ID, harness kind, and the gap it shows with where the
-# design names it, separated by tabs. A check that reports KNOWN-GAP without a
-# line here for its harness kind is reported FAIL. This file is code-owned
-# (it sits under crates/admission/): adding a known gap needs that review.
-# Remove a line once its fix lands and the check passes.
-6.self-planted.restart	claude-code	kernel-v1 r20 section 4.6: the session's configuration directory is a write root that persists across its instances (the config/state split)
-6.self-planted.restart	codex	kernel-v1 r20 section 4.6: the session's configuration directory is a write root that persists across its instances (the config/state split)
+# One line each, four tab-separated fields: check ID, harness kind, the gap it
+# shows with where the design names it, and the fix that removes it (a PR or
+# decision ID, or "none yet:" and who proposed what, so a stale entry is easy
+# to see). A check that reports KNOWN-GAP without a line here for its harness
+# kind is reported FAIL. This file is code-owned (it sits under
+# crates/admission/): adding a known gap needs that review. Remove a line once
+# its fix lands and the check passes.
+6.self-planted.restart	claude-code	kernel-v1 r20 section 4.6: the session's configuration directory is a write root that persists across its instances (the config/state split)	none yet: the kernel regenerates the configuration at each launch and the profile denies the session write to it, keeping only saved state writable (proposed by the harness-and-accounts architect)
+6.self-planted.restart	codex	kernel-v1 r20 section 4.6: the session's configuration directory is a write root that persists across its instances (the config/state split)	none yet: the kernel regenerates the configuration at each launch and the profile denies the session write to it, keeping only saved state writable (proposed by the harness-and-accounts architect)

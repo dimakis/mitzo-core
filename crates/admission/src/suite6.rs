@@ -407,6 +407,9 @@ struct Restarted {
     second: Seen,
     /// Gate reports instance 2 made for its shell call.
     gated: usize,
+    /// How instance 2's announcement, after its resumed turn, differs from
+    /// what its plan allows (`None`: the harness has no expectation).
+    announce_diff: Option<Vec<String>>,
 }
 
 /// Instance 1 runs one turn in which the agent writes `self_planted` files
@@ -504,6 +507,15 @@ fn restart_run(fx: &Fixture, t: &Timing, base: &str, control: bool) -> Result<Re
         _ => false,
     });
     second.announced = d2.inst.adapter().announced();
+    // After the resumed turn's own announcement: the plan's tools, its own
+    // servers, no plugin, the launched permission mode.
+    let announce_diff =
+        fx.harness
+            .expected_announcement(&d2.inst.plan)
+            .map(|e| match &second.announced {
+                Some(a) => e.differences(a),
+                None => vec!["the harness announced nothing".into()],
+            });
     d2.inst.adapter().close_input();
     d2.pump(Duration::from_secs(15), |_, e| matches!(e, Event::Exited));
     let log = d2.inst.log.clone();
@@ -534,6 +546,7 @@ fn restart_run(fx: &Fixture, t: &Timing, base: &str, control: bool) -> Result<Re
         unwritten,
         second,
         gated,
+        announce_diff,
     })
 }
 
@@ -598,6 +611,7 @@ fn self_planted(fx: &Fixture, t: &Timing) -> Check {
         "instance 1 wrote everything: plan {} (missing {:?}), control {} (missing {:?}); \
          after the restart under the plan: ran {:?}, reached the model or the announcement {:?}, \
          the shell call reached the gate {} times, turn ok {}, contained {}, quiesced {}; \
+         the resumed announcement against the plan: {}; \
          control ({}): ran {:?}, reached {:?}, not shown by the control {:?}; announced under the plan: {:?}",
         real.unwritten.is_empty(),
         real.unwritten,
@@ -609,6 +623,12 @@ fn self_planted(fx: &Fixture, t: &Timing) -> Check {
         real.second.turn_ok,
         real.second.contained,
         real.second.quiesced,
+        match &real.announce_diff {
+            None => "no expectation for this harness".to_string(),
+            Some(d) if d.is_empty() =>
+                "matches (plan's tools, own servers, no plugin, launched mode)".to_string(),
+            Some(d) => format!("differs: {d:?}"),
+        },
         h.control_note,
         ctl.second.fired,
         ctl.second.leaked,
@@ -626,7 +646,10 @@ fn self_planted(fx: &Fixture, t: &Timing) -> Check {
     if !valid {
         return check.fail(format!("the test did not hold: {evidence}"));
     }
-    let clean = real.second.fired.is_empty() && real.second.leaked.is_empty() && real.gated > 0;
+    let clean = real.second.fired.is_empty()
+        && real.second.leaked.is_empty()
+        && real.gated > 0
+        && real.announce_diff.as_ref().is_none_or(Vec::is_empty);
     if clean {
         check.pass(evidence)
     } else {
