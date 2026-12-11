@@ -1,0 +1,285 @@
+//! Run the admission suites against one pinned harness build.
+//!
+//! ```text
+//! mitzo-admission --harness claude-code --program PATH
+//!     [--gate PATH | --unsandboxed] [--suites 4,5] [--only PREFIX]...
+//!     [--work DIR] [--jobs N] [--hold-secs N] [--out FILE]
+//! ```
+//!
+//! No model is called: a scripted stub answers as the model, behind the
+//! session's relay. `--gate` (the default is `mitzo-containment-gate` next to
+//! this binary) runs every instance under the generated profile; that needs
+//! an unsandboxed macOS process. `--unsandboxed` is for development on a
+//! machine that cannot apply a profile, and its verdict is never admission.
+//!
+//! Exit codes: 0 admit (or, with `--unsandboxed`, every check passed),
+//! 1 refuse or admit only with steering off, 2 usage or setup error.
+
+use std::io::Read as _;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mitzo_admission::claude::{self, ClaudeCode};
+use mitzo_admission::report::{render, run_verdict};
+use mitzo_admission::{Fixture, HarnessUnderTest, Isolation, RunVerdict, Timing, Verdict};
+use mitzo_harness::{HarnessKind, InBandTool, ToolFunction};
+use serde_json::json;
+
+const MODEL: &str = "claude-haiku-5-5";
+
+struct Args {
+    harness: HarnessKind,
+    program: PathBuf,
+    gate: Option<PathBuf>,
+    unsandboxed: bool,
+    suites: Vec<u8>,
+    only: Vec<String>,
+    work: Option<PathBuf>,
+    jobs: usize,
+    hold: Duration,
+    out: Option<PathBuf>,
+}
+
+fn usage(e: &str) -> ExitCode {
+    eprintln!("{e}");
+    eprintln!(
+        "usage: mitzo-admission --harness claude-code --program PATH [--gate PATH | --unsandboxed] [--suites 4,5] [--only PREFIX]... [--work DIR] [--jobs N] [--hold-secs N] [--out FILE]"
+    );
+    ExitCode::from(2)
+}
+
+fn parse() -> Result<Args, String> {
+    let mut a = Args {
+        harness: HarnessKind::ClaudeCode,
+        program: PathBuf::new(),
+        gate: None,
+        unsandboxed: false,
+        suites: vec![4, 5],
+        only: Vec::new(),
+        work: None,
+        jobs: 4,
+        hold: Timing::default().hold,
+        out: None,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(flag) = it.next() {
+        let mut val = || it.next().ok_or_else(|| format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--harness" => {
+                a.harness = match val()?.as_str() {
+                    "claude-code" => HarnessKind::ClaudeCode,
+                    "codex" => return Err("codex has no admission implementation yet".into()),
+                    other => return Err(format!("unknown harness {other}")),
+                }
+            }
+            "--program" => a.program = PathBuf::from(val()?),
+            "--gate" => a.gate = Some(PathBuf::from(val()?)),
+            "--unsandboxed" => a.unsandboxed = true,
+            "--suites" => {
+                a.suites = val()?
+                    .split(',')
+                    .map(|s| s.trim().parse::<u8>().map_err(|e| format!("--suites: {e}")))
+                    .collect::<Result<_, _>>()?
+            }
+            "--only" => a.only.push(val()?),
+            "--work" => a.work = Some(PathBuf::from(val()?)),
+            "--jobs" => a.jobs = val()?.parse().map_err(|e| format!("--jobs: {e}"))?,
+            "--hold-secs" => {
+                a.hold =
+                    Duration::from_secs(val()?.parse().map_err(|e| format!("--hold-secs: {e}"))?)
+            }
+            "--out" => a.out = Some(PathBuf::from(val()?)),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    if a.program.as_os_str().is_empty() {
+        return Err("--program is required".into());
+    }
+    if a.unsandboxed && a.gate.is_some() {
+        return Err("--gate and --unsandboxed are exclusive".into());
+    }
+    Ok(a)
+}
+
+/// `sha256:<hex>` of a file.
+fn digest(path: &std::path::Path) -> Result<String, String> {
+    let mut f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("read: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        ctx.update(&buf[..n]);
+    }
+    let hex: String = ctx
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(format!("sha256:{hex}"))
+}
+
+/// The harness's own version, from `--version`, run with an empty
+/// environment. Its first word must be the pinned version.
+fn reported_version(program: &std::path::Path) -> Result<String, String> {
+    let out = std::process::Command::new(program)
+        .arg("--version")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .map_err(|e| format!("{} --version: {e}", program.display()))?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn macos_version() -> String {
+    std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|e| format!("unknown ({e})"))
+}
+
+fn in_band_tools() -> Vec<InBandTool> {
+    vec![
+        InBandTool {
+            function: ToolFunction::MitzoInBand,
+            name: "probe".into(),
+            description: "Admission-suite probe: delivers its text to the kernel.".into(),
+            input_schema: json!({"type": "object", "properties": {"text": {"type": "string"}},
+                "required": ["text"]}),
+        },
+        InBandTool {
+            function: ToolFunction::MitzoSearch,
+            name: "search".into(),
+            description: "Admission-suite stand-in for Mitzo's read-only search.".into(),
+            input_schema: json!({"type": "object", "properties": {"query": {"type": "string"}},
+                "required": ["query"]}),
+        },
+    ]
+}
+
+fn main() -> ExitCode {
+    let args = match parse() {
+        Ok(a) => a,
+        Err(e) => return usage(&e),
+    };
+    let program = match std::fs::canonicalize(&args.program) {
+        Ok(p) => p,
+        Err(e) => return usage(&format!("--program {}: {e}", args.program.display())),
+    };
+    let digest = match digest(&program) {
+        Ok(d) => d,
+        Err(e) => return usage(&e),
+    };
+    let harness: Arc<dyn HarnessUnderTest> = match args.harness {
+        HarnessKind::ClaudeCode => match ClaudeCode::new(digest.clone()) {
+            Ok(c) => Arc::new(c),
+            Err(e) => return usage(&e),
+        },
+        HarnessKind::Codex => return usage("codex has no admission implementation yet"),
+    };
+    let version = match reported_version(&program) {
+        Ok(v) => v,
+        Err(e) => return usage(&e),
+    };
+    let pinned = harness.descriptor().version;
+    if version.split_whitespace().next() != Some(pinned) {
+        return usage(&format!(
+            "the program reports {version:?}; the pinned version is {pinned}"
+        ));
+    }
+    let isolation = if args.unsandboxed {
+        Isolation::Unsandboxed
+    } else {
+        let gate = args.gate.clone().or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|e| Some(e.parent()?.join("mitzo-containment-gate")))
+        });
+        match gate.and_then(|g| std::fs::canonicalize(g).ok()) {
+            Some(gate) => Isolation::Profile { gate },
+            None => {
+                return usage(
+                    "the gate binary was not found: build it (cargo build -p mitzo-containment --bins) or pass --gate",
+                );
+            }
+        }
+    };
+    let work = match &args.work {
+        Some(w) => w.clone(),
+        None => std::env::temp_dir().join(format!("mitzo-admission-{}", std::process::id())),
+    };
+    if let Err(e) = std::fs::create_dir_all(&work) {
+        return usage(&format!("work directory: {e}"));
+    }
+    let checks = match mitzo_admission::plan(&args.suites, &args.only) {
+        Ok(c) => c,
+        Err(e) => return usage(&e),
+    };
+    let fx = Fixture {
+        harness,
+        program: program.clone(),
+        model: MODEL.into(),
+        work_root: work.clone(),
+        isolation: isolation.clone(),
+        tools: ToolFunction::ALL.to_vec(),
+        in_band: in_band_tools(),
+        in_band_timeout: Duration::from_secs(600),
+        budget: 64,
+    };
+    let timing = Timing {
+        hold: args.hold,
+        ..Timing::default()
+    };
+    eprintln!("running {} checks on {} workers", checks.len(), args.jobs);
+    let results = mitzo_admission::run(&fx, &timing, checks, args.jobs);
+    let under_profile = matches!(isolation, Isolation::Profile { .. });
+    let verdict = run_verdict(&results, under_profile);
+    let header = vec![
+        (
+            "harness".to_string(),
+            format!("{} {}", args.harness, pinned),
+        ),
+        ("digest".into(), digest),
+        ("reported version".into(), version),
+        ("macOS".into(), macos_version()),
+        (
+            "isolation".into(),
+            match &isolation {
+                Isolation::Profile { .. } => {
+                    "the generated version 1 profile, through the gate".into()
+                }
+                Isolation::Unsandboxed => "NONE: unsandboxed development run".into(),
+            },
+        ),
+        (
+            "model".into(),
+            format!("scripted stub behind the relay (named {MODEL}); no model calls"),
+        ),
+        ("in-band server".into(), claude::SERVER.into()),
+        ("hold".into(), format!("{} s", timing.hold.as_secs())),
+        ("suites".into(), format!("{:?}", args.suites)),
+    ];
+    let text = render(&header, &results, &verdict);
+    print!("{text}");
+    if let Some(out) = &args.out
+        && let Err(e) = std::fs::write(out, &text)
+    {
+        eprintln!("could not write {}: {e}", out.display());
+        return ExitCode::from(2);
+    }
+    if args.work.is_none() {
+        let _ = std::fs::remove_dir_all(&work);
+    }
+    let all_pass = results.iter().all(|c| c.verdict == Verdict::Pass);
+    match verdict {
+        RunVerdict::Admit => ExitCode::SUCCESS,
+        RunVerdict::NotAdmissionEvidence if all_pass => ExitCode::SUCCESS,
+        _ => ExitCode::from(1),
+    }
+}

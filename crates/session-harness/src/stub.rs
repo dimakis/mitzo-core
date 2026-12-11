@@ -56,6 +56,10 @@ pub struct StubResponse {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
+    /// Send the head and the first `.0` bytes of the body, then wait `.1`
+    /// before sending the rest: a reply whose content has started but whose
+    /// stream has not ended. The wait is capped at the stub's I/O timeout.
+    pub pause: Option<(usize, Duration)>,
 }
 
 impl StubResponse {
@@ -65,6 +69,7 @@ impl StubResponse {
             status,
             content_type: "application/json".into(),
             body: body.into().into_bytes(),
+            pause: None,
         }
     }
 }
@@ -139,6 +144,7 @@ fn messages_reply(reply: &str, req: &UpstreamRequest) -> StubResponse {
         status: 200,
         content_type: "text/event-stream".into(),
         body: text.into_bytes(),
+        pause: None,
     }
 }
 
@@ -359,7 +365,15 @@ fn write_response(s: &mut impl Write, r: &StubResponse) -> io::Result<()> {
         r.body.len()
     );
     s.write_all(head.as_bytes())?;
-    s.write_all(&r.body)?;
+    match r.pause {
+        Some((at, wait)) if at < r.body.len() => {
+            s.write_all(&r.body[..at])?;
+            s.flush()?;
+            std::thread::sleep(wait.min(IO_TIMEOUT));
+            s.write_all(&r.body[at..])?;
+        }
+        _ => s.write_all(&r.body)?,
+    }
     s.flush()
 }
 
