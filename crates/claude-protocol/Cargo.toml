@@ -11,7 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
+mitzo-protocol-support = { path = "../protocol-support" }
+serde ={ version = "1", features = ["derive"] }
 # float_roundtrip parses every number the protocol sends exactly. Features
 # unify across the workspace, so this crate adds no feature that changes how
 # another crate reads JSON (preserve_order would change the relay's key order).
@@ -19,8 +20,10 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
 fastrand = "2"
+mitzo-protocol-support = { path = "../protocol-support", features = ["fixtures"] }
 
-# The capture driver's own unit tests (redaction) run with `cargo test`.
+# `cargo test` builds the capture driver, so it cannot rot unnoticed. Its
+# redaction is shared and tested in mitzo-protocol-support.
 [[example]]
 name = "capture"
 test = true

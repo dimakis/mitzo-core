@@ -32,7 +32,6 @@
 //! `fixtures/README.md`): the work directory, UUIDs and 16- or 32-digit hex
 //! identifiers.
 
-use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -52,6 +51,7 @@ use mitzo_claude_protocol::output::SystemMessage;
 use mitzo_claude_protocol::{
     CLAUDE_CODE_VERSION, Extra, InputMessage, OutputMessage, PermissionMode, decode_output,
 };
+use mitzo_protocol_support::fixtures::Redactor;
 use serde_json::{Value, json};
 
 const MODEL: &str = "claude-haiku-5-5";
@@ -1212,104 +1212,6 @@ fn permission(s: &mut Session, allow: bool) -> Result<(), String> {
     Ok(())
 }
 
-// --------------------------------------------------------------- redaction
-
-/// Replaces run-specific and identifying values with numbered placeholders,
-/// one table per scenario so stdin and stdout agree.
-#[derive(Default)]
-struct Redactor {
-    roots: Vec<(String, &'static str)>,
-    seen: HashMap<String, String>,
-    counts: HashMap<&'static str, usize>,
-}
-
-impl Redactor {
-    /// Redacts one line. In a line that is JSON, identifiers are replaced
-    /// only inside strings, so a number whose digits look like one (a cost
-    /// with 16 decimals, say) is left alone. Other lines (stderr, the broken
-    /// input line) are redacted throughout.
-    fn line(&mut self, line: &str) -> String {
-        let mut s = line.to_string();
-        for (root, with) in &self.roots {
-            s = s.replace(root.as_str(), with);
-        }
-        let json = serde_json::from_str::<Value>(&s).is_ok();
-        let mut in_string = !json;
-        let mut out = String::with_capacity(s.len());
-        let b = s.as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            if json && b[i] == b'"' {
-                in_string = !in_string;
-            } else if json && in_string && b[i] == b'\\' {
-                // An escape: copy it and the escaped character as they are.
-                out.push('\\');
-                i += 1;
-                if let Some(ch) = s[i..].chars().next() {
-                    out.push(ch);
-                    i += ch.len_utf8();
-                }
-                continue;
-            }
-            if let Some((len, kind)) = in_string.then(|| id_at(b, i)).flatten() {
-                let id = &s[i..i + len];
-                let ph = match self.seen.get(id) {
-                    Some(p) => p.clone(),
-                    None => {
-                        let c = self.counts.entry(kind).or_insert(0);
-                        *c += 1;
-                        let p = format!("@{kind}:{}@", *c);
-                        self.seen.insert(id.to_string(), p.clone());
-                        p
-                    }
-                };
-                out.push_str(&ph);
-                i += len;
-            } else {
-                let ch = s[i..].chars().next().expect("in bounds");
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-        }
-        out
-    }
-}
-
-/// A UUID, or a run of exactly 16 or 32 hex digits, starting at `i` and not
-/// preceded by a hex digit.
-fn id_at(b: &[u8], i: usize) -> Option<(usize, &'static str)> {
-    let hex = |j: usize| b.get(j).is_some_and(u8::is_ascii_hexdigit);
-    if i > 0 && hex(i - 1) {
-        return None;
-    }
-    let run = |from: usize| (from..).take_while(|&j| hex(j)).count();
-    let groups = [8, 4, 4, 4, 12];
-    let mut j = i;
-    let mut uuid = true;
-    for (k, g) in groups.iter().enumerate() {
-        if run(j) != *g {
-            uuid = false;
-            break;
-        }
-        j += g;
-        if k < 4 {
-            if b.get(j) != Some(&b'-') {
-                uuid = false;
-                break;
-            }
-            j += 1;
-        }
-    }
-    if uuid {
-        return Some((36, "uuid"));
-    }
-    match run(i) {
-        16 => Some((16, "hex16")),
-        32 => Some((32, "hex32")),
-        _ => None,
-    }
-}
-
 // --------------------------------------------------------------------- main
 
 /// At most `n` characters of `s`.
@@ -1527,29 +1429,4 @@ fn write_fixture(
         dir.join("scenario.json"),
         serde_json::to_string_pretty(&meta).expect("json") + "\n",
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Redactor;
-
-    #[test]
-    fn identifiers_are_redacted_in_strings_only() {
-        // Built at run time: the public-safety check refuses literal ids.
-        let uuid = format!("{:08x}-1111-4222-8333-{:012x}", 0xabcd_ef12_u32, 0x1234_u64);
-        let digits = format!("{:016}", 1_050_000_000_000_001_u64);
-        let mut r = Redactor::default();
-        let line = format!(r#"{{"cost":0.{digits},"n":{digits},"id":"{uuid}","s":"a\"{uuid}"}}"#);
-        let out = r.line(&line);
-        assert_eq!(
-            out,
-            format!(r#"{{"cost":0.{digits},"n":{digits},"id":"@uuid:1@","s":"a\"@uuid:1@"}}"#)
-        );
-        assert!(serde_json::from_str::<serde_json::Value>(&out).is_ok());
-        // Plain text, such as stderr, is redacted throughout.
-        assert_eq!(
-            r.line(&format!("failed: {uuid} {digits}")),
-            "failed: @uuid:1@ @hex16:1@"
-        );
-    }
 }

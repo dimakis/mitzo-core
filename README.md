@@ -39,6 +39,9 @@ crates/
   session-harness/    runs one program as a contained session: gated launch,
                       relay in front of a stub provider, bounded output,
                       always-quiesced end (used by tests and the Judge runner)
+  protocol-support/   shared parts of the harness codecs: tolerant tagged
+                      unions, open string sets, the one decode error, checked
+                      wire lines, and fixture support for their tests
   claude-protocol/    typed codec for Claude Code's stdio stream-json
                       protocol, with fixtures captured from the pinned version
   journal/            durable append-only record log: checksummed versioned
