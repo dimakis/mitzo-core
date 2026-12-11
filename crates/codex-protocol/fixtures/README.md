@@ -86,6 +86,9 @@ answer.
 | `resume_queue_no_experimental` / `resume_queue_db_deleted` | An input queued, the process killed, then a session without the experimental API / `queue_1.sqlite*` deleted, and a resume sending the gate settings | what stops a saved queue entry |
 | `live_rules_file` / `live_hooks_file` / `live_config_edit` | A rules file / a hook and its trust / `approval_policy = "never"` written while the session is live; a command in a new turn | whether a live edit takes effect without a restart |
 | `home_writes` / `config_readonly` | A turn with a command, a restart and a resume with a command; the second with `rules/`, `hooks.json` and `config.toml` read-only | every path Codex writes under its home, and whether it tolerates read-only configuration |
+| `skills_readonly` / `skills_readonly_from_start` | A skill planted in `skills/`; a turn, then `skills/` read-only and a new launch / `skills/` read-only before the first launch | whether a planted skill reaches the prompt, and whether Codex tolerates a read-only `skills/` |
+| `skills_include_instructions_off` / `skills_search_off` | The planted skill with `skills.include_instructions = false` / `features.skill_search = false` | which setting keeps skills out of the prompt |
+| `memories_default` / `memories_on` | Memories planted under `memories/` with the feature at its default / on (the control) | whether a planted memory reaches the prompt |
 | `network_default` / `network_minimal` | C9: a turn with default features / with the features that make requests turned off | `other_requests` |
 | `auth_api_key_env` | C10a: the provider's key from the environment | the model request's headers |
 | `auth_chatgpt_tokens` / `_jwt` | C10b: `account/login/start` `chatgptAuthTokens` with a token that is not a JWT / an unsigned stand-in JWT, built-in provider, `chatgpt_base_url` on the stub | where requests go |
@@ -222,6 +225,24 @@ Asserted by `protecting_the_codex_home_in_0_171_0`.
   `memories_1`, `queue_1`, `state_5` and `thread_history_1` (`.sqlite`,
   `-shm`, `-wal`); a resume writes `.tmp/`, `sessions/` and the databases.
   The full lists are in the two scenarios' `scenario.json`.
+
+## Prompt content from the Codex home
+
+Asserted by `prompt_content_from_the_codex_home_in_0_171_0`. The stub
+records which planted markers each model request carries.
+
+- **A skill planted in `skills/` reaches the prompt** (the
+  `<skills_instructions>` developer message), whether `skills/` is writable
+  or read-only. **Codex runs with `skills/` read-only**, both after it has
+  installed its bundled skills and when it never could (the directory held
+  only the planted skill).
+- **`skills.include_instructions = false` keeps every skill out of the
+  prompt**, the planted one included. `features.skill_search = false` does
+  not.
+- **A memory planted under `memories/`** (`memory_summary.md`, `MEMORY.md`,
+  `raw_memories.md`) **stays out of the prompt with memories at their
+  default (off)**; with `features.memories = true` and
+  `memories.use_memories = true` (the control) it reaches the prompt.
 
 ## Observed and read from the schema only
 
