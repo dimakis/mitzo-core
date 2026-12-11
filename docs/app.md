@@ -444,7 +444,7 @@ application adds no timer and holds no pending card in memory.
 |---|---|---|
 | Two minutes, as today | Nothing waits long | The cause of the phone study's first problem |
 | Fifteen minutes | Covers a short absence | A card raised in the evening is dead by morning |
-| **Twenty-four hours, set as the kernel's policy value (recommended)** | A card raised at night is live in the morning; a forgotten session still ends its wait | A turn can sit waiting for a day, and says so in the chat list |
+| **Twenty-four hours, set as the kernel's policy value (recommended)** | A card raised at night is live in the morning; a forgotten session still ends its wait | A turn can sit waiting for a day, and says so in the chat list. The kernel's admission would have to hold an approval for as long, so admitting a manifest takes a day (section 10). |
 | No limit while the session is open | Never expires | A forgotten approval holds a turn for ever |
 
 **A question** is a tool call that does not wait. The agent calls it, gets
@@ -539,7 +539,8 @@ a reply, because prose cannot be listed.
   each session. The gateway records the request, passes the hold to
   services, forwards each restart at once and records each receipt. A
   restart can go unadmitted: the gateway may stop part-way, or the kernel
-  may refuse the command as stale because the session moved on. That
+  may refuse the command as stale because the session moved on (a cause
+  that the note's proposed next revision removes, section 10). That
   session is then shown as "stop incomplete". Its hold is in force, it is
   an item in the first group of Needs you, and the owner completes it from
   a device. The gateway does not send the remainder later by itself
@@ -824,8 +825,10 @@ arrives, it is handed over the same way:
   the session is seen at a revision different from the one the command
   names, after which repeating the stored command can only return its
   original receipt or be refused as stale. The kernel's events cannot
-  settle it, because a turn's start records who it is from and not which
-  command started it (section 10).
+  settle it under revision 19, because a turn's start records who it is
+  from and not which command started it. The note's proposed next revision
+  puts the command's ID on those events, which settles it at once
+  (section 10).
 - **The kernel's states replace "live".** A session that has no running
   instance takes a submit and starts one, under its own grant. A closed
   session refuses, and the sender is told. A session the owner stopped holds
@@ -993,17 +996,18 @@ nowhere else.
 
 The kernel design note sets its own gate: no release carries real sessions
 until its launch manifest has passed every admission suite, and the suite
-for network work from inside a session is not designed in full. Before that
-gate the kernel has a prototype milestone, with no network writes. This
-document assumes the application's prototype chats run on that milestone,
-on the owner's own machine, as a prototype and not a release. So:
+for network work from inside a session is not designed in full. **As the
+note stands, that means no real chat before the gate.** Whether the owner's
+own chats may run earlier, on his own machine and with no network, is a
+question before him. The note's proposed next revision recommends yes, once
+every admission suite but the network one has passed. So:
 
 - **Pipelines and work items need no kernel.** They can be used as soon as
   they are built.
 - **Chats need the kernel's core, its event interface and its model relay,
-  at the prototype milestone.** Until the network suite passes, a chat can
-  read, think, edit and commit in its own working copy, and cannot fetch,
-  push or install.
+  and then either the release gate or the owner's yes to that question.**
+  A chat that runs before the network suite passes can read, think, edit
+  and commit in its own working copy, and cannot fetch, push or install.
 - **Daily coding, with pull requests, needs the kernel's network relay and
   the agents' own GitHub principal.**
 - **Chats on another harness, and review by another model family, need a
@@ -1029,6 +1033,10 @@ The smallest application the owner can use every day beside today's app:
 It leaves out seats, messages between agents, pull requests, a second
 account, outside services and rooms. Each is in the order below.
 
+Items 3 and 4 need no kernel. Items 1 and 2 on a real model wait for the
+gate, or for the owner's answer in section 8.1. Until then they run against
+a stub model, which is enough to build and test them and not to use them.
+
 ### 8.3 The order
 
 The owner's daily flows are inferred here from the three studies, not
@@ -1038,7 +1046,7 @@ measured. Decision 8 asks him to correct the list.
 |---|---|---|---|
 | 1 | Check and control background runs | The Pipelines tab works against the orchestrator | The orchestrator's commands and events |
 | 2 | Read and update work | The Work tab, then the work-item tools | Nothing; then tool providers in the kernel's core |
-| 3 | See what needs me and answer it from the phone | Needs you, approvals, notifications | Kernel core and event interface |
+| 3 | See what needs me and answer it from the phone | Needs you, approvals, notifications | Kernel core and event interface; real sessions as section 8.1 says |
 | 4 | Thinking, design and research chats | Chats, with knowledge in the instructions | The same, and the model relay |
 | 5 | Two or more model accounts, with usage | The picker and the accounts page | The relay reporting to the kernel |
 | 6 | A seat with workers on local work | Seats, the open-worker card, the inbox, questions | Tool providers; the fresh start kind |
@@ -1160,22 +1168,24 @@ Outside services, rooms, note capture and the smaller surfaces of section
 
 None of these is agreed unless its row says so.
 
-**Of the kernel.**
+**Of the kernel.** The states below are as the author of the kernel design
+note's next revision reported them. That revision is proposed and not
+accepted, and revision 19 governs until it is.
 
-| Ask | Why | State |
+| Ask | Why | State in the proposed revision |
 |---|---|---|
-| The application's service may read the events, without content, of **every** session | The inbox delivers to any session, and a room's members are opened by the owner. The wording accepted so far lets a service read the sessions it opened and those the installation's configuration names. | Open. Either configuration can name all sessions for a service, or the gateway forwards state events to services. The first is simpler. |
-| A filter on reading and subscribing, by session and by group of event | Section 3.3 | Being added |
-| A read of each session's current state, with the cursor it is as of | Section 3.3 | Planned with the client commands |
-| How the gateway's owner credential and the services' credentials are provisioned | The note leaves provisioning open | Open. One process holding a provider's role and a service's is allowed. |
-| The fresh start kind built, and a rule for which roles may restart a session with a seed | Section 4.6. Until a service may, each fresh context is one tap by the owner. | Open |
-| A steer refused while an earlier steer in the same turn is unread | The gateway and the services each hold back a second steer (sections 4.5 and 5.1), and the two can still race. One refusal in the kernel would replace both rules. | Open; a suggestion |
-| Budget and credential refusals visible in the log | Section 4.9. The note says the relay cannot report them yet. | Being built with the relay |
-| Compaction decoded | The context figure in sections 4.5 and 4.6 | Open |
-| An approval held for its whole policy time, checked on the pinned harness | The admission suite checks minutes; section 4.3 recommends a day | Open |
-| A statement of whether the owner's own chats may run on the prototype milestone, before the release gate | Section 8.1 assumes they may | Open |
-| A way to learn whether a command was admitted without sending it again: a read of a receipt by command ID, or the command's ID on the turn and steer events | Section 5.1: after a lost answer and a "drop", the inbox must not repeat the command while it could still be admitted. Without this, such a row stays "delivery unknown" until its answer arrives or the session is seen at another revision, because the kernel's events do not name the command that started a turn. | Open |
-| One owner command that stops every session | Sections 3.8 and 4.5: "Stop all agents" is one restart for each session, each naming a revision that a busy session outruns, so an emergency stop can end "incomplete" | Open; a suggestion |
+| The application's service may read the events, without content, of **every** session | The inbox delivers to any session, and a room's members are opened by the owner | Before the owner, recommended yes. Until he answers, configuration names the sessions a service may read one by one; the other route is that the gateway forwards state events to services. |
+| A filter on reading and subscribing, by session and by group of event | Section 3.3 | In the proposed client schemas |
+| A read of each session's current state, with the cursor it is as of | Section 3.3 | Named, not yet specified |
+| How the gateway's owner credential and the services' credentials are provisioned | Revision 19 leaves provisioning open | Stated as requirements: one credential for each caller, made at the owner's machine by a local kernel command, and replaced by adding the new one before removing the old. The gateway's owner credential is not a device's login. |
+| The fresh start kind built, and a rule for which roles may restart a session with a seed | Section 4.6 | The fresh start kind is completed. Roles are a closed table, and only the owner restarts. A service restarting with a fresh seed is before the owner, recommended yes for sessions configured for that service with no turn running. Until then each fresh context is one tap. Which build implements it first is not set. |
+| A steer refused while an earlier steer in the same turn is unread | The gateway and the services each hold back a second steer (sections 4.5 and 5.1), and the two can race | Adopted: the kernel refuses it with a reason. The two holders then only wait for the first steer to be read or the turn to end; they no longer have to prevent anything. |
+| Budget and credential refusals visible in the log | Section 4.9. Revision 19 says the relay cannot report them. | Adopted: events the owner's client reads, with reasons for a refused, forbidden or expired credential and for a limit reached, with its reset time when the provider gives one |
+| Compaction decoded | The context figure in sections 4.5 and 4.6 | Defined as content the harness reports. Decoding it is codec work that is not yet scheduled. |
+| An approval held for its whole policy time, checked on the pinned harness | Section 4.3 recommends a day | Answered: the admission suite holds an approval for the manifest's full expiry, and a manifest admitted on a shorter hold has its expiry capped at that hold. So a day's expiry needs a day's hold at admission. |
+| A statement of whether the owner's own chats may run before the release gate | Section 8.1 | Before the owner. As the note stands, no. Recommended yes once every admission suite but the network one passes, with no network. |
+| A way to learn whether a command was admitted without sending it again | Section 5.1: a row left "delivery unknown" | Adopted: every event that a command's step wrote carries the command's ID |
+| One owner command that stops every session | Sections 3.8 and 4.5: a restart names a revision that a busy session outruns | Answered differently: no such command, but a close, a restart and a revoke may omit the session revision, so none is refused as stale |
 
 **Of the orchestrator.** Its commands and events reachable by the gateway;
 its "needs the owner" items as events; the one line on wakes in section
@@ -1244,7 +1254,7 @@ Stop holds a session's inbox (4.5).
   the owner and to the seat that sequences the work: whether seats keep a
   check-in on a clock (decision 7), and where the Pipelines tab is built
   first (section 4.8).
-- **Four points await the owner's answer, and this document will be changed
+- **Six points await the owner's answer, and this document will be changed
   to match each.**
   1. *How a public document may refer to the kernel design note*, which is
      not public. This document cites it by section number and quotes none
@@ -1256,6 +1266,10 @@ Stop holds a session's inbox (4.5).
      owner.]
   4. *Whether seats keep a check-in on a clock* (section 5.2 and
      decision 7). [Awaiting the owner.]
+  5. *Whether the owner's own chats may run before the kernel's release
+     gate* (section 8.1). [Awaiting the owner.]
+  6. *Whether a service may restart a session with a fresh seed* (section
+     4.6), so that a fresh context needs no tap. [Awaiting the owner.]
 - **Three rules came from independent reviews of the rooms design** and
   were taken here because they are the inbox's and the gateway's to keep:
   a check before every delivery attempt, one identity for the owner's post
@@ -1269,9 +1283,9 @@ Stop holds a session's inbox (4.5).
   this document's own rule (section 4.5). It rests on the note's account of
   what the kernel does with steers left unread, which was captured against
   a stub model and not the real one.
-- **That the owner's own chats may run on the kernel's prototype milestone,
-  before its release gate, is an assumption** (section 8.1). It is the
-  owner's call and the kernel's.
+- **The states in section 10 were reported by the author of the kernel
+  design note's proposed next revision.** This document's author has not
+  read that revision, and it is not accepted.
 - **The work-item service's interface was not read.** This document relies
   on the statement, in the kernel design note, that every change names an
   expected revision and carries a request ID.
