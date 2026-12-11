@@ -732,18 +732,13 @@ impl Protocol {
                 });
             }
             OutputMessage::KeepAlive(_) => {}
-            // Integration with main (#27) until #19 types it: reported whole,
-            // as the message Claude Code sent.
-            OutputMessage::CommandLifecycle(_) => {
-                let message = match msg.to_value() {
-                    Value::Object(map) => map,
-                    _ => Map::new(),
-                };
-                events.push_back(Event::Unknown {
-                    turn: self.turn.as_ref().map(|t| t.id),
-                    message,
-                })
-            }
+            // Never starts a turn: a steer's `started` can arrive between
+            // turns, before the turn Claude Code runs for it.
+            OutputMessage::CommandLifecycle(c) => events.push_back(Event::InputState {
+                turn: self.turn.as_ref().map(|t| t.id),
+                command_uuid: c.command_uuid,
+                state: c.state,
+            }),
             OutputMessage::Unknown(map) => events.push_back(Event::Unknown {
                 turn: self.turn.as_ref().map(|t| t.id),
                 message: map,
