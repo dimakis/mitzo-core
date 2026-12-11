@@ -543,14 +543,28 @@ a reply, because prose cannot be listed.
   an item in the first group of Needs you, and the owner completes it from
   a device. The gateway does not send the remainder later by itself
   (rule 5), and services send no part of a stop.
-- **An admitted restart is not yet a stopped session.** The stop's record
-  holds two things for each session: the receipt of its restart, and what
-  the kernel then reported. A session is "stopping" from the receipt until
-  the kernel records it quiesced, and only then "stopped". If the kernel
-  records that it could not be shown stopped, the session says so and is
-  the kernel's own item in Needs you, where retrying or abandoning is the
-  owner's act. A stop is complete when every session in it is stopped, and
-  the screen says how many are not.
+- **A stop is complete when the kernel shows it, whatever the commands
+  answered.** For each session the stop's record keeps three things apart.
+  - *The restart's answer*: admitted, no effect, refused, or none. A
+    restart of a session that is already stopping, or has no instance, has
+    no effect, and the kernel keeps no receipt for that. So a receipt
+    cannot be what "complete" means; on "no effect" the gateway reads the
+    session's current state.
+  - *Commands still out*: any command that was handed over before the stop
+    and has no answer (section 5.1), from either deliverer. It could still
+    be admitted after the stop, until the session is seen at another
+    revision.
+  - *Containment*: the kernel's record that the session is quiesced, or
+    that it could not be shown stopped.
+
+  A session is "stopping" until the kernel records it quiesced, which can
+  wait on a turn that is still cancelling. It is "stopped" only from that
+  record, with no command still out. If the kernel records that it could
+  not be shown stopped, the session says so and is the kernel's own item in
+  Needs you, where retrying or abandoning is the owner's act. If a command
+  that was out is admitted afterwards and starts a turn, the stop is
+  incomplete again and says so. A stop is complete when every session in
+  it is stopped, and the screen says how many are not.
 - **Stop is "stop talking", and says so.** Under the kernel an ordinary
   cancel leaves the instance open, and processes that an interrupted tool
   started may still be running. The stopped chat says that, and offers
@@ -640,9 +654,10 @@ Revision 19 of the kernel design note has a chat run Claude Code only. A
 second harness, Codex, and four kinds of model account (an API key and a
 personal account, for each of two providers) are planned for version 1 in
 the note's next revision. Their design is the harness and accounts proposal
-(`docs/harnesses.md`, pull request 42), and this document invents none of
-it. What follows is what the application does with that proposal as its
-author reported it; where it changes, this section follows it.
+(`docs/harnesses.md`, pull request 42), which is a proposal and has not
+been reviewed. This section follows it and invents none of it: what is
+below is what the application does with that proposal as its author
+reported it, and where the proposal changes, this section changes with it.
 
 - **One list, for chats and pipelines.** Every enrolled account, by name,
   with its kind and its state. A session's relay and a pipeline's model
@@ -766,17 +781,26 @@ the gateway holds his credential (rule 5).
   kernel's receipt or refusal is recorded. The creator's check is told
   which case it is being asked about: a new attempt, or the recovery of an
   attempt that already exists.
+- **Handing over is a step of its own, and it checks again.** The step
+  that records "handed over" reads the row again and asks the creator's
+  check again, and refuses if the row was withdrawn, cancelled or dropped.
+  Withdrawing a stored attempt and handing one over are both writes in the
+  services' store, so one comes first and the other sees it. Without this,
+  a command stored before a stop could be sent after it, and reopen a
+  session the owner had just stopped.
 - **Recovery depends on which moment was reached.** An attempt that was
-  stored and never handed over certainly did not arrive: on "drop" it is
-  cancelled, and nothing is unknown. An attempt that was handed over and
-  has no answer may have started a turn. The inbox asks the check again.
-  On "go" it repeats exactly the stored command, which returns the original
-  receipt if the kernel had admitted it. On "drop" it sends nothing while
-  the command could still be admitted, and the row says "delivery unknown".
-  That is settled in one of two ways: the kernel's events show the turn or
-  steer it started; or the session moves past the revision the command
+  stored and never handed over certainly did not leave: on "drop" it is
+  cancelled, and nothing is unknown. An attempt whose hand-over was
+  recorded and has no answer may have arrived, even if the write itself
+  never happened. The inbox asks the check again. On "go" it repeats
+  exactly the stored command, which returns the original receipt if the
+  kernel had admitted it. On "drop" it sends nothing, and the row says
+  "delivery unknown". That ends in exactly two ways: the answer arrives; or
+  the session is seen at a revision different from the one the command
   names, after which repeating the stored command can only return its
-  original receipt or be refused as stale.
+  original receipt or be refused as stale. The kernel's events cannot
+  settle it, because a turn's start records who it is from and not which
+  command started it (section 10).
 - **The kernel's states replace "live".** A session that has no running
   instance takes a submit and starts one, under its own grant. A closed
   session refuses, and the sender is told. A session the owner stopped holds
@@ -1068,7 +1092,7 @@ No application slice asks for a change to the judge.
 | 7 | **Needs you, kernel rows** | One fixture for each row of the kernel's table of what needs the owner gives exactly one item, with the command that resolves it. The count equals the list. A source that fails shows "couldn't check" with its name. Dropping the derived index and rebuilding gives the same list. With the sources at different cursors, each item shows each source as of its own cursor, and two devices that have caught up on every feed show the same list. |
 | 8 | **Approval cards** | An approval answered after thirty minutes works. Answered on one device, it leaves a second on the next event. An expired approval stays listed; "Ask again" submits one standard turn. A late answer shows the kernel's receipt. "Switch to Auto" sends a mode change and the waiting approval resolves by the kernel's rule. The gateway restarting with an approval pending changes nothing. |
 | 9 | **Chat transcript** | A recorded session renders to a stable result. A long chat opens at its end and pages backwards. Content is rendered and never interpreted: a fixture whose content imitates an approval card produces no card. |
-| 10 | **Writing, steering and stopping** | Each steer outcome shows its sentence and its action. A message sent offline is delivered once on return. A second message sent while a steer is unread is held, and is sent when that steer is read or the turn ends; at no point are two of the owner's steers unread in one turn. A held message can be taken back. A steer the kernel records as not delivered goes as the next turn with the same text; one recorded as discarded or unknown is not sent again without the owner. A cancel naming a turn that has ended says so and cancels nothing. A waiting message names the operation in flight. A stopped chat says that processes may still be running; "Stop everything" restarts the instance and shows "stopping" until containment reports. With services down, Stop still cancels the turn, "Stop everything" and "Stop all agents" still restart, and the chat says the hold is not confirmed. A stop whose restart is refused as stale, or whose gateway stops part-way, shows "stop incomplete" for that session, keeps its hold, and sends nothing more until a device completes it. A session whose restart was admitted shows "stopping" until the kernel records it quiesced, and "could not be shown stopped" if the kernel records that. |
+| 10 | **Writing, steering and stopping** | Each steer outcome shows its sentence and its action. A message sent offline is delivered once on return. A second message sent while a steer is unread is held, and is sent when that steer is read or the turn ends; at no point are two of the owner's steers unread in one turn. A held message can be taken back. A steer the kernel records as not delivered goes as the next turn with the same text; one recorded as discarded or unknown is not sent again without the owner. A cancel naming a turn that has ended says so and cancels nothing. A waiting message names the operation in flight. A stopped chat says that processes may still be running; "Stop everything" restarts the instance and shows "stopping" until containment reports. With services down, Stop still cancels the turn, "Stop everything" and "Stop all agents" still restart, and the chat says the hold is not confirmed. A stop whose restart is refused as stale, or whose gateway stops part-way, shows "stop incomplete" for that session, keeps its hold, and sends nothing more until a device completes it. A session whose restart was admitted shows "stopping" until the kernel records it quiesced, including while its turn is still cancelling, and "could not be shown stopped" if the kernel records that. A restart that has no effect, because the session already had no instance, shows "stopped" from the session's state and not from a receipt. A command handed over before a stop and admitted after it makes the stop incomplete again. |
 | 11 | **Chat list and names** | No row in any fixture is untitled. Chats that need the owner sort first. Each kernel session state has its own wording, and "waiting for you" is never shown as working. A chat opened by another is nested under it. |
 
 **Wave 2. When the kernel's core and event interface run a session against
@@ -1087,7 +1111,7 @@ a stub model.**
 | 15 | **Services as a provider**: the tool table with each tool's class and marks; idempotency by operation ID | A handler killed after its effect and called again has one effect. While services are down, a tool call is denied as the kernel specifies and the turn goes on. A tool missing from the table cannot be called. |
 | 16 | **Work-item tools** | A change against a stale revision returns a typed conflict. A write made by today's app in between is never overwritten. A result over the bound is cut, and a ranged read returns the rest. Neither process opens the service's store. |
 | 17 | **Knowledge** | The digest in the launch record equals the digest of the compiled instructions. A new publication reaches the next instance and not a running one. With no verified publication, opening says so. The read tool names the revision it answered from. |
-| 18 | **The session inbox** | A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. One killed after it was handed over is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until the kernel's events show what it started, or the session has moved past the command's revision and the repeat returns the original receipt or a stale refusal. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A row withdrawn by its creator is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. After a start, services deliver nothing until the gateway has sent the current holds, so a hold placed while services were down is in force before the first delivery. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
+| 18 | **The session inbox** | A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. An attempt paused between being stored and being handed over, while a stop drops its row and restarts a recipient that had no instance, is refused at the hand-over and never sent. One killed after its hand-over was recorded is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until its answer arrives, or the session is seen at another revision and the repeat returns the original receipt or a stale refusal. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A row withdrawn by its creator is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. After a start, services deliver nothing until the gateway has sent the current holds, so a hold placed while services were down is in force before the first delivery. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
 | 19 | **Messages between agents** | A recipient with no running instance is started. A running recipient is steered when the row allows it. The recipient's input shows the sender's session as its origin. The sender's result says recorded or written, and nothing more. |
 | 20 | **Questions to the owner** | The tool returns at once. The question is in the second group of Needs you and survives restarts of both processes. The same question asked again replaces the first. The answer is kept in the gateway's store and reaches the session as the owner's input. An answer that cannot be delivered says why and can be sent again. |
 | 21 | **Seats and the seat card** | The card's counts come from kernel events alone. A worker waiting on an approval counts under "needs you". An address resolves to the seat's session. The seat's name appears once. An edit to a seat reaches services only through the gateway's channel. |
@@ -1124,7 +1148,7 @@ None of these is agreed unless its row says so.
 | Compaction decoded | The context figure in sections 4.5 and 4.6 | Open |
 | An approval held for its whole policy time, checked on the pinned harness | The admission suite checks minutes; section 4.3 recommends a day | Open |
 | A statement of whether the owner's own chats may run on the prototype milestone, before the release gate | Section 8.1 assumes they may | Open |
-| A way to learn whether a command was admitted without sending it again: a read of a receipt by command ID, or the command's ID on the turn and steer events | Section 5.1: after a lost answer and a "drop", the inbox must not repeat the command while it could still be admitted. Without this, such a row stays "delivery unknown" until the session moves past the command's revision. | Open |
+| A way to learn whether a command was admitted without sending it again: a read of a receipt by command ID, or the command's ID on the turn and steer events | Section 5.1: after a lost answer and a "drop", the inbox must not repeat the command while it could still be admitted. Without this, such a row stays "delivery unknown" until its answer arrives or the session is seen at another revision, because the kernel's events do not name the command that started a turn. | Open |
 | One owner command that stops every session | Sections 3.8 and 4.5: "Stop all agents" is one restart for each session, each naming a revision that a busy session outruns, so an emergency stop can end "incomplete" | Open; a suggestion |
 
 **Of the orchestrator.** Its commands and events reachable by the gateway;
@@ -1210,8 +1234,10 @@ Stop holds a session's inbox (4.5).
   a check before every delivery attempt, one identity for the owner's post
   in a room, and a stop as one recorded request (sections 4.5, 5.1 and
   5.4). The same review refined two of them: an attempt's three recorded
-  moments, and a stop that is complete only when the kernel reports each
-  session stopped.
+  moments, with a hand-over that checks again; and a stop that is complete
+  only when the kernel reports each session quiesced, whatever its
+  commands answered. This document's author has those refinements from the
+  rooms design's author and has not read the review itself.
 - **Holding the owner's second message until his first steer is read** is
   this document's own rule (section 4.5). It rests on the note's account of
   what the kernel does with steers left unread, which was captured against
