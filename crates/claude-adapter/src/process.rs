@@ -127,7 +127,7 @@ impl Transport {
                 stdout: Box::new(pipes.stdout),
                 process: Box::new(HarnessProcess { live }),
             }),
-            Started::LaunchFailed(report) => HarnessStart::LaunchFailed(Box::new(report)),
+            Started::LaunchFailed(report) => HarnessStart::LaunchFailed(report),
         })
     }
 

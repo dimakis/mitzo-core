@@ -732,6 +732,18 @@ impl Protocol {
                 });
             }
             OutputMessage::KeepAlive(_) => {}
+            // Integration with main (#27) until #19 types it: reported whole,
+            // as the message Claude Code sent.
+            OutputMessage::CommandLifecycle(_) => {
+                let message = match msg.to_value() {
+                    Value::Object(map) => map,
+                    _ => Map::new(),
+                };
+                events.push_back(Event::Unknown {
+                    turn: self.turn.as_ref().map(|t| t.id),
+                    message,
+                })
+            }
             OutputMessage::Unknown(map) => events.push_back(Event::Unknown {
                 turn: self.turn.as_ref().map(|t| t.id),
                 message: map,
