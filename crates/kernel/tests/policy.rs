@@ -754,3 +754,24 @@ fn a_provider_may_put_input_only_into_a_child_it_opened_or_a_configured_session(
     assert_eq!(submit(&mut rig, other), Err(Refusal::Forbidden));
     assert_eq!(rig.events.steps().len(), steps);
 }
+
+/// CEN-C65A3205285A on the provider-open path: the provider's authority for
+/// an open is decided first, so an open that matches no operation it serves
+/// is `not_approved` before any other state is told (here, that the harness
+/// kind it names is not admitted, or that the account is not enrolled).
+#[test]
+fn a_providers_open_that_matches_no_operation_is_not_approved_before_anything_else() {
+    let (mut rig, s, _) = ready(Mode::Auto);
+    let child = open_config();
+    inband(&mut rig, s, "open1", "open_session", child.clone());
+    let pending = rig.op(s, "open1");
+    for (field, value) in [("harness", "nonesuch"), ("account", "nobody")] {
+        let mut cfg = child.clone();
+        cfg[field] = json!(value);
+        assert_eq!(
+            provider_open(&mut rig, &cfg, Some(pending)),
+            Err(Refusal::NotApproved),
+            "{field}"
+        );
+    }
+}

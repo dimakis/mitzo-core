@@ -984,3 +984,51 @@ fn origin_a_services_steer_goes_only_to_a_session_configured_for_it() {
         }
     );
 }
+
+/// CEN-C65A3205285A: a service's or a provider's steer to a session it may
+/// not reach is `forbidden` at step 3, whether or not the session exists and
+/// whatever turn or instance it names; only a reachable session's turn is
+/// judged (`stale`).
+#[test]
+fn step_3_a_steer_to_an_unreachable_session_is_forbidden_before_it_is_judged() {
+    let mut rig = steering();
+    let named = rig.open_ready();
+    assert_eq!(
+        named,
+        SessionId(1),
+        "the session configured for the service"
+    );
+    let tn = rig.turn(named, "x");
+    let other = rig.open_ready();
+    let to = rig.turn(other, "y");
+    let service = Caller::Service(ProviderName::new(SERVICE));
+    let provider = Caller::Provider(provider());
+    let stranger = TurnId(0xdead_beef);
+    let mut missing = steer_cmd(&rig, other, to, "hi");
+    missing["session"] = json!(99);
+    let cases = [
+        (steer_cmd(&rig, other, to, "hi"), "exists, its running turn"),
+        (
+            steer_cmd(&rig, other, stranger, "hi"),
+            "exists, another turn",
+        ),
+        (missing, "does not exist"),
+    ];
+    let steps = rig.events.steps().len();
+    for (cmd, what) in cases {
+        for caller in [&service, &provider] {
+            assert_eq!(
+                rig.send_as(caller, cmd.clone()),
+                Err(Refusal::Forbidden),
+                "{caller:?}: {what}"
+            );
+        }
+    }
+    assert_eq!(rig.events.steps().len(), steps);
+    // A reachable session naming a turn that is not its own: `stale`.
+    assert_eq!(
+        rig.send_as(&service, steer_cmd(&rig, named, stranger, "hi")),
+        Err(Refusal::Stale)
+    );
+    let _ = tn;
+}
