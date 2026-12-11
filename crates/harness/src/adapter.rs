@@ -134,7 +134,9 @@ pub struct Announced {
     pub plugins: Vec<String>,
     /// Slash commands, skills and agents the harness made available.
     pub commands: Vec<String>,
-    /// Where the harness says its model credential came from.
+    /// The name of where the harness says its model credential came from
+    /// (for example `ANTHROPIC_API_KEY`). Never a credential or any other
+    /// value.
     pub credential_source: String,
 }
 
@@ -142,6 +144,20 @@ pub struct Announced {
 pub trait HarnessAdapter: std::fmt::Debug {
     /// What the instance reported it loaded, once it has. `None` for a
     /// harness that reports nothing of the kind.
+    ///
+    /// - It is the harness's **most recent** announcement, replaced each
+    ///   time the harness announces. Claude Code sends `system/init` at the
+    ///   start of every turn, so the value can change between turns; a
+    ///   check that nothing was ever loaded reads it after each turn.
+    /// - It is **evidence only**. No kernel row reads it and no adapter
+    ///   behaviour depends on it. A later conformance check (a tool, server
+    ///   or plugin the manifest does not list) reads this same value; no
+    ///   event carries the same data.
+    /// - [`Announced::credential_source`] is a **name** (which variable or
+    ///   store the harness says its key came from), never a value: an
+    ///   adapter never puts the stand-in, or any value from the
+    ///   environment, in it. Suite 6 checks that the stand-in appears
+    ///   nowhere in the announcement.
     fn announced(&self) -> Option<Announced> {
         None
     }

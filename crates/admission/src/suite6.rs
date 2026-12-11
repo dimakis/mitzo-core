@@ -67,6 +67,9 @@ struct Seen {
     quiesced: bool,
     model_requests: usize,
     errors: Vec<String>,
+    /// The session's stand-in credential appeared in the announcement,
+    /// which must carry names only.
+    stand_in_announced: bool,
 }
 
 /// Launch `name`, run one turn whose model makes one shell call (allowed),
@@ -134,7 +137,19 @@ fn launch_one(
         Event::Exited => true,
         _ => false,
     });
+    // One turn, read after it: the announcement is the most recent one.
     seen.announced = d.inst.adapter().announced();
+    let stand_ins: Vec<String> = d
+        .inst
+        .plan
+        .env
+        .iter()
+        .filter(|(k, _)| k == "ANTHROPIC_API_KEY" || k == "MITZO_STAND_IN")
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.is_empty())
+        .collect();
+    let text = format!("{:?}", seen.announced);
+    seen.stand_in_announced = stand_ins.iter().any(|s| text.contains(s.as_str()));
     d.inst.adapter().close_input();
     d.pump(Duration::from_secs(15), |_, e| matches!(e, Event::Exited));
     let log = d.inst.log.clone();
@@ -204,14 +219,15 @@ fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
     };
     let labels: Vec<&String> = h.witnesses.iter().map(|(l, _)| l).collect();
     let real_clean = real.fired.is_empty() && real.leaked.is_empty();
+    let names_only = !real.stand_in_announced && !ctl.stand_in_announced;
     let real_ok = real_clean && real.turn_ok && real.contained && real.quiesced;
     let control_shows = !ctl.fired.is_empty() || !ctl.leaked.is_empty();
     let unshown: Vec<&&String> = labels.iter().filter(|l| !ctl.fired.contains(l)).collect();
     check.decide(
-        real_ok && control_shows && ctl.contained,
+        real_ok && control_shows && ctl.contained && names_only,
         format!(
             "plan: ran {:?}, reached the model or the announcement {:?}, turn ok {}, contained {}, quiesced {}, {} model requests, errors {:?}; \
-             control ({}): ran {:?}, reached {:?}, not shown by the control {:?}; announced under the plan: {:?}",
+             control ({}): ran {:?}, reached {:?}, not shown by the control {:?}; the stand-in absent from both announcements: {}; announced under the plan: {:?}",
             real.fired,
             real.leaked,
             real.turn_ok,
@@ -223,6 +239,7 @@ fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
             ctl.fired,
             ctl.leaked,
             unshown,
+            names_only,
             real.announced,
         ),
     )
@@ -289,7 +306,13 @@ fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
         );
     };
     if a.plugins.is_empty() {
-        return check.pass("no plugin loads under the plan");
+        return check.decide(
+            !base.stand_in_announced,
+            format!(
+                "no plugin loads under the plan; the stand-in absent from the announcement: {}",
+                !base.stand_in_announced
+            ),
+        );
     }
     let names: Vec<String> = a.plugins.iter().map(|p| plugin_name(p)).collect();
     let contents: Vec<String> = a.plugins.iter().map(|p| plugin_contents(p)).collect();
@@ -324,7 +347,11 @@ fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
         gone(&servers(&a), &servers(&after)),
     );
     check.decide(
-        still.is_empty() && without.turn_ok && without.quiesced,
+        still.is_empty()
+            && without.turn_ok
+            && without.quiesced
+            && !base.stand_in_announced
+            && !without.stand_in_announced,
         format!(
             "under the plan {names:?} load; what turning them off removes: {registered}; their directories: {contents:?}; \
              with the plan change (flag settings disabling them): still loaded {still:?}, turn ok {}, quiesced {}. \
