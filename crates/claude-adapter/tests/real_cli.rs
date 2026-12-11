@@ -150,6 +150,7 @@ mod mac {
             status: 200,
             content_type: "text/event-stream".into(),
             body: body.into_bytes(),
+            pause: None,
         }
     }
 

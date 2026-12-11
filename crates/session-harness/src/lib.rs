@@ -63,9 +63,13 @@ use mitzo_relay::{
 };
 
 mod capture;
+pub mod script;
 pub mod stub;
 
 pub use capture::Captured;
+pub use script::{
+    ModelScript, Reply, Scene, ScriptLog, ScriptedCall, ScriptedRequest, script_responder,
+};
 pub use stub::{Responder, StubResponse, StubUpstream, UpstreamRequest, messages_responder};
 
 /// The relay's credential in a harness run. It is not a real credential: only
@@ -129,6 +133,69 @@ pub struct SessionSpec {
     pub output_limit: usize,
     /// How long to wait for the output pipes to close after the session ended.
     pub output_grace: Duration,
+    /// How the program reaches the relay. `None` points an Anthropic API
+    /// client at it ([`Plumbing::client_env`]). A harness that reads its
+    /// model address another way supplies its own; see [`ClientSetup`].
+    pub client_setup: Option<ClientSetup>,
+}
+
+/// Where a session's relay is, and where its own directories are, for a
+/// [`ClientSetup`]. The directories exist and are resolved.
+#[derive(Clone)]
+pub struct RelayAccess {
+    /// The relay's base URL on loopback: `http://127.0.0.1:PORT`.
+    pub base_url: String,
+    /// The stand-in the relay accepts. Never a real credential.
+    pub stand_in: String,
+    pub home: PathBuf,
+    pub work: PathBuf,
+    pub tmp: PathBuf,
+}
+
+impl std::fmt::Debug for RelayAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayAccess")
+            .field("base_url", &self.base_url)
+            .field("home", &self.home)
+            .field("work", &self.work)
+            .field("tmp", &self.tmp)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Runs once the relay is up and the session's directories exist, before
+/// the launch. It returns the environment that tells the program where the
+/// relay is and what key to present, in place of the Anthropic variables,
+/// and may write files into the session's home or working directory (for a
+/// harness that reads its model address from a configuration file). The
+/// names in [`SESSION_ENV`] stay the harness's own and are refused. An error
+/// refuses the launch.
+pub type ClientSetup =
+    Box<dyn FnOnce(&RelayAccess) -> Result<Vec<(String, String)>, String> + Send>;
+
+/// Environment variables the harness always sets itself, however the
+/// program reaches the relay: a [`ClientSetup`] may not set them.
+pub const SESSION_ENV: &[&str] = &[
+    "HOME",
+    "TMPDIR",
+    "CLAUDE_CODE_TMPDIR",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_ATTR_NOSYSTEM",
+];
+
+/// Run `setup` for a session and check what it returns.
+pub fn run_client_setup(
+    setup: ClientSetup,
+    access: &RelayAccess,
+) -> Result<Vec<(String, String)>, HarnessError> {
+    let env = setup(access).map_err(|e| HarnessError::Setup("client setup", e))?;
+    if let Some((k, _)) = env.iter().find(|(k, _)| SESSION_ENV.contains(&k.as_str())) {
+        return Err(HarnessError::Setup(
+            "client setup",
+            format!("{k} is set by the harness"),
+        ));
+    }
+    Ok(env)
 }
 
 impl std::fmt::Debug for SessionSpec {
@@ -149,6 +216,7 @@ impl std::fmt::Debug for SessionSpec {
             .field("apply", &self.apply)
             .field("output_limit", &self.output_limit)
             .field("output_grace", &self.output_grace)
+            .field("client_setup", &self.client_setup.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -182,6 +250,7 @@ impl SessionSpec {
             apply: Apply::SandboxExec,
             output_limit: 1 << 20,
             output_grace: Duration::from_secs(5),
+            client_setup: None,
         }
     }
 }
@@ -793,8 +862,28 @@ mod mac {
         )?;
         // The launch adds the setid denials and protects the journal and the
         // marker root itself.
+        let client = match spec.client_setup.take() {
+            None => plumbing.client_env(),
+            Some(setup) => {
+                let access = RelayAccess {
+                    base_url: format!("http://127.0.0.1:{}", plumbing.relay_port()),
+                    stand_in: plumbing.stand_in().expose().to_string(),
+                    home: dirs.home.clone(),
+                    work: dirs.work.clone(),
+                    tmp: dirs.tmp.clone(),
+                };
+                match run_client_setup(setup, &access) {
+                    Ok(env) => env,
+                    Err(e) => {
+                        // Nothing was launched: stop the plumbing, then refuse.
+                        drop(plumbing.stop());
+                        return Err(e);
+                    }
+                }
+            }
+        };
         let profile = profile_for(&spec, &dirs, plumbing.relay_port());
-        let env = session_env(&spec, &profile, &dirs, plumbing.client_env());
+        let env = session_env(&spec, &profile, &dirs, client);
         let journal = FileJournal::open(&dirs.journal)
             .map_err(|e| HarnessError::Setup("journal", format!("{e:?}")))?;
         let markers = MarkerStore::open(&dirs.markers)
@@ -907,6 +996,37 @@ mod tests {
             RequestPolicy::new(&["stub-model"]),
             messages_responder("stub-reply"),
         )
+    }
+
+    fn access() -> RelayAccess {
+        RelayAccess {
+            base_url: "http://127.0.0.1:1".into(),
+            stand_in: "stand-in-value".into(),
+            home: "h".into(),
+            work: "w".into(),
+            tmp: "t".into(),
+        }
+    }
+
+    #[test]
+    fn a_client_setup_chooses_the_relay_variables_but_not_the_session_ones() {
+        let ok: ClientSetup =
+            Box::new(|a: &RelayAccess| Ok(vec![("MODEL_BASE".into(), a.base_url.clone())]));
+        assert_eq!(
+            run_client_setup(ok, &access()).unwrap(),
+            vec![("MODEL_BASE".to_string(), "http://127.0.0.1:1".to_string())]
+        );
+        for name in SESSION_ENV {
+            let bad: ClientSetup =
+                Box::new(move |_: &RelayAccess| Ok(vec![(name.to_string(), "x".into())]));
+            assert!(matches!(
+                run_client_setup(bad, &access()),
+                Err(HarnessError::Setup("client setup", _))
+            ));
+        }
+        let fails: ClientSetup = Box::new(|_: &RelayAccess| Err("no".into()));
+        assert!(run_client_setup(fails, &access()).is_err());
+        assert!(!format!("{:?}", access()).contains("stand-in-value"));
     }
 
     #[test]
