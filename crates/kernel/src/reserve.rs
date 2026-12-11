@@ -309,6 +309,13 @@ impl Ledger {
             // B1 refuses `capacity` if they cannot be); a count step R1
             // resumes is paid for by the start's share.
             BudgetCount { resumed: true, .. } => Payer::Start,
+            // Section 3.10: the carried records are written by the rotation
+            // itself, into a new generation that must hold them; no
+            // allowance pays for them.
+            StoreRotated { .. }
+            | CarriedEpoch { .. }
+            | CarriedAbandoned { .. }
+            | CarriedBudget { .. } => Payer::Start,
             BudgetCount { .. } | BudgetDay { .. } => Payer::Admission,
             // A refusal in a turn is paid for by the turn's allowance, and
             // outside a turn by the launch's: one for each reason.
@@ -340,6 +347,11 @@ impl Ledger {
         match record {
             Record::OpProposed { op, .. } => {
                 self.ops.insert(*op, cfg.operation());
+            }
+            // An abandoned session carried into a new generation keeps room
+            // for its one owed record, as it did in the old one.
+            Record::CarriedAbandoned { session, .. } => {
+                self.kept.insert(*session, cfg.abandoned_keeps());
             }
             Record::TurnStarted { turn, .. } | Record::TurnWaiting { turn, .. } => {
                 self.turns.entry(*turn).or_insert(cfg.turn());

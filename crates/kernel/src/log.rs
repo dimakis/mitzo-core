@@ -15,12 +15,12 @@ use std::fs::File;
 use std::path::Path;
 
 use mitzo_journal::{
-    AppendError, Capacity, Envelope, FailStop, FlushError, Funding, Storage, Store, StoreError,
-    Tail,
+    AppendError, Capacity, Envelope, FailStop, FlushError, Funding, RotationPolicy, RotationView,
+    Storage, Store, StoreError, Tail,
 };
 
 use crate::ids::{Generation, Position};
-use crate::record::{STEP_VERSION, Step};
+use crate::record::{Digest, STEP_VERSION, Step};
 
 /// Step R0's exclusive lock on the data directory. Held for the kernel's life.
 #[derive(Debug)]
@@ -135,9 +135,51 @@ impl fmt::Display for CommitError {
 
 impl std::error::Error for CommitError {}
 
+/// Why a rotation did not happen.
+#[derive(Debug)]
+pub enum RotateError {
+    /// The carried records do not fit the new generation's capacity, or
+    /// one is too large. Nothing changed.
+    Capacity(String),
+    /// The device failed, or the latch was already tripped. The store's
+    /// state is settled by recovery at the next start (section 3.10).
+    Storage(String),
+}
+
+impl fmt::Display for RotateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Capacity(why) => write!(f, "the carried records do not fit: {why}"),
+            Self::Storage(why) => write!(f, "storage failed: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for RotateError {}
+
+/// Section 3.10: the kernel's rotation policy. The kernel decides whether a
+/// rotation is allowed before it asks the store; the policy hands over the
+/// carried list it built, one step to an envelope.
+struct Carry<'a> {
+    steps: &'a [Step],
+}
+
+impl RotationPolicy for Carry<'_> {
+    fn carry(&mut self, _view: &RotationView) -> Result<Vec<Envelope>, String> {
+        Ok(self
+            .steps
+            .iter()
+            .map(|s| Envelope::new(STEP_VERSION, s.encode()))
+            .collect())
+    }
+}
+
 /// The kernel's log.
 pub struct KernelLog<S: Storage> {
     store: Store<S>,
+    /// The digest of the current generation's last record's payload, for
+    /// `store.rotated` (section 3.10).
+    last_digest: Option<Digest>,
 }
 
 impl<S: Storage> fmt::Debug for KernelLog<S> {
@@ -165,6 +207,7 @@ impl<S: Storage + Clone> KernelLog<S> {
         let mut torn_tail = false;
         let mut removed_uncommitted = Vec::new();
         let mut cleanup_failures = Vec::new();
+        let mut last_digest = None;
         if let Some(rec) = recovery {
             removed_uncommitted = rec.removed_uncommitted.clone();
             cleanup_failures = rec
@@ -183,6 +226,7 @@ impl<S: Storage + Clone> KernelLog<S> {
                 let step = Step::decode(&r.envelope.payload).map_err(|e| {
                     OpenError::Untrusted(format!("record {} does not decode: {e}", r.seq))
                 })?;
+                last_digest = Some(Digest::of(&r.envelope.payload));
                 steps.push((Position(r.seq), step));
             }
         }
@@ -194,7 +238,7 @@ impl<S: Storage + Clone> KernelLog<S> {
         }
         let generation = Generation(store.generation());
         Ok((
-            Self { store },
+            Self { store, last_digest },
             Replayed {
                 steps,
                 torn_tail,
@@ -211,6 +255,7 @@ impl<S: Storage> KernelLog<S> {
     /// is durable.
     pub fn commit(&mut self, step: &Step, funding: Funding) -> Result<Position, CommitError> {
         let envelope = Envelope::new(STEP_VERSION, step.encode());
+        let digest = Digest::of(&envelope.payload);
         let journal = self.store.journal();
         let appended = match journal.append(&envelope, funding) {
             Ok(a) => a,
@@ -219,7 +264,10 @@ impl<S: Storage> KernelLog<S> {
             Err(e) => return Err(CommitError::Storage(e.to_string())),
         };
         match journal.flush() {
-            Ok(receipt) if receipt.durable_through > appended.seq => Ok(Position(appended.seq)),
+            Ok(receipt) if receipt.durable_through > appended.seq => {
+                self.last_digest = Some(digest);
+                Ok(Position(appended.seq))
+            }
             Ok(_) => Err(CommitError::Storage(
                 "flush receipt does not cover the step".to_owned(),
             )),
@@ -242,6 +290,36 @@ impl<S: Storage> KernelLog<S> {
     /// The current generation.
     pub fn generation(&self) -> Generation {
         Generation(self.store.generation())
+    }
+
+    /// The digest of the current generation's last record, if it has one.
+    pub fn last_digest(&self) -> Option<Digest> {
+        self.last_digest
+    }
+
+    /// Section 3.10: the handoff is one rename. Start a new generation of
+    /// `capacity` bytes whose first records are `carried`, one step to an
+    /// envelope; the old generation is not written. Returns the new
+    /// generation and the position of its first record.
+    pub fn rotate(
+        &mut self,
+        carried: &[Step],
+        capacity: u64,
+    ) -> Result<(Generation, Position), RotateError> {
+        let rotated = self
+            .store
+            .rotate(&mut Carry { steps: carried }, capacity)
+            .map_err(|e| match e {
+                StoreError::CarryTooLarge { .. }
+                | StoreError::CarryRecordTooLarge { .. }
+                | StoreError::CapacityTooSmall { .. }
+                | StoreError::Refused(_) => RotateError::Capacity(e.to_string()),
+                other => RotateError::Storage(other.to_string()),
+            })?;
+        self.last_digest = carried
+            .last()
+            .map(|s| Digest::of(&Envelope::new(STEP_VERSION, s.encode()).payload));
+        Ok((Generation(rotated.generation), Position(rotated.first_seq)))
     }
 }
 

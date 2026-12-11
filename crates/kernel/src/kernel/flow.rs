@@ -2537,6 +2537,18 @@ impl<S: Storage> Kernel<S> {
         now: u64,
     ) -> Result<(), Refusal> {
         let Some(o) = self.state.ops.get(&op).cloned() else {
+            // Section 3.10: an answer about an operation of another
+            // generation, or of none, is dropped and counted.
+            self.diagnose(Diagnostic {
+                stage: "provider",
+                code: if op.generation != self.log.generation().0 {
+                    "other_generation"
+                } else {
+                    "query_answer_unknown"
+                },
+                session: None,
+                detail: op.to_string(),
+            });
             return Ok(());
         };
         let unknown = matches!(o.state, OpState::OutcomeUnknown { .. }) && o.kind == OpKind::K;

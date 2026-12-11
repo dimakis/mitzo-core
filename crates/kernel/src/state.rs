@@ -122,6 +122,46 @@ pub struct Session {
 }
 
 impl Session {
+    /// Section 3.10: an abandoned session carried into a new generation.
+    /// Only what the carried list holds is known; it is never opened again.
+    fn carried(id: SessionId, instance: InstanceNo, launch: LaunchParams) -> Self {
+        Self {
+            id,
+            state: SessionState::Abandoned,
+            revision: SessionRevision(1),
+            policy: PolicyRevision(1),
+            mode: Mode::Ask,
+            overrides: BTreeSet::new(),
+            revoked: true,
+            grant_expiry: None,
+            write_roots: BTreeSet::new(),
+            released_up_to: None,
+            budget: 0,
+            count_written: 0,
+            harness: String::new(),
+            account: String::new(),
+            model: String::new(),
+            pending: PendingLaunch::default(),
+            launch_start: None,
+            seeds: BTreeMap::new(),
+            used_ids: BTreeSet::new(),
+            instance,
+            launch,
+            cleaned: false,
+            close_requested: false,
+            restart_requested: false,
+            retries: 0,
+            opening_at: 0,
+            turn: None,
+            pause_accum: 0,
+            pause_since: None,
+            opener: Opener::Owner,
+            backend: String::new(),
+            manifest: Digest([0; 32]),
+            instructions: Digest([0; 32]),
+        }
+    }
+
     /// Row 23: the time the native deadline's clock has been paused, up to
     /// `now`.
     pub fn paused(&self, now: u64) -> u64 {
@@ -158,6 +198,9 @@ pub struct State {
     pub day: Option<i64>,
     /// Row B1 and step R1: the day's last written count.
     pub day_written: u64,
+    /// Section 3.10: the lowest session ID a rotation's carried records
+    /// say is unused.
+    pub session_floor: u64,
     /// Rows B2 and B3: the refusals recorded, by session, scope and reason.
     pub refusals: BTreeSet<(SessionId, RefusalScope, RefusalKind)>,
     /// The reserve's allowances.
@@ -340,6 +383,7 @@ impl State {
             day: None,
             day_written: 0,
             refusals: BTreeSet::new(),
+            session_floor: 1,
             ledger: Ledger::default(),
             ops: BTreeMap::new(),
             turns: BTreeMap::new(),
@@ -381,7 +425,8 @@ impl State {
 
     /// The next session ID.
     pub fn next_session(&self) -> SessionId {
-        SessionId(self.sessions.keys().next_back().map_or(1, |s| s.0 + 1))
+        let after = self.sessions.keys().next_back().map_or(1, |s| s.0 + 1);
+        SessionId(after.max(self.session_floor))
     }
 
     /// Reservations no launch may be given (section 3.5): every launch not
@@ -954,6 +999,35 @@ impl State {
                 }
             }
             BudgetCap { value, .. } => self.daily_cap = *value,
+            // Section 3.10: the new generation starts from its carried list.
+            StoreRotated { .. } => {}
+            CarriedEpoch {
+                epoch,
+                next_session,
+            } => {
+                self.max_epoch = self.max_epoch.max(*epoch);
+                self.session_floor = self.session_floor.max(next_session.0);
+            }
+            CarriedAbandoned {
+                session,
+                instance,
+                launch,
+            } => {
+                self.sessions.insert(
+                    *session,
+                    Session::carried(*session, *instance, launch.clone()),
+                );
+            }
+            CarriedBudget {
+                cap,
+                day,
+                day_count,
+                ..
+            } => {
+                self.daily_cap = *cap;
+                self.day = day.as_deref().and_then(crate::budget::parse_day);
+                self.day_written = *day_count;
+            }
             BudgetCount {
                 session,
                 day,
