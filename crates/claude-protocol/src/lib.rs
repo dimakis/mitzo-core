@@ -58,4 +58,4 @@ pub const CLAUDE_CODE_VERSION: &str = "2.1.322";
 /// Members of a known message that this crate does not name.
 pub type Extra = serde_json::Map<String, serde_json::Value>;
 
-pub use open_enum::{PermissionMode, ResultSubtype};
+pub use open_enum::{CommandState, PermissionMode, ResultSubtype};
