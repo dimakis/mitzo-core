@@ -1,9 +1,12 @@
 //! `mitzo-relay`: run one session's relay as a child of the kernel.
 //!
 //! ```text
-//! mitzo-relay --name NAME --budget N --model ID [--model ID ...] [--profile NAME]
-//!     [--access-log PATH]
+//! mitzo-relay --name NAME --model ID [--model ID ...] [--profile NAME]
+//!     [--answer-timeout SECONDS] [--access-log PATH]
 //! ```
+//!
+//! The relay keeps no budget: it asks its host before every forward, over
+//! its standard input and output (`mitzo_relay::control::wire`).
 //!
 //! The request policy ([`mitzo_relay::RequestPolicy`]) is default deny: the
 //! relay accepts only the listed models, user-defined tools, inline content,
@@ -24,18 +27,23 @@
 //! end
 //! ```
 //!
-//! On success the relay prints `READY <port>` on standard output. It stops
-//! when standard input reaches end of file, so it does not outlive the kernel.
+//! After `end`, standard input carries the host's answers, one JSON line
+//! each. Standard output carries the relay's frames: first
+//! `{"type":"ready","port":P,"v":1}`, then asks, reports and, when it stops,
+//! one final report. The relay waits at most `--answer-timeout` seconds
+//! (1 to 600, default 30) for each answer. It stops when standard input
+//! reaches end of file, so it does not outlive the kernel.
 //!
 //! Exit codes: 0 stopped by end of input; 2 refused (usage, enrolment or a
-//! non-pipe input); 3 could not start. Diagnostics on standard error are fixed
-//! messages with stable codes; they never contain an enrolled value.
+//! non-pipe input); 3 could not start; 4 the host broke the control
+//! protocol. Diagnostics on standard error are fixed messages with stable
+//! codes; they never contain an enrolled value.
 
 use mitzo_relay::{
-    Credential, CredentialKind, EnrolError, JsonLinesLog, Relay, RelayConfig, RequestPolicy,
-    StandIn, SystemClock, Upstream,
+    Credential, CredentialKind, DEFAULT_ANSWER_TIMEOUT, EnrolError, HostLink, JsonLinesLog,
+    PipeHost, Relay, RelayConfig, RequestPolicy, StandIn, SystemClock, Upstream,
 };
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Read};
 use std::os::fd::AsFd;
 use std::os::unix::fs::FileTypeExt;
 use std::process::ExitCode;
@@ -45,16 +53,18 @@ use zeroize::Zeroizing;
 
 /// Largest enrolment accepted on standard input.
 const MAX_ENROLMENT: u64 = 16 * 1024;
+/// Longest `--answer-timeout`, in seconds.
+const MAX_ANSWER_TIMEOUT: u64 = 600;
 
 struct Args {
     name: String,
-    budget: u64,
+    answer_timeout: Duration,
     policy: RequestPolicy,
     access_log: Option<String>,
 }
 
-const USAGE: &str = "mitzo-relay --name NAME --budget N --model ID [--model ID ...] [--profile NAME] \
-[--access-log PATH]";
+const USAGE: &str = "mitzo-relay --name NAME --model ID [--model ID ...] [--profile NAME] \
+[--answer-timeout SECONDS] [--access-log PATH]";
 
 fn usage(code: &str) -> ExitCode {
     eprintln!("mitzo-relay: refused ({code}). Usage: {USAGE}");
@@ -63,19 +73,23 @@ fn usage(code: &str) -> ExitCode {
 
 fn parse_args() -> Result<Args, &'static str> {
     let mut it = std::env::args().skip(1);
-    let (mut name, mut budget, mut access_log) = (None, None, None);
+    let (mut name, mut answer_timeout, mut access_log) = (None, None, None);
     let mut policy = RequestPolicy::new(&[]);
     let mut profile_set = false;
     while let Some(a) = it.next() {
         let mut value = || it.next().ok_or("usage_value_missing");
         match a.as_str() {
             "--name" => name = Some(value()?),
-            "--budget" => {
-                budget = Some(
-                    value()?
-                        .parse::<u64>()
-                        .map_err(|_| "usage_budget_invalid")?,
-                )
+            "--answer-timeout" => {
+                if answer_timeout.is_some() {
+                    return Err("usage_answer_timeout_repeated");
+                }
+                let secs = value()?
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|s| (1..=MAX_ANSWER_TIMEOUT).contains(s))
+                    .ok_or("usage_answer_timeout_invalid")?;
+                answer_timeout = Some(Duration::from_secs(secs));
             }
             "--model" => policy.models.push(value()?),
             "--profile" => {
@@ -88,9 +102,10 @@ fn parse_args() -> Result<Args, &'static str> {
                 policy = policy.clone().apply(w);
             }
             "--access-log" => access_log = Some(value()?),
-            // Unknown flags are refused: any attempt to pass a credential, and
-            // the former free-form widening flags (--beta, --tool-type,
-            // --field, --block-type, --source-type, --anthropic-header).
+            // Unknown flags are refused: any attempt to pass a credential, the
+            // former free-form widening flags (--beta, --tool-type, --field,
+            // --block-type, --source-type, --anthropic-header), and the former
+            // --budget, which the host now keeps.
             _ => return Err("usage_unknown_argument"),
         }
     }
@@ -99,7 +114,7 @@ fn parse_args() -> Result<Args, &'static str> {
     }
     Ok(Args {
         name: name.ok_or("usage_name_missing")?,
-        budget: budget.ok_or("usage_budget_missing")?,
+        answer_timeout: answer_timeout.unwrap_or(DEFAULT_ANSWER_TIMEOUT),
         policy,
         access_log,
     })
@@ -210,12 +225,13 @@ fn main() -> ExitCode {
         },
         None => Arc::new(StderrLog),
     };
-    let mut config = RelayConfig::new(
+    let pipe = PipeHost::new(Box::new(io::stdout()), args.answer_timeout);
+    let mut config = RelayConfig::with_host(
         &args.name,
         stand_in,
         credential,
         Upstream::anthropic(),
-        args.budget,
+        HostLink::pipe(pipe.clone()),
         args.policy,
     );
     config.clock = Arc::new(SystemClock);
@@ -234,28 +250,22 @@ fn main() -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    {
-        let mut out = io::stdout().lock();
-        if writeln!(out, "READY {}", handle.local_addr().port())
-            .and_then(|_| out.flush())
-            .is_err()
-        {
-            eprintln!("mitzo-relay: could not report readiness (ready_write_failed)");
-            return ExitCode::from(3);
-        }
+    if pipe.ready(handle.local_addr().port()).is_err() {
+        eprintln!("mitzo-relay: could not report readiness (ready_write_failed)");
+        return ExitCode::from(3);
     }
-    // Run until the kernel closes our input.
-    let mut sink = [0u8; 256];
-    loop {
-        match input.read(&mut sink) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
-    }
+    // Take the host's answers until it closes our input. The same buffered
+    // reader read the enrolment, so no answer it buffered is lost.
+    let read = pipe.read_answers(&mut input);
     handle.shutdown();
-    ExitCode::SUCCESS
+    match read {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            // Wire errors carry fixed codes and no frame text.
+            eprintln!("mitzo-relay: the host broke the control protocol ({e})");
+            ExitCode::from(4)
+        }
+    }
 }
 
 /// Access records as JSON lines on standard error.
