@@ -1,0 +1,99 @@
+name: Admission
+
+# kernel-v1 section 4.6: the launch manifest's admission suites, run against
+# the pinned Claude Code on macOS with no model calls (a scripted stub answers
+# as the model, behind the session's relay). Suites 4 (the mediation matrix)
+# and 5 (a full session) run here; every instance runs under the generated
+# version 1 profile.
+#
+# Not a required check yet: its verdict is the manifest's admission evidence,
+# reported per check in the job log and the step summary. It runs on pull
+# requests that touch what it tests, on main, and by hand.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "crates/admission/**"
+      - "crates/harness/**"
+      - "crates/claude-adapter/**"
+      - "crates/claude-protocol/**"
+      - "crates/session-harness/**"
+      - "crates/containment/**"
+      - "crates/relay/**"
+      - "Cargo.lock"
+      - ".github/workflows/admission.yml"
+  push:
+    # TEMPORARY: the admission branch, so the stacked draft gets its first
+    # profile runs. Removed before the pull request is marked ready.
+    branches: [main, feat/admission-suites-4-5]
+  workflow_dispatch:
+    inputs:
+      hold_secs:
+        description: "How long the hold checks hold an approval, in seconds"
+        default: "150"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  # The manifest's harness: kind, version and the digest of the binary that
+  # runs (the darwin-arm64 build npm installs for this version).
+  CLAUDE_CODE_VERSION: 2.1.322
+  CLAUDE_CODE_SHA256: a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450
+
+jobs:
+  suites:
+    name: Admission suites 4 to 6 (macos-latest)
+    # Spend a macOS runner only on heads that can still merge.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      # A throwaway prefix, never a global install. The digest check is what
+      # ties the run to the manifest's harness.
+      - name: Install the pinned Claude Code and check its digest
+        run: |
+          npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund \
+            "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+          bin="$RUNNER_TEMP/claude-code/node_modules/.bin/claude"
+          real="$(realpath "$bin")"
+          echo "claude resolves to $real"
+          echo "${CLAUDE_CODE_SHA256}  $real" | shasum -a 256 --check --strict
+          echo "CLAUDE_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Build the suites and the gate
+        run: cargo build --locked -p mitzo-admission -p mitzo-containment --bins
+
+      - name: Run suites 4 to 6 under the profile
+        env:
+          HOLD_SECS: ${{ github.event.inputs.hold_secs || '150' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/admission"
+          set +e
+          ./target/debug/mitzo-admission --harness claude-code --program "$CLAUDE_BIN" \
+            --suites 4,5,6 --jobs 6 --hold-secs "$HOLD_SECS" \
+            --work "$RUNNER_TEMP/admission" --out "$RUNNER_TEMP/admission-report.txt"
+          status=$?
+          set -e
+          {
+            echo "## Admission suites 4 to 6"
+            echo '```'
+            cat "$RUNNER_TEMP/admission-report.txt" 2>/dev/null || echo "no report was written"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
