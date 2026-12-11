@@ -1,10 +1,13 @@
 # Orchestration: pipelines and background runs
 
-**Status: proposal. Nothing here is built.** This is a design for review. It
-contains no implementation. Section 11 lists the decisions the owner is asked
-to make; until they are made, the recommendations below are only
-recommendations. An independent cross-family review found an earlier
-revision not ready; section 13 answers each of its findings.
+**Status: proposal, with the owner's decisions recorded. Nothing here is
+built.** This is a design. It contains no implementation. The owner decided
+section 11 on 2026-12-11. Nine decisions follow this document's
+recommendation. One does not: **there is to be no first host.** Code and
+model stages wait for the kernel's hosting contract (decision 1), and the
+first-host material below is kept, marked as not chosen. An independent
+cross-family review found an earlier revision not ready; section 13 answers
+each of its findings.
 
 ## 1. What this is
 
@@ -35,8 +38,11 @@ keeps them separate:
 
 1. It specifies a **first host**: a small, bounded product, built from this
    repository's crates, that runs program and model stages under its own
-   contract (section 6.1). It is outside the kernel, and it is meant to be
-   retired when the kernel can host such runs.
+   contract (section 6.1). It is outside the kernel, and it was meant to
+   be retired when the kernel can host such runs. **The owner decided not
+   to build it** (section 11, decision 1). It stays in this document as
+   the record of what was considered, and as a statement of what a host
+   must do.
 2. It specifies the one thing that already fits the kernel as written: a
    pipeline may **wake a session the owner opened** (section 3).
 3. It lists, and does not design, **what the kernel would have to add** to
@@ -502,7 +508,9 @@ to the relay. The host is part of the orchestrator's process.
 ### 4.2 Accounting on the first host
 
 This is the first host's own contract. It is not the kernel's budget, and
-it claims nothing about the kernel's (section 6.2).
+it claims nothing about the kernel's (section 6.2). The first host is not
+being built (section 6.1), so this is kept as a record of what a host's
+accounting has to settle.
 
 - **The unit is requests.** Every budget record names its unit. Token
   counts are recorded for each call as the provider reported them, and
@@ -702,6 +710,17 @@ The orchestrator stops its own stages; nobody else has to.
 
 ### 6.1 The first host: a bounded product with its own contract
 
+**Not chosen.** On 2026-12-11 the owner decided to wait for the kernel's
+hosting contract (section 11, decision 1). The first host described here
+is not to be built. Nor are the parts of this document written for it: its
+accounting (section 4.2), its launch and recovery detail (sections 2.3 and
+2.4) and its stopping of code and model stages (section 5.4). They are kept
+for two reasons: as the record of what was considered, and as a statement
+of what any host must do, for whoever writes the kernel's hosting
+contract. Nothing in this section is a plan.
+
+What follows is the proposal as it was made.
+
 The kernel is not built, and the first adopter has been switched off for
 weeks. The first host lets it run without waiting.
 
@@ -737,8 +756,8 @@ before the kernel's contract for program runs exists.
 
 | Option | For | Against |
 |---|---|---|
-| **Build the first host now, bounded, with its own contract and an end (recommended)** | The first adopter runs without waiting for the kernel; the definition format, the ledger, the commands and the interface are kept | The host itself is replaced later, and the move has a cost not yet known |
-| Wait for the kernel's hosting contract | One runtime, nothing replaced | Memory maintenance stays off for as long as that takes; the cross-family reviewer prefers this |
+| Build the first host now, bounded, with its own contract and an end (this document's recommendation; not chosen) | The first adopter runs without waiting for the kernel; the definition format, the ledger, the commands and the interface are kept | The host itself is replaced later, and the move has a cost not yet known |
+| **Wait for the kernel's hosting contract (chosen)** | One runtime, nothing replaced | Memory maintenance stays off for as long as that takes; the cross-family reviewer prefers this |
 | Build it in the existing application's server | Fastest | Ends with deploys and logins; thrown away under the decision to build a new application on the kernel |
 
 ### 6.2 Against the kernel
@@ -761,7 +780,8 @@ detail; none is assumed by anything above.
 
 Until those are answered, agent sessions opened for a run, and program
 runs on the kernel, are out of scope, and so is any slice that builds them
-(section 10, slice 18).
+(section 10, slice 18). After decision 1 this is the only route for code
+and model stages, so they wait on the second question above.
 
 ### 6.3 Beside the existing application, and the new one
 
@@ -886,6 +906,11 @@ pipeline. Ledger records are not deleted (section 2.3).
 
 ## 9. Migration
 
+**After decision 1, none of this starts yet.** No pipeline with a code or
+model stage can run until the kernel can host one. Until then the first
+adopter's model step stays off, as it is today. The order below is
+unchanged.
+
 **First: memory maintenance.** Today it is a scheduled worker that runs
 every fifteen minutes. All of its machinery is deterministic (leases,
 privacy scopes, deduplication, provenance, a draft branch, a review
@@ -970,33 +995,52 @@ that pass in CI against stubs. No slice makes a live model call in CI.
 | 17 | **Following the merge gate**, if the owner chooses it. Needs slice 16 and a check that a commit is an accepted one | A new commit with the same authority digest is adopted as a new revision and its model stage enrols with no new approval; a commit with a different digest, one that newly declares personal data, and one that is not an accepted commit, are not adopted |
 | 18 | **Kernel hosting.** Not a build slice yet. First the kernel note answers the four questions of section 6.2; then a design for moving the first host onto it; only then implementation | None until that design exists |
 
-Slices 1 to 5 have no dependency outside this repository. Slices 6 to 9
-are the brokered-inference path and can run beside them. Slices 10, 13 and
-14 are in other repositories. One live check of slice 9, by hand, follows
-the rule in section 4.
+**After the owner's decisions.** Slices 4, 5, 8 and 9 build the first host
+and are not built. Slice 13 waits with them, and so do the candidates in
+section 9. Slice 18 is now the route for code and model stages: the
+kernel's hosting contract first, then a design, then the build. Slices 1,
+6, 7 and 10 do not depend on a host. Slices 2, 3, 11 and 12 are the
+orchestrator's own and have nothing to run until a host exists; when to
+build them is for whoever sequences the work. Slices 10 and 14 are in
+other repositories.
 
 ## 11. Decisions for the owner
 
-| # | Question | Options | Recommendation |
-|---|---|---|---|
-| 1 | How does the first adopter run before the kernel can host it? | (a) On a bounded first host with its own contract, retired when the kernel can host runs; (b) wait for the kernel's hosting contract; (c) in the existing application's server | **(a)**. The cross-family reviewer prefers (b), and (a) only in this bounded form. Section 6.1. |
-| 2 | May a pipeline open agent sessions of its own? | (a) Not now: an agent stage only wakes a session the owner opened; (b) yes, by a standing approval, once the kernel has a rule for it; (c) the owner approves each open | **(a)**, with (b) put to the kernel note's next revision. Section 6.2. |
-| 3 | Who makes the model call? | (a) Mitzo, from a neutral request file; (b) domain code, through a per-run endpoint | **(a)**. Section 3. |
-| 4 | Agent stages: when one is finished, and what bounds what a woken session spends. | These are decided in the application spec, which owns the inbox (`docs/app.md`, section 12.1, decisions A and B) | No recommendation here. This document only requires what section 3 lists: success is durable inbox acceptance. |
-| 5 | How does a pinned commit move? | (a) The owner moves each one; (b) code follows the merge gate and authority follows the owner | **(a)** now. (b) later, only with an authenticated source of accepted commits. Section 5.2. |
-| 6 | How is a run's work published? | (a) The run ends at "committed locally" and hands off; (b) the run pushes with the owner's token | **(a)**. Never (b). Section 5.1. |
-| 7 | Request budgets for program and model stages. | (a) A request budget for each run is required and is a hard maximum, and the owner may set a day cap across pipelines; (b) budgets optional, as for chats | **(a)**. These budgets do not cap what a woken session uses. What bounds a woken session is decided with decision 4. Section 4.2. |
-| 8 | Repeated failure. | (a) Pause after three consecutive failures, one item to act on; (b) keep trying and report each failure; (c) retry inside the run | **(a)**. Section 2.2. |
-| 9 | The existing application's reserved "task run" and "task schedule" slices. | (a) Not built for scheduled work; pipelines replace them once the first adopter has cut over; (b) build both | **(a)**. Section 6.3. |
-| 10 | How does the key reach a run's relay? | (a) The host asks the custodian, which checks its own record of the approval, and hands the key to the relay's pipe; (b) the relay fetches it from the custodian; (c) the custodian starts the relay | **(a)**, once the custodian's side has been reviewed by its owner. Section 4.1. |
+**Decided by the owner on 2026-12-11.** The last column records each
+decision. Nine follow the recommendation. Decision 1 does not.
+
+| # | Question | Options | Recommendation | Decided |
+|---|---|---|---|---|
+| 1 | How does the first adopter run before the kernel can host it? | (a) On a bounded first host with its own contract, retired when the kernel can host runs; (b) wait for the kernel's hosting contract; (c) in the existing application's server | **(a)**. The cross-family reviewer prefers (b), and (a) only in this bounded form. Section 6.1. | **(b)**. Wait for the kernel's hosting contract. No first host. |
+| 2 | May a pipeline open agent sessions of its own? | (a) Not now: an agent stage only wakes a session the owner opened; (b) yes, by a standing approval, once the kernel has a rule for it; (c) the owner approves each open | **(a)**, with (b) put to the kernel note's next revision. Section 6.2. | **(a)** |
+| 3 | Who makes the model call? | (a) Mitzo, from a neutral request file; (b) domain code, through a per-run endpoint | **(a)**. Section 3. | **(a)** |
+| 4 | Agent stages: when one is finished, and what bounds what a woken session spends. | These are decided in the application spec, which owns the inbox (`docs/app.md`, section 12.1, decisions A and B) | No recommendation here. This document only requires what section 3 lists: success is durable inbox acceptance. | The pointer stands. In the application spec the owner chose (a) for both A and B. |
+| 5 | How does a pinned commit move? | (a) The owner moves each one; (b) code follows the merge gate and authority follows the owner | **(a)** now. (b) later, only with an authenticated source of accepted commits. Section 5.2. | **(a)** now |
+| 6 | How is a run's work published? | (a) The run ends at "committed locally" and hands off; (b) the run pushes with the owner's token | **(a)**. Never (b). Section 5.1. | **(a)** |
+| 7 | Request budgets for program and model stages. | (a) A request budget for each run is required and is a hard maximum, and the owner may set a day cap across pipelines; (b) budgets optional, as for chats | **(a)**. These budgets do not cap what a woken session uses. What bounds a woken session is decided with decision 4. Section 4.2. | **(a)** |
+| 8 | Repeated failure. | (a) Pause after three consecutive failures, one item to act on; (b) keep trying and report each failure; (c) retry inside the run | **(a)**. Section 2.2. | **(a)** |
+| 9 | The existing application's reserved "task run" and "task schedule" slices. | (a) Not built for scheduled work; pipelines replace them once the first adopter has cut over; (b) build both | **(a)**. Section 6.3. | **(a)** |
+| 10 | How does the key reach a run's relay? | (a) The host asks the custodian, which checks its own record of the approval, and hands the key to the relay's pipe; (b) the relay fetches it from the custodian; (c) the custodian starts the relay | **(a)**, once the custodian's side has been reviewed by its owner. Section 4.1. | **(a)** |
+
+**What decision 1 means.** Code and model stages are not built on this
+repository's crates. They wait until the kernel can host a program that is
+not an agent (section 6.2, the second question). The kernel design note's
+proposed next revision adds no such contract and puts the question to the
+owner. So there is, for now, no route by which the first adopter's model
+step runs, and it stays off. That is the cost of this decision; what it
+buys is one runtime and nothing to replace later, which is what the
+cross-family reviewer preferred. Decisions 3, 5 to 8 and 10 were made as
+recommended and say what a hosted run must do; with no first host they
+apply to the kernel's hosting when it exists.
 
 ## 12. Not decided here, and not verified
 
 - **Nothing in this document has been run.** It was written from the
   sources of this repository, the kernel design note, the first adopter's
   code and the existing application's documents.
-- **The four kernel questions** in section 6.2 are open. Nothing above
-  depends on their answers.
+- **The four kernel questions** in section 6.2 are open. After decision 1,
+  code and model stages depend on the second of them: a contract for
+  running a program that is not an agent.
 - **The agents' GitHub principal** has an accepted design that this author
   could read only in an early revision. Section 5.1 assumes only its
   headline: agents act as themselves, and the principal's key is held
@@ -1117,10 +1161,14 @@ the text. A removed pipeline is refused by the custodian as
 the custodian (section 4.1; slices 8 and 10). After three failures no
 scheduled or event run starts, and "run now" still does (slice 12).
 
+**The owner's decisions** are recorded in section 11. On decision 1 the
+owner chose to wait for the kernel's hosting contract, as the reviewer
+preferred, and not the first host this document recommended. Section 6.1
+and the parts written for the first host are marked as not chosen.
+
 The reviewer also gave its own view of section 11, against the earlier
-list. On decisions 3 and 5 to 10 it agrees with this revision. Decision 2
+list. On decisions 3 and 5 to 10 it agreed with this revision. Decision 2
 was rewritten after the review, in the direction it asked for. Decision 4
-now points to the application spec. On decision 1 it prefers to wait for the
-kernel's hosting contract, and accepts a first host only in the bounded
-form described in section 6.1. Every decision in section 11 is the
-owner's.
+now points to the application spec. On decision 1 it preferred to wait for
+the kernel's hosting contract, and accepted a first host only in the
+bounded form described in section 6.1. The owner chose to wait.
