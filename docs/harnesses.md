@@ -147,7 +147,7 @@ implementation does not work around it.
 |---|---|
 | `identity()` | The manifest's harness triple: kind, version, binary digest |
 | `descriptor()` | The static table below |
-| `plan(&LaunchInputs) -> LaunchPlan` | From the manifest's inputs (session directories, relay port, stand-in, model list, tool table, session instructions) to exactly what is run: arguments, an environment built from nothing, the files to write into the session's private configuration directory, and the tool table by function and native name. A plan is data. Nothing is launched here; the backend launches it. |
+| `plan(&LaunchInputs) -> LaunchPlan` | From the manifest's inputs (session directories, relay port, stand-in, model list, tool table, session instructions) to exactly what is run: arguments, an environment built from nothing, the files to write into the session's private configuration directory, and the tool table. The table has one row for each native name, each naming its function, so a function may have several rows: Claude Code's sub-agent tool has one name in its init message and another in the model's tool list [capture, Claude]. A plan is data. Nothing is launched here; the backend launches it. |
 | `resume_plan(&LaunchInputs, &SavedState) -> LaunchPlan` | The same, for a new instance of a session that has saved state |
 | `open(&LaunchPlan, Transport, Limits) -> Box<dyn HarnessAdapter>` | Takes the pipes of a launched instance. It needs the plan: Claude Code's adapter registers its pre-tool hook and answers the in-band tool list from it, and Codex's declares its dynamic tools from it. |
 
@@ -162,7 +162,12 @@ to tell which account pays (section 5.5).
 | `send(Command) -> Result<(), SendError>` | Checks the command against the protocol state, writes one whole line within the write deadline, then records it. A command whose write failed is not recorded. A write whose delivery is uncertain is a violation. |
 | `next_event(limit) -> Option<Event>` | The next fact, waiting at most `limit` |
 | `close_input()` | Closes the harness's input |
+| `saved_state() -> Option<SavedState>` | What a later instance needs in order to resume this one natively, once the harness has said it: Claude Code's session ID from its init message, Codex's thread ID. It is the input to `resume_plan`. |
 | `stop() -> Stopped` | Consumes the adapter, ends the process through containment and says what containment showed |
+
+An instance is driven on one thread. Neither an adapter nor its process
+may be sent to another: the contained session it wraps cannot be. Callers
+that run several instances give each its own thread.
 
 A turn is named by the identifier of the input that started it, which is
 the design note's own rule. So a steer and an interrupt name their turn by
@@ -199,7 +204,7 @@ record, and its rows read a result's error flag only.
 
 | Event | Meaning | Claude Code 2.1.322 [src] | Codex 0.171.0 |
 |---|---|---|---|
-| `Gate { route, tool_call, tool, args }` | The harness asks whether a native tool call may run. `route` is `hook` or `permission`. | `hook_callback` (pre-tool), `can_use_tool` | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` [schema, capture]; route `permission`. Route `hook` only if section 4.3 needs it. |
+| `Gate { route, tool_call, tool, args }` | The harness asks whether a native tool call may run. `route` is `hook` or `permission`. | `hook_callback` (pre-tool), `can_use_tool`. For shell, an allow to the hook is followed by a permission request for the same tool call [capture, Claude], so one call is reported twice and the second report is the design note's row 1b. | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` [schema, capture]; route `permission`. Route `hook` only if section 4.3 needs it. |
 | `InBand { call, tool, args }` | A Mitzo tool was called on the harness's own channel | An `mcp_message` control request carrying the tool call. The pre-tool hook for the same call arrives first, and the call carries the harness's tool-use ID, which ties the two [capture, Claude]. | `item/tool/call` [schema] |
 | `ToolResult { tool_call, is_error, uncertain, content }` | A native tool's result. `uncertain` says the harness itself reported that the call may have run in part. | `tool_result` block; the "may have run in part or in full" text | `item/completed` for a `commandExecution` or `fileChange` item, with its status [schema, capture] |
 | `Withdraw { tool_call }` | The harness withdrew a request or cancelled an in-band call | `control_cancel_request` | `serverRequest/resolved` for a request the adapter has not answered [schema]; [NV] |
@@ -932,7 +937,7 @@ with the note's author; this is the list.
 | 4.1, launch requirements | Headed as Claude Code's; the Codex list of section 4.2 and 4.8 here is its sibling. For Claude Code: three built-in plugins load even with empty setting sources [capture, Claude], which the note's plugin row does not yet cover. |
 | 4.2, in-band tools | The in-band route has now been observed on Claude Code 2.1.322: the pre-tool hook arrives before the in-band call, and the call carries the tool-use ID [capture, Claude]. That closes the note's open point on how a Mitzo tool operation is keyed. Codex's dynamic tools are the in-band route for Codex. The session-private socket that the note defers is needed only if route G2 is chosen. |
 | 4.3, the model connection | Credential kinds are named for the account; the provider is named for its wire API; the record shape of section 5.1; the expiry rule stated for every kind; the custodian named as the seam for refresh. |
-| 4.6, the manifest | The manifest states its capabilities, its relay provider and request profile, and the credential kinds it may be opened with, each with its models. Admission is per manifest; a check may be n/a only for a capability declared off; an installation may hold more than one admitted manifest. A tool on the manifest's list may have more than one native name: Claude Code's sub-agent tool is named differently in its init message and in the model's tool list [capture, Claude]. |
+| 4.6, the manifest | The manifest states its capabilities, its relay provider and request profile, and the credential kinds it may be opened with, each with its models. Admission is per manifest; a check may be n/a only for a capability declared off; an installation may hold more than one admitted manifest. A function on the manifest's list may have more than one native name, one row for each: Claude Code's sub-agent tool is named differently in its init message and in the model's tool list [capture, Claude]. The note's evidence gap on row 1b closes: on 2.1.322, a hook allow for shell is followed by a permission request for the same tool call [capture, Claude]. |
 | 3.5 and 3.6, sessions and commands | An open names the harness kind, the account and the model, and `session.opening` records all three. A restart may name another account of a kind the manifest allows. Two reads: the accounts with their states, and the admitted manifests with their valid choices (section 5.7). |
 | 4.3, rows B2 and B3 | The report after a forward gains `limit_reached`, with a reset time when the provider gives one. |
 | 9, not verified | Section 4.10's experiments. |
