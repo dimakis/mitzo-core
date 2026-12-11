@@ -126,10 +126,14 @@
 //!
 //! **Assumptions** (stated, not proven here): one `proc_listallpids` call is a
 //! consistent snapshot; no process *outside* the session continues a stopped
-//! member. A running member can continue a frozen one (the profile allows
-//! signals within the same sandbox), so closure of the freeze does not by
-//! itself prove that no member ran at its snapshot; the clean, empty scans of
-//! step 4 carry the guarantee. A PID reused within one scan is detected by the
+//! member. Two things do continue one: a running member (the profile allows
+//! signals within the same sandbox), and the kernel itself, which sends
+//! SIGHUP and SIGCONT to the stopped members of a process group orphaned by
+//! its leader's death. Step 3 kills the frozen set newest first, so a process
+//! dies after its descendants and the second does not happen within it (a CI
+//! run showed it: a child died of that SIGHUP before its own kill arrived).
+//! So closure of the freeze does not by itself prove that no member ran at
+//! its snapshot; the clean, empty scans of step 4 carry the guarantee. A PID reused within one scan is detected by the
 //! new process's start time, on the monotonic clock (`mach_absolute_time`, so a
 //! wall-clock step cannot disturb it), for processes the kernel may inspect;
 //! one whose start time cannot be read is unsettled. For another user's
@@ -147,9 +151,16 @@
 //! [`self_test`](macos::self_test) (macOS) runs at every kernel start: the
 //! positive control, specificity with a decoy and an unused pair, a missing
 //! marker, a rejected profile, and termination. The kernel must refuse local
-//! sessions unless it passes. This crate does not enforce that:
-//! [`Containment::launch`](macos::Containment::launch) checks neither the
-//! self-test nor any lock; that is the kernel's job.
+//! sessions unless it passes, and this crate enforces it too:
+//! [`Containment::launch`](macos::Containment::launch) refuses, creating
+//! nothing, until the instance is [admitted](macos::Containment::admit) with
+//! the [proof](macos::SelfTestProof) of a self-test that passed for its gate
+//! and apply mode, and holds an exclusive lock on its marker root. Only
+//! [`self_test`](macos::self_test) makes a proof. That lock guards launches
+//! only. Opening the journal and recovery happen before admission, so the
+//! kernel's own lock on its data directory (step R0, taken before it opens
+//! anything) is what excludes a second kernel from them; it, and the kernel's
+//! refusal to admit `session.open`, are separate and still required.
 
 pub mod host;
 pub mod journal;

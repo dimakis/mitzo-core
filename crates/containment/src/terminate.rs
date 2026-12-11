@@ -582,7 +582,8 @@ fn freeze_and_kill<H: Host>(
                        remaining: Vec<Member>,
                        mut killed: Vec<AuditToken>,
                        frozen: &BTreeMap<u64, AuditToken>| {
-        for tok in frozen.values() {
+        // Newest first, as at closure.
+        for tok in frozen.values().rev() {
             if host.signal(tok, Signal::Kill).is_ok() && !killed.contains(tok) {
                 killed.push(*tok);
             }
@@ -671,9 +672,15 @@ fn freeze_and_kill<H: Host>(
                 }
                 if settled {
                     // Closure: no member was running at the snapshot, so none
-                    // can have been created since. Kill the frozen set.
+                    // can have been created since. Kill the frozen set,
+                    // newest first (unique IDs grow with creation), so that a
+                    // process dies after its descendants. Killing a process
+                    // group's leader while other members are stopped orphans
+                    // the group, and the kernel then sends those members
+                    // SIGHUP and SIGCONT: it would resume frozen members
+                    // between our kills.
                     let mut failed = None;
-                    for tok in frozen.values() {
+                    for tok in frozen.values().rev() {
                         match host.signal(tok, Signal::Kill) {
                             Ok(()) => killed.push(*tok),
                             Err(HostError::Gone) => {}
@@ -770,6 +777,25 @@ mod tests {
             other => panic!("{other:?}"),
         }
         h.assert_no_outsider_signalled();
+    }
+
+    #[test]
+    fn frozen_members_are_killed_newest_first() {
+        // A parent killed before its stopped children orphans their process
+        // group, and the kernel then continues them (SIGHUP, SIGCONT); so
+        // descendants, created later, are killed first.
+        let (_t, m) = setup();
+        let h = FakeHost::new(1000);
+        let r = h.spawn_member(Behaviour::Idle);
+        let c = h.fork_from(r, Behaviour::Idle);
+        h.fork_from(c, Behaviour::Idle);
+        let out = terminate(&h, &m, None, &fast());
+        assert!(out.is_quiesced(), "{out:?}");
+        let order = h.kill_order();
+        assert_eq!(order.len(), 3, "{order:?}");
+        let mut newest_first = order.clone();
+        newest_first.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(order, newest_first);
     }
 
     #[test]

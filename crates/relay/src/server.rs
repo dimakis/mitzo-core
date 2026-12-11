@@ -1,15 +1,21 @@
 //! The relay's listener and per-request policy pipeline.
 
 use crate::credential::{Clock, Credential, SystemClock};
+use crate::host::{Decision, HostLink};
 use crate::http::{self, DeadlineReader, ReadError};
 use crate::log::{AccessLog, AccessRecord, Outcome, method_label};
 use crate::policy::{self, BodyRefusal, RequestPolicy, TargetForm};
+use crate::provider::Provider;
 use crate::standin::StandIn;
 use crate::upstream::{self, Upstream};
+use mitzo_relay_control::{
+    self as control, Answer, FinalReport, LocalBudget, LocalReason, LocalRefusal, NoReason, Report,
+    UpstreamRefusal,
+};
 use std::io::{self, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -63,8 +69,9 @@ pub struct RelayConfig {
     pub stand_in: StandIn,
     pub credential: Credential,
     pub upstream: Upstream,
-    /// Maximum requests forwarded upstream for the session's lifetime.
-    pub budget: u64,
+    /// Where the relay asks before each forward and reports after it. The
+    /// relay keeps no budget of its own.
+    pub host: HostLink,
     /// Models, betas, tools, fields, blocks and sources the session may use.
     pub policy: RequestPolicy,
     pub limits: Limits,
@@ -72,6 +79,8 @@ pub struct RelayConfig {
 }
 
 impl RelayConfig {
+    /// A relay whose host is a [`LocalBudget`] of `budget` requests: for
+    /// tests and the test harness. The kernel uses [`RelayConfig::with_host`].
     pub fn new(
         name: &str,
         stand_in: StandIn,
@@ -80,12 +89,25 @@ impl RelayConfig {
         budget: u64,
         policy: RequestPolicy,
     ) -> Self {
+        let host = HostLink::embedded(Arc::new(LocalBudget::new(budget)));
+        Self::with_host(name, stand_in, credential, upstream, host, policy)
+    }
+
+    /// A relay that asks `host` before each forward.
+    pub fn with_host(
+        name: &str,
+        stand_in: StandIn,
+        credential: Credential,
+        upstream: Upstream,
+        host: HostLink,
+        policy: RequestPolicy,
+    ) -> Self {
         RelayConfig {
             name: name.to_string(),
             stand_in,
             credential,
             upstream,
-            budget,
+            host,
             policy,
             limits: Limits::default(),
             clock: Arc::new(SystemClock),
@@ -100,7 +122,7 @@ impl std::fmt::Debug for RelayConfig {
             .field("stand_in", &self.stand_in)
             .field("credential", &self.credential)
             .field("upstream", &self.upstream)
-            .field("budget", &self.budget)
+            .field("host", &self.host)
             .field("policy", &self.policy)
             .field("limits", &self.limits)
             .finish()
@@ -110,10 +132,135 @@ impl std::fmt::Debug for RelayConfig {
 struct Shared {
     config: RelayConfig,
     log: Arc<dyn AccessLog>,
-    forwarded: AtomicU64,
+    /// The relay's own totals, for the final report.
+    totals: Totals,
+    /// Whether the final report has been sent. Asks and reports hold it for
+    /// reading, the final report for writing, so nothing reaches the host
+    /// after it and its in-flight count is exact.
+    finished: RwLock<bool>,
+    /// Whether the host has been told the credential expired.
+    expiry_told: AtomicBool,
     active: AtomicUsize,
     busy_closers: AtomicUsize,
     stop: AtomicBool,
+}
+
+#[derive(Debug, Default)]
+struct Totals {
+    asks: AtomicU64,
+    yes: AtomicU64,
+    no: AtomicU64,
+    unanswered: AtomicU64,
+    reported: AtomicU64,
+}
+
+impl Shared {
+    fn read_finished(&self) -> RwLockReadGuard<'_, bool> {
+        self.finished.read().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Ask the host, unless the relay has sent its final report.
+    fn ask(&self, route: policy::Route) -> (u64, Decision) {
+        let finished = self.read_finished();
+        if *finished {
+            return (0, Decision::Closed);
+        }
+        let (id, d) = self.config.host.0.ask(control_route(route));
+        if id == 0 {
+            return (0, d);
+        }
+        self.totals.asks.fetch_add(1, Ordering::SeqCst);
+        let counter = match d {
+            Decision::Answer(Answer::Yes) => &self.totals.yes,
+            Decision::Answer(Answer::No(_)) => &self.totals.no,
+            Decision::Unanswered | Decision::Closed => &self.totals.unanswered,
+        };
+        counter.fetch_add(1, Ordering::SeqCst);
+        (id, d)
+    }
+
+    fn report(&self, id: u64, outcome: control::Outcome) {
+        let finished = self.read_finished();
+        if !*finished {
+            self.config.host.0.report(&Report::request(id, outcome));
+            self.totals.reported.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Tell the host, once in a launch, that the credential has expired.
+    fn tell_expired(&self) {
+        let finished = self.read_finished();
+        if !*finished && !self.expiry_told.swap(true, Ordering::SeqCst) {
+            self.config.host.0.refused_locally(&LocalRefusal {
+                reason: LocalReason::CredentialExpired,
+            });
+        }
+    }
+
+    /// Send the final report, once. Waits for asks and reports in progress.
+    fn finish(&self) {
+        let mut finished = self.finished.write().unwrap_or_else(|p| p.into_inner());
+        if *finished {
+            return;
+        }
+        *finished = true;
+        let t = &self.totals;
+        let yes = t.yes.load(Ordering::SeqCst);
+        let reported = t.reported.load(Ordering::SeqCst);
+        self.config.host.0.finish(&FinalReport {
+            unit: control::Unit::Requests,
+            asks: t.asks.load(Ordering::SeqCst),
+            yes,
+            no: t.no.load(Ordering::SeqCst),
+            unanswered: t.unanswered.load(Ordering::SeqCst),
+            late_yes: 0,
+            reported,
+            in_flight: yes.saturating_sub(reported),
+        });
+    }
+}
+
+fn control_route(r: policy::Route) -> control::Route {
+    match r {
+        policy::Route::Messages => control::Route::Messages,
+        policy::Route::CountTokens => control::Route::CountTokens,
+        policy::Route::ModelsList => control::Route::ModelsList,
+        policy::Route::ModelGet => control::Route::ModelGet,
+        policy::Route::ChatCompletions => control::Route::ChatCompletions,
+    }
+}
+
+/// What the host is told became of a forwarded request.
+fn report_outcome(fwd: &upstream::Forwarded) -> control::Outcome {
+    use control::Outcome as C;
+    if let Some(s) = fwd.upstream_status
+        && let Some(reason) = UpstreamRefusal::from_status(s)
+    {
+        return C::UpstreamRefused {
+            reason,
+            upstream_status: s,
+        };
+    }
+    match (fwd.outcome, fwd.upstream_status) {
+        (Outcome::Forwarded, Some(s)) => C::Completed { upstream_status: s },
+        (Outcome::UpstreamTimeout, _) => C::UpstreamTimeout,
+        (Outcome::ClientError, _) => C::ClientGone,
+        (Outcome::ResponseTooLarge, _) => C::ResponseTooLarge,
+        (_, s) => C::UpstreamError { upstream_status: s },
+    }
+}
+
+/// The status and outcome for a request the relay did not forward because
+/// of the host.
+fn host_refusal(d: Decision) -> (u16, Outcome) {
+    match d {
+        Decision::Answer(Answer::No(NoReason::SessionBudget)) => (429, Outcome::SessionBudget),
+        Decision::Answer(Answer::No(NoReason::DailyCap)) => (429, Outcome::DailyCap),
+        Decision::Answer(Answer::No(NoReason::GateClosed)) => (503, Outcome::GateClosed),
+        Decision::Answer(Answer::No(NoReason::Capacity)) => (503, Outcome::Capacity),
+        Decision::Unanswered => (503, Outcome::HostUnanswered),
+        Decision::Closed | Decision::Answer(Answer::Yes) => (503, Outcome::HostUnavailable),
+    }
 }
 
 /// A bound relay that is not yet serving.
@@ -130,7 +277,7 @@ impl std::fmt::Debug for Shared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Shared")
             .field("config", &self.config)
-            .field("forwarded", &self.forwarded)
+            .field("totals", &self.totals)
             .field("active", &self.active)
             .field("stop", &self.stop)
             .finish_non_exhaustive()
@@ -155,9 +302,32 @@ impl std::fmt::Debug for RelayHandle {
     }
 }
 
+/// What a provider requires of a relay's configuration. See the crate
+/// policy, section 3b.
+fn check_provider(config: &RelayConfig) -> io::Result<()> {
+    let p = config.policy.provider;
+    if !p.credential_kinds().contains(&config.credential.kind()) {
+        return Err(invalid("credential_kind_not_supported"));
+    }
+    if !p.has_betas() && !config.policy.betas.is_empty() {
+        return Err(invalid("betas_not_supported"));
+    }
+    if p == Provider::OpenAiChat {
+        // One model and no fallback: the session uses the model it was
+        // given or fails.
+        if config.policy.models.len() != 1 {
+            return Err(invalid("model_allowlist_not_one"));
+        }
+        // An Anthropic value cannot be enrolled as an OpenAI key at all
+        // (credential_kind_mismatch), so no second check is needed here.
+    }
+    Ok(())
+}
+
 impl Relay {
-    /// Bind on `127.0.0.1` and an ephemeral port. Refuses an invalid name or
-    /// a credential that has already expired.
+    /// Bind on `127.0.0.1` and an ephemeral port. Refuses an invalid name, a
+    /// credential that has already expired, and a configuration its
+    /// provider does not allow.
     pub fn bind(config: RelayConfig, log: Arc<dyn AccessLog>) -> io::Result<Relay> {
         let name_ok = !config.name.is_empty()
             && config.name.len() <= 64
@@ -174,6 +344,7 @@ impl Relay {
         if config.policy.models.is_empty() {
             return Err(invalid("model_allowlist_empty"));
         }
+        check_provider(&config)?;
         if config.limits.max_connections == 0 {
             return Err(invalid("max_connections_zero"));
         }
@@ -183,7 +354,9 @@ impl Relay {
             shared: Arc::new(Shared {
                 config,
                 log,
-                forwarded: AtomicU64::new(0),
+                totals: Totals::default(),
+                finished: RwLock::new(false),
+                expiry_told: AtomicBool::new(false),
                 active: AtomicUsize::new(0),
                 busy_closers: AtomicUsize::new(0),
                 stop: AtomicBool::new(false),
@@ -227,7 +400,13 @@ impl Relay {
                 let mut sock = sock;
                 let mut rec = AccessRecord::new();
                 let _ = sock.set_write_timeout(Some(Duration::from_secs(1)));
-                refuse(&mut sock, &mut rec, 503, Outcome::Busy);
+                refuse(
+                    shared.config.policy.provider,
+                    &mut sock,
+                    &mut rec,
+                    503,
+                    Outcome::Busy,
+                );
                 shared.log.record(&shared.config.name, &rec);
                 drop(guard);
                 // Drain off the accept thread so the refusal is not lost to a
@@ -284,13 +463,16 @@ impl RelayHandle {
         self.addr
     }
 
-    /// Requests forwarded upstream so far (budget consumed).
+    /// Asks the host answered yes so far: requests forwarded or being
+    /// forwarded.
     pub fn forwarded(&self) -> u64 {
-        self.shared.forwarded.load(Ordering::SeqCst)
+        self.shared.totals.yes.load(Ordering::SeqCst)
     }
 
-    /// Stop accepting and wait for the accept loop to end. Requests already
-    /// in progress run to their own limits.
+    /// Stop accepting, wait for the accept loop to end, and send the host the
+    /// final report. Requests already in progress run to their own limits,
+    /// but ask and report nothing more: the final report counts them as in
+    /// flight.
     pub fn shutdown(mut self) {
         self.stop();
     }
@@ -302,6 +484,7 @@ impl RelayHandle {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        self.shared.finish();
     }
 }
 
@@ -341,14 +524,21 @@ fn error_type(status: u16) -> &'static str {
 
 /// Send a relay refusal. The body is a provider-shaped error naming only the
 /// fixed outcome code; `x-should-retry: false` stops SDK retries.
-fn refuse(sock: &mut TcpStream, rec: &mut AccessRecord, status: u16, outcome: Outcome) {
-    refuse_named(sock, rec, status, outcome, None);
+fn refuse(
+    p: Provider,
+    sock: &mut TcpStream,
+    rec: &mut AccessRecord,
+    status: u16,
+    outcome: Outcome,
+) {
+    refuse_named(p, sock, rec, status, outcome, None);
 }
 
 /// A refusal that also tells the agent which item caused it (an identifier
 /// already checked by [`policy::echoable`]). The item goes only to the agent
 /// that sent it; the access log keeps the fixed outcome code.
 fn refuse_named(
+    p: Provider,
     sock: &mut TcpStream,
     rec: &mut AccessRecord,
     status: u16,
@@ -359,10 +549,22 @@ fn refuse_named(
         Some(i) => format!("mitzo-relay refused the request: {} ({i})", outcome.code()),
         None => format!("mitzo-relay refused the request: {}", outcome.code()),
     };
-    let body = serde_json::json!({
-        "type": "error",
-        "error": {"type": error_type(status), "message": message},
-    })
+    // In the provider's own error shape, so its clients read the refusal.
+    // `code` carries the typed reason for clients that branch on it.
+    let body = match p {
+        Provider::AnthropicMessages => serde_json::json!({
+            "type": "error",
+            "error": {"type": error_type(status), "message": message},
+        }),
+        Provider::OpenAiChat => serde_json::json!({
+            "error": {
+                "message": message,
+                "type": error_type(status),
+                "param": null,
+                "code": outcome.code(),
+            },
+        }),
+    }
     .to_string();
     let resp = format!(
         "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nx-should-retry: false\r\nconnection: close\r\n\r\n{}",
@@ -382,12 +584,12 @@ fn refuse_named(
     }
 }
 
-fn read_error(sock: &mut TcpStream, rec: &mut AccessRecord, e: ReadError, body: bool) {
+fn read_error(p: Provider, sock: &mut TcpStream, rec: &mut AccessRecord, e: ReadError, body: bool) {
     match e {
-        ReadError::Malformed => refuse(sock, rec, 400, Outcome::BadRequest),
-        ReadError::TooLarge if body => refuse(sock, rec, 413, Outcome::RequestTooLarge),
-        ReadError::TooLarge => refuse(sock, rec, 400, Outcome::BadRequest),
-        ReadError::Timeout => refuse(sock, rec, 408, Outcome::ClientTimeout),
+        ReadError::Malformed => refuse(p, sock, rec, 400, Outcome::BadRequest),
+        ReadError::TooLarge if body => refuse(p, sock, rec, 413, Outcome::RequestTooLarge),
+        ReadError::TooLarge => refuse(p, sock, rec, 400, Outcome::BadRequest),
+        ReadError::Timeout => refuse(p, sock, rec, 408, Outcome::ClientTimeout),
         ReadError::Io => rec.outcome = Outcome::ClientError,
     }
 }
@@ -451,6 +653,7 @@ impl Drop for CloserGuard {
 
 fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     let cfg = &shared.config;
+    let p = cfg.policy.provider;
     let limits = &cfg.limits;
     let started = Instant::now();
     let mut rec = AccessRecord::new();
@@ -472,7 +675,7 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     let head = match http::read_head(&mut reader, limits.max_head_bytes, limits.max_headers) {
         Ok(h) => h,
         Err(e) => {
-            read_error(sock, &mut rec, e, false);
+            read_error(p, sock, &mut rec, e, false);
             return rec;
         }
     };
@@ -480,19 +683,19 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     rec.request_bytes = head.bytes as u64;
 
     if head.method == "CONNECT" {
-        refuse(sock, &mut rec, 405, Outcome::ConnectRefused);
+        refuse(p, sock, &mut rec, 405, Outcome::ConnectRefused);
         return rec;
     }
     if policy::target_form(&head.target) == TargetForm::NotOrigin {
-        refuse(sock, &mut rec, 403, Outcome::NotOriginForm);
+        refuse(p, sock, &mut rec, 403, Outcome::NotOriginForm);
         return rec;
     }
     if !authenticated(&head, &cfg.stand_in) {
-        refuse(sock, &mut rec, 401, Outcome::Unauthenticated);
+        refuse(p, sock, &mut rec, 401, Outcome::Unauthenticated);
         return rec;
     }
-    let Some(route) = policy::classify(&head.method, &head.target) else {
-        refuse(sock, &mut rec, 403, Outcome::NotAllowlisted);
+    let Some(route) = p.classify(&head.method, &head.target) else {
+        refuse(p, sock, &mut rec, 403, Outcome::NotAllowlisted);
         return rec;
     };
     rec.path = route.label();
@@ -502,19 +705,19 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     let unlisted_header = head.headers.iter().find(|(n, _)| !cfg.policy.header_ok(n));
     if let Some((name, _)) = unlisted_header {
         let item = policy::echoable(name);
-        refuse_named(sock, &mut rec, 403, Outcome::HeaderNotAllowed, item);
+        refuse_named(p, sock, &mut rec, 403, Outcome::HeaderNotAllowed, item);
         return rec;
     }
     if let Some(beta) = cfg.policy.first_unlisted_beta(head.all("anthropic-beta")) {
         let item = policy::echoable(beta);
-        refuse_named(sock, &mut rec, 403, Outcome::BetaNotAllowed, item);
+        refuse_named(p, sock, &mut rec, 403, Outcome::BetaNotAllowed, item);
         return rec;
     }
 
     let framing = match http::framing(&head, limits.max_request_body) {
         Ok(f) => f,
         Err(e) => {
-            read_error(sock, &mut rec, e, true);
+            read_error(p, sock, &mut rec, e, true);
             return rec;
         }
     };
@@ -530,14 +733,14 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
             }
         }
         _ => {
-            refuse(sock, &mut rec, 400, Outcome::BadRequest);
+            refuse(p, sock, &mut rec, 400, Outcome::BadRequest);
             return rec;
         }
     }
     let body = match http::read_body(&mut reader, framing, limits.max_request_body) {
         Ok(b) => b,
         Err(e) => {
-            read_error(sock, &mut rec, e, true);
+            read_error(p, sock, &mut rec, e, true);
             return rec;
         }
     };
@@ -554,21 +757,19 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
             BodyRefusal::BlockNotAllowed => (403, Outcome::BlockNotAllowed),
             BodyRefusal::SourceNotAllowed => (403, Outcome::SourceNotAllowed),
         };
-        refuse_named(sock, &mut rec, status, outcome, r.item);
+        refuse_named(p, sock, &mut rec, status, outcome, r.item);
         return rec;
     }
+    // Checked before asking, so an expired credential spends no count.
     if cfg.credential.is_expired(cfg.clock.now()) {
-        refuse(sock, &mut rec, 503, Outcome::CredentialExpired);
+        shared.tell_expired();
+        refuse(p, sock, &mut rec, 503, Outcome::CredentialExpired);
         return rec;
     }
-    let reserved = shared
-        .forwarded
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-            (n < cfg.budget).then_some(n + 1)
-        })
-        .is_ok();
-    if !reserved {
-        refuse(sock, &mut rec, 429, Outcome::BudgetExhausted);
+    let (id, decision) = shared.ask(route);
+    if decision != Decision::Answer(Answer::Yes) {
+        let (status, outcome) = host_refusal(decision);
+        refuse(p, sock, &mut rec, status, outcome);
         return rec;
     }
 
@@ -583,9 +784,10 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
         started,
     );
     rec.upstream_status = fwd.upstream_status;
+    shared.report(id, report_outcome(&fwd));
     if fwd.response_bytes == 0 && fwd.outcome != Outcome::Forwarded {
         // Nothing reached the agent yet, so it can still get a clean refusal.
-        refuse(sock, &mut rec, fwd.status_to_agent, fwd.outcome);
+        refuse(p, sock, &mut rec, fwd.status_to_agent, fwd.outcome);
     } else {
         rec.status = fwd.status_to_agent;
         rec.outcome = fwd.outcome;
