@@ -755,7 +755,7 @@ kind. That check is the whole of the compatibility logic.
 
 | Provider | Spelling | Routes | Used by | State |
 |---|---|---|---|---|
-| Anthropic Messages | `anthropic-messages` | Create a message, count tokens, list models, read one model | Claude Code | Built, as `anthropic` [src]; rename asked in section 5.6 |
+| Anthropic Messages | `anthropic-messages` | Create a message, count tokens, list models, read one model | Claude Code | Built, as `anthropic` on the main branch [src]; renamed in pull request 37 (section 5.6) |
 | OpenAI Chat Completions | `openai-chat` | Create a chat completion, the model reads | A non-harness account (the orchestration design) | Pull request 37, as `openai`; rename agreed in section 5.6 |
 | OpenAI Responses | `openai-responses` | Create a response, the model reads, and whatever X9 shows Codex needs | Codex | Not built. Slice R2. |
 | Anthropic on Google Vertex | `anthropic-vertex` | The model is in the path, not the body | Claude Code in its Vertex mode | Named and deferred (section 5.4) |
@@ -943,9 +943,9 @@ request 37 while it is open, which is when they are cheapest.
    a change to a start setting already in use. And `anthropic` becomes
    `anthropic-messages`, so that a provider's spelling is exactly a
    harness's `model_api` and the manifest's check (section 6) compares two
-   names from one closed set. The first is made in pull request 37. The
-   second was found in the review of this document and is asked of the
-   relay's builder; nothing is released, so it is still cheap.
+   names from one closed set. Both are made in pull request 37; the
+   second was found in the review of this document. The bare spelling
+   `anthropic` is refused, with no alias.
 2. **A credential kind is named for its account.** `api-key` and
    `oauth-bearer` become `anthropic-api-key`, `anthropic-oauth` and
    `openai-api-key`. Today `api-key` is sent as `x-api-key` to one
