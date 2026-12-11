@@ -74,7 +74,9 @@ pub fn reservation(port: u16) -> String {
 pub struct RelayPorts {
     /// Quarantined ports this process holds bound and not listening.
     held: BTreeMap<u16, OwnedFd>,
-    /// Every port in the last quarantine list the kernel passed, held or not.
+    /// Every port the kernel has passed as quarantined, held or not. The set
+    /// is cumulative: a later list adds to it and never replaces it, so a
+    /// port leaves it only through [`RelayPorts::release`].
     quarantine: BTreeSet<u16>,
 }
 
@@ -115,8 +117,9 @@ impl RelayPorts {
             .extend(quarantined.iter().filter_map(|r| parse_reservation(r)));
         // The system will not offer a port this process holds, but a
         // quarantined port another program held may have been freed since.
-        // Keep any such offer bound until done, so it is not offered again.
-        let mut refused = Vec::new();
+        // Such an offer is held at once, without listening, like any other
+        // quarantined port: a listener, even briefly, would let an abandoned
+        // process complete a connection to it.
         for _ in 0..64 {
             let l = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
                 .map_err(PortError::Bind)?;
@@ -124,12 +127,16 @@ impl RelayPorts {
             if !self.quarantine.contains(&port) {
                 return Ok(l);
             }
-            refused.push(l);
+            drop(l);
+            if let Ok(fd) = hold(port) {
+                self.held.insert(port, fd);
+            }
         }
         Err(PortError::Exhausted)
     }
 
-    /// Whether `port` is in the quarantine this instance was last told of.
+    /// Whether `port` is in the quarantine (cumulative; see
+    /// [`RelayPorts::release`]).
     pub fn is_quarantined(&self, port: u16) -> bool {
         self.quarantine.contains(&port)
     }

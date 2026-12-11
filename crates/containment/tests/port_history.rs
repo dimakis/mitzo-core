@@ -329,11 +329,21 @@ mod mac {
         if r.is_err() {
             rep.check("run completed", false, "panicked");
         }
-        let left = sweep(&tag);
+        // Kill by tag until a sweep finds nothing, then require that it did.
+        let mut killed = Vec::new();
+        let mut remaining = Vec::new();
+        for _ in 0..20 {
+            remaining = sweep(&tag);
+            if remaining.is_empty() {
+                break;
+            }
+            killed.extend(remaining.iter().copied());
+            std::thread::sleep(Duration::from_millis(100));
+        }
         rep.check(
             "the abandoned session's process is cleaned up by tag",
-            true,
-            format!("killed {left:?}"),
+            remaining.is_empty(),
+            format!("killed {killed:?}; still alive after the sweeps: {remaining:?}"),
         );
         let _ = fs::remove_dir_all(&work);
         if rep.0.iter().all(|x| *x) {
