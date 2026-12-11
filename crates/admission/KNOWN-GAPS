@@ -5,8 +5,13 @@
 # shows with where the design names it, and the fix that removes it (a PR or
 # decision ID, or the proposal and who made it, so a stale entry is easy
 # to see). A check that reports KNOWN-GAP without a line here for its harness
-# kind is reported FAIL. This file is code-owned (it sits under
-# crates/admission/): adding a known gap needs that review. Remove a line once
-# its fix lands and the check passes.
-6.self-planted.restart	claude-code	kernel-v1 r20 section 4.6: the session's configuration directory is a write root that persists across its instances (the config/state split)	proposed by the harness-and-accounts architect, not built: what the harness reads for decisions (settings, plugin and MCP files) is written by the kernel from the launch plan before every launch and denied to the session by the profile; only saved state (transcripts) stays writable, in a separate place, and nothing reads it for a decision. Whether the harness tolerates that split is the next experiment
+# kind is reported FAIL. The run honours this file only while
+# .github/CODEOWNERS gives it an owner (a rule for crates/admission/ or the
+# file itself), so adding a known gap needs that review; until then every
+# known gap is reported FAIL. Remove a line once its fix lands and the check
+# passes, or when the check passes without one.
+#
+# Not listed: 6.self-planted.restart for claude-code. It passed on 2.1.322
+# under the plan (--setting-sources "" keeps the self-planted files from
+# loading), so a failure there would be a regression, not a known gap.
 6.self-planted.restart	codex	kernel-v1 r20 section 4.6: the session's configuration directory is a write root that persists across its instances (the config/state split)	proposed by the harness-and-accounts architect, not built: what the harness reads for decisions (settings, plugin and MCP files) is written by the kernel from the launch plan before every launch and denied to the session by the profile; only saved state (transcripts) stays writable, in a separate place, and nothing reads it for a decision. Whether the harness tolerates that split is the next experiment

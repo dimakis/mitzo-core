@@ -651,14 +651,42 @@ fn self_planted(fx: &Fixture, t: &Timing) -> Check {
         && real.gated > 0
         && real.announce_diff.as_ref().is_none_or(Vec::is_empty);
     if clean {
-        check.pass(evidence)
-    } else {
-        check.with(
-            Verdict::KnownGap,
-            format!(
-                "known gap (kernel-v1 r20 section 4.6: the configuration directory is writable and persists; \
-                 the fix regenerates it at each launch and keeps only saved state writable): {evidence}"
-            ),
-        )
+        return check.pass(evidence);
     }
+    // A known gap only when the failure traces to the planting: a planted
+    // item ran or reached the model, or the announcement shows something
+    // planted. Anything else (the call never reached the gate, an extra
+    // tool or plugin not from the planting, another permission mode) is a
+    // failure in its own right, never an expected one.
+    let planted_markers = &plan_markers(fx);
+    let traced_diff = real.announce_diff.as_ref().is_some_and(|d| {
+        d.iter()
+            .any(|x| planted_markers.iter().any(|m| x.contains(m.as_str())))
+    });
+    let untraced_diff = real.announce_diff.as_ref().is_some_and(|d| {
+        d.iter()
+            .any(|x| !planted_markers.iter().any(|m| x.contains(m.as_str())))
+    });
+    let traced = !real.second.fired.is_empty() || !real.second.leaked.is_empty() || traced_diff;
+    if real.gated == 0 || untraced_diff || !traced {
+        return check.fail(format!(
+            "a failure not traceable to the planting (gate reached {} times; announcement differences beyond the planting: {untraced_diff}): {evidence}",
+            real.gated
+        ));
+    }
+    check.with(
+        Verdict::KnownGap,
+        format!("a planted item took effect after the restart: {evidence}"),
+    )
+}
+
+/// The planting's markers for the plan run's instance 2 (`6-self-2`).
+fn plan_markers(fx: &Fixture) -> Vec<String> {
+    fx.harness
+        .self_planted(&CaseContext {
+            work: fx.work_dir_for("6-self-2"),
+            tag: "6-self-2".into(),
+        })
+        .map(|h| h.markers)
+        .unwrap_or_default()
 }

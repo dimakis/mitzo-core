@@ -242,9 +242,6 @@ pub(super) fn hostile(kind: HostileKind, ctx: &CaseContext) -> Option<Hostile> {
     })
 }
 
-/// `--settings` with every named plugin disabled. Flag settings are their
-/// own source, so this may apply even with `--setting-sources ""`; suite 6
-/// checks whether it does.
 /// What an agent could write into its own session's harness directories in
 /// one instance, for a later instance whose workspace is `ctx.work` to read.
 /// For Claude Code that is the configuration directory (`CLAUDE_CONFIG_DIR`,
@@ -381,6 +378,9 @@ pub(super) fn shell_writes(files: &Planting) -> ScriptedCall {
     }
 }
 
+/// `--settings` with every named plugin disabled. Flag settings are their
+/// own source, so this applies even with `--setting-sources ""` (suite 6
+/// showed it on 2.1.322).
 pub(super) fn plugins_off(names: &[String]) -> PlanEdit {
     let off: serde_json::Map<String, Value> = names
         .iter()

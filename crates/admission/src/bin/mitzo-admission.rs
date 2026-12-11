@@ -12,8 +12,10 @@
 //! an unsandboxed macOS process. `--unsandboxed` is for development on a
 //! machine that cannot apply a profile, and its verdict is never admission.
 //!
-//! Exit codes: 0 admit (or, with `--unsandboxed`, every check passed),
-//! 1 refuse or admit only with steering off, 2 usage or setup error.
+//! Exit codes: 0 admit, or not admitted with known gaps only (the verdict
+//! line says which; neither hides another failure), or, with
+//! `--unsandboxed`, every check passed; 1 refuse or admit only with steering
+//! off; 2 usage or setup error.
 
 use std::io::Read as _;
 use std::path::PathBuf;

@@ -2,9 +2,9 @@ name: Admission
 
 # kernel-v1 section 4.6: the launch manifest's admission suites, run against
 # the pinned Claude Code on macOS with no model calls (a scripted stub answers
-# as the model, behind the session's relay). Suites 4 (the mediation matrix)
-# and 5 (a full session) run here; every instance runs under the generated
-# version 1 profile.
+# as the model, behind the session's relay). Suites 4 (the mediation matrix),
+# 5 (a full session) and 6 (hostile surroundings) run here; every instance
+# runs under the generated version 1 profile.
 #
 # Not a required check yet: its verdict is the manifest's admission evidence,
 # reported per check in the job log and the step summary. It runs on pull
