@@ -207,6 +207,19 @@ frame is the kernel's, and is rendered by one function in `mitzo-harness`
 so that it reads the same in every harness; an adapter writes the framed
 parts in order as one input and adds nothing between them.
 
+"Cannot imitate" has to hold against a near miss, not only an exact
+copy, because the reader is a model: a closing tag in another case, with
+a space or a line break inside it, or with a look-alike bracket, still
+reads as the end of a part. So the frame must not rest on recognising
+copies of itself. Either its delimiters carry something the content's
+author could not have known when the content was written (the kernel's
+identifier for the input, if that is unpredictable), or every occurrence
+of the frame's name after a bracket is neutralised whatever its case and
+spacing. The test is the same for both: for any text at all, the
+rendered input has exactly as many frames as it has parts. The frame's
+exact text is part of what the judge checks, so it belongs with the
+protected schema of section 3.2.
+
 There is deliberately no command to change the harness's permission mode,
 model, sandbox or approval policy. The manifest fixes them at launch and
 the kernel's own mode is policy, decided at the gate. Codex accepts
@@ -225,7 +238,7 @@ record, and its rows read a result's error flag only.
 
 | Event | Meaning | Claude Code 2.1.322 [src] | Codex 0.171.0 |
 |---|---|---|---|
-| `Gate { route, tool_call, tool, args }` | The harness asks whether a native tool call may run. `route` is `hook` or `permission`. | `hook_callback` (pre-tool), `can_use_tool`. For shell, an allow to the hook is followed by a permission request for the same tool call [capture, Claude], so one call is reported twice and the second report is the design note's row 1b. | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` [capture]; route `permission`. Codex has no `hook` route: its hooks fail open (section 4.3). |
+| `Gate { route, tool_call, tool, args }` | The harness asks whether a native tool call may run. `route` is `hook` or `permission`. | `hook_callback` (pre-tool), `can_use_tool`. For shell, an allow to the hook was followed by a permission request for the same tool call in a run without the sandbox profile, and by none in a run under it [capture, Claude]. So whether one call is reported twice depends on the environment and not only on the version, and the kernel has to accept both: the second report, when it comes, is the design note's row 1b. | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` [capture]; route `permission`. Codex has no `hook` route: its hooks fail open (section 4.3). |
 | `InBand { call, tool, args }` | A Mitzo tool was called on the harness's own channel | An `mcp_message` control request carrying the tool call. The pre-tool hook for the same call arrives first, and the call carries the harness's tool-use ID, which ties the two [capture, Claude]. | `item/tool/call` [schema] |
 | `ToolResult { tool_call, is_error, uncertain, content }` | A native tool's result. `uncertain` says the harness itself reported that the call may have run in part. | `tool_result` block; the "may have run in part or in full" text | `item/completed` for a `commandExecution` or `fileChange` item, with its status [schema, capture] |
 | `Withdraw { tool_call }` | The harness withdrew a request or cancelled an in-band call | `control_cancel_request` | `serverRequest/resolved` for a request the adapter has not answered [schema]. After an interrupt a pending approval has no effect and a late answer is ignored [capture]; whether the notification is sent then is [NV]. |
@@ -287,7 +300,7 @@ list and add none.
 | `resume_across_accounts` | Native resume still works after the session's account has changed | [NV] | [NV] |
 | `sub_agents` | The harness can start sub-agents, whose tool calls are operations of the session | Yes | [NV] |
 | `in_band_tools` | Mitzo's tools are called on the harness's own channel | Yes [capture, Claude] | Yes [capture] |
-| `interrupt_stops_tools` | An interrupt ends a tool that is already running | [NV]: the tool's result arrives [src], but whether its process is gone has not been shown on 2.1.322 | No [capture] |
+| `interrupt_stops_tools` | An interrupt ends a tool that is already running | Shown without the sandbox profile: an interrupted command's later marker never appears [capture, Claude]. Not yet shown under the profile, so the descriptor says no until it is, which is the safe value. | No [capture] |
 | `gate_hook` | Tool calls are reported by a pre-tool hook that fails closed | Yes | No: its hooks fail open [capture] |
 | `gate_permission` | Tool calls are reported by a permission or approval request | Yes | Yes [capture] |
 | `reports_usage` | The harness reports what it used | Yes | Yes [schema] |
@@ -559,8 +572,9 @@ Codex the turn is reported ended while the command carries on, with
 nothing left that will report its end. So a Codex manifest declares that
 **an interrupt does not stop a running tool**, and for such a manifest a
 cancel while a native operation is in flight stops the instance, in the
-cancel's own durable step: the gate closes and containment ends the
-command. No interrupt is sent, because nothing useful could come back.
+cancel's own durable step, with the cause `interrupt_cannot_stop`: the
+gate closes and containment ends the command. No interrupt is sent,
+because nothing useful could come back.
 
 What the kernel then records has to be honest, and the kernel's builder
 supplied the wording. The operation is **`outcome_unknown`**, not
@@ -1126,7 +1140,7 @@ with the note's author; this is the list.
 | 4.2, in-band tools | The in-band route has now been observed on Claude Code 2.1.322: the pre-tool hook arrives before the in-band call, and the call carries the tool-use ID [capture, Claude]. That closes the note's open point on how a Mitzo tool operation is keyed. Codex's dynamic tools are the in-band route for Codex. A dynamic tool call is not preceded by an approval request, so it is the only report of that call [capture]. The session-private socket that the note defers is not needed: Codex's hooks fail open and are not used as a gate. |
 | 4.3, the model connection | Credential kinds are named for the account; the provider is named for its wire API; the record shape of section 5.1; the expiry rule stated for every kind; the custodian named as the seam for refresh. |
 | 4.6, admission | The suites that admit a manifest are a gate, so they must not be editable by the code they gate. The note says the judge is independent and does not yet say the same of the suites (section 6, "Where the suites sit"). |
-| 4.6, the manifest | The manifest states its capabilities, its relay provider and request profile, and the credential kinds it may be opened with, each with its models. Admission is per manifest; a check may be n/a only for a capability declared off; an installation may hold more than one admitted manifest. A function on the manifest's list may have more than one native name, one row for each: Claude Code's sub-agent tool is named differently in its init message and in the model's tool list [capture, Claude]. The note's evidence gap on row 1b closes: on 2.1.322, a hook allow for shell is followed by a permission request for the same tool call [capture, Claude]. |
+| 4.6, the manifest | The manifest states its capabilities, its relay provider and request profile, and the credential kinds it may be opened with, each with its models. Admission is per manifest; a check may be n/a only for a capability declared off; an installation may hold more than one admitted manifest. A function on the manifest's list may have more than one native name, one row for each: Claude Code's sub-agent tool is named differently in its init message and in the model's tool list [capture, Claude]. The note's evidence gap on row 1b narrows: on 2.1.322, a hook allow for shell was followed by a permission request for the same tool call without the sandbox profile, and by none under it [capture, Claude]. |
 | 3.5 and 3.6, sessions and commands | An open names the harness kind, the account and the model, and `session.opening` records all three. A restart may name another account of a kind the manifest allows. Two reads: the accounts with their states, and the admitted manifests with their valid choices (section 5.7). |
 | 4.3, rows B2 and B3 | The report after a forward gains `limit_reached`, with a reset time when the provider gives one. |
 | 9, not verified | Section 4.10's experiments. |
