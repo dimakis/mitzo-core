@@ -599,7 +599,8 @@ a reply, because prose cannot be listed.
   |---|---|---|
   | Open | Admitted: the turn is cancelled and the instance ends within the cancel's deadline | Stopping, then stopped |
   | Opening | Refused as busy. The launch goes on, and a turn that was waiting would start. | Not stopped. Cancel the waiting turn and stop again once the session is open, or close it. |
-  | Stopping, or with no instance | No effect: it is already stopping or stopped | Stopped, read from the session's state |
+  | Stopping | No effect, and no further command is needed | Stopping. It can still end as not shown stopped, so it is "stopped" only when the kernel records it quiesced. |
+  | Quiesced: no instance | No effect | Stopped, read from the session's state |
   | Not shown stopped | Refused. Its processes may still be running. | Not stopped. Retry containment, or abandon. |
   | Any, with the store at its bound | Refused for capacity | Not stopped. Cancel the turn, which always succeeds, or revoke. |
 
@@ -728,11 +729,19 @@ reported it, and where the proposal changes, this section changes with it.
   another account is offered only if the manifest says it can be.
 - **What a harness cannot do, the client does not offer.** A session
   carries its harness's capabilities from a closed list: steering, native
-  resume, sub-agents, in-band tools, reporting usage, reporting compaction.
-  The client disables a control whose capability is absent and says why. A
-  chat on a harness that cannot steer holds the owner's message for the
-  next turn, by the one rule of section 4.5. Changing mode and starting a
-  fresh context are the kernel's own and are never disabled for a harness.
+  resume, sub-agents, in-band tools, reporting usage, reporting compaction,
+  and whether an interrupt ends a tool that is already running. The client
+  disables a control whose capability is absent and says why. A chat on a
+  harness that cannot steer holds the owner's message for the next turn,
+  by the one rule of section 4.5. Changing mode and starting a fresh
+  context are the kernel's own and are never disabled for a harness.
+- **Two costs of the second harness that the owner will meet on the
+  phone**, as the harness proposal states them. Codex reads files through
+  its shell, so every read asks, in Ask and in Agent. And stopping a Codex
+  command that is running ends the instance and leaves that command's
+  outcome unknown, so Stop there costs one acknowledgement before the
+  next turn. The chat says both where they apply: on the approval card,
+  and on Stop.
 - **Usage** is shown from the kernel's budget events: requests today for
   each account, each session's budget, and the daily cap, which the owner
   sets, changes or removes here. A spent budget or a refused credential is
@@ -885,11 +894,12 @@ arrives, it is handed over the same way:
   stored before it is sent. After a definitive refusal, such as busy or
   stale, the next attempt is a new command with a new number. The row
   records the turn or steer that the admitted attempt produced. The
-  gateway's held messages follow the same rule. The note's proposed next
-  revision lets a provider or a service send a turn or a steer that names
-  no revision. The inbox never does: the settlement of a lost answer,
-  below, rests on the revision the command names, and a command that named
-  none could be admitted whenever it was repeated.
+  gateway's held messages follow the same rule. A turn names the session
+  revision it expects, and a steer names its turn and its instance,
+  whoever sends them. The inbox learns those from the state events it may
+  read, or from the gateway forwarding them (section 10). The settlement
+  of a lost answer, below, rests on the revision the command names: a
+  command that named none could be admitted whenever it was repeated.
 - **An attempt has three recorded moments, and the creator can tell them
   apart.** *Stored*: the command exists and has not left. *Handed over*:
   the inbox records this before it gives the command to its connection to
