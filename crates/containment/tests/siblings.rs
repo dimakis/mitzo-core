@@ -116,7 +116,9 @@ mod mac {
     /// The Mach services the base may allow, fixed here and not read from the
     /// profile: a change to the profile's list fails the suite (check "the
     /// profile allows exactly the Mach services this suite expects") until
-    /// this protected file changes with it.
+    /// this list changes with it. That makes a change to the allowance visible
+    /// in review; it is not tamper-proof, since this file is not code-owned and
+    /// one pull request can edit both lists.
     const MACH_SERVICES: &[&str] = &[
         "com.apple.logd",
         "com.apple.system.logger",
