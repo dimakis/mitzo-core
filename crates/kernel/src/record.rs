@@ -1,0 +1,518 @@
+//! Durable records and the step that carries them.
+//!
+//! A **step** is one row's durable write: every record the row writes "in one
+//! durable step" (section 3.10). A step is encoded as one journal envelope, so
+//! it has one frame and one checksum, and a tear discards the whole step and
+//! never part of it.
+//!
+//! Record kinds use the note's names (`op.proposed`, `session.opening`, ...).
+//! Every durable record is an event (section 3.12); the client event mapping
+//! is done above this module.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{
+    CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, ProviderName, SessionId,
+    ToolName,
+};
+
+/// The envelope version of an encoded [`Step`].
+pub const STEP_VERSION: u16 = 1;
+
+/// One durable step: the records a row writes together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    /// The installation's owner. Every record carries it (section 1).
+    pub owner: OwnerId,
+    /// The epoch of the kernel instance that wrote the step.
+    pub epoch: Epoch,
+    /// The kernel's clock when the step was written, in milliseconds since
+    /// the Unix epoch.
+    pub at: u64,
+    /// The records, in order.
+    pub records: Vec<Record>,
+}
+
+impl Step {
+    /// Encode as a journal payload.
+    pub fn encode(&self) -> Vec<u8> {
+        // Serialising plain data with string keys cannot fail.
+        serde_json::to_vec(self).unwrap_or_else(|e| unreachable!("step encodes: {e}"))
+    }
+
+    /// Decode a journal payload.
+    pub fn decode(payload: &[u8]) -> Result<Self, serde_json::Error> {
+        serde_json::from_slice(payload)
+    }
+}
+
+/// A SHA-256 digest, written as lowercase hex.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Digest(pub [u8; 32]);
+
+impl Digest {
+    /// The digest of `bytes`.
+    pub fn of(bytes: &[u8]) -> Self {
+        let d = ring::digest::digest(&ring::digest::SHA256, bytes);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(d.as_ref());
+        Self(out)
+    }
+
+    fn hex(&self) -> String {
+        self.0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+impl fmt::Debug for Digest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Digest({})", self.hex())
+    }
+}
+
+impl Serialize for Digest {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for Digest {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if s.len() != 64 {
+            return Err(serde::de::Error::custom("digest is not 64 hex digits"));
+        }
+        let mut out = [0u8; 32];
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
+                .map_err(|_| serde::de::Error::custom("digest is not hex"))?;
+        }
+        Ok(Self(out))
+    }
+}
+
+/// Where a command ID is unique (section 3.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// `session.open`, grants and other installation commands.
+    Installation,
+    /// Commands about one session.
+    Session(SessionId),
+}
+
+/// A permission mode (section 3.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Anything with an effect asks the owner.
+    Ask,
+    /// File edits inside the write roots are allowed; shell and effectful
+    /// Mitzo tools ask.
+    Agent,
+    /// Everything not marked "always asks" is allowed.
+    Auto,
+}
+
+/// The unit a budget counts in (section 4.3). Version 1 has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    /// Model requests run.
+    Requests,
+}
+
+/// Who opened a session. Read by the event interface's service read rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "by")]
+pub enum Opener {
+    /// The owner, directly.
+    Owner,
+    /// A provider serving an approved operation (section 3.5, rule 3).
+    Provider {
+        /// The provider's configured name.
+        name: ProviderName,
+        /// The operation it was opened for.
+        operation: String,
+    },
+}
+
+/// The backend's launch parameters, as it rendered them (section 2). On
+/// macOS: the profile's digest and parameters, the relay's port and the boot
+/// identity. The kernel records them and never interprets them, except the
+/// reservation, which it keeps quarantined (section 3.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchParams {
+    /// The backend's named parameters.
+    pub values: BTreeMap<String, String>,
+    /// The backend's reservation (on macOS: the relay's port).
+    pub reservation: Option<String>,
+}
+
+/// Why a session is stopping (rows S3, S4 and S7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopCause {
+    /// The owner closed it.
+    Close,
+    /// The owner restarted its instance.
+    Restart,
+    /// Its grant was revoked.
+    Revoked,
+    /// Its grant reached its own expiry: a revocation by the clock.
+    GrantExpired,
+    /// A launch step failed.
+    LaunchFailed,
+    /// The launch deadline passed.
+    LaunchDeadline,
+    /// The instance exited or its channel closed.
+    InstanceLost,
+    /// The instance broke the protocol.
+    ProtocolViolation,
+    /// A steer was left over that no row made into a turn.
+    SteerUnresolved,
+    /// The cancel deadline passed (row T6).
+    CancelDeadline,
+    /// The relay failed.
+    RelayFailed,
+    /// The owner asked for containment again (row S7).
+    Retry,
+}
+
+/// Why a session is unavailable (row S6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableReason {
+    /// Containment could not show quiescence; the backend's reason.
+    Containment(String),
+    /// The start-up self-test failed (step R1).
+    SelfTest,
+    /// A relay of an earlier epoch could not be shown gone (step R1).
+    Relay,
+}
+
+/// What a command's receipt says it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "result")]
+pub enum Admitted {
+    /// A session was opened.
+    Opened {
+        /// The new session.
+        session: SessionId,
+    },
+    /// The command was applied, or recorded to apply later (the command
+    /// table in section 3.5 says which).
+    Applied,
+}
+
+/// The receipt returned for an admitted command, and again for any
+/// duplicate of it (section 3.6, step 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receipt {
+    /// The command it answers.
+    pub command: CommandId,
+    /// The step that admitted it.
+    pub at: Position,
+    /// What it did.
+    pub admitted: Admitted,
+}
+
+/// One durable record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum Record {
+    /// Step R0: a kernel instance started with this epoch.
+    #[serde(rename = "kernel.started")]
+    KernelStarted {
+        /// Higher than any epoch in the log.
+        epoch: Epoch,
+    },
+    /// Step R1: the start-up self-test's result.
+    #[serde(rename = "kernel.self_test")]
+    SelfTest {
+        /// Whether it passed.
+        passed: bool,
+        /// Quarantined reservations that could not be bound again.
+        unbound: Vec<String>,
+    },
+    /// Section 3.6, step 10: a command was admitted. Written in the same
+    /// step as the command's effect, so a duplicate finds its receipt.
+    #[serde(rename = "command.admitted")]
+    CommandAdmitted {
+        /// Its scope.
+        scope: Scope,
+        /// What it was, for the reserve's accounting.
+        method: Method,
+        /// The digest of its canonical payload.
+        digest: Digest,
+        /// The receipt returned.
+        receipt: Receipt,
+    },
+    /// Rows S1 and S8: a harness instance is being launched.
+    #[serde(rename = "session.opening")]
+    SessionOpening {
+        /// The session.
+        session: SessionId,
+        /// The instance being launched.
+        instance: InstanceNo,
+        /// The backend that runs it.
+        backend: String,
+        /// The launch manifest's digest.
+        manifest: Digest,
+        /// The backend's launch parameters.
+        launch: LaunchParams,
+        /// The session instructions' digest.
+        instructions: Digest,
+        /// Who opened it. Present on instance 1 only.
+        opener: Option<Opener>,
+        /// The session's configuration. Present on instance 1 only.
+        config: Option<Box<SessionConfig>>,
+    },
+    /// Row S2: the instance answered `initialize`.
+    #[serde(rename = "session.open")]
+    SessionOpen {
+        /// The session.
+        session: SessionId,
+        /// Its current instance.
+        instance: InstanceNo,
+    },
+    /// Rows S3, S4 and S7.
+    #[serde(rename = "session.stopping")]
+    SessionStopping {
+        /// The session.
+        session: SessionId,
+        /// Why.
+        cause: StopCause,
+    },
+    /// Rows S5 and S10, and step R5a.
+    #[serde(rename = "session.quiesced")]
+    SessionQuiesced {
+        /// The session.
+        session: SessionId,
+        /// Recorded from the backend's restart evidence (row S10).
+        reboot: bool,
+    },
+    /// Row S6, and step R1.
+    #[serde(rename = "session.unavailable")]
+    SessionUnavailable {
+        /// The session.
+        session: SessionId,
+        /// Why.
+        reason: UnavailableReason,
+    },
+    /// Row S5: the backend's clean-up for an instance (on macOS: its markers
+    /// removed).
+    #[serde(rename = "session.cleanup")]
+    SessionCleanup {
+        /// The session.
+        session: SessionId,
+        /// The instance whose launch was cleaned up.
+        instance: InstanceNo,
+    },
+    /// Row S9.
+    #[serde(rename = "session.closed")]
+    SessionClosed {
+        /// The session.
+        session: SessionId,
+    },
+    /// Row S11. Its processes may still be running.
+    #[serde(rename = "session.abandoned")]
+    SessionAbandoned {
+        /// The session.
+        session: SessionId,
+    },
+    /// A close was admitted (section 3.5): it is never lost.
+    #[serde(rename = "session.close_requested")]
+    CloseRequested {
+        /// The session.
+        session: SessionId,
+    },
+    /// A restart was admitted.
+    #[serde(rename = "session.restart_requested")]
+    RestartRequested {
+        /// The session.
+        session: SessionId,
+    },
+    /// A mode change (section 3.9).
+    #[serde(rename = "session.mode_changed")]
+    ModeChanged {
+        /// The session.
+        session: SessionId,
+        /// The new mode.
+        mode: Mode,
+        /// The new policy revision.
+        policy: PolicyRevision,
+    },
+    /// A change to the grant's named-tool overrides (section 3.11).
+    #[serde(rename = "session.overrides_changed")]
+    OverridesChanged {
+        /// The session.
+        session: SessionId,
+        /// The full new list.
+        tools: BTreeSet<ToolName>,
+        /// The new policy revision.
+        policy: PolicyRevision,
+    },
+    /// The session's grant was revoked, by the owner or by its own expiry.
+    #[serde(rename = "session.grant_revoked")]
+    GrantRevoked {
+        /// The session.
+        session: SessionId,
+        /// True when the clock revoked it.
+        expired: bool,
+        /// The new policy revision.
+        policy: PolicyRevision,
+    },
+    /// Row B5: the installation's daily cap was set, changed or removed.
+    #[serde(rename = "budget.cap")]
+    BudgetCap {
+        /// The cap, or none.
+        value: Option<u64>,
+        /// Its unit.
+        unit: Unit,
+    },
+    /// Row B5: a session's budget changed.
+    #[serde(rename = "budget.session")]
+    BudgetSession {
+        /// The session.
+        session: SessionId,
+        /// The budget, or none for unlimited.
+        value: Option<u64>,
+        /// Its unit.
+        unit: Unit,
+    },
+}
+
+/// A session's configuration: exactly the payload of `session.open`
+/// (section 3.5, rule 1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionConfig {
+    /// The launch manifest's digest. Must be an admitted manifest.
+    pub manifest: Digest,
+    /// The session instructions' digest.
+    pub instructions: Digest,
+    /// The initial mode.
+    pub mode: Mode,
+    /// Named Mitzo tools allowed in every mode (section 3.11).
+    #[serde(default)]
+    pub overrides: BTreeSet<ToolName>,
+    /// The session's request budget, if any (section 4.3).
+    #[serde(default)]
+    pub budget: Option<u64>,
+    /// The grant's own expiry, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub grant_expiry: Option<u64>,
+}
+
+/// A command method. The reserve's accounting and the role check key on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    /// `session.open`.
+    SessionOpen,
+    /// A mode change.
+    SetMode,
+    /// A change to the named-tool overrides.
+    SetOverrides,
+    /// A close.
+    Close,
+    /// A revocation of the session's grant.
+    Revoke,
+    /// A restart of the instance.
+    Restart,
+    /// A retry of containment.
+    RetryContainment,
+    /// Abandon an unavailable session.
+    Abandon,
+    /// Set, change or remove the daily cap.
+    SetDailyCap,
+    /// Change a session's budget.
+    SetSessionBudget,
+}
+
+impl Record {
+    /// The session a record is about, if any.
+    pub fn session(&self) -> Option<SessionId> {
+        use Record::*;
+        match self {
+            KernelStarted { .. } | SelfTest { .. } | BudgetCap { .. } => None,
+            CommandAdmitted { scope, .. } => match scope {
+                Scope::Installation => None,
+                Scope::Session(s) => Some(*s),
+            },
+            SessionOpening { session, .. }
+            | SessionOpen { session, .. }
+            | SessionStopping { session, .. }
+            | SessionQuiesced { session, .. }
+            | SessionUnavailable { session, .. }
+            | SessionCleanup { session, .. }
+            | SessionClosed { session }
+            | SessionAbandoned { session }
+            | CloseRequested { session }
+            | RestartRequested { session }
+            | ModeChanged { session, .. }
+            | OverridesChanged { session, .. }
+            | GrantRevoked { session, .. }
+            | BudgetSession { session, .. } => Some(*session),
+        }
+    }
+
+    /// The encoded length of this record alone. The reserve charges each
+    /// record as if it were its own journal record, which is never less than
+    /// its share of the step that holds it.
+    pub fn encoded_len(&self) -> u64 {
+        serde_json::to_vec(self)
+            .map(|v| v.len() as u64)
+            .unwrap_or_else(|e| unreachable!("record encodes: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_round_trips_through_its_encoding() {
+        let step = Step {
+            owner: OwnerId::new("owner"),
+            epoch: Epoch(3),
+            at: 1_000,
+            records: vec![
+                Record::KernelStarted { epoch: Epoch(3) },
+                Record::ModeChanged {
+                    session: SessionId(1),
+                    mode: Mode::Auto,
+                    policy: PolicyRevision(2),
+                },
+            ],
+        };
+        let back = Step::decode(&step.encode()).expect("decodes");
+        assert_eq!(back, step);
+    }
+
+    #[test]
+    fn digests_are_stable_hex() {
+        let d = Digest::of(b"abc");
+        let json = serde_json::to_string(&d).expect("encodes");
+        assert_eq!(
+            json,
+            "\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\""
+        );
+        let back: Digest = serde_json::from_str(&json).expect("decodes");
+        assert_eq!(back, d);
+    }
+
+    #[test]
+    fn record_kinds_use_the_tables_names() {
+        let r = Record::SessionOpen {
+            session: SessionId(1),
+            instance: InstanceNo(1),
+        };
+        let v: serde_json::Value = serde_json::to_value(&r).expect("encodes");
+        assert_eq!(v["kind"], "session.open");
+    }
+}

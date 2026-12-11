@@ -1,0 +1,221 @@
+//! Fakes for tests and for the judge's kernel adapter: a backend that records
+//! every call and answers as told, and an observer that keeps every step.
+//!
+//! No process is started and no network is used.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::ids::{InstanceNo, Position, SessionId};
+use crate::ports::{Backend, BackendError, ContainOutcome, SelfTestReport, StepObserver};
+use crate::record::{LaunchParams, Step};
+
+/// A call the kernel made on the backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackendCall {
+    /// `self_test`, with the quarantined reservations it was given.
+    SelfTest(Vec<String>),
+    /// `reserve`; the reservation handed out, if any.
+    Reserve(SessionId, InstanceNo, Option<String>),
+    /// `unreserve`.
+    Unreserve(Option<String>),
+    /// `launch`.
+    Launch(SessionId, InstanceNo),
+    /// `stop`.
+    Stop(SessionId, InstanceNo),
+    /// `recover`.
+    Recover(SessionId, InstanceNo),
+    /// `cleanup`.
+    Cleanup(SessionId, InstanceNo),
+    /// `release`.
+    Release(Option<String>),
+    /// `kill_all`.
+    KillAll,
+}
+
+/// How the fake answers.
+#[derive(Debug, Clone)]
+pub struct FakeScript {
+    /// The self-test passes.
+    pub self_test_passes: bool,
+    /// `reserve` fails.
+    pub reserve_fails: bool,
+    /// What `recover` returns.
+    pub recover: ContainOutcome,
+    /// `cleanup` fails.
+    pub cleanup_fails: bool,
+}
+
+impl Default for FakeScript {
+    fn default() -> Self {
+        Self {
+            self_test_passes: true,
+            reserve_fails: false,
+            recover: ContainOutcome::Quiesced,
+            cleanup_fails: false,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    script: FakeScript,
+    calls: Vec<BackendCall>,
+    next_port: u32,
+}
+
+/// The test's handle on a [`FakeBackend`]: script it and read its calls.
+#[derive(Debug, Clone, Default)]
+pub struct FakeHandle(Arc<Mutex<Inner>>);
+
+impl FakeHandle {
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Change how the fake answers.
+    pub fn script(&self, f: impl FnOnce(&mut FakeScript)) {
+        f(&mut self.inner().script);
+    }
+
+    /// Every call so far.
+    pub fn calls(&self) -> Vec<BackendCall> {
+        self.inner().calls.clone()
+    }
+
+    /// Forget the calls so far.
+    pub fn clear(&self) {
+        self.inner().calls.clear();
+    }
+}
+
+/// A backend that starts nothing.
+#[derive(Debug, Clone, Default)]
+pub struct FakeBackend(FakeHandle);
+
+impl FakeBackend {
+    /// A fake and its handle.
+    pub fn new() -> (Self, FakeHandle) {
+        let h = FakeHandle::default();
+        h.inner().next_port = 40000;
+        (Self(h.clone()), h)
+    }
+
+    fn log(&self, c: BackendCall) {
+        self.0.inner().calls.push(c);
+    }
+}
+
+impl Backend for FakeBackend {
+    fn kind(&self) -> &str {
+        "fake"
+    }
+
+    fn self_test(&mut self, quarantined: &[String]) -> SelfTestReport {
+        self.log(BackendCall::SelfTest(quarantined.to_vec()));
+        SelfTestReport {
+            passed: self.0.inner().script.self_test_passes,
+            unbound: Vec::new(),
+        }
+    }
+
+    fn reserve(
+        &mut self,
+        session: SessionId,
+        instance: InstanceNo,
+        quarantined: &[String],
+    ) -> Result<LaunchParams, BackendError> {
+        let mut i = self.0.inner();
+        if i.script.reserve_fails {
+            i.calls.push(BackendCall::Reserve(session, instance, None));
+            return Err(BackendError("no reservation".into()));
+        }
+        let mut port = i.next_port;
+        while quarantined.contains(&port.to_string()) {
+            port += 1;
+        }
+        i.next_port = port + 1;
+        let r = port.to_string();
+        i.calls
+            .push(BackendCall::Reserve(session, instance, Some(r.clone())));
+        let mut p = LaunchParams::default();
+        p.values
+            .insert("profile".into(), format!("fake-{session}-{instance}"));
+        p.reservation = Some(r);
+        Ok(p)
+    }
+
+    fn unreserve(&mut self, params: &LaunchParams) {
+        self.log(BackendCall::Unreserve(params.reservation.clone()));
+    }
+
+    fn launch(&mut self, session: SessionId, instance: InstanceNo, _: &LaunchParams) {
+        self.log(BackendCall::Launch(session, instance));
+    }
+
+    fn stop(&mut self, session: SessionId, instance: InstanceNo) {
+        self.log(BackendCall::Stop(session, instance));
+    }
+
+    fn recover(
+        &mut self,
+        session: SessionId,
+        instance: InstanceNo,
+        _: &LaunchParams,
+    ) -> ContainOutcome {
+        self.log(BackendCall::Recover(session, instance));
+        self.0.inner().script.recover.clone()
+    }
+
+    fn cleanup(&mut self, session: SessionId, instance: InstanceNo) -> Result<(), BackendError> {
+        self.log(BackendCall::Cleanup(session, instance));
+        if self.0.inner().script.cleanup_fails {
+            Err(BackendError("markers stayed".into()))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn release(&mut self, params: &LaunchParams) {
+        self.log(BackendCall::Release(params.reservation.clone()));
+    }
+
+    fn kill_all(&mut self) {
+        self.log(BackendCall::KillAll);
+    }
+}
+
+type Recorded = (Vec<(Position, Step)>, Vec<Vec<SessionId>>);
+
+/// An observer that keeps every durable step.
+#[derive(Debug, Clone, Default)]
+pub struct Recorder(Arc<Mutex<Recorded>>);
+
+impl Recorder {
+    /// Every durable step, in order.
+    pub fn steps(&self) -> Vec<(Position, Step)> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).0.clone()
+    }
+
+    /// Every fail-stop notice.
+    pub fn storage_failures(&self) -> Vec<Vec<SessionId>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).1.clone()
+    }
+}
+
+impl StepObserver for Recorder {
+    fn durable(&mut self, position: Position, step: &Step) {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .0
+            .push((position, step.clone()));
+    }
+
+    fn storage_failed(&mut self, sessions: &[SessionId]) {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .1
+            .push(sessions.to_vec());
+    }
+}
