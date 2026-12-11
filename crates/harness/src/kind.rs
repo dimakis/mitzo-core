@@ -40,59 +40,111 @@ pub struct HarnessIdentity {
 }
 
 /// The model API a harness speaks to its model provider, through the relay.
-/// A stub model in tests answers in this dialect.
+/// A stub model in tests answers in this dialect. The spellings are one
+/// closed set, shared with the relay's provider names and compared by
+/// equality: `anthropic-messages`, `openai-responses`, `openai-chat`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum ModelApi {
     /// Anthropic Messages (`/v1/messages`).
+    #[serde(rename = "anthropic-messages")]
     AnthropicMessages,
     /// OpenAI Responses (`/v1/responses`).
+    #[serde(rename = "openai-responses")]
     OpenAiResponses,
     /// OpenAI Chat Completions (`/v1/chat/completions`).
+    #[serde(rename = "openai-chat")]
     OpenAiChat,
 }
 
-/// What a harness can do, as far as the kernel relies on it.
+impl ModelApi {
+    /// The closed spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModelApi::AnthropicMessages => "anthropic-messages",
+            ModelApi::OpenAiResponses => "openai-responses",
+            ModelApi::OpenAiChat => "openai-chat",
+        }
+    }
+}
+
+/// What a harness can do, as far as the kernel relies on it: one closed
+/// list (the harness design's section 3.3).
 ///
 /// A harness's [`HarnessDescriptor`] says what the pinned build has. A launch
-/// manifest says what the session uses. A manifest may turn a capability
-/// off; it may not claim one its harness lacks ([`Capabilities::missing`]).
+/// manifest states every capability on or off. It may turn one off; it may
+/// not claim one its harness lacks, and it must claim at least one gate
+/// route ([`Capabilities::refusals`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Capabilities {
     /// Input written while a turn runs is taken into it or queued, and each
     /// input's identifier comes back in events (kernel-v1 section 3.5).
     pub steer: bool,
+    /// Every steer gets exactly one answer: taken or refused.
+    pub steer_answered: bool,
     /// A stopped instance can be continued from the harness's saved state.
     pub native_resume: bool,
+    /// Saved state can be continued under another account.
+    pub resume_across_accounts: bool,
+    /// The harness can start sub-agents.
+    pub sub_agents: bool,
     /// Mitzo's tools travel in-band on the harness's own channel (section
     /// 4.2), so no tool endpoint is needed.
     pub in_band_tools: bool,
+    /// An interrupt stops a native tool that is already running. Where it
+    /// does not, cancelling a turn with a native operation in flight stops
+    /// the instance.
+    pub interrupt_stops_tools: bool,
     /// Every tool call is reported to a pre-tool hook before it runs.
     pub gate_hook: bool,
     /// The harness asks the host for permission over its channel.
     pub gate_permission: bool,
+    /// The harness reports usage (display only).
+    pub reports_usage: bool,
+    /// The harness reports compaction (display only).
+    pub reports_compaction: bool,
 }
 
 impl Capabilities {
-    /// The capabilities `declared` turns on that `self` (the harness) lacks.
-    /// A manifest with any is refused.
-    pub fn missing(&self, declared: &Capabilities) -> Vec<&'static str> {
+    fn named(&self) -> [(&'static str, bool); 11] {
         [
-            ("steer", declared.steer, self.steer),
-            ("native_resume", declared.native_resume, self.native_resume),
-            ("in_band_tools", declared.in_band_tools, self.in_band_tools),
-            ("gate_hook", declared.gate_hook, self.gate_hook),
-            (
-                "gate_permission",
-                declared.gate_permission,
-                self.gate_permission,
-            ),
+            ("steer", self.steer),
+            ("steer_answered", self.steer_answered),
+            ("native_resume", self.native_resume),
+            ("resume_across_accounts", self.resume_across_accounts),
+            ("sub_agents", self.sub_agents),
+            ("in_band_tools", self.in_band_tools),
+            ("interrupt_stops_tools", self.interrupt_stops_tools),
+            ("gate_hook", self.gate_hook),
+            ("gate_permission", self.gate_permission),
+            ("reports_usage", self.reports_usage),
+            ("reports_compaction", self.reports_compaction),
         ]
-        .into_iter()
-        .filter(|(_, wanted, have)| *wanted && !*have)
-        .map(|(name, ..)| name)
-        .collect()
+    }
+
+    /// The capabilities `declared` turns on that `self` (the harness) lacks.
+    pub fn missing(&self, declared: &Capabilities) -> Vec<&'static str> {
+        self.named()
+            .into_iter()
+            .zip(declared.named())
+            .filter(|((_, have), (_, wanted))| *wanted && !*have)
+            .map(|((name, _), _)| name)
+            .collect()
+    }
+
+    /// Why a manifest declaring `declared` for this harness is refused:
+    /// each capability it claims that the harness lacks, and no gate route.
+    /// Empty when it is acceptable.
+    pub fn refusals(&self, declared: &Capabilities) -> Vec<String> {
+        let mut r: Vec<String> = self
+            .missing(declared)
+            .into_iter()
+            .map(|n| format!("claims {n}, which the harness lacks"))
+            .collect();
+        if !declared.gate_hook && !declared.gate_permission {
+            r.push("claims no gate route".into());
+        }
+        r
     }
 }
 
@@ -171,18 +223,53 @@ mod tests {
             native_resume: true,
             in_band_tools: true,
             gate_hook: true,
-            gate_permission: false,
+            reports_usage: true,
+            ..Capabilities::default()
         };
         let off = Capabilities {
             steer: false,
             ..harness
         };
         assert!(harness.missing(&off).is_empty());
+        assert!(harness.refusals(&off).is_empty());
         let claims = Capabilities {
             gate_permission: true,
+            interrupt_stops_tools: true,
             ..harness
         };
-        assert_eq!(harness.missing(&claims), vec!["gate_permission"]);
+        assert_eq!(
+            harness.missing(&claims),
+            vec!["interrupt_stops_tools", "gate_permission"]
+        );
+        assert_eq!(harness.refusals(&claims).len(), 2);
+    }
+
+    #[test]
+    fn a_manifest_must_claim_a_gate_route() {
+        let harness = Capabilities {
+            gate_hook: true,
+            gate_permission: true,
+            ..Capabilities::default()
+        };
+        assert_eq!(
+            harness.refusals(&Capabilities::default()),
+            vec!["claims no gate route".to_string()]
+        );
+    }
+
+    #[test]
+    fn model_apis_use_the_closed_spellings() {
+        for api in [
+            ModelApi::AnthropicMessages,
+            ModelApi::OpenAiResponses,
+            ModelApi::OpenAiChat,
+        ] {
+            assert_eq!(
+                serde_json::to_string(&api).unwrap(),
+                format!("\"{}\"", api.as_str())
+            );
+        }
+        assert_eq!(ModelApi::AnthropicMessages.as_str(), "anthropic-messages");
     }
 
     #[test]
