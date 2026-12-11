@@ -799,26 +799,55 @@ fn step_r5_a_steer_recorded_and_not_written_is_delivery_unknown_and_never_sent_a
 
 // ---- Rule `ORIGIN` ------------------------------------------------------------------
 
-#[test]
-fn origin_a_providers_steer_names_its_operation_and_takes_that_sessions_origin() {
-    let mut rig = steering();
+/// A steering kernel whose configuration names session 2 for the provider
+/// and for a second provider, `other`; session 1 holds a `post` operation
+/// dispatched to the provider; session 2 has a running turn.
+fn provider_steering() -> (Rig, SessionId, SessionId, TurnId, mitzo_kernel::op::OpId) {
+    let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        let mut m = test_manifest(true);
+        m.capabilities.steering = true;
+        c.manifests.insert(HARNESS.to_owned(), m);
+        c.providers.insert(ProviderName::new("other"));
+        for name in [common::PROVIDER, "other"] {
+            c.services.insert(
+                ProviderName::new(name),
+                [SessionId(2)].into_iter().collect(),
+            );
+        }
+    });
     let a = rig.open_ready();
     rig.connect();
-    let ta = rig.turn(a, "x");
+    rig.turn(a, "x");
     rig.inband(a, "k1", "post");
     let op = rig.op(a, "k1");
-    rig.provider_msg(ProviderMsg::Result {
-        op,
-        ok: true,
-        content: "done".into(),
-        not_applied: false,
-    })
-    .unwrap();
     let b = rig.open_ready();
+    assert_eq!(b, SessionId(2));
     let tb = rig.turn(b, "y");
-    let mut cmd = steer_cmd(&rig, b, tb, "from a");
-    cmd["operation"] = serde_json::to_value(op).unwrap();
-    receipt(rig.send_as(&Caller::Provider(provider()), cmd));
+    (rig, a, b, tb, op)
+}
+
+fn provider_steer(
+    rig: &mut Rig,
+    caller: &Caller,
+    s: SessionId,
+    t: TurnId,
+    op: Option<mitzo_kernel::op::OpId>,
+) -> Result<Answer, Refusal> {
+    let mut cmd = steer_cmd(rig, s, t, "from a");
+    if let Some(op) = op {
+        cmd["operation"] = serde_json::to_value(op).unwrap();
+    }
+    rig.send_as(caller, cmd)
+}
+
+/// Section 3.5: a provider's steer naming an operation it serves takes that
+/// operation's session as its origin, in flight and once completed.
+#[test]
+fn origin_a_providers_steer_names_its_operation_and_takes_that_sessions_origin() {
+    let (mut rig, a, b, tb, op) = provider_steering();
+    let provider = Caller::Provider(provider());
+    // In flight.
+    receipt(provider_steer(&mut rig, &provider, b, tb, Some(op)));
     let st = last_steer(&rig);
     assert_eq!(
         rig.kernel.state().steers[&st].origin,
@@ -826,19 +855,76 @@ fn origin_a_providers_steer_names_its_operation_and_takes_that_sessions_origin()
     );
     let frames = frames_of(&rig, st);
     assert_eq!(decoded(&frames)[0].1, format!("agent:{a}"));
-    let _ = ta;
-    // A provider's steer that names no operation has no origin of its own
-    // and is refused `forbidden` (CEN-70AD0E9806F9).
-    let tb = rig.session(b).turn.expect("a turn");
-    let steers = rig.kernel.state().steers.len();
+    // Completed: "a completed operation is enough". The first steer is
+    // taken once the harness reports it.
+    rig.ev(b, HarnessEvent::InputQueued { input: st });
+    rig.ev(b, HarnessEvent::InputCompleted { input: st });
+    rig.provider_msg(ProviderMsg::Result {
+        op,
+        ok: true,
+        content: "done".into(),
+        not_applied: false,
+    })
+    .unwrap();
+    receipt(provider_steer(&mut rig, &provider, b, tb, Some(op)));
+    let st2 = last_steer(&rig);
+    assert_ne!(st2, st);
     assert_eq!(
-        rig.send_as(
-            &Caller::Provider(provider()),
-            steer_cmd(&rig, b, tb, "no operation")
-        ),
-        Err(Refusal::Forbidden)
+        rig.kernel.state().steers[&st2].origin,
+        Origin::Agent { session: a }
     );
-    assert_eq!(rig.kernel.state().steers.len(), steers);
+}
+
+/// The refusals, each `forbidden` with nothing written: no operation
+/// (CEN-70AD0E9806F9); another provider's, an unknown, another
+/// generation's or a denied operation (CEN-96E8F4CD2C14); and a session the
+/// configuration does not name for the provider (CEN-023027B309E8, see r21
+/// question).
+#[test]
+fn origin_a_providers_steer_that_does_not_check_is_forbidden() {
+    let (mut rig, a, b, tb, op) = provider_steering();
+    let provider = Caller::Provider(provider());
+    let other = Caller::Provider(ProviderName::new("other"));
+    let unknown = mitzo_kernel::op::OpId {
+        generation: op.generation,
+        n: op.n + 100,
+    };
+    let older = mitzo_kernel::op::OpId {
+        generation: op.generation + 1,
+        n: op.n,
+    };
+    rig.provider_msg(ProviderMsg::Lost).unwrap();
+    rig.inband(a, "k2", "post");
+    let denied = rig.op(a, "k2");
+    assert!(matches!(
+        rig.op_state(denied),
+        mitzo_kernel::op::OpState::Denied { .. }
+    ));
+    let c = rig.open_ready();
+    let tc = rig.turn(c, "z");
+    let steps = rig.events.steps().len();
+    for (caller, s, t, op, what) in [
+        (&provider, b, tb, None, "no operation"),
+        (&other, b, tb, Some(op), "another provider's"),
+        (&provider, b, tb, Some(unknown), "unknown"),
+        (&provider, b, tb, Some(older), "another generation's"),
+        (&provider, b, tb, Some(denied), "denied"),
+        (
+            &provider,
+            c,
+            tc,
+            Some(op),
+            "a session not configured for it",
+        ),
+    ] {
+        assert_eq!(
+            provider_steer(&mut rig, caller, s, t, op),
+            Err(Refusal::Forbidden),
+            "{what}"
+        );
+    }
+    assert_eq!(rig.events.steps().len(), steps);
+    assert!(rig.kernel.state().steers.is_empty());
 }
 
 #[test]
