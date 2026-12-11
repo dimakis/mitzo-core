@@ -162,8 +162,8 @@ the action beside it is taken.
 | L6 | The owner removes a pipeline | The **removal intent**, with the command's ID. From this record on the pipeline is `removing` and admits nothing. | The removal's outside steps, one at a time, each confirmed outcome written before the next (section 5.4) |
 
 Intent, accepted and ended are three different facts and are never
-inferred from one another. An agent stage has no launch; its steps are in
-section 3.
+inferred from one another. An agent stage has no launch: after its
+intent it hands a message over (section 3).
 
 - **A stop intent is final.** It is written before anything is stopped.
   Once a run has one, nothing of that run is launched or started again, by
@@ -319,54 +319,39 @@ request shape is neutral, the owner can move a pipeline between providers
 in the picker without the domain code changing.
 
 **Agent stage.** In this version an agent stage does one thing: it **wakes
-a session the owner opened**. It is always a pipeline's last stage.
+a session the owner opened**, by handing one message to the application's
+inbox. It is always a pipeline's last stage. The inbox, and only the inbox,
+delivers turns to sessions. Its hand-over protocol is specified where it is
+owned, in the application spec (`docs/app.md`, section 5.1;
+dimakis/mitzo-core#45 at `1a3f6ba6`). This document states only what a
+pipeline requires of it.
 
-- The orchestrator hands the application one message for one session,
-  with the run and stage as its key. The session is the one the binding
-  names, and it is in the authority digest: a definition, an event or a
-  stage's output cannot choose another, and changing it needs the owner's
-  approval. The application's inbox is the only thing that delivers turns
-  to sessions, so there is one deliverer, not two. A repeated hand-over
-  with the same key returns the same inbox entry. Each hand-over also
-  names the pipeline's *generation*, a number the inbox gave when the
-  binding was first approved; the inbox refuses a hand-over that names an
-  older one (section 5.4).
-- **A hand-over has four outcomes, and the ledger records which.** The
-  intent is written first (step L2); until something is sent the outcome
-  is `unsent`. Once it is sent and no answer is recorded it is `unknown`.
-  The answer makes it `accepted` or `refused`. An `unknown` outcome is
-  never guessed: it is settled with the inbox, by the same key. With no
-  stop intent, that is a repeat of the hand-over, which returns the
-  existing entry or stores it now. With a stop intent it is a cancel of
-  the key (section 5.4).
-- **The stage succeeds when the inbox has durably accepted the message.**
-  The run then ends. It does not wait for the session, and it owns nothing
-  in that session: it cannot cancel its turn, stop it or answer its
-  approvals. If the inbox refuses the message, the stage fails with
+- **One message for each stage, for one session.** The session is the one
+  the binding names. It is in the authority digest, so a definition, an
+  event or a stage's output cannot choose another.
+- **A key and a generation.** The key is the run and the stage, so a
+  repeated hand-over gives the same entry. The message also names the
+  pipeline's generation, which the inbox issues; a hand-over for an older
+  generation is refused, which is what stops one arriving late after a
+  removal (section 5.4).
+- **Success is durable inbox acceptance.** The stage succeeds, and the run
+  ends, when the inbox has stored the message: not when it is delivered,
+  and not when the agent's work succeeds. The run does not wait and owns
+  nothing in the session, and a turn that later fails does not fail the
+  run. If the inbox refuses the message, the stage fails with
   `inbox_refused`.
-- **Success means the inbox durably accepted the message, not that it was
-  delivered or that the agent's work succeeded.** A turn that later fails
-  does not fail the run and does not count towards the failure rule.
-- **One undelivered message at a time.** The inbox refuses a message from
-  a pipeline that already has one undelivered for that session. A message
-  whose delivery to the kernel is unknown counts as undelivered until it
-  is settled. So messages cannot pile up unseen: the stage fails, and the
-  failure rule pauses the pipeline and tells the owner.
-- What happens next is the application's and the kernel's business. The
-  inbox delivers when the session can take a turn, keeps the kernel's real
-  refusal reason if there is one, and never submits an accepted turn
-  twice. The turn carries the origin the kernel defines for a service, so
-  the agent can tell it from the owner. That origin names the
-  application's delivering service, because that is the kernel's caller;
-  which pipeline and run the message came from is on the inbox entry, and
-  the chat shows it. Anything the agent then needs from the owner appears
-  on that session, not on the run.
-- **A message can wait a long time.** If the owner has stopped the
-  session, its inbox is held until the owner lifts that. The run page
-  shows the message's later state by its key, as information: waiting or
-  held is not a failure of the run, which has already ended.
-- This fits the kernel design note as written. The session was opened by
-  the owner; the pipeline only adds one turn to it.
+- **An unknown hand-over is settled with the inbox, by the key.** If one
+  was sent and its answer lost, the orchestrator repeats it. If the run
+  has a stop intent it cancels the key instead, and records which of the
+  inbox's three answers it got: prevented, already delivered, or delivery
+  unknown.
+- **One declared condition:** the target session has a finite request
+  budget. The inbox evaluates it.
+
+How a message is delivered, held, limited and withdrawn, and the decisions
+about that, belong to the application spec. This much fits the kernel
+design note as written: the session was opened by the owner, and the
+pipeline only causes one turn to be added to it.
 
 An agent session **opened for a run**, whose output feeds a later stage, is
 not specified here. It needs authority the kernel does not have (section
@@ -555,19 +540,9 @@ it claims nothing about the kernel's (section 6.2).
     kernel's installation cap, and it does not count chats.
 - **An agent stage spends nothing from these budgets, and they do not
   bound what it causes.** What the woken session then uses is that
-  session's own, counted and refused by the kernel. Two things bound it.
-  - *How many wakes:* the pipeline's trigger, and the inbox's limit of one
-    undelivered message.
-  - *What each can spend:* the target session's own request budget. A
-    pipeline with an agent stage declares one condition with every
-    message: **the target session has a finite request budget in the
-    kernel's record.** This is an ongoing guard and not a check made once.
-    The inbox evaluates it when it accepts a message, and refuses the
-    message if it does not hold; and again before each delivery attempt,
-    and holds the message, with that reason shown, until it holds.
-  - *What this does not do:* it freezes nothing. The owner can raise or
-    remove the session's budget at any time, and a turn already submitted
-    is not recalled when that happens.
+  session's own, counted and refused by the kernel. The one thing a
+  pipeline asks for is the declared condition of section 3. How the inbox
+  keeps it, and what it does not guarantee, are in the application spec.
 
 ## 5. Authority
 
@@ -659,26 +634,12 @@ The orchestrator stops its own stages; nobody else has to.
 - **If it cannot be shown ended:** the run is `waiting {host_unavailable}`.
   Nothing more of it starts, and no new run of that pipeline starts, until
   the owner has the check retried or abandons the run.
-- **Stopping an agent stage depends on its hand-over.** The orchestrator
-  writes one record at a time, so a stop intent and a hand-over cannot
-  cross.
-  - `unsent`: nothing is sent. The run is `cancelled`.
-  - `unknown`: looking for the message does not settle it, because a
-    hand-over already sent could still arrive after the look. So the
-    orchestrator asks the inbox to **cancel the key**. The inbox records
-    that whether or not the message has arrived, and refuses a hand-over
-    that arrives later for a cancelled key. It answers one of three, and
-    the same again if asked again. *Prevented:* nothing was or will be
-    delivered; the run is `cancelled`. *Already delivered:* the run is
-    `succeeded`, and the cancel is answered "already delivered".
-    *Delivery unknown:* the inbox had handed it to the kernel and has no
-    answer; the run is `cancelled`, and its record keeps the hand-over as
-    unresolved until the inbox settles it. An inbox cannot recall what the
-    kernel already has.
-  - `accepted`: the run is already over. A cancel has no effect.
-- **A cancel or a pause never takes back an accepted message.** Only
-  removing the pipeline does that, and only for messages not yet handed
-  to the kernel.
+- **An agent stage has no process to stop.** The orchestrator writes one
+  record at a time, so a stop intent and a hand-over cannot cross. A stop
+  before anything was sent sends nothing. A stop while the hand-over's
+  outcome is unknown cancels the key at the inbox and records the inbox's
+  answer (section 3). Once the message is accepted the run is over, and a
+  cancel or a pause does not take the message back.
 - **Removing a pipeline is recorded first and finished in steps.** The
   removal intent is written before anything else (step L6). From that
   record the pipeline admits nothing, whether or not it has a run. Then,
@@ -686,11 +647,9 @@ The orchestrator stops its own stages; nobody else has to.
   1. the custodian's record is withdrawn, so no new key is released;
   2. the current run, if there is one, is stopped as above; this step is
      confirmed when that run has ended or been abandoned;
-  3. the inbox removes the pipeline as a group. That moves the group to a
-     new generation, so a hand-over sent earlier and arriving late is
-     refused, and it withdraws every message of the pipeline's not yet
-     handed to the kernel. The inbox answers, for each message, prevented,
-     already delivered or delivery unknown.
+  3. the inbox removes the pipeline as a group. That refuses any
+     hand-over that arrives late and withdraws what can still be
+     withdrawn; the inbox's answer for each message is recorded.
 
   Each step gives the same answer if repeated, so after a restart the
   orchestrator carries on from the last confirmed one. The pipeline is
@@ -962,7 +921,7 @@ that pass in CI against stubs. No slice makes a live model call in CI.
 | 12 | **Failure rule, day cap and attention** | Three failures pause the pipeline and raise one item; no fourth run starts; a success before the third resets the count; resuming clears the item; a run whose whole budget does not fit under the day cap is skipped with `day_cap`; two pipelines admitted at the same moment cannot together exceed the cap; a run that crosses midnight stays on its day of admission; a reservation is settled exactly once, also when recovery ends the run; an abandoned run is charged its whole reservation |
 | 13 | **First adopter** (in its own repository): the definition, the split, the attempt count; shadow run and cut-over | The shadow run's deterministic results equal the old job's; with the stub model, an accepted batch is committed once across a forced restart |
 | 14 | **Interface** (in the application's repository): the section in 7 | Every element is rendered from recorded events alone; the picker shows an unusable account as disabled with its reason |
-| 15 | **Agent stage**: hand one message to the new application's inbox | The same run and stage key gives one inbox entry, also across an orchestrator restart; a crash before and after the inbox accepts, with the answer lost, ends with one entry and the right outcome; a cancel while the outcome is unknown withdraws an undelivered entry, and reports "already delivered" for a delivered one; a refusal by the inbox, including for a second undelivered message, fails the stage with `inbox_refused`; a session the binding does not name cannot be woken; the run ends at acceptance and holds nothing in the session; a hand-over delayed until after its key was cancelled is refused and wakes nothing; a hand-over delayed until after its pipeline was removed is refused; a cancel after the inbox handed the message to the kernel, with the answer lost, reports delivery unknown and stays unresolved until settled; a message with unknown delivery counts against the limit; a target session whose budget is removed while a message waits holds that message |
+| 15 | **Agent stage**: hand one message to the new application's inbox. The inbox's own behaviour is tested with the application spec | The same run and stage key gives one inbox entry, also across an orchestrator restart; a hand-over names the pipeline's generation; a refusal by the inbox fails the stage with `inbox_refused`; a stop while the outcome is unknown cancels the key and records the inbox's answer; a session the binding does not name cannot be woken; the run ends at acceptance and holds nothing in the session |
 | 16 | **Event triggers**: an authenticated source and its cursor | A duplicate, a reordered and a forged event start nothing extra; a crash between an event and its record neither loses nor repeats it; while a pipeline is paused its cursor does not move, and on resume the waiting events, up to a fixed position, make one catch-up run that is still subject to the overlap rule and the day cap; a source that cannot honour the cursor stops the trigger and tells the owner; an event cannot change the pin, the target session or anything else in the binding |
 | 17 | **Following the merge gate**, if the owner chooses it. Needs slice 16 and a check that a commit is an accepted one | A new commit with the same authority digest is adopted as a new revision and its model stage enrols with no new approval; a commit with a different digest, one that newly declares personal data, and one that is not an accepted commit, are not adopted |
 | 18 | **Kernel hosting.** Not a build slice yet. First the kernel note answers the four questions of section 6.2; then a design for moving the first host onto it; only then implementation | None until that design exists |
@@ -979,10 +938,10 @@ the rule in section 4.
 | 1 | How does the first adopter run before the kernel can host it? | (a) On a bounded first host with its own contract, retired when the kernel can host runs; (b) wait for the kernel's hosting contract; (c) in the existing application's server | **(a)**. The cross-family reviewer prefers (b), and (a) only in this bounded form. Section 6.1. |
 | 2 | May a pipeline open agent sessions of its own? | (a) Not now: an agent stage only wakes a session the owner opened; (b) yes, by a standing approval, once the kernel has a rule for it; (c) the owner approves each open | **(a)**, with (b) put to the kernel note's next revision. Section 6.2. |
 | 3 | Who makes the model call? | (a) Mitzo, from a neutral request file; (b) domain code, through a per-run endpoint | **(a)**. Section 3. |
-| 4 | When is an agent stage finished? | (a) When the inbox has accepted the message; the run does not wait for the agent; (b) when the agent's turn ends | **(a)**, with its consequences accepted: a run's success means durable inbox acceptance, not delivery and not that the agent's work succeeded; a turn that later fails does not fail the run or count towards the pause after three failures; cancel and pause do not take back an accepted message, and only removing the pipeline withdraws undelivered ones; at most one message can be waiting. With (b) a run would need to stop sessions and answer for their effects, which it has no authority to do. Section 3. |
+| 4 | Agent stages: when one is finished, and what bounds what a woken session spends. | These are decided in the application spec, which owns the inbox (`docs/app.md`, section 10) | No recommendation here. This document only requires what section 3 lists: success is durable inbox acceptance, and the inbox keeps the finite-budget condition. |
 | 5 | How does a pinned commit move? | (a) The owner moves each one; (b) code follows the merge gate and authority follows the owner | **(a)** now. (b) later, only with an authenticated source of accepted commits. Section 5.2. |
 | 6 | How is a run's work published? | (a) The run ends at "committed locally" and hands off; (b) the run pushes with the owner's token | **(a)**. Never (b). Section 5.1. |
-| 7 | Request budgets for program and model stages. | (a) A request budget for each run is required and is a hard maximum, and the owner may set a day cap across pipelines; (b) budgets optional, as for chats | **(a)**. These budgets do not cap what a woken session uses. A woken session is bounded by its own request budget, which the inbox checks is finite when it accepts a message and again before each delivery, holding the message if it is not. That guard freezes nothing: the owner can raise or remove the session's budget later. Section 4.2. |
+| 7 | Request budgets for program and model stages. | (a) A request budget for each run is required and is a hard maximum, and the owner may set a day cap across pipelines; (b) budgets optional, as for chats | **(a)**. These budgets do not cap what a woken session uses. What bounds a woken session is decided with decision 4. Section 4.2. |
 | 8 | Repeated failure. | (a) Pause after three consecutive failures, one item to act on; (b) keep trying and report each failure; (c) retry inside the run | **(a)**. Section 2.2. |
 | 9 | The existing application's reserved "task run" and "task schedule" slices. | (a) Not built for scheduled work; pipelines replace them once the first adopter has cut over; (b) build both | **(a)**. Section 6.3. |
 | 10 | How does the key reach a run's relay? | (a) The host asks the custodian, which checks its own record of the approval, and hands the key to the relay's pipe; (b) the relay fetches it from the custodian; (c) the custodian starts the relay | **(a)**, once the custodian's side has been reviewed by its owner. Section 4.1. |
@@ -1009,14 +968,9 @@ the rule in section 4.
 - **The custodian's side of the enrolment interface** has not been
   reviewed by the application's maintainers.
 - **The application's inbox** that an agent stage hands its message to is
-  specified with the new application, not here. This document states only
-  what it needs from it, and the two documents were agreed on these
-  points: a key that makes a hand-over act once; durable acceptance or a
-  refusal with a reason; the message's later state by that key; a durable
-  cancel of a key, with three answers; removal of a pipeline as a group,
-  which refuses late hand-overs; a limit of one undelivered message for
-  each pipeline and session; and the budget condition of section 4.2,
-  evaluated by the inbox.
+  specified in the application spec, not here. The two documents were
+  agreed on what a pipeline requires of it (section 3). That spec is
+  itself a proposal under review.
 - **The provider's address for an account** may not be the provider's
   public one. How an account states it is part of slice 6.
 - **Event sources** are not specified. Slice 16 does that, and no event
@@ -1035,7 +989,7 @@ note as it stands. This revision stops claiming otherwise.
 |---|---|---|
 | B1 | A "standing open" is new authority. The kernel lets only the owner open a session, or a provider serving one approved operation. That applies to program sessions as well. | Accepted. Nothing here opens a session. An agent stage only wakes a session the owner opened (section 3; decision 2). The orchestrator never acts as the owner (section 5.1). The standing open, and the rule it would need for folders that differ between runs, are a question for the kernel (section 6.2). The kernel-hosting slice is gated on the answer (slice 18). |
 | B2 | "Program" is not a kernel execution contract, so the promise of an unchanged move to the kernel has no basis. | Accepted, by the second remedy offered: program execution is explicitly outside the kernel. The first host is a bounded product with its own contract and an end (section 6.1). The promise that records and launches carry over unchanged is withdrawn. The adapter contract is a question for the kernel (section 6.2). |
-| B3 | When an agent stage expired, timed out or lost its authority, nothing said who stops what, or when the run is settled. | Accepted, by removing the case. An agent stage ends when its message is accepted and owns nothing in the session, so there is nothing for a run to stop (sections 3 and 5.4; decision 4). Stopping code and model stages has a named actor and an order, including removal with a live relay (section 5.4). A run that owns a session is a question for the kernel. |
+| B3 | When an agent stage expired, timed out or lost its authority, nothing said who stops what, or when the run is settled. | Accepted, by removing the case. An agent stage ends when its message is accepted and owns nothing in the session, so there is nothing for a run to stop (sections 3 and 5.4). Stopping code and model stages has a named actor and an order, including removal with a live relay (section 5.4). A run that owns a session is a question for the kernel. |
 | B4 | "After a restart the processes are gone" is not true, and an attempt number is not an idempotency key. | Accepted. Recovery is a table keyed on the ledger and on what the host finds under the stage's launch name: reattach, replay only after the old attempt is shown ended, or park (section 2.4). The key is run, stage and the stage's own item; the attempt number is information only. |
 | B5 | Counting reply files does not bound spending: files can be lost or torn, and the kernel has no budget for a run. | Accepted. Section 4.2 is the first host's own accounting contract: replies are published atomically before the next request, the ledger is the account, an interrupted attempt is charged one more, and the budget is a hard maximum. No claim is made about the kernel's budget or daily cap; the orchestrator has its own day cap. Who owns a run's budget on the kernel is a question for the kernel. |
 | S6 | Using the journal's envelopes does not bring the kernel's storage rules with it. | Accepted. Section 2.3 states the ledger's own rules: one writer, intent before launch, accepted and ended as separate facts, fail-stop on a failed write, space kept back for endings, no launch during recovery, and damage refused. Slice 2 has the fault tests. The "no migration" promise is withdrawn with B2. |
@@ -1059,8 +1013,9 @@ is the same as the second row below.
 | b | Pause and hold were described loosely in section 5.1. | Pause stops new automatic runs; hold stops all new runs; cancel and remove stop current work (sections 2.2 and 5.1). |
 | c | The skip reasons did not cover a hold, a full ledger, or events reaching a paused pipeline. | A "run now" that cannot start is a refused command with its own reasons, not an occurrence. A full ledger creates no run. While a pipeline is paused or held its event cursor does not move, and the waiting events make one catch-up run (sections 2.3, 2.5 and 8). |
 
-The reviewer's stated consequences for decisions 4 and 7 are written into
-those decisions.
+The reviewer's stated consequences for decisions 4 and 7 were written into
+those decisions. Decision 4's have since moved, with the decision, to the
+application spec.
 
 **The reviewer's third pass**, at `5ac1de38`, closed those four except the
 part of the first about agent stages, and found one blocking and two other
@@ -1076,10 +1031,20 @@ revision.
 | c1 | "Abandon the run" was used and never defined. | Retry and abandon are owner commands. `abandoned` is a final run state that is never reported as ended, and it pauses the pipeline until the owner resumes it (sections 2.2, 5.1 and 8; slices 1, 2 and 11). |
 | c2 | The personal-data declaration was outside the approval, so new code could start sending personal data unseen. | It is in the authority digest (section 2.1), and slice 17 tests that such a commit is not adopted. |
 
+**After the third pass, the hand-over protocol was moved out.** Three of
+the reviewer's last four blocking findings were in the agent stage, and
+each answer put more of the inbox's contract into this document. The
+inbox belongs to the application, so its protocol is now specified only in
+the application spec, and section 3 keeps what a pipeline requires of it.
+Where the replies above mention a hand-over's outcomes, the cancel of a
+key, a pipeline's generation, the limit on waiting messages or the budget
+guard, that detail now lives there. Removal, abandon and the personal-data
+declaration stay here: they are orchestration's.
+
 The reviewer also gave its own view of section 11, against the earlier
-list. On decisions 3 and 5 to 10 it agrees with this revision. Decisions 2
-and 4 were rewritten after the review, in the direction it asked for, and
-the reviewer has not seen them. On decision 1 it prefers to wait for the
+list. On decisions 3 and 5 to 10 it agrees with this revision. Decision 2
+was rewritten after the review, in the direction it asked for. Decision 4
+now points to the application spec. On decision 1 it prefers to wait for the
 kernel's hosting contract, and accepts a first host only in the bounded
 form described in section 6.1. Every decision in section 11 is the
 owner's.
