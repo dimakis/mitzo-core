@@ -237,7 +237,7 @@ stores as well:
 |---|---|---|
 | Holds | Devices and their logins; the owner's messages waiting to be sent, which include his answers to questions; which items he has dismissed; the holds he has placed on sessions' inboxes; chat names, pins and archive marks; his notes on pull requests; the kernel-derived indexes | Seats; questions agents asked; the session inbox; the last reading of each pull request; the rooms tables |
 | Written by | The gateway only | Services only |
-| Read by | The gateway only. Services never open it and are not given its location. | Services; and the gateway, read-only, to show it |
+| Read by | The gateway only. The services' database role has no right to it (section 3.5). | Services; and the gateway, read-only, to show it |
 
 - **From the gateway to services there is one local channel.** It carries
   the owner's changes to things services own: an edit to a seat, the
@@ -298,9 +298,11 @@ stores as well:
   GitHub credential that can read pull requests and checks and write
   nothing. The pull-request watch never uses the owner's login.
 
-**What the split does not do.** Both processes run as the owner's
-operating-system account, so it guards against a mistake, not against a
-hostile program running as the owner. The kernel design note says the same
+**What the split does not do.** The database keeps the services' role out
+of the gateway's store (section 3.5). But both processes run as the owner's
+operating-system account, and each keeps its credentials in his keychain,
+so the split guards against a mistake, not against a hostile program
+running as the owner. The kernel design note says the same
 of its own trust in the application's server. What a mistaken tool handler
 can still do is show the owner something false, such as a question nobody
 asked. It cannot answer for him.
@@ -328,8 +330,7 @@ process definition and one channel.
 | Questions agents asked the owner | The application | Owned, services' store |
 | The session inbox | The application | Owned, services' store |
 
-Each store is one small database. A table in either is one of three kinds,
-and there is no fourth:
+A table in either store is one of three kinds, and there is no fourth:
 
 - **Owned.** Only the application knows it.
 - **Derived.** Computed from a log up to a cursor, and stored with that
@@ -338,6 +339,48 @@ and there is no fourth:
   follow, stored with the time it was read. Dropping it loses nothing while
   the source can be read. While the source cannot be read, a screen shows
   the cached reading with its age and says it could not check (rule 3).
+
+**The database.** The owner requires a production database for the
+application's stores, and not single-file databases only. So the stores
+are in PostgreSQL, and this is what lives where:
+
+| What | Where | Why |
+|---|---|---|
+| The gateway's store | PostgreSQL: its own schema and its own role | Owned state that must survive, be backed up and be restored |
+| The services' store, with the rooms tables | PostgreSQL: its own schema and its own role | The same |
+| The work items | PostgreSQL: the work-item service's own database, once the service is lifted out of today's app (section 8.4) | The one store that exists today and has to be moved |
+| Derived tables and caches | With the store they belong to | They can be dropped and rebuilt; they are not backed up |
+| The kernel's log | The kernel's own durable log, on local disk. **Not affected.** | The kernel decides and records every effect before it happens, and must not wait on a database server to do so |
+| The orchestrator's run ledger | Its own journal, as the orchestration proposal has it. Not affected. | The same reason |
+| A device's outbox | On the device | It exists for when nothing else can be reached |
+| Credentials | The operating system's keychain, never a database | Section 3.4 |
+| A session's working copy and its harness's saved state | Local disk, under the kernel's containment | They are the session's, not the application's |
+
+- **One server, separate roles.** The gateway's role writes its own schema
+  and reads the services'. The services' role has no right at all on the
+  gateway's schema. So the rule that services never open the gateway's
+  store is enforced by the database, and no longer by convention. Each
+  process holds only its own database credential.
+- **A single-file database is for tests and for development on one
+  machine.** The same schema and the same migrations run on both, and CI
+  checks that. Nothing in production is single-file.
+- **Migrations are versioned and only go forward.** Each store's schema has
+  a version, and a process refuses to start against one it does not know.
+- **Where the server runs.** On the owner's machine at first, as one more
+  supervised service, with a backup and a restore that is tested. Nothing
+  in the design ties it there: moving it to a managed server is a change of
+  address and credentials.
+- **The path.** The application's own stores are new and start on
+  PostgreSQL; there is nothing to migrate. The work items are in today's
+  app's single-file store. They are cleaned up, then moved with their
+  revisions, artifacts and hashes verified, then cut over (section 9,
+  slices 28 to 30).
+- **Stopping does not depend on the database.** A command to the kernel
+  needs no store. If the database cannot be reached, the gateway still
+  forwards the owner's commands, a stop included, and says that the hold
+  could not be recorded. Whatever needs a store is shown as unavailable.
+- **What it costs.** One more service to run, back up and upgrade on the
+  owner's machine, where a file needed none.
 
 What is absent is the point. By the audit's count, the existing application
 keeps about twenty separate tables of request IDs and receipts, thirteen
@@ -372,6 +415,12 @@ read again and apply again. So:
 |---|---|---|
 | **It stays where it is, inside today's app, while the two run side by side; it is lifted out into its own process before today's app is retired (recommended)** | Nothing moves now; the new application depends only on the interface | Retirement gains a prerequisite, and the new application's work items are unavailable while today's app is down |
 | Lift it out first | The new application never depends on today's app | A change to today's app before anything new is usable |
+
+The owner decided this as recommended, and added a requirement: before he
+switches to the new application, the work items are cleaned up and
+migrated, not left behind. The service is lifted out of today's app onto
+the production database of section 3.5, and the existing items move with
+it (section 9, slices 28 to 30).
 
 ### 3.7 Knowledge
 
@@ -735,6 +784,8 @@ will run before the new application has any other use.
 | **Once, in the new application, as its first usable slice after the skeleton and sign-in (recommended)** | Built once; gives the new application a daily use before the kernel can carry a chat; none of the three slices waits for anything from the kernel build | The first pipeline has no screen until those three slices exist |
 | In today's app first, and again here | A screen for the first pipeline at the earliest date | Built twice, and the first copy is thrown away |
 
+The owner decided: built once, in the new application, and first.
+
 If the first pipeline is ready before slices 1, 2 and 4 of section 9 are,
 its runs are still recorded in the orchestrator's ledger and repeated
 failure still pauses it. What is missing until then is the screen.
@@ -1023,12 +1074,11 @@ event for the session that owns the pull request. "Every weekday at seven,
 ask the seat for the morning brief" is a pipeline. The application has no
 scheduler.
 
-**Check-ins on a clock are this document's recommendation alone.** Today's
+**Seats drop their check-in on a clock.** The owner decided it. Today's
 seats are woken by a timer to look for changes, and most of those turns find
 none. Here a seat is woken by a message, a pull-request event or a worker's
-turn ending in failure. The orchestration proposal takes no position: if a
-recurring check-in is kept, it is a pipeline. Dropping it is part of
-decision 7.
+turn ending in failure. If a recurring check is ever wanted again, it is a
+pipeline, as the orchestration proposal has it.
 
 ### 5.3 Placement
 
@@ -1043,15 +1093,21 @@ decision 7.
 | **Recurring schedules** | Orchestrator | A pipeline | The application's reserved task scheduler |
 | **Seat check-ins on a clock** | Nowhere | A seat is woken by a message, a pull-request event or a worker's turn ending in failure | The check-in timer, and the model turns spent finding that nothing changed |
 | **Pull-request watch** | Application: services | One reader of GitHub for each repository that the working copy of a session that is not closed names. It reads with a read-only credential of its own, never the owner's login. A change becomes a wake for the session that owns the pull request, and an item in Needs you when it is the owner's move. | Watching by approval card for each repository; a wake path of its own; a poll for each chat |
-| **Merge queue** | Application | A view: pull-request state from the watch, joined when read to the owner's notes on order | The ledger that copies pull-request state into a second store |
+| **Merge queue** | Application | The seat's merge-queue ledger, as a view: pull-request state from the watch, joined when read to the owner's notes on order | The copying of pull-request state into a second store |
 | **The merge itself** | The owner, through the gateway | The owner's own act, made on a signed-in device and sent by the gateway with his own GitHub login, which only the gateway holds. Offered only when the gate is green on the exact head. | Any path by which an agent, or the services process, merges as the owner |
-| **Decisions and incidents ledgers** | Work-item service | Updates on the work item they concern | Two ledgers |
+| **Decisions and incidents ledgers** | Work-item service | The seat's two record ledgers, kept as updates on the seat's own work item, so each entry has a revision and outlives a context | A separate store for them |
 | **Questions to the owner** | Application, owned | Section 4.3 | The blocking question card and its timer |
 | **Approvals, modes, grants, budgets** | Kernel | Shown and commanded | Every application-side copy |
 | **Containment, working copies, credentials** | Kernel | One working copy that belongs to the session, made before it opens | Reading shell commands for paths; the second execution lane; handing the owner's GitHub token to a session |
 | **Notifications** | Application: gateway | Sent when the Needs-you list gains a blocking item | Nothing |
 | **Pipelines** | Orchestrator | A tab (section 4.8) | Nothing |
 | **Rooms** | Application module; separate design | Section 5.4 | The existing gateway, custodian and attempt registry built for it |
+
+The owner requires that the seats and their ledgers work in the new
+application before he switches to it (section 8.4). A seat has five ledgers
+today, and all five are here: what needs the owner, the workers and the
+merge queue as views; decisions and incidents as records. What goes is the
+writing of a view's rows by hand.
 
 ### 5.4 Rooms
 
@@ -1153,7 +1209,7 @@ message between agents grants no authority; the device's outbox; and the
 discipline that the client reaches the server through one package and
 nowhere else.
 
-## 8. The prototype, the order of flows, and retirement
+## 8. The prototype, the order of flows, and the switch
 
 ### 8.1 What the kernel build allows, and when
 
@@ -1181,9 +1237,10 @@ tests, and that is what he accepts. So:
   second harness in the kernel.** The note has one in version 1, Codex,
   admitted as a second manifest when its suites pass.
 
-**So the date today's app can be retired is set by the kernel, not by
-application work.** The application can be ready early; it cannot retire
-today's app before the last two lines above exist.
+**So the kernel sets the earliest date for the last two lines above, and
+the checklist of section 8.4 sets the switch.** The application can be
+ready early in parts; the owner switches only when it does what today's
+app does.
 
 ### 8.2 The prototype
 
@@ -1226,18 +1283,82 @@ measured. Decision 8 asks him to correct the list.
 | 11 | The owner's terminal, voice, previews of generated pages, search of old chats | Each its own small design | Nothing in the kernel |
 | 12 | Chats on another harness; review by another model family | Not by application work | The second harness's manifest admitted |
 
-### 8.4 Retirement
+### 8.4 The switch: the same functions as today's app
 
-Today's app is retired when every row above that the owner still wants is
-covered, the work-item service and the custody of model credentials no
-longer live inside it, and he has gone fourteen days without opening it for
-anything else.
+The owner decided this, and amended decision 10 in doing so. There is no
+single trigger, such as the second harness. **He switches to the new
+application when it has the same functions as today's app.** The list
+below is that criterion: every row is covered, or he has said in so many
+words that it is dropped.
 
-| The bar for row 12 | For | Against |
+Two things must work before the switch whatever else does:
+
+- **Work items**, cleaned up and migrated, with nothing left behind in
+  today's app (sections 3.5 and 3.6; slices 28 to 30).
+- **Seats and their ledgers** (sections 4.6 and 5.3; slices 21 to 23 and
+  31).
+
+The custody of model credentials must also have left today's app by then
+(section 10).
+
+| Function of today's app | In the new application | Where it is designed or sliced |
 |---|---|---|
-| **Today's app stays until the kernel carries chats on a second harness (recommended)** | Nothing the owner uses is lost. The note has that harness in version 1, so this waits only for its admission. | Two applications for longer, if that admission is slow |
-| Retire without it | One application sooner | No chats on the other harness, and no independent review by another model family from a chat, until the kernel catches up |
-| Keep today's app for that alone, with no end date | Nothing lost, nothing blocked | The thing being retired is never retired |
+| **Chats** | | |
+| A chat on Claude Code: open, write, stop, close | Chats | Slices 9 to 13 |
+| Steering a running turn; messages waiting behind it | One rule for the owner's messages | Section 4.5; slice 10 |
+| Ask, Agent and Auto, changed at any time | The chat's header | Slices 10 and 12 |
+| Approving and rejecting tool calls | Approvals | Section 4.3; slice 8 |
+| An agent's question to the owner | Questions | Section 4.3; slice 20 |
+| A chat on Codex | The same chat, with controls by the harness's capabilities | Section 4.9; the harness proposal; the kernel's admission of that manifest |
+| Chats on today's other engines: a hosted sandbox backend, and direct loops on other providers' interfaces | Not in version 1 of the kernel | **The owner's call: drop, or wait** |
+| Several model accounts, the picker, usage | Accounts and models | Section 4.9; slices 13 and 24 |
+| Images and files attached to a message | Not designed | **To slice** |
+| Context in use, and compaction | The chat's header; the seat card | Sections 4.5 and 4.6; slice 9 |
+| The chat list, names, nesting | Chats: the list | Section 4.4; slice 11 |
+| Searching and reading old chats, by the owner and by agents | Not designed | **To slice** |
+| A fresh context for a long-running agent | Fresh context, same seat | Section 4.6; slice 23 |
+| **Work in repositories** | | |
+| A working copy for a chat | Opening a chat | Slice 13 |
+| A second repository attached to a chat | Not designed | **To slice** |
+| Local commits | Native, inside the session | Slice 13 |
+| Fetch, push, pull requests, package installs | Through the kernel's network relay, as the agents' own GitHub principal | The kernel's network slice |
+| Agents reading pull-request state and CI logs | The pull-request watch, and the relay | Slice 25; the kernel's network slice |
+| Being woken when a pull request changes | A wake | Section 5.1; slice 25 |
+| The merge gate, and the owner's merge | The merge view | Section 5.3; slice 26 |
+| **Agents working together** | | |
+| Messages between agents | The session inbox | Section 5.1; slice 19 |
+| Timers and scheduled prompts | A wake for one, a pipeline for anything recurring | Section 5.2; slice 18; the orchestration proposal |
+| An agent proposing a new session; worker sessions | The tool that opens a session, and its card | Section 4.6; slice 22 |
+| Seats and Chiefs of Staff: charter, address, workers | Seats | Sections 4.6 and 5.3; slices 21 to 23 |
+| A seat's ledgers: what needs the owner, merge queue, workers, decisions, incidents | Three views and two records | Section 5.3; slice 31 |
+| Group review among agents | Rooms | The rooms design |
+| A library of agent profiles and saved tasks | The application's, per the boundary with rooms | **To slice** |
+| **Work items** | | |
+| Items, briefs, artifacts, lifecycle, teams, the chats assigned to an item | The Work tab and the work-item tools | Section 3.6; slices 3 and 16 |
+| The existing items themselves | Cleaned up and migrated | Slices 28 to 30 |
+| **Knowledge** | | |
+| Published knowledge in a session's instructions, and read by agents | Knowledge | Section 3.7; slice 17 |
+| Saving drafts to the knowledge store; capturing notes from a chat | Not designed | **To slice** |
+| **Outside services** | | |
+| Connections: credentials kept on the server side, and requests made through them | Tool providers, with anything that writes outside marked as always asking | **To slice**, one provider at a time |
+| Documents, calendar and mail reads; web search and page fetches; the home dashboard; the tool library | The same | **To slice** |
+| **The owner's own surfaces** | | |
+| What needs me, the inbox, notifications on the phone | Needs you | Section 4.2; slices 7 and 14 |
+| Sign-in, devices, biometric unlock | Sign-in | Section 3.8; slice 2 |
+| Background jobs and their results | Pipelines | Section 4.8; slice 4 |
+| A terminal on the owner's machine | Not designed | **To slice** |
+| Viewing files and changes; previews of generated pages | Not designed; anything of a session's goes through the session (section 4.5) | **To slice** |
+| Voice in and out | Not designed | **To slice** |
+| Commands and skills typed in the composer | Not designed | **To slice** |
+| **Running it** | | |
+| Backups, restore, version and update, logs and traces | The database's backup and restore; the rest not designed | Slice 27; **to slice** |
+
+A row marked "to slice" is not designed in this document. Each needs a
+slice of its own before the switch, or the owner's decision to drop it.
+
+This list was drawn from the three studies and from the tools today's app
+gives its agents. It is not an inventory of today's screens, and it is the
+owner's and the seat's to correct (section 13).
 
 ## 9. Build slices
 
@@ -1250,7 +1371,7 @@ fixtures, and no running kernel.
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 1 | **Skeleton**: the repository, the two processes, their two stores and the channel between them, the client shell, CI | Both processes start and report health. A check fails the build if the client calls the server outside its one package; if the services process can load the owner's kernel credential or his GitHub login, or opens any file of the gateway's store; if the gateway opens the services' store other than read-only; or if a table is not owned, derived or a cache. |
+| 1 | **Skeleton**: the repository, the two processes, their two stores in PostgreSQL with a role each, the channel between them, the client shell, CI | Both processes start and report health. A check fails the build if the client calls the server outside its one package; if the services process can load the owner's kernel credential or his GitHub login, or its database role has any right on the gateway's schema; if the gateway's role can write the services' schema; if a schema migration is not versioned; or if a table is not owned, derived or a cache. The same migrations run on PostgreSQL and on the single-file database used in tests. |
 | 2 | **Sign-in and devices** | A request without a login is refused. A login that expires is refused and can be renewed. Removing a device ends its login and no other. The same request ID sent twice has one effect. No kernel is involved: a stand-in records what the gateway would forward. |
 | 3 | **Work tab**, against a stub of the work-item service's interface in CI, and against the service itself by hand | The tree, search and an item's page. An edit against a stale revision reloads and shows the change, and overwrites nothing. A change made by another writer appears here. An artifact larger than one read opens by range. |
 | 4 | **Pipelines tab**, against the orchestrator's commands and events | The orchestration proposal's own tests for its interface slice: every element is rendered from recorded events alone, and an unusable account is shown disabled with its reason. Its "needs the owner" items are shown on the pipeline list, and join the Needs-you list when slice 7 exists. |
@@ -1330,8 +1451,18 @@ network relay exists.**
 | 25 | **Pull-request watch** (useful once the network relay lets a session open a pull request) | One change on GitHub makes one wake for the session that owns the pull request. A repository is watched exactly while the working copy of a session that is not closed names it. The watch reads with its own read-only credential. When GitHub cannot be read, the list shows the last reading with its age and says it could not check. |
 | 26 | **The merge view** | It is a join made when read: deleting the owner's notes leaves every pull request's state intact. Merge is offered only when the gate is green on the exact head, is made on a signed-in device and is sent by the gateway with the owner's own login. The services process cannot reach that login, and no merge is sent without a device's request. |
 
-Outside services, rooms, note capture and the smaller surfaces of section
-8.3 are not sliced here.
+**Wave 5. Before the switch.** These are what the owner requires before he
+switches to the new application (section 8.4), beyond the slices above.
+
+| # | Slice | Acceptance tests |
+|---|---|---|
+| 27 | **The database in production**: backup, restore, upgrade, and behaviour when it is down | A restore from backup brings back every owned table, and derived tables rebuild from their logs. A process refuses to start against a schema version it does not know. With the database unreachable, the gateway still forwards a stop to the kernel and says the hold was not recorded. |
+| 28 | **Work items: the clean-up.** A pass over the existing items with the owner: archive what is dead, set each item's level, close what is finished, and fix what points nowhere | Every item is at one stated level and one stated state. Nothing references a chat, an artifact or an item that does not exist. The owner has seen the list of what was archived. Nothing is deleted. |
+| 29 | **Work items: the service on its own.** Lifted out of today's app into its own process, on PostgreSQL, with its interface unchanged | Today's app and the new application both use it through the same interface and see the same items. Every change still names the revision it expects, and a conflict is still refused. With today's app stopped, the new application's Work tab and tools still work. |
+| 30 | **Work items: the migration and the cut-over** | Every item, revision, update and artifact is in the new store, with counts equal and every artifact's hash equal. An edit made in the old store during the move is either moved or refused, never lost. After the cut-over the old store is read-only, and can be put back. |
+| 31 | **A seat's ledgers** | A seat shows its five ledgers. What needs the owner, workers and merge queue are computed, and no agent writes a row of them. Decisions and incidents are updates on the seat's work item, each with a revision. Entries from today's ledgers are present after the migration. |
+
+The rows of section 8.4 marked "to slice", and rooms, are not sliced here.
 
 ## 10. What this asks of others
 
@@ -1364,11 +1495,11 @@ hand-over, cancel and removal wording of section 5.1 is agreed with the
 orchestration proposal's author.
 
 **Of the work-item service.** Nothing new now. To be lifted out of today's
-app before retirement (section 3.6).
+app, cleaned up and migrated, before the switch (sections 3.6 and 8.4).
 
 **Of custody.** The orchestration proposal has the model credentials'
 custodian inside today's app. It needs a home that outlives today's app
-before retirement.
+before the switch.
 
 ## 11. What this deliberately does not design
 
@@ -1379,18 +1510,24 @@ study's mockups are the starting point for sections 4.2, 4.5 and 4.6.
 
 ## 12. Decisions for the owner
 
-| # | Question | Options | Recommendation |
-|---|---|---|---|
-| 1 | Where does the application's code live? | (a) A new repository; (b) this repository; (c) today's app's repository | **(a)**. Section 3.9. |
-| 2 | One application process or two? | (a) A gateway that holds the owner's credentials, and services that do not, each with its own store; (b) one process and one store, with a rule in the code | **(a)**. Section 3.4. |
-| 3 | What is the client? | (a) One web client for phone and desktop in a thin native shell; (b) a native phone application and a web client | **(a)**. Section 4.10. |
-| 4 | Home and navigation. | (a) Four tabs, Needs you first, chats grouped by who they answer to; (b) one home list with what needs the owner pinned on top | **(a)**. Sections 4.1 and 4.4. |
-| 5 | How long does an approval wait? | (a) Two minutes; (b) fifteen minutes; (c) twenty-four hours; (d) no limit | **(c)**, as the kernel's policy value, with expired approvals kept and "Ask again". Section 4.3. |
-| 6 | A seat at its context limit. | (a) The same session with a fresh context; (b) a new chat for each term | **(a)**. Section 4.6. |
-| 7 | Timers and wakes. | (a) One-shot wakes are inbox rows in the application, everything recurring is a pipeline, and seats drop their check-in on a clock; (b) the same, and seats keep a recurring check-in as a pipeline; (c) every wake is a pipeline | **(a)**. Section 5.2. The line between a wake and a pipeline is already agreed between the two documents; what is asked is the check-in. |
-| 8 | The prototype and the order of flows. | (a) Needs you, chats, work items and pipelines first, with the Pipelines tab built once and here, then the order in section 8.3; (b) a different first set or order | **(a)**, and he corrects the list of flows. Sections 4.8 and 8. |
-| 9 | Where does the work-item service run? | (a) Inside today's app while both run, lifted out before retirement; (b) lifted out first | **(a)**. Section 3.6. |
-| 10 | When is today's app retired, given chats on another harness? | (a) When the kernel carries chats on a second harness, which the note has in version 1; (b) without it; (c) kept for that alone, with no end date | **(a)**. Section 8.4. |
+The owner decided all of these on 2026-12-11, as the seat that sequences
+this work relayed it. The last column records each decision. He added two
+requirements in the same message: the feature-parity criterion and the
+work items' migration (section 8.4), and a production database (section
+3.5).
+
+| # | Question | Options | Recommendation | Decided |
+|---|---|---|---|---|
+| 1 | Where does the application's code live? | (a) A new repository; (b) this repository; (c) today's app's repository | **(a)**. Section 3.9. | As recommended |
+| 2 | One application process or two? | (a) A gateway that holds the owner's credentials, and services that do not, each with its own store; (b) one process and one store, with a rule in the code | **(a)**. Section 3.4. | As recommended |
+| 3 | What is the client? | (a) One web client for phone and desktop in a thin native shell; (b) a native phone application and a web client | **(a)**. Section 4.10. | As recommended |
+| 4 | Home and navigation. | (a) Four tabs, Needs you first, chats grouped by who they answer to; (b) one home list with what needs the owner pinned on top | **(a)**. Sections 4.1 and 4.4. | As recommended |
+| 5 | How long does an approval wait? | (a) Two minutes; (b) fifteen minutes; (c) twenty-four hours; (d) no limit | **(c)**, as the kernel's policy value, with expired approvals kept and "Ask again". Section 4.3. | As recommended |
+| 6 | A seat at its context limit. | (a) The same session with a fresh context; (b) a new chat for each term | **(a)**. Section 4.6. | As recommended |
+| 7 | Timers and wakes. | (a) One-shot wakes are inbox rows in the application, everything recurring is a pipeline, and seats drop their check-in on a clock; (b) the same, and seats keep a recurring check-in as a pipeline; (c) every wake is a pipeline | **(a)**. Section 5.2. The line between a wake and a pipeline is already agreed between the two documents; what is asked is the check-in. | As recommended |
+| 8 | The prototype and the order of flows. | (a) Needs you, chats, work items and pipelines first, with the Pipelines tab built once and here, then the order in section 8.3; (b) a different first set or order | **(a)**, and he corrects the list of flows. Sections 4.8 and 8. | As recommended |
+| 9 | Where does the work-item service run? | (a) Inside today's app while both run, lifted out before retirement; (b) lifted out first | **(a)**. Section 3.6. | As recommended |
+| 10 | When is today's app retired, given chats on another harness? | (a) When the kernel carries chats on a second harness, which the note has in version 1; (b) without it; (c) kept for that alone, with no end date | **(a)**. Section 8.4. | **Amended.** Not on the second harness. He switches only when the new application has the same functions as today's app, by the checklist of section 8.4. |
 
 Three things are recommended and not asked, because each is easy to reverse:
 the owner's first message during a turn is a steer and later ones wait for
@@ -1405,10 +1542,10 @@ asked here and not in the orchestration proposal, which points to this
 section. They are that proposal's questions, rehomed, and are lettered so
 that they are not counted among the ten above.
 
-| # | Question | Options | Recommendation |
-|---|---|---|---|
-| A | When is a pipeline's agent stage finished? | (a) When the inbox has durably accepted its message; the run does not wait for the agent. (b) When the agent's turn ends; the run waits for it. | **(a)**. What (a) means is listed below. With (b) a run would wait behind anything the session waits behind, including the owner's stop, and the orchestrator would need the kernel's turn state and recovery, which makes it a second owner of the turn. |
-| B | What bounds what a woken session spends? | (a) The session's own request budget: the number the owner set when he opened the session, and can change. Every session has one, so the inbox adds no test of its own, and the pipeline's own budgets do not cap the session. (b) As (a), and a separate allowance for what one pipeline's wakes may spend in a session, which does not exist today and would have to be designed. | **(a)**. The agent stage is not offered until the inbox's limit of section 5.1 is built and passes slice 18's tests. |
+| # | Question | Options | Recommendation | Decided |
+|---|---|---|---|---|
+| A | When is a pipeline's agent stage finished? | (a) When the inbox has durably accepted its message; the run does not wait for the agent. (b) When the agent's turn ends; the run waits for it. | **(a)**. What (a) means is listed below. With (b) a run would wait behind anything the session waits behind, including the owner's stop, and the orchestrator would need the kernel's turn state and recovery, which makes it a second owner of the turn. | As recommended |
+| B | What bounds what a woken session spends? | (a) The session's own request budget: the number the owner set when he opened the session, and can change. Every session has one, so the inbox adds no test of its own, and the pipeline's own budgets do not cap the session. (b) As (a), and a separate allowance for what one pipeline's wakes may spend in a session, which does not exist today and would have to be designed. | **(a)**. The agent stage is not offered until the inbox's limit of section 5.1 is built and passes slice 18's tests. | As recommended |
 
 What follows from A(a), so that it is chosen knowingly:
 
@@ -1463,10 +1600,9 @@ inbox does not need to read it.
   wave it starts, cannot be finished until the schemas land.
 - **The line on wakes in section 5.2 is agreed with the orchestration
   proposal's author**, and that proposal's pull request states the same
-  test. Two things are not agreed between the two documents and are left to
-  the owner and to the seat that sequences the work: whether seats keep a
-  check-in on a clock (decision 7), and where the Pipelines tab is built
-  first (section 4.8).
+  test. The two things the documents had left to the owner are decided:
+  seats drop their check-in on a clock, and the Pipelines tab is built
+  once, in the new application, first.
 - **Of six points this document put to the owner, four are decided**, in
   revision 20 of the kernel design note, and this document now follows
   them:
@@ -1480,12 +1616,22 @@ inbox does not need to read it.
      gate.* Decided: yes, on the conditions in section 8.1.
   4. *Whether a service may restart a session with a fresh seed.* Decided:
      yes, narrowly (section 4.6).
-- **Two points still await the owner's answer**, and this document will be
-  changed to match each:
-  1. *Where the Pipelines tab is built first* (section 4.8). [Awaiting the
-     owner.]
-  2. *Whether seats keep a check-in on a clock* (section 5.2 and
-     decision 7). [Awaiting the owner.]
+- **The other two are decided too**, by the owner on 2026-12-11: the
+  Pipelines tab is built once, in the new application, first (section
+  4.8); and seats drop their check-in on a clock (section 5.2).
+- **The checklist of section 8.4 is not an inventory.** It was drawn from
+  the three studies and from the tools today's app gives its agents, not
+  from today's screens or its code. Rows may be missing. It is the owner's
+  and the seat's to correct, and it is the criterion for the switch.
+- **Two rows of that checklist need the owner's word**: whether today's
+  other engines are dropped or waited for; and, for each row marked "to
+  slice", whether it is built or dropped.
+- **That a seat's decisions and incidents become updates on its work item**
+  is this document's reading of "the ledgers must work". The owner asked
+  that they work, not how they are stored.
+- **The database's details are not chosen**: its version, how it is backed
+  up, and when it moves off the owner's machine. Section 3.5 names
+  PostgreSQL and the roles, and nothing has been measured.
 - **How a seat's session comes to be named for the application's service in
   the kernel's configuration** is not specified. The service's one restart
   (section 4.6) and the kernel's own state events for that session both
