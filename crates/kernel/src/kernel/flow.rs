@@ -610,6 +610,7 @@ impl<S: Storage> Kernel<S> {
         let Some(s) = self.state.sessions.get(&sid).cloned() else {
             return Err(Refusal::Invalid);
         };
+        let close_requested = s.close_requested;
         let setter = match caller {
             Caller::Service(name) => Setter::Service { name: name.clone() },
             _ => Setter::Owner,
@@ -620,6 +621,11 @@ impl<S: Storage> Kernel<S> {
             SessionState::Unavailable(_) => return Err(Refusal::Unavailable),
             SessionState::Closed | SessionState::Abandoned => return Err(Refusal::Closed),
             SessionState::Open | SessionState::Stopping | SessionState::Quiesced => {}
+        }
+        // The code table: `closed` when a close has been requested; the
+        // session will close, so nothing may be set for a next launch.
+        if close_requested {
+            return Err(Refusal::Closed);
         }
         if let Setter::Service { .. } = setter {
             // Decision D2: a service never cancels anyone's turn.
@@ -710,7 +716,7 @@ impl<S: Storage> Kernel<S> {
         // Step 9: a seed is bounded like a prompt.
         if seed
             .as_ref()
-            .is_some_and(|t| t.len() as u64 > self.cfg.reserve.content_limit)
+            .is_some_and(|t| crate::op::escaped_len(t) > self.cfg.reserve.content_limit)
         {
             return Err(Refusal::Limit);
         }
@@ -838,10 +844,11 @@ impl<S: Storage> Kernel<S> {
                 o.map(|o| Origin::Agent { session: o.session })
                     .ok_or(Refusal::Forbidden)
             }
-            // Interim, see r21 question: a provider that names no operation
-            // submits as the service of the same name, whose credential its
-            // process holds (section 3.6, step 6).
-            (Caller::Provider(name), None) => Ok(Origin::Service { name: name.clone() }),
+            // Rule `ROLE-send`: a provider's input names the operation it
+            // serves; with none it has no origin of its own, and is refused
+            // `forbidden`. A process that also holds a service's credential
+            // submits on that connection, as the service.
+            (Caller::Provider(_), None) => Err(Refusal::Forbidden),
             (Caller::Unauthenticated, _) => Err(Refusal::Unauthenticated),
         }
     }

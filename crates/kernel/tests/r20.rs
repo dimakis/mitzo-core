@@ -880,3 +880,166 @@ fn every_cancelled_operation_carries_a_value_from_its_own_list() {
         }
     }
 }
+
+// ---- Centaur's second review of the r20 slice ------------------------------
+
+/// CEN-484CD10612AF: once a close is requested, a restart that sets
+/// something, the owner's or a service's, is refused `closed`.
+#[test]
+fn a_restart_after_a_close_was_requested_is_refused_closed() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    // A stop-only restart, then a close while the session is stopping: the
+    // close is recorded and waits.
+    receipt(rig.send(json!({"method": "session.restart", "session": s, "expect": rig.rev(s)})));
+    receipt(rig.send(json!({"method": "session.close", "session": s, "expect": rig.rev(s)})));
+    assert!(rig.session(s).close_requested);
+    let before = rig.session(s).pending.clone();
+    assert_eq!(
+        rig.send(
+            json!({"method": "session.restart", "session": s, "expect": rig.rev(s),
+            "start": "fresh", "seed": "again"})
+        ),
+        Err(Refusal::Closed)
+    );
+    assert_eq!(
+        rig.send_as(
+            &service(),
+            json!({"method": "session.restart", "session": s, "expect": rig.rev(s),
+                "start": "fresh", "seed": "again"})
+        ),
+        Err(Refusal::Closed)
+    );
+    assert_eq!(rig.session(s).pending, before);
+}
+
+/// CEN-70AD0E9806F9: a provider's submit that names no operation has no
+/// origin of its own and is refused `forbidden`; the same process submitting
+/// with a service's credential is that service.
+#[test]
+fn a_providers_submit_naming_no_operation_is_forbidden_and_a_services_is_admitted() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    let rev = rig.rev(s);
+    assert_eq!(
+        rig.send_as(
+            &Caller::Provider(provider()),
+            json!({"method": "turn.submit", "session": s, "expect": rev, "prompt": "hi"})
+        ),
+        Err(Refusal::Forbidden)
+    );
+    assert!(rig.session(s).turn.is_none());
+    receipt(rig.send_as(
+        &service(),
+        json!({"method": "turn.submit", "session": s, "expect": rev, "prompt": "hi"}),
+    ));
+    let origin = records(&rig).iter().find_map(|r| match r {
+        Record::TurnStarted { origin, .. } => Some(origin.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        origin,
+        Some(Origin::Service {
+            name: ProviderName::new(SERVICE)
+        })
+    );
+    // `command.admitted` names the caller, so a replay keys it the same way.
+    assert!(records(&rig).iter().any(|r| matches!(
+        r,
+        Record::CommandAdmitted {
+            caller: mitzo_kernel::record::CallerId::Service(name),
+            ..
+        } if *name == ProviderName::new(SERVICE)
+    )));
+}
+
+/// CEN-F6FEC7B15BCC: a seed is bounded by its escaped size, as a prompt is,
+/// so a seed of characters that need escaping is refused `limit`.
+#[test]
+fn a_seed_is_bounded_by_its_escaped_size() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    let limit = mitzo_kernel::reserve::ReserveConfig::default().content_limit as usize;
+    // Under the limit in bytes, over it once escaped (each is `\u0001`).
+    let seed = "\u{1}".repeat(limit / 6 + 1);
+    assert!(seed.len() < limit);
+    assert_eq!(
+        rig.send(
+            json!({"method": "session.restart", "session": s, "expect": rig.rev(s),
+            "start": "fresh", "seed": seed})
+        ),
+        Err(Refusal::Limit)
+    );
+}
+
+/// CEN-E38F53B65278: duplicates are keyed by the caller too. Another
+/// caller's command with the same ID is a separate command: it neither gets
+/// the owner's receipt nor learns whether the owner sent that payload.
+#[test]
+fn a_command_id_is_the_callers_own_and_another_caller_cannot_collide_or_probe() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    let rev = rig.rev(s);
+    let submit = json!({"method": "turn.submit", "session": s, "expect": rev, "prompt": "go"});
+    let raw = rig.raw("shared-id", submit.clone());
+    let owner = match rig.kernel.command(&Caller::Owner, &raw, rig.now) {
+        Ok(Answer::Admitted(r)) => r,
+        other => panic!("{other:?}"),
+    };
+    // The same ID and payload from a service: not the owner's receipt. It
+    // is judged as its own command, and the session has moved on.
+    assert_eq!(
+        rig.kernel.command(&service(), &raw, rig.now),
+        Err(Refusal::Stale)
+    );
+    // The same ID with another payload from a service: not `mismatch`, so
+    // nothing is learned about the owner's payload.
+    let other = rig.raw(
+        "shared-id",
+        json!({"method": "turn.submit", "session": s, "expect": rig.rev(s), "prompt": "x"}),
+    );
+    assert_ne!(
+        rig.kernel.command(&service(), &other, rig.now),
+        Err(Refusal::Mismatch)
+    );
+    // The owner's repeat still gets the owner's receipt, after a restart
+    // too: the caller is in `command.admitted`.
+    assert_eq!(
+        rig.kernel.command(&Caller::Owner, &raw, rig.now),
+        Ok(Answer::Duplicate(owner.clone()))
+    );
+    let mut rig = rig.restart().expect("restarts");
+    assert_eq!(
+        rig.kernel.command(&Caller::Owner, &raw, rig.now),
+        Ok(Answer::Duplicate(owner))
+    );
+}
+
+/// CEN-F2ECE94A0955: a command ID is printable ASCII other than `"` and
+/// `\`, at most the bound, so it encodes to its own length, which is what
+/// the step framing charges for.
+#[test]
+fn a_command_id_that_would_encode_longer_than_it_is_is_invalid() {
+    let mut rig = Rig::new();
+    for bad in [
+        "\u{1}".repeat(10),
+        "quote\"d".to_owned(),
+        "back\\slash".to_owned(),
+        "tab\there".to_owned(),
+        "é".to_owned(),
+        "x".repeat(mitzo_kernel::record::COMMAND_ID_BOUND + 1),
+    ] {
+        let raw = rig.raw(&bad, json!({"method": "budget.set_cap", "value": 3}));
+        assert_eq!(
+            rig.kernel.command(&Caller::Owner, &raw, rig.now),
+            Err(Refusal::Invalid),
+            "{bad:?}"
+        );
+    }
+    let longest = "x".repeat(mitzo_kernel::record::COMMAND_ID_BOUND);
+    let raw = rig.raw(&longest, json!({"method": "budget.set_cap", "value": 3}));
+    assert!(matches!(
+        rig.kernel.command(&Caller::Owner, &raw, rig.now),
+        Ok(Answer::Admitted(_))
+    ));
+}
