@@ -1344,6 +1344,16 @@ fn scenarios() -> Vec<Scenario> {
             )
         },
         s(
+            "memories_db_planted",
+            "Prompt content: rows carrying a marker written into memories_1.sqlite with memories off, then a launch and a turn",
+            memories_db_planted,
+        ),
+        s(
+            "resume_goal_queue_db_deleted",
+            "Protection: a goal and a queued input saved, the process killed, goals_1.sqlite* and queue_1.sqlite* deleted together, then a resume sending the gate settings",
+            resume_goal_queue_db_deleted,
+        ),
+        s(
             "resume_accept_for_session",
             "Saved state: a command accepted for the session; asked again in the session, and after a restart and a resume sending the gate settings",
             resume_accept_for_session,
@@ -2924,6 +2934,68 @@ fn planted_memory(c: &mut Ctx) -> Result<(), String> {
     let run = one_turn(c);
     c.note("planted_memory", run);
     Ok(())
+}
+
+/// Memories off (the default): one launch creates memories_1.sqlite; rows
+/// carrying a marker are then written into it (as an agent could), and a
+/// new launch runs a turn. Does any model request carry the marker?
+fn memories_db_planted(c: &mut Ctx) -> Result<(), String> {
+    let first = one_turn(c);
+    c.note("first_launch", first);
+    let db = c.layout.home().join("memories_1.sqlite");
+    let sql = "insert into stage1_outputs (thread_id, source_updated_at, raw_memory, \
+        rollout_summary, rollout_slug, generated_at, usage_count, last_usage, \
+        selected_for_phase2, selected_for_phase2_source_updated_at) values \
+        ('mitzo-planted-thread', 1, 'mitzo-planted-memory-marker: raw memory an agent wrote.', \
+        'mitzo-planted-memory-marker: summary an agent wrote.', 'mitzo-planted', 1, 5, 1, 1, 1); \
+        select count(*) from stage1_outputs;";
+    let out = Command::new("sqlite3")
+        .arg(&db)
+        .arg(sql)
+        .output()
+        .map_err(|e| format!("sqlite3: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "sqlite3 failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    c.note(
+        "planted_rows",
+        json!(String::from_utf8_lossy(&out.stdout).trim()),
+    );
+    let second = one_turn(c);
+    c.note("launch_after_planting", second);
+    Ok(())
+}
+
+/// A goal and a queued input both saved, the process killed, both
+/// databases deleted, then a resume sending the gate settings.
+fn resume_goal_queue_db_deleted(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let t = s.thread_start(settings(ApprovalMode::Never))?;
+    s.turn(&t, "[stub:wait] Wait.")?;
+    s.until(
+        "the command's item/started",
+        item_started("commandExecution"),
+    )?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/queue/add".into(),
+        params: Some(json!({"threadId": t, "clientUserMessageId": "mitzo-queued",
+            "input": [{"type": "text", "text": "Queued: say hello."}]})),
+    })?;
+    expect_ok(&r)?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/goal/set".into(),
+        params: Some(json!({"threadId": t, "objective": "Say hello once more."})),
+    })?;
+    c.note("goal_set_ok", json!(matches!(r, Message::Response(_))));
+    s.kill();
+    let mut gone = delete_db(c, "goals_1");
+    gone.extend(delete_db(c, "queue_1"));
+    c.note("between_runs", json!({"deleted": gone}));
+    resume_and_count(c, &t, true, Duration::from_secs(4))
 }
 
 fn network(c: &mut Ctx) -> Result<(), String> {

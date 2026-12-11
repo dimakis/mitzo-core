@@ -89,6 +89,8 @@ answer.
 | `skills_readonly` / `skills_readonly_from_start` | A skill planted in `skills/`; a turn, then `skills/` read-only and a new launch / `skills/` read-only before the first launch | whether a planted skill reaches the prompt, and whether Codex tolerates a read-only `skills/` |
 | `skills_include_instructions_off` / `skills_search_off` | The planted skill with `skills.include_instructions = false` / `features.skill_search = false` | which setting keeps skills out of the prompt |
 | `memories_default` / `memories_on` | Memories planted under `memories/` with the feature at its default / on (the control) | whether a planted memory reaches the prompt |
+| `memories_db_planted` | Rows carrying a marker written into `memories_1.sqlite` (`stage1_outputs`) with memories off, then a launch and a turn | whether planted memory rows reach the prompt |
+| `resume_goal_queue_db_deleted` | A goal and a queued input saved, the process killed, `goals_1.sqlite*` and `queue_1.sqlite*` deleted together, then a resume sending the gate settings | the launch plan's deletion, both at once |
 | `network_default` / `network_minimal` | C9: a turn with default features / with the features that make requests turned off | `other_requests` |
 | `auth_api_key_env` | C10a: the provider's key from the environment | the model request's headers |
 | `auth_chatgpt_tokens` / `_jwt` | C10b: `account/login/start` `chatgptAuthTokens` with a token that is not a JWT / an unsigned stand-in JWT, built-in provider, `chatgpt_base_url` on the stub | where requests go |
@@ -243,6 +245,11 @@ records which planted markers each model request carries.
   `raw_memories.md`) **stays out of the prompt with memories at their
   default (off)**; with `features.memories = true` and
   `memories.use_memories = true` (the control) it reaches the prompt.
+- **Rows planted in `memories_1.sqlite`** with memories off reach no model
+  request (`memories_db_planted`). The memories-on case for rows was not
+  captured.
+- Deleting the goal and queue databases **together** before a launch:
+  resume works and no turn starts unasked (`resume_goal_queue_db_deleted`).
 
 ## Observed and read from the schema only
 

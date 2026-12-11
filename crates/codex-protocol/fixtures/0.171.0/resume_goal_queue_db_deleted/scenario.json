@@ -1,0 +1,69 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "between_runs": {
+      "deleted": [
+        "goals_1.sqlite",
+        "goals_1.sqlite-shm",
+        "goals_1.sqlite-wal",
+        "queue_1.sqlite",
+        "queue_1.sqlite-shm",
+        "queue_1.sqlite-wal"
+      ]
+    },
+    "goal_set_ok": true,
+    "resume_answer_ok": true,
+    "turns_started_unasked_after_resume": 0
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": null,
+      "stdin": 6,
+      "stdout": 14
+    },
+    {
+      "exit_code": 0,
+      "stdin": 3,
+      "stdout": 6
+    }
+  ],
+  "scenario": "Protection: a goal and a queued input saved, the process killed, goals_1.sqlite* and queue_1.sqlite* deleted together, then a resume sending the gate settings",
+  "stderr": [
+    [],
+    []
+  ]
+}
