@@ -446,28 +446,23 @@ fn map_err(e: mitzo_claude_adapter::CommandError) -> SendError {
     }
 }
 
-/// An input's parts as one user message: one text block for each part, as
-/// [`mitzo_harness::frame`] renders it, in order and with nothing between.
-fn framed(parts: &[InputPart]) -> Result<MessageContent, SendError> {
-    if parts.is_empty() {
-        return Err(SendError::InvalidInput("an input has no parts".into()));
-    }
-    parts
-        .iter()
-        .map(|p| {
-            mitzo_harness::frame(p)
-                .map(|text| {
-                    ContentBlock::Text(TextBlock {
-                        text,
-                        extra: Map::new(),
-                    })
+/// An input's parts as one user message: one text block for each frame
+/// [`mitzo_harness::frame::render`] makes, delimited by the input's
+/// identifier, in order and with nothing between.
+fn framed(input: &InputId, parts: &[InputPart]) -> Result<MessageContent, SendError> {
+    let frames = mitzo_harness::frame::render(input, parts)
+        .map_err(|e| SendError::InvalidInput(format!("input {input} cannot be framed: {e}")))?;
+    Ok(MessageContent::Blocks(
+        frames
+            .into_iter()
+            .map(|text| {
+                ContentBlock::Text(TextBlock {
+                    text,
+                    extra: Map::new(),
                 })
-                .ok_or_else(|| {
-                    SendError::InvalidInput(format!("origin {:?} cannot be framed", p.origin))
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(MessageContent::Blocks)
+            })
+            .collect(),
+    ))
 }
 
 /// A random version 4 UUID.
@@ -494,7 +489,7 @@ impl HarnessAdapter for ClaudeSeam {
     fn send(&mut self, command: Command) -> Result<(), SendError> {
         match command {
             Command::Prompt { input, parts } => {
-                let content = framed(&parts)?;
+                let content = framed(&input, &parts)?;
                 self.wait_ready()?;
                 let uuid = self.uuid_for(&input)?;
                 self.adapter
@@ -510,7 +505,7 @@ impl HarnessAdapter for ClaudeSeam {
                 if self.prompt.as_ref() != Some(&turn) {
                     return Err(SendError::NoTurnRunning);
                 }
-                let content = framed(&parts)?;
+                let content = framed(&input, &parts)?;
                 let uuid = self.uuid_for(&input)?;
                 self.adapter
                     .steer(UserContent {
