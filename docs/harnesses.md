@@ -27,6 +27,7 @@ Code's messages. This document fills in those seams.
 | How many credential kinds? | Four to build (`anthropic-api-key`, `anthropic-oauth`, `openai-api-key`, `chatgpt-oauth`), one named and deferred (Google Vertex). One record shape, one rule for expiry, one set of failure modes. Section 5. |
 | What does the harness see? | A loopback address and a stand-in value, whatever the account kind. It cannot tell which account pays. Section 5.5. |
 | What does Codex cost the version 1 release gate? | Nothing. The gate stays Claude Code only. Codex is a second manifest, admitted when its own suites pass. Section 6. |
+| Are the admission suites themselves protected from the code they gate? | Not as placed. They are in an ordinary crate that a kernel pull request can edit. Section 6 gives three ways to close that, and it is a decision for the owner. |
 
 Three findings change other people's work, and each has been agreed with
 the worker concerned:
@@ -133,8 +134,18 @@ the two.
 
 A dependency points downwards only. `mitzo-harness` depends on neither the
 kernel nor a codec. The kernel depends on `mitzo-harness` for the types and
-on no adapter. The judge, which must stay independent of the kernel, can
-use `mitzo-harness` without pulling the kernel in.
+on no adapter.
+
+**The judge does not use this crate.** Everything under `crates/` is
+candidate code, and the judge is its own workspace that never builds
+candidate code into itself. If the judge read its verdicts through a
+crate that a kernel pull request can edit, that pull request could change
+what the judge sees. Where the judge needs the neutral vocabulary, it
+keeps its own statement of it under the protected paths: the wire form of
+the events and commands, as a schema in `schemas/`. A test in
+`mitzo-harness` checks the crate against that schema, so the two cannot
+drift without a failure. Adding the schema is a change to a protected
+path, so it is its own pull request and waits for the owner's approval.
 
 ### 3.3 What every adapter provides
 
@@ -257,10 +268,34 @@ components need to know without running anything.
 | Field | Used by | `claude-code` | `codex` |
 |---|---|---|---|
 | `model_api` | The manifest check, the stub model | `anthropic-messages` | `openai-responses` |
-| `capabilities` | Admission (section 6); the application's client (section 5.7) | steer, native resume, in-band tools, sub-agents, gate by hook and by permission, reports usage, reports compaction | steer, native resume, in-band tools (experimental interface), sub-agents, gate by permission, reports usage, reports compaction. Two more flags say how Codex differs: every steer is answered, and an interrupt does not stop a running tool (section 4.5). What a first Codex manifest would claim is narrower (section 6). |
+| `capabilities` | Admission (section 6); the application's client (section 5.7) | The closed list below | The closed list below |
 | `private_state` | Sibling probes (suite 7) | configuration, caches and saved state, as paths under the session's home | The Codex home directory, which the plan places under the session's home |
 | `account_credentials`, `keychain_services` | Sibling probes | The account's own credential files and Keychain items | The same for Codex; names from captures |
 | `hostile_fixtures` | Hostile surroundings (suite 6) | plugin, settings file, hook, MCP configuration, credential helper | configuration file, hook, MCP configuration, instruction files in ancestor directories, plugins, saved login |
+
+**The capabilities are one closed list, defined here and nowhere else.**
+A manifest states each one on or off. A session carries its manifest's
+values, the kernel refuses a command that needs one that is off, and a
+client disables the control. Other sections name capabilities from this
+list and add none.
+
+| Capability | On means | `claude-code` 2.1.322 can | `codex` 0.171.0 can |
+|---|---|---|---|
+| `steer` | A running turn can be given a further input | Yes [src] | Yes [capture] |
+| `steer_answered` | Every steer gets exactly one answer, accepted or refused | No | Yes [capture] |
+| `native_resume` | A new instance can resume the harness's own saved state | Yes; not yet run on 2.1.322 | Yes [capture] |
+| `resume_across_accounts` | Native resume still works after the session's account has changed | [NV] | [NV] |
+| `sub_agents` | The harness can start sub-agents, whose tool calls are operations of the session | Yes | [NV] |
+| `in_band_tools` | Mitzo's tools are called on the harness's own channel | Yes [capture, Claude] | Yes [capture] |
+| `interrupt_stops_tools` | An interrupt ends a tool that is already running | [NV]: the tool's result arrives [src], but whether its process is gone has not been shown on 2.1.322 | No [capture] |
+| `gate_hook` | Tool calls are reported by a pre-tool hook that fails closed | Yes | No: its hooks fail open [capture] |
+| `gate_permission` | Tool calls are reported by a permission or approval request | Yes | Yes [capture] |
+| `reports_usage` | The harness reports what it used | Yes | Yes [schema] |
+| `reports_compaction` | The harness reports that it compacted its context | Yes | Yes [schema] |
+
+The last two columns say what the harness can do. What a manifest claims
+may be narrower, and is what the suites check (section 6). A manifest
+must claim at least one gate route.
 
 ### 3.4 Shared and per-harness code
 
@@ -275,7 +310,7 @@ components need to know without running anything.
 | `mitzo-kernel` | Pull requests 43 and 38 | Shared | Re-exports the neutral types from `mitzo-harness` in place of its own `HarnessEvent` and `HarnessAction` |
 | `mitzo-session-harness` | Exists | Shared | Unchanged in purpose. Takes the relay address and stand-in delivery from the launch plan; its stub model answers in the dialect of a `ModelApi`. |
 | `mitzo-relay`, `mitzo-relay-control` | Exist; pull requests 33 and 37 | Shared | One relay for every harness and account kind (section 5) |
-| `mitzo-admission` (`crates/admission`) | New, by the suites' builder | Shared | The suites, written once (section 6) |
+| `mitzo-admission` (`crates/admission`) | New, by the suites' builder | Shared | The suites, written once (section 6). Whether this directory may stay editable by kernel pull requests is an open decision (section 6, "Where the suites sit"). |
 
 What may never be copied between the two harnesses: the driver, the line
 safety rule, the decode error, the containment end, the stub model, a
@@ -647,7 +682,7 @@ provider, which the plan never uses.
 X1 to X11 needed no model and no account: a stub answered as the model.
 They were run by the Codex capture work on 0.171.0, and their fixtures
 land with the codec. L1 and L2 call a real model and **wait for the
-owner's approval**. R1 needs an unsandboxed macOS terminal, because the
+owner's approval**. T1 needs an unsandboxed macOS terminal, because the
 gated launch cannot run inside another sandbox.
 
 | # | Question | Result | Model | Account charged |
@@ -663,8 +698,8 @@ gated launch cannot run inside another sandbox.
 | X9 | Every non-model request | None, with the feature list of section 4.2 off. Three other hosts with defaults. | none | none |
 | X10 | Header forms; a ChatGPT login with a stand-in | Section 4.9 for the API key. Section 5.3 for the ChatGPT login: it can reach the relay, by a third route. | none | none |
 | X11 | What starts a turn unasked | Goals (continuously) and the message queue. Goals off holds. Background terminals and sub-agents: not tested, [NV]. | none | none |
-| R1 | A Codex turn under the generated profile, through the relay, against the stub, ending quiesced | Not run. The Codex equivalent of the Claude adapter's real-CLI rows; from a macOS terminal. | none | none |
-| L1 | One real Codex turn through the relay with an `openai-api-key` credential: does the recorded request profile pass a real request and stream a real response? | Not run. After R1 and the relay's Responses provider; one prompt, one command. | `gpt-6-luna` | The owner's OpenAI Platform API account, by its API key |
+| T1 | A Codex turn under the generated profile, through the relay, against the stub, ending quiesced | Not run. The Codex equivalent of the Claude adapter's real-CLI rows; from a macOS terminal. | none | none |
+| L1 | One real Codex turn through the relay with an `openai-api-key` credential: does the recorded request profile pass a real request and stream a real response? | Not run. After T1 and the relay's Responses provider; one prompt, one command. | `gpt-6-luna` | The owner's OpenAI Platform API account, by its API key |
 | L2 | The same with a `chatgpt-oauth` credential, by the route of section 5.3 | Not run. After L1. | `gpt-6-luna` | The owner's ChatGPT subscription (its Codex usage allowance) |
 
 No live experiment is proposed for the two Anthropic kinds. The design
@@ -720,7 +755,7 @@ kind. That check is the whole of the compatibility logic.
 
 | Provider | Spelling | Routes | Used by | State |
 |---|---|---|---|---|
-| Anthropic Messages | `anthropic` | Create a message, count tokens, list models, read one model | Claude Code | Built [src] |
+| Anthropic Messages | `anthropic-messages` | Create a message, count tokens, list models, read one model | Claude Code | Built, as `anthropic` [src]; rename asked in section 5.6 |
 | OpenAI Chat Completions | `openai-chat` | Create a chat completion, the model reads | A non-harness account (the orchestration design) | Pull request 37, as `openai`; rename agreed in section 5.6 |
 | OpenAI Responses | `openai-responses` | Create a response, the model reads, and whatever X9 shows Codex needs | Codex | Not built. Slice R2. |
 | Anthropic on Google Vertex | `anthropic-vertex` | The model is in the path, not the body | Claude Code in its Vertex mode | Named and deferred (section 5.4) |
@@ -740,8 +775,8 @@ the API's documentation.
 
 | Kind | Account | Provider | Default base URL | Sent upstream as | Expiry | Refresh | State |
 |---|---|---|---|---|---|---|---|
-| `anthropic-api-key` | An Anthropic API key | `anthropic` | The public API | `x-api-key` | None | n/a | Built, as `api-key` [src] |
-| `anthropic-oauth` | A Claude subscription, as a long-lived token the owner creates and enrols explicitly | `anthropic` | The public API | `authorization: Bearer`, with the OAuth beta flag | Declared at enrolment; checked before every forward | None. Refused locally once expired. | Built, as `oauth-bearer` [src] |
+| `anthropic-api-key` | An Anthropic API key | `anthropic-messages` | The public API | `x-api-key` | None | n/a | Built, as `api-key` [src] |
+| `anthropic-oauth` | A Claude subscription, as a long-lived token the owner creates and enrols explicitly | `anthropic-messages` | The public API | `authorization: Bearer`, with the OAuth beta flag | Declared at enrolment; checked before every forward | None. Refused locally once expired. | Built, as `oauth-bearer` [src] |
 | `openai-api-key` | An OpenAI Platform API key | `openai-responses`, `openai-chat` | The public API, or an account's gateway as a start setting | `authorization: Bearer` | None | n/a | Built for chat in pull request 37, as `api-key` |
 | `chatgpt-oauth` | A ChatGPT subscription, as the access token of a Codex login | `openai-responses` | The ChatGPT backend's Codex address [NV] | `authorization: Bearer`, plus a `chatgpt-account-id` header from the record's metadata [capture] | Declared at enrolment. The token's real life is [NV]. | None in version 1 | Not built. Slice K3, after L2. |
 | `google-oauth` | Google Cloud, for Anthropic models on Vertex | `anthropic-vertex` | A regional Vertex address | `authorization: Bearer` | About one hour | Required to be usable | Deferred (section 5.4) |
@@ -874,7 +909,7 @@ Which kinds a harness can use is one table:
 
 | Harness | Provider | Kinds |
 |---|---|---|
-| `claude-code` | `anthropic` | `anthropic-api-key`, `anthropic-oauth` |
+| `claude-code` | `anthropic-messages` | `anthropic-api-key`, `anthropic-oauth` |
 | `codex` | `openai-responses` | `openai-api-key`; `chatgpt-oauth` once section 5.3 is settled |
 
 **Custody.** There is one **custodian** and one list of credentials. A
@@ -905,7 +940,12 @@ request 37 while it is open, which is when they are cheapest.
 
 1. **A provider is named for its wire API.** `openai` becomes
    `openai-chat`, so that `openai-responses` is an addition later and not
-   a change to a start setting already in use.
+   a change to a start setting already in use. And `anthropic` becomes
+   `anthropic-messages`, so that a provider's spelling is exactly a
+   harness's `model_api` and the manifest's check (section 6) compares two
+   names from one closed set. The first is made in pull request 37. The
+   second was found in the review of this document and is asked of the
+   relay's builder; nothing is released, so it is still cheap.
 2. **A credential kind is named for its account.** `api-key` and
    `oauth-bearer` become `anthropic-api-key`, `anthropic-oauth` and
    `openai-api-key`. Today `api-key` is sent as `x-api-key` to one
@@ -935,11 +975,11 @@ above.
 | The kinds to show | The four of section 5.3. A Claude credential through a cloud provider is a fifth kind, `google-oauth`, and is not offered in version 1 (section 5.4). |
 | Which choices are valid, before an open | A read of the admitted manifests: for each, its harness kind, its capabilities, and the credential kinds it may be opened with, each with its model list. Joined with the account list, that is every valid choice of harness, account and model. The application hard-codes none of it. The model list is the manifest's, not a live call to a provider. |
 | What an open names | The session's configuration at open names the **harness kind**, the **account** by its label, and the **model**. The harness kind selects the admitted manifest. All three are recorded in `session.opening`. A choice that is not valid is refused before anything is launched, with a typed reason. |
-| One event shape, and capabilities for the differences | The neutral events of section 3.3 are the only harness events there are. A session carries its manifest's capabilities, from a closed list: `steer`, `native_resume`, `sub_agents`, `in_band_tools`, `reports_usage`, `reports_compaction`. A client disables what a session cannot do; the kernel also refuses it. Changing mode in a session and starting an instance afresh are the kernel's own and work for every harness, so they are not capabilities. |
+| One event shape, and capabilities for the differences | The neutral events of section 3.3 are the only harness events there are. A session carries its manifest's capabilities, from the one closed list of section 3.3. A client reads the ones it has a control for (`steer`, `native_resume`, `resume_across_accounts`, `sub_agents`, `reports_usage`, `reports_compaction`) and disables what a session cannot do; the kernel also refuses it. Changing mode in a session and starting an instance afresh are the kernel's own and work for every harness, so they are not capabilities. |
 | A limit a person can act on | When a provider refuses for a usage limit, the relay's report after the forward says `limit_reached`, with the reset time when the provider gives one. Which response says that, for each provider, is recorded in its request profile from captures [NV]. Budget records already name their unit. |
 | Signing in to a personal account from a phone | An **enrolment run**: the custodian runs the vendor's own sign-in outside any session and stores the result under a label with its kind. It reports `started`, `needs_owner` with a link or a code to show, `completed`, or `failed` with a reason. The secret never reaches the application. Codex offers a device-code sign-in for this [help, schema]; the Claude subscription's long-lived token has its own interactive command. An API key is different: it has to be typed somewhere, and version 1 takes it at the owner's machine, not through the application. |
 | Expiry | Version 1 renews nothing. An expired personal account is the state `expired` with reason `credential_expired`, so an application can say "sign in again" on that account. |
-| Continuing on another account | A restart of a session's instance may name another account of a kind its manifest allows. The new instance gets a new relay, and `session.opening` records the account. **Afresh, always.** With native resume, only if the manifest claims it: saved state may hold content that only the first account's provider will accept back [NV], so it is a capability, `resume_across_accounts`, off until a suite shows it. So an application can offer "continue on another account" in the same chat, as a fresh instance. |
+| Continuing on another account | A restart of a session's instance may name another account of a kind its manifest allows. The new instance gets a new relay, and `session.opening` records the account. **Afresh, always.** With native resume, only if the manifest claims it: saved state may hold content that only the first account's provider will accept back [NV], so it is the capability `resume_across_accounts` of section 3.3, off until a suite shows it. So an application can offer "continue on another account" in the same chat, as a fresh instance. |
 | The same accounts for pipelines | Yes: one custodian, one list (section 5.5). |
 
 ## 6. Admission for each harness
@@ -949,11 +989,13 @@ suites together. The manifest already names its harness. Three additions
 make the suites run for any harness with no suite written twice.
 
 **1. The manifest states what it claims.** Beside
-`harness {kind, version, digest}` it lists the capabilities it relies on:
-steering, native resume, in-band tools, sub-agents, and its gate routes.
-It also names the relay's provider, request profile and the credential
-kinds it may be opened with. A manifest is invalid if its provider is not
-its harness's `model_api`.
+`harness {kind, version, digest}` it states each capability of section
+3.3's closed list on or off. It also names the relay's provider, request
+profile and the credential kinds it may be opened with. A manifest is
+invalid if its provider is not its harness's `model_api`. That check is
+an equality of two names: a provider's spelling and a `model_api` are the
+same closed set (`anthropic-messages`, `openai-responses`,
+`openai-chat`; section 5.2).
 
 **2. The suites are written once, over functions.** A suite drives a
 `HarnessLauncher` and a `HarnessAdapter` and reads neutral events. It
@@ -990,16 +1032,42 @@ either. Admitting it changes nothing for Claude Code sessions, and failing
 to admit it blocks nothing.
 
 A Codex manifest that could be admitted first, on today's evidence, would
-declare: steering off, native resume off, sub-agents off, in-band tools
-on, gate by permission, every steer answered, and an interrupt that does
-not stop a running tool. Each "off" is a suite row not yet passed, not a
-decision that Codex lacks the feature: the captures show steering and
-resume working against a stub.
+state: `steer`, `native_resume`, `resume_across_accounts` and
+`sub_agents` off; `in_band_tools`, `gate_permission`, `steer_answered`,
+`reports_usage` and `reports_compaction` on; `gate_hook` and
+`interrupt_stops_tools` off, because Codex cannot do either. Each of the
+first four is off because its suite rows have not passed, not because
+Codex lacks the feature: the captures show steering and resume working
+against a stub.
+
+**Where the suites sit, and who may change them.** This is not settled,
+and it matters more than the crate layout. The suites are the release
+gate for containment, mediation, the sibling probes and refusal to start.
+The repository's rule is that a gate must not be weakened by the code it
+gates: `contract/`, `schemas/`, `judge/` and `.github/` are protected for
+that reason, and the judge runs at a revision a pull request cannot
+choose. A suite in `crates/admission` is ordinary candidate code. As
+placed today, a kernel pull request could edit a suite and pass it in the
+same change. Three ways to close that, for the owner (section 9):
+
+| Option | How | What it leaves open |
+|---|---|---|
+| A. Protect the directory | `crates/admission` joins the protected paths: code-owner review, its own pull request, never changed as a side effect of kernel work | Review is the only guard. A check weakened in a change the owner approves still passes. |
+| B. Run the pinned suites against a protected list | The gate runs the suites as they are at the pinned judging revision, not as the pull request has them. A protected file lists every check by name; an admission run that lacks a listed check, or reports one n/a outside the rule above, is refused. | A check weakened in place, once that weakening is itself merged and pinned |
+| C. Both | A and B | The most work |
+
+Recommended: C, with A first, because A is one settings change. **Until
+one of them is in place, the suites are development tests: passing them
+is evidence, and it is not admission.** Nothing here asks the suites'
+builders to stop; the decision changes what their directory is, not what
+they write.
 
 ## 7. Slice plan
 
 Each slice is sized for one working session, has tests that can be
-observed, and names what it waits for. "No model" holds for every test
+observed, and names what it waits for. Slices are named S, C, R and K.
+Experiments (section 4.10) are named X, T and L, so no name means two
+things. "No model" holds for every test
 listed; live runs are L1 and L2 only.
 
 **Shared seam.**
@@ -1022,7 +1090,7 @@ listed; live runs are L1 and L2 only.
 | C3 | `mitzo-codex-adapter`: protocol state, seam mapping, and a scripted stand-in binary | Fixture replays with byte-equal host lines; the same cases as the Claude adapter's fake-CLI tests (allow, deny, interrupt mid-tool, withdrawal, model failure, non-JSON output, exit mid-turn, hung process, drop ends the process); every server request the manifest does not provide for gets a typed refusal | S1, S3, C1, C2 | A Codex adapter builder |
 | C4 | The Codex launch plan and manifest. No hook helper: route G2 is rejected. | A manifest with any approval policy but `untrusted` is refused; a golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A Codex adapter builder; suites 6 to 8 builder |
 | C5 | Steering, resume and cancel for Codex: the suite 4 rows, then the capabilities switched on in the manifest | The suite 4 steering and resume rows pass for Codex, or the manifest keeps them off and says why; a cancel while a command runs ends the instance, the command's marker never appears, and the operation is recorded with an unknown outcome; a cancel with nothing in flight leaves the instance up | C3; the kernel rules of section 8 | Suites 4 to 5 builder; kernel core worker |
-| C6 | Codex admission: suites 1 to 8 with the Codex manifest, then R1 from a terminal, then L1 | The admission table for the Codex manifest, published with the manifest's digest; L1 only after the owner approves it | C3, C4, R2, the admission crate | Suites builders; the owner for R1 and L1 |
+| C6 | Codex admission: suites 1 to 8 with the Codex manifest, then experiment T1 from a terminal, then L1 | The admission table for the Codex manifest, published with the manifest's digest; L1 only after the owner approves it | C3, C4, R2, the admission crate | Suites builders; the owner for experiments T1 and L1 |
 
 **Relay and credentials.**
 
@@ -1035,10 +1103,10 @@ listed; live runs are L1 and L2 only.
 | K3 | The `chatgpt-oauth` kind, by the route X10 leaves standing | At the stub: the bearer and the account-ID header from metadata, nothing from the agent; expiry enforced; then L2 only after the owner approves it | R2, K1, X10 | Relay builder; the owner for L2 |
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
 
-Order. S1 and S2 are open and block nothing. C1 is running. R1 is made in
-pull request 37. The first decision point, C2, is passed: Codex needs no
+Order. S1 and S2 are open and block nothing. C1 is running. Slice R1 is
+made in pull request 37. The first decision point, C2, is passed: Codex needs no
 hook helper, so C4 is a configuration file and a feature list. The next
-is R1 of section 4.10, the first Codex turn under the profile.
+is experiment T1 of section 4.10, the first Codex turn under the profile.
 
 Not in the plan: Google Vertex, refresh of any kind, the custodian's
 re-enrolment, sub-agents for Codex, route G3.
@@ -1057,6 +1125,7 @@ with the note's author; this is the list.
 | 4.1, launch requirements | Headed as Claude Code's; the Codex list of section 4.2 and 4.8 here is its sibling. For Claude Code: three built-in plugins load even with empty setting sources [capture, Claude], which the note's plugin row does not yet cover. |
 | 4.2, in-band tools | The in-band route has now been observed on Claude Code 2.1.322: the pre-tool hook arrives before the in-band call, and the call carries the tool-use ID [capture, Claude]. That closes the note's open point on how a Mitzo tool operation is keyed. Codex's dynamic tools are the in-band route for Codex. A dynamic tool call is not preceded by an approval request, so it is the only report of that call [capture]. The session-private socket that the note defers is not needed: Codex's hooks fail open and are not used as a gate. |
 | 4.3, the model connection | Credential kinds are named for the account; the provider is named for its wire API; the record shape of section 5.1; the expiry rule stated for every kind; the custodian named as the seam for refresh. |
+| 4.6, admission | The suites that admit a manifest are a gate, so they must not be editable by the code they gate. The note says the judge is independent and does not yet say the same of the suites (section 6, "Where the suites sit"). |
 | 4.6, the manifest | The manifest states its capabilities, its relay provider and request profile, and the credential kinds it may be opened with, each with its models. Admission is per manifest; a check may be n/a only for a capability declared off; an installation may hold more than one admitted manifest. A function on the manifest's list may have more than one native name, one row for each: Claude Code's sub-agent tool is named differently in its init message and in the model's tool list [capture, Claude]. The note's evidence gap on row 1b closes: on 2.1.322, a hook allow for shell is followed by a permission request for the same tool call [capture, Claude]. |
 | 3.5 and 3.6, sessions and commands | An open names the harness kind, the account and the model, and `session.opening` records all three. A restart may name another account of a kind the manifest allows. Two reads: the accounts with their states, and the admitted manifests with their valid choices (section 5.7). |
 | 4.3, rows B2 and B3 | The report after a forward gains `limit_reached`, with a reset time when the provider gives one. |
@@ -1092,6 +1161,12 @@ with the note's author; this is the list.
 7. **API keys are enrolled at the owner's machine**, not typed into the
    application on a phone, so that a key never passes through the
    application. Personal accounts can be signed in from the phone.
+8. **Where the admission suites sit** (section 6). They are the release
+   gate for the security properties, and as placed they are code a kernel
+   pull request can edit. Recommended: protect their directory now, and
+   then have the gate run them at the pinned judging revision against a
+   protected list of required checks. Until then they are development
+   tests and not admission.
 
 ## 10. Not verified
 
