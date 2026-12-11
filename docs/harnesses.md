@@ -1,10 +1,23 @@
 # Harnesses and accounts
 
-**Status: proposal. Nothing here is built.** This is a design for review. It
-says how a second agent harness (Codex CLI) and every account kind fit the
-kernel in one shape, before anyone builds them, so that nothing is written
-twice. Section 9 lists what the owner is asked to decide. Section 8 lists
-what the kernel design note needs changed.
+**Status: proposal, partly built.** This is a design for review. It says
+how a second agent harness (Codex CLI) and every account kind fit the
+kernel in one shape, before the adapters are built, so that nothing is
+written twice. Section 9 lists what the owner is asked to decide. Section
+8 lists what the kernel design note needs changed.
+
+**What exists.** Every status in this document is as of the main branch
+at the merge of pull request 37 (`53d9d6cc`). By then four pieces of the
+shared ground had merged: the seam crate `mitzo-harness` with its types,
+traits, capabilities, launch plan and input frame (pull request 39); the
+codec helpers `mitzo-protocol-support` (pull request 40); the kernel's
+first slice (pull request 43); and the relay's ask-and-report channel and
+provider seam, with the renames this document asked for (pull requests 33
+and 37). Not built: the stdio driver's move into the seam crate, either
+adapter's mapping onto the seam, anything for Codex beyond its codec
+(in review, pull request 51), the Responses provider, and the credential
+record and custody. The tables in sections 3.1, 3.4 and 7 say which is
+which.
 
 The kernel design note at revision 19 says version 1 is "Claude Code only"
 and defers Codex. The owner has since asked for the Codex integration to
@@ -81,7 +94,7 @@ model call.
 | [src] | Code in this repository, at the pull request or commit named |
 | [help] | `codex --help` output, Codex CLI 0.171.0, read on macOS |
 | [schema] | The protocol schema that `codex app-server generate-json-schema` writes, 0.171.0, generated locally with an empty Codex home. It lists 110 client requests, 10 server requests and 87 server notifications. With `--experimental` it lists more client requests. |
-| [capture] | Observed by the Codex capture work against a loopback stub of the Responses API, with a fresh Codex home and a stand-in key. Reported to this design. The fixtures and their index are in the codec's pull request (50); this document's author has not read them. |
+| [capture] | Observed by the Codex capture work against a loopback stub of the Responses API, with a fresh Codex home and a stand-in key. Reported to this design. The fixtures and their index are in the codec's pull request (51, open); this document's author has not read them. |
 | [capture, Claude] | Observed by the admission suites' builder on Claude Code 2.1.322 against a loopback stub, with no sandbox profile yet. Reported to this design in the same way. |
 | [NV] | Not verified. Section 4.10 names the experiment that would settle it. |
 
@@ -95,8 +108,8 @@ program does.
 
 | Code | Where | What it is | Neutral or Claude-specific |
 |---|---|---|---|
-| `HarnessEvent`, `HarnessAction`, `Transport`, `Backend` | `crates/kernel/src/ports.rs`, pull requests 43 and 38 [src] | The kernel's ports. `HarnessEvent` is what an adapter reports (hook request, permission request, in-band call, tool result, withdrawal, turn result, exit, invalid message). `HarnessAction` is what the kernel sends (answer, in-band result, prompt, interrupt). | Neutral already, but it lives inside the kernel crate, so an adapter cannot name it without depending on the kernel. It has no steer and no input-lifecycle events yet. |
-| The fake backend and transport | `crates/kernel/src/fake.rs`, pull requests 43 and 38 [src] | Test doubles for the ports | Neutral |
+| `HarnessEvent`, `HarnessAction`, `Transport`, `Backend` | `crates/kernel/src/ports.rs`; these two enums are in pull request 38, which is open [src] | The kernel's ports. `HarnessEvent` is what an adapter reports (hook request, permission request, in-band call, tool result, withdrawal, turn result, exit, invalid message). `HarnessAction` is what the kernel sends (answer, in-band result, prompt, interrupt). | Neutral already, but it lives inside the kernel crate, so an adapter cannot name it without depending on the kernel. It has no steer and no input-lifecycle events yet. |
+| The fake backend and transport | `crates/kernel/src/fake.rs`, on the main branch (pull request 43), extended in pull request 38 [src] | Test doubles for the ports | Neutral |
 | `Protocol` (`prepare`, `commit`, `on_output`) | `crates/claude-adapter/src/protocol.rs`, pull request 19 [src] | Claude Code's protocol state with no I/O. A command is checked, written, then recorded. | The two-step shape is neutral. The state is Claude-specific. |
 | `Adapter`, `Config` | `crates/claude-adapter/src/adapter.rs` [src] | The protocol state over real pipes: a bounded reader thread, a writer with a deadline, an exit poll, events produced only in `next_event(limit)` | Neutral in everything but the types it names |
 | `Line`, reader and writer | `crates/claude-adapter/src/wire.rs` [src] | A line can only be made from a typed message that decodes back to itself, so no caller text reaches the pipe | Neutral, given a codec |
@@ -105,7 +118,7 @@ program does.
 | `claude_argv` | `crates/claude-adapter/src/args.rs` [src] | Only the protocol's own flags | Claude-specific |
 | The codec, its fixtures, `open_enum!`, the tagged-union helpers, `DecodeError`, the fixture loader and redactor | `crates/claude-protocol` [src] | Strict where the protocol is fixed, tolerant where it is extensible; nothing dropped | The messages are Claude-specific. The helpers are not. |
 | `start_session`, `Plumbing`, the stub model | `crates/session-harness` [src] | Stub provider, relay, gated launch, always-quiesced end | Neutral, except `RESERVED_ENV` and `client_env`, which name `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` |
-| The relay, its `Provider`, `Profile`, `CredentialKind` | `crates/relay`, pull requests 33 and 37 [src] | Section 5 | Neutral by design; section 5.6 lists two renames |
+| The relay, its `Provider`, `Profile`, `CredentialKind` | `crates/relay`, on the main branch (pull requests 33 and 37) [src] | Section 5 | Neutral by design; the renames of section 5.6 are made |
 
 So the seam is not invented here. It is the kernel's two enums, the
 adapter's two-step protocol and its driver. What is missing is a place for
@@ -329,16 +342,16 @@ must claim at least one gate route.
 
 | Crate | State | Shared or per harness | Holds |
 |---|---|---|---|
-| `mitzo-harness` (`crates/harness`) | New | Shared | The seam of section 3.3; `HarnessKind`, `HarnessIdentity`, `ModelApi`, `ToolFunction`; and, moved from pull request 19, the stdio driver: `Line`, the bounded reader and writer, `Process`, `Transport`, `Containment`, `Stopped`, generic over a `Protocol` trait with `prepare`, `commit` and `on_output` |
-| `mitzo-protocol-support` (`crates/protocol-support`) | New | Shared | `open_enum!`, the tagged-union helpers, the one `DecodeError` both codecs return, line preparation in both directions; behind a `fixtures` feature, the fixture loader, the capture redactor and the property-test generator. Serde only. |
+| `mitzo-harness` (`crates/harness`) | On the main branch (pull request 39): the types, traits, capabilities, launch plan and input frame. The stdio driver has not moved in yet (slice S3). | Shared | The seam of section 3.3; `HarnessKind`, `HarnessIdentity`, `ModelApi`, `ToolFunction`; and, moved from pull request 19, the stdio driver: `Line`, the bounded reader and writer, `Process`, `Transport`, `Containment`, `Stopped`, generic over a `Protocol` trait with `prepare`, `commit` and `on_output` |
+| `mitzo-protocol-support` (`crates/protocol-support`) | On the main branch (pull request 40); `claude-protocol` is built on it | Shared | `open_enum!`, the tagged-union helpers, the one `DecodeError` both codecs return, line preparation in both directions; behind a `fixtures` feature, the fixture loader, the capture redactor and the property-test generator. Serde only. |
 | `mitzo-claude-protocol` | Exists | Per harness | Claude Code's messages and fixtures |
-| `mitzo-claude-adapter` | Pull request 19 | Per harness | Claude Code's protocol state, its typed events, a `seam` module that maps them onto the neutral set, and its launch plan (the flags of section 4.1 of the design note) |
-| `mitzo-codex-protocol` (`crates/codex-protocol`) | New | Per harness | The app-server messages, pinned to 0.171.0, with fixtures |
-| `mitzo-codex-adapter` (`crates/codex-adapter`) | New | Per harness | Codex's protocol state, seam mapping and launch plan, and a scripted stand-in binary for tests |
-| `mitzo-kernel` | Pull requests 43 and 38 | Shared | Re-exports the neutral types from `mitzo-harness` in place of its own `HarnessEvent` and `HarnessAction` |
+| `mitzo-claude-adapter` | In review (pull request 19), without the `seam` module, which is slice S4 | Per harness | Claude Code's protocol state, its typed events, a `seam` module that maps them onto the neutral set, and its launch plan (the flags of section 4.1 of the design note) |
+| `mitzo-codex-protocol` (`crates/codex-protocol`) | In review (pull request 51) | Per harness | The app-server messages, pinned to 0.171.0, with fixtures |
+| `mitzo-codex-adapter` (`crates/codex-adapter`) | Not built (slice C3) | Per harness | Codex's protocol state, seam mapping and launch plan, and a scripted stand-in binary for tests |
+| `mitzo-kernel` | First slice on the main branch (pull request 43); the gate and operation rows are in pull request 38 | Shared | Not yet (slice S5): re-exports the neutral types from `mitzo-harness` in place of its own `HarnessEvent` and `HarnessAction` |
 | `mitzo-session-harness` | Exists | Shared | Unchanged in purpose. Takes the relay address and stand-in delivery from the launch plan; its stub model answers in the dialect of a `ModelApi`. |
-| `mitzo-relay`, `mitzo-relay-control` | Exist; pull requests 33 and 37 | Shared | One relay for every harness and account kind (section 5) |
-| `mitzo-admission` (`crates/admission`) | New, by the suites' builder | Shared | The suites, written once (section 6). Whether this directory may stay editable by kernel pull requests is an open decision (section 6, "Where the suites sit"). |
+| `mitzo-relay`, `mitzo-relay-control` | On the main branch, with the ask-and-report channel and the provider seam (pull requests 33 and 37) | Shared | One relay for every harness and account kind (section 5) |
+| `mitzo-admission` (`crates/admission`) | In review (pull requests 48, 49 and 54), by the suites' builders | Shared | The suites, written once (section 6). Whether this directory may stay editable by kernel pull requests is an open decision (section 6, "Where the suites sit"). |
 
 What may never be copied between the two harnesses: the driver, the line
 safety rule, the decode error, the containment end, the stub model, a
@@ -788,8 +801,8 @@ kind. That check is the whole of the compatibility logic.
 
 | Provider | Spelling | Routes | Used by | State |
 |---|---|---|---|---|
-| Anthropic Messages | `anthropic-messages` | Create a message, count tokens, list models, read one model | Claude Code | Built, as `anthropic` on the main branch [src]; renamed in pull request 37 (section 5.6) |
-| OpenAI Chat Completions | `openai-chat` | Create a chat completion, the model reads | A non-harness account (the orchestration design) | Pull request 37, as `openai`; rename agreed in section 5.6 |
+| Anthropic Messages | `anthropic-messages` | Create a message, count tokens, list models, read one model | Claude Code | Built [src] |
+| OpenAI Chat Completions | `openai-chat` | Create a chat completion, the model reads | A non-harness account (the orchestration design) | Built [src] |
 | OpenAI Responses | `openai-responses` | Create a response, the model reads, and whatever X9 shows Codex needs | Codex | Not built. Slice R2. |
 | Anthropic on Google Vertex | `anthropic-vertex` | The model is in the path, not the body | Claude Code in its Vertex mode | Named and deferred (section 5.4) |
 
@@ -808,9 +821,9 @@ the API's documentation.
 
 | Kind | Account | Provider | Default base URL | Sent upstream as | Expiry | Refresh | State |
 |---|---|---|---|---|---|---|---|
-| `anthropic-api-key` | An Anthropic API key | `anthropic-messages` | The public API | `x-api-key` | None | n/a | Built, as `api-key` [src] |
-| `anthropic-oauth` | A Claude subscription, as a long-lived token the owner creates and enrols explicitly | `anthropic-messages` | The public API | `authorization: Bearer`, with the OAuth beta flag | Declared at enrolment; checked before every forward | None. Refused locally once expired. | Built, as `oauth-bearer` [src] |
-| `openai-api-key` | An OpenAI Platform API key | `openai-responses`, `openai-chat` | The public API, or an account's gateway as a start setting | `authorization: Bearer` | None | n/a | Built for chat in pull request 37, as `api-key` |
+| `anthropic-api-key` | An Anthropic API key | `anthropic-messages` | The public API | `x-api-key` | None | n/a | Built [src] |
+| `anthropic-oauth` | A Claude subscription, as a long-lived token the owner creates and enrols explicitly | `anthropic-messages` | The public API | `authorization: Bearer`, with the OAuth beta flag | Declared at enrolment; checked before every forward | None. Refused locally once expired. | Built [src] |
+| `openai-api-key` | An OpenAI Platform API key | `openai-responses`, `openai-chat` | The public API, or an account's gateway as a start setting | `authorization: Bearer` | None | n/a | Built, for the chat provider [src] |
 | `chatgpt-oauth` | A ChatGPT subscription, as the access token of a Codex login | `openai-responses` | The ChatGPT backend's Codex address [NV] | `authorization: Bearer`, plus a `chatgpt-account-id` header from the record's metadata [capture] | Declared at enrolment. The token's real life is [NV]. | None in version 1 | Not built. Slice K3, after L2. |
 | `google-oauth` | Google Cloud, for Anthropic models on Vertex | `anthropic-vertex` | A regional Vertex address | `authorization: Bearer` | About one hour | Required to be usable | Deferred (section 5.4) |
 
@@ -972,8 +985,9 @@ here adds a second.
 
 ### 5.6 What changes in the relay
 
-Agreed with the relay's builder. The two renames are being made in pull
-request 37 while it is open, which is when they are cheapest.
+Agreed with the relay's builder, and made in pull request 37 before it
+merged. Items 1 and 2 below are therefore done; they are kept here as the
+reason the names are what they are.
 
 1. **A provider is named for its wire API.** `openai` becomes
    `openai-chat`, so that `openai-responses` is an addition later and not
@@ -1112,8 +1126,8 @@ listed; live runs are L1 and L2 only.
 
 | # | Slice | Observable tests | Depends on | Touches |
 |---|---|---|---|---|
-| S1 | `mitzo-harness`: the types and traits of section 3.3, the descriptor for `claude-code`. No driver. | Spellings round-trip; a manifest whose provider is not its harness's `model_api` is refused; the descriptor's paths match the constants the sibling probes use today | Nothing | Suites 4 to 5 builder (open as pull request 39); suites 6 to 8 builder (moves its constants in) |
-| S2 | `mitzo-protocol-support`, and `claude-protocol` moved onto it | Every existing `claude-protocol` fixture and property test passes unchanged; no public type of the codec changes | Nothing | Codex capture worker (open as pull request 40) |
+| S1 | `mitzo-harness`: the types and traits of section 3.3, the descriptor for `claude-code`. No driver. | Spellings round-trip; a manifest whose provider is not its harness's `model_api` is refused; the descriptor's paths match the constants the sibling probes use today | Nothing | Suites 4 to 5 builder (merged as pull request 39); suites 6 to 8 builder (moves its constants in) |
+| S2 | `mitzo-protocol-support`, and `claude-protocol` moved onto it | Every existing `claude-protocol` fixture and property test passes unchanged; no public type of the codec changes | Nothing | Codex capture worker (merged as pull request 40) |
 | S3 | The stdio driver moves from `claude-adapter` into `mitzo-harness`, generic over `Protocol` | Pull request 19's replay, fake-CLI and unit tests pass unchanged; host lines still equal the captured lines byte for byte | Pull request 19 merged; S1; S2 | Claude adapter's owner |
 | S4 | `claude-adapter::seam`: `HarnessAdapter` and `HarnessLauncher` for Claude Code, with `mcp_message` typed | Each fixture replay yields the expected neutral events; an in-band call round-trips on the fake CLI; the launch plan equals the design note's flag list | S1; pull request 19 | Suites 4 to 5 builder |
 | S5 | The kernel's ports re-export the neutral types; hook and permission become one gate event with a route; steer and input events arrive | The kernel's tests and the judge's traces are unchanged in behaviour | S1; pull request 38 merged | Kernel core worker |
@@ -1123,7 +1137,7 @@ listed; live runs are L1 and L2 only.
 
 | # | Slice | Observable tests | Depends on | Touches |
 |---|---|---|---|---|
-| C1 | Captures and `mitzo-codex-protocol` | Every captured line decodes and re-encodes to the same JSON value; a method outside the pinned list decodes as unknown; the closed method list equals the schema dump | S2 | Codex capture worker (started) |
+| C1 | Captures and `mitzo-codex-protocol` | Every captured line decodes and re-encodes to the same JSON value; a method outside the pinned list decodes as unknown; the closed method list equals the schema dump | S2 | Codex capture worker (in review, pull request 51) |
 | C2 | Gate evidence: experiments X1 to X5, and this document's section 4.3 updated with the route chosen | Done in substance: approvals under `untrusted` are the route (section 4.3). Left: the fixtures committed with C1, and the three gaps marked [NV] in section 4.10 (several approvals for one item, a planted rule file, a hold of many minutes) | C1's capture driver | Codex capture worker; this document's author |
 | C3 | `mitzo-codex-adapter`: protocol state, seam mapping, and a scripted stand-in binary | Fixture replays with byte-equal host lines; the same cases as the Claude adapter's fake-CLI tests (allow, deny, interrupt mid-tool, withdrawal, model failure, non-JSON output, exit mid-turn, hung process, drop ends the process); every server request the manifest does not provide for gets a typed refusal | S1, S3, C1, C2 | A Codex adapter builder |
 | C4 | The Codex launch plan and manifest. No hook helper: route G2 is rejected. | A manifest with any approval policy but `untrusted` is refused; a golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A Codex adapter builder; suites 6 to 8 builder |
@@ -1141,8 +1155,8 @@ listed; live runs are L1 and L2 only.
 | K3 | The `chatgpt-oauth` kind, by the route section 5.3 settles on | At the stub: the bearer and the account-ID header from metadata, nothing from the agent; expiry enforced; then L2 only after the owner approves it | R2, K1 | Relay builder; the owner for L2 |
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
 
-Order. S1 and S2 are open and block nothing. C1 is running. Slice R1 is
-made in pull request 37. The first decision point, C2, is passed: Codex needs no
+Order. S1, S2 and R1 are merged (pull requests 39, 40 and 37). C1 is in
+review (pull request 51). The first decision point, C2, is passed: Codex needs no
 hook helper, so C4 is a configuration file and a feature list. The next
 is experiment T1 of section 4.10, the first Codex turn under the profile.
 
@@ -1211,17 +1225,21 @@ with the note's author; this is the list.
 Beyond the experiments of section 4.10:
 
 - This document's author read the code named in section 3.1 at pull
-  request 19 (`090eb8bb`), 31 (`8b7c11bf`; since reopened unchanged as
-  pull request 43), 38 (`f1ab4936`), 33 (`4145ca6e`) and 37 (`41f68a97`).
-  All are open and can change. Pull request 19 no longer builds against
-  the main branch and is being rebased; its design is what section 3.1
+  request 19 (`090eb8bb`), 31 (`8b7c11bf`; since merged unchanged as pull
+  request 43), 38 (`f1ab4936`), 33 (`4145ca6e`) and 37 (`41f68a97`).
+  Pull requests 33, 37 and 43 have since merged, 37 with the renames of
+  section 5.6. Pull requests 19 and 38 are open and can change; 19 is
+  being rebased onto the main branch, and its design is what section 3.1
   describes.
 - The [capture] and [capture, Claude] claims are other workers'
   observations, reported in messages. Their fixtures are not yet in the
   repository.
 - Pull requests 39 (`mitzo-harness`) and 40 (`mitzo-protocol-support`)
-  were opened while this was written, to the names agreed here. This
-  document's author has not read their code.
+  were opened and merged while this was written, to the names agreed
+  here. This document's author checked their public names against section
+  3.3 and has not otherwise read their code. Where the crate and this
+  document differ, the crate is what exists and this document is what
+  was intended; the difference is a finding.
 - The Codex binary was not inspected. Everything about Codex here is from
   its help text, its generated schema and the captures.
 - The address of the ChatGPT backend and the lifetime of its access token
