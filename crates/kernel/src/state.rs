@@ -14,8 +14,8 @@ use crate::ids::{
 };
 use crate::op::{ApprovalId, OpId, OpKind, OpState, Origin, SteerState, TurnState};
 use crate::record::{
-    Digest, LaunchParams, LaunchStart, Mode, Opener, PendingLaunch, PendingSeed, Receipt, Record,
-    RefusalScope, Scope, Step, UnavailableReason, UpstreamReason,
+    CallerId, Digest, LaunchParams, LaunchStart, Mode, Opener, PendingLaunch, PendingSeed, Receipt,
+    Record, RefusalScope, Scope, Step, UnavailableReason, UpstreamReason,
 };
 use crate::reserve::{Ledger, ReserveConfig};
 
@@ -148,7 +148,9 @@ pub struct State {
     /// Every session.
     pub sessions: BTreeMap<SessionId, Session>,
     /// Section 3.6: admitted command IDs, never deleted.
-    pub dedup: HashMap<(Scope, CommandId), (Digest, Receipt)>,
+    /// Keyed by the caller as well: one caller's IDs never collide with
+    /// another's.
+    pub dedup: HashMap<(CallerId, Scope, CommandId), (Digest, Receipt)>,
     /// The installation's daily cap (row B5).
     pub daily_cap: Option<u64>,
     /// Row B4: the accounting day, in days since 1970-01-01; none until the
@@ -472,13 +474,14 @@ impl State {
                 self.self_test = Some((epoch, *passed));
             }
             CommandAdmitted {
+                caller,
                 scope,
                 digest,
                 receipt,
                 ..
             } => {
                 self.dedup.insert(
-                    (*scope, receipt.command.clone()),
+                    (caller.clone(), *scope, receipt.command.clone()),
                     (*digest, receipt.clone()),
                 );
             }
