@@ -14,7 +14,7 @@ workspace = true
 libc = "0.2"
 mitzo-containment = { path = "../containment" }
 mitzo-relay = { path = "../relay" }
-rcgen = "0.13"
+rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = "1"
 
