@@ -504,8 +504,9 @@ pub struct RandomUnavailable;
 /// Section 2, "Turn ID": the source of an input's identifier. Production
 /// reads the operating system's random source; tests inject one.
 pub trait RandomSource {
-    /// 128 random bits.
-    fn draw(&mut self) -> Result<u128, RandomUnavailable>;
+    /// 128 random bits, as the 16 bytes the frame's identifier is written
+    /// from (`mitzo_harness::frame`).
+    fn draw(&mut self) -> Result<[u8; 16], RandomUnavailable>;
 }
 
 /// The operating system's random source.
@@ -526,10 +527,10 @@ impl OsRandom {
 }
 
 impl RandomSource for OsRandom {
-    fn draw(&mut self) -> Result<u128, RandomUnavailable> {
+    fn draw(&mut self) -> Result<[u8; 16], RandomUnavailable> {
         use ring::rand::SecureRandom;
         let mut b = [0u8; 16];
         self.0.fill(&mut b).map_err(|_| RandomUnavailable)?;
-        Ok(u128::from_le_bytes(b))
+        Ok(b)
     }
 }

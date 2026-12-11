@@ -94,7 +94,8 @@ number_id!(
 /// drawn when the input is admitted and recorded in `turn.started`, so a
 /// replay reads it and never draws it again. It is never derived from a
 /// counter or the clock, and never used twice in a session. Written as 32
-/// lowercase hex digits.
+/// lower-case hex digits, the format of the frame's input identifier
+/// (`mitzo_harness::frame`): the value's big-endian bytes in order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TurnId(pub u128);
 

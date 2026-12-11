@@ -47,6 +47,15 @@ enum TurnEnd {
     CancelledHere(TurnCancelCause),
 }
 
+/// The harness seam's form of an input's origin (rule `ORIGIN`).
+fn harness_origin(origin: &Origin) -> mitzo_harness::Origin {
+    match origin {
+        Origin::Owner => mitzo_harness::Origin::Owner,
+        Origin::Agent { session } => mitzo_harness::Origin::Agent(session.to_string()),
+        Origin::Service { name } => mitzo_harness::Origin::Service(name.to_string()),
+    }
+}
+
 fn deny_code(r: DenyReason) -> DenyCode {
     match r {
         DenyReason::Policy => DenyCode::Policy,
@@ -846,7 +855,11 @@ impl<S: Storage> Kernel<S> {
         if crate::op::escaped_len(prompt) > self.cfg.reserve.content_limit {
             return Err(Refusal::Limit);
         }
-        let turn = self.draw_id(sid, &[prompt])?;
+        let parts = [mitzo_harness::InputPart {
+            origin: harness_origin(&origin),
+            text: prompt.to_owned(),
+        }];
+        let turn = self.draw_id(sid, &parts)?;
         self.commit(
             vec![
                 receipt,
@@ -876,29 +889,45 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// Section 2, "Turn ID" (rule `INPUT-ID`, revision 20): 128 bits from
-    /// the random source, drawn at admission once the input's content is
-    /// fixed. A value the session has ever recorded, or one that any part of
-    /// the input contains, is drawn again; the draws are bounded, and a
-    /// failure refuses the command `identifier_unavailable` before anything
-    /// is written. The value is recorded, so replay never draws it again.
-    fn draw_id(&mut self, sid: SessionId, parts: &[&str]) -> Result<TurnId, Refusal> {
+    /// the injected random source, drawn at admission once the input's
+    /// content is fixed, in the frame's format: 32 lower-case hex digits of
+    /// the 16 bytes in order (`mitzo_harness::frame`). A value is drawn
+    /// again if the session has ever recorded it, or if it occurs in any part
+    /// of the input, as `mitzo_harness::frame::id_occurs` decides, the same
+    /// check the renderer makes, so the two cannot drift. The draws are
+    /// bounded; if no usable value is drawn, or the source fails, the command
+    /// is refused `identifier_unavailable` before anything is written
+    /// (`frame::FrameError::NoFreshId`). The value is recorded in
+    /// `turn.started`, so replay reads it and never draws it again.
+    ///
+    /// `frame::draw_id` is not used directly: its source cannot fail and it
+    /// cannot see the session's earlier identifiers, both of which the rule
+    /// needs. Its content check, `id_occurs`, is.
+    fn draw_id(
+        &mut self,
+        sid: SessionId,
+        parts: &[mitzo_harness::InputPart],
+    ) -> Result<TurnId, Refusal> {
         let used = self
             .state
             .sessions
             .get(&sid)
             .map(|s| s.used_ids.clone())
             .unwrap_or_default();
-        let lowered: Vec<String> = parts.iter().map(|p| p.to_ascii_lowercase()).collect();
         for _ in 0..self.cfg.max_id_draws {
-            let Ok(v) = self.random.draw() else {
+            let Ok(bytes) = self.random.draw() else {
                 break;
             };
-            let id = TurnId(v);
-            let hex = id.hex();
-            if used.contains(&id) || lowered.iter().any(|p| p.contains(&hex)) {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            let Ok(id) = mitzo_harness::InputId::new(hex) else {
+                break;
+            };
+            let turn = TurnId(u128::from_be_bytes(bytes));
+            if used.contains(&turn) || mitzo_harness::frame::id_occurs(&id, parts).is_some() {
                 continue;
             }
-            return Ok(id);
+            debug_assert_eq!(turn.hex(), id.as_str());
+            return Ok(turn);
         }
         Err(Refusal::IdentifierUnavailable)
     }

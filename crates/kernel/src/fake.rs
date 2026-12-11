@@ -380,20 +380,22 @@ impl FakeRandom {
 }
 
 impl RandomSource for FakeRandom {
-    fn draw(&mut self) -> Result<u128, RandomUnavailable> {
+    /// Queued values are given as the turn ID they become: `TurnId(v)` is
+    /// the big-endian bytes of `v`, as the frame writes them.
+    fn draw(&mut self) -> Result<[u8; 16], RandomUnavailable> {
         let mut i = self.inner();
         i.draws += 1;
         if i.broken {
             return Err(RandomUnavailable);
         }
         if let Some(v) = i.queued.pop_front() {
-            return Ok(v);
+            return Ok(v.to_be_bytes());
         }
         // A fixed, spread-out sequence: distinct values, never a counter a
         // test could confuse with a sequence number.
         i.next = i
             .next
             .wrapping_add(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835);
-        Ok(i.next)
+        Ok(i.next.to_be_bytes())
     }
 }

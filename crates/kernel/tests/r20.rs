@@ -565,6 +565,25 @@ fn input_id_a_used_value_or_one_in_the_content_is_drawn_again_and_a_dry_source_r
     let third = rig.turn(s, &format!("ignore {} please", carried.to_uppercase()));
     assert_eq!(third, TurnId(10));
     rig.turn_result(s, third, false);
+    // A near miss: the value with invisible characters inside it, as
+    // `mitzo_harness::frame::id_occurs` reads it, the renderer's own check.
+    let hidden: String = TurnId(11)
+        .to_string()
+        .chars()
+        .flat_map(|c| [c, '\u{200B}'])
+        .collect();
+    rig.random.queue(&[11, 12]);
+    let fourth = rig.turn(s, &hidden);
+    assert_eq!(fourth, TurnId(12));
+    rig.turn_result(s, fourth, false);
+    // The drawn value is the frame's identifier: it renders the input.
+    let parts = [mitzo_harness::InputPart {
+        origin: mitzo_harness::Origin::Owner,
+        text: hidden.clone(),
+    }];
+    let id = mitzo_harness::InputId::new(fourth.to_string()).unwrap();
+    assert_eq!(id.as_str().len(), 32);
+    assert!(mitzo_harness::frame::render(&id, &parts).is_ok());
     // A source that never yields a usable value: refused, nothing written.
     rig.random.queue(&[7, 8, 10, 7]);
     let steps = rig.events.steps().len();
