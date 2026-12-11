@@ -540,8 +540,10 @@ a reply, because prose cannot be listed.
   is sent once when the connection returns.
 - **Stop** cancels the turn and holds the session's inbox, so that a message
   from another agent or a service does not start it again behind the
-  owner's back. The hold is shown, and it lifts when the owner next writes
-  or lifts it.
+  owner's back. A stop also keeps back the owner's own messages that were
+  waiting for that session: they stay listed, unsent, until he sends or
+  discards them. The hold is shown, and it lifts when the owner next
+  writes or lifts it.
 - **Stop works when services do not.** The gateway records the hold in its
   own store and passes it to services. In the ordinary case services
   confirm, and the gateway then sends the cancel or the restarts to the
@@ -590,6 +592,22 @@ a reply, because prose cannot be listed.
   that was out is admitted afterwards and starts a turn, the stop is
   incomplete again and says so. A stop is complete when every session in
   it is stopped, and the screen says how many are not.
+- **What a stop's restart meets, by the session's state**, as the note's
+  proposed next revision has it:
+
+  | The session is | The restart is | What the owner sees, and can do |
+  |---|---|---|
+  | Open | Admitted: the turn is cancelled and the instance ends within the cancel's deadline | Stopping, then stopped |
+  | Opening | Refused as busy. The launch goes on, and a turn that was waiting would start. | Not stopped. Cancel the waiting turn and stop again once the session is open, or close it. |
+  | Stopping, or with no instance | No effect: it is already stopping or stopped | Stopped, read from the session's state |
+  | Not shown stopped | Refused. Its processes may still be running. | Not stopped. Retry containment, or abandon. |
+  | Any, with the store at its bound | Refused for capacity | Not stopped. Cancel the turn, which always succeeds, or revoke. |
+
+  In that revision a restart that only stops names the instance it ends,
+  in place of the session revision, so a busy session cannot outrun it.
+  Nothing in the kernel stops a new input arriving between a stop and its
+  answers. The application's holds do that: for input that is not the
+  owner's, and for the owner's own waiting messages.
 - **Stop is "stop talking", and says so.** Under the kernel an ordinary
   cancel leaves the instance open, and processes that an interrupted tool
   started may still be running. The stopped chat says that, and offers
@@ -869,7 +887,11 @@ arrives, it is handed over the same way:
   stored before it is sent. After a definitive refusal, such as busy or
   stale, the next attempt is a new command with a new number. The row
   records the turn or steer that the admitted attempt produced. The
-  gateway's held messages follow the same rule.
+  gateway's held messages follow the same rule. The note's proposed next
+  revision lets a provider or a service send a turn or a steer that names
+  no revision. The inbox never does: the settlement of a lost answer,
+  below, rests on the revision the command names, and a command that named
+  none could be admitted whenever it was repeated.
 - **An attempt has three recorded moments, and the creator can tell them
   apart.** *Stored*: the command exists and has not left. *Handed over*:
   the inbox records this before it gives the command to its connection to
@@ -1251,14 +1273,14 @@ accepted, and revision 19 governs until it is.
 | A filter on reading and subscribing, by session and by group of event | Section 3.3 | In the proposed client schemas |
 | A read of each session's current state, with the cursor it is as of | Section 3.3. It must include the session's request budget, and say whether a session can be without one: a pipeline's wake is refused or held unless the inbox can read that its session has a finite budget now (section 5.1). Pipelines' agent stages are unavailable until this read exists. | Named, not yet specified |
 | How the gateway's owner credential and the services' credentials are provisioned | Revision 19 leaves provisioning open | Stated as requirements: one credential for each caller, made at the owner's machine by a local kernel command, and replaced by adding the new one before removing the old. The gateway's owner credential is not a device's login. |
-| The fresh start kind built, and a rule for which roles may restart a session with a seed | Section 4.6 | The fresh start kind is completed. Roles are a closed table, and only the owner restarts. A service restarting with a fresh seed is before the owner, recommended yes for sessions configured for that service with no turn running. Until then each fresh context is one tap. Which build implements it first is not set. |
-| A steer refused while an earlier steer in the same turn is unread | The gateway and the services each hold back a second steer (sections 4.5 and 5.1), and the two can race | Adopted: the kernel refuses it with a reason. The two holders then only wait for the first steer to be read or the turn to end; they no longer have to prevent anything. |
+| The fresh start kind built, and a rule for which roles may restart a session with a seed | Section 4.6 | The fresh start kind is completed. Only an owner's command chooses the start kind or the seed; a service's submit that names either is refused. Before the owner: one exact authority, that a named service may send a restart that sets a fresh start and a seed, only for sessions configured for it and only when no turn is running, cancelling or waiting. Until then each fresh context is one tap. Which build implements it first is not set. |
+| A steer refused while an earlier steer in the same turn is unread | The gateway and the services each hold back a second steer (sections 4.5 and 5.1), and the two can race | Adopted: the kernel refuses a steer while an earlier steer of the turn is pending, which is from its acceptance to its first outcome. The two holders then only wait, and send the next message on any outcome of the first or at the turn's end. |
 | Budget and credential refusals visible in the log | Section 4.9. Revision 19 says the relay cannot report them. | Adopted: events the owner's client reads, with reasons for a refused, forbidden or expired credential and for a limit reached, with its reset time when the provider gives one |
 | Compaction decoded | The context figure in sections 4.5 and 4.6 | Defined as content the harness reports. Decoding it is codec work that is not yet scheduled. |
 | An approval held for its whole policy time, checked on the pinned harness | Section 4.3 recommends a day | Answered: the admission suite holds an approval for the manifest's full expiry, and a manifest admitted on a shorter hold has its expiry capped at that hold. So a day's expiry needs a day's hold at admission. |
 | A statement of whether the owner's own chats may run before the release gate | Section 8.1 | Before the owner. As the note stands, no. Recommended yes once every admission suite but the network one passes, with no network. |
 | A way to learn whether a command was admitted without sending it again | Section 5.1: a row left "delivery unknown" | Adopted: every event that a command's step wrote carries the command's ID |
-| One owner command that stops every session | Sections 3.8 and 4.5: a restart names a revision that a busy session outruns, and there is no single act that stops everything | No such command. Restarts that omit the session revision were proposed and are being reconsidered, because they are not a fence: a session that is opening or unavailable, a refusal at capacity, and a waiting turn that can still run. "Stop all agents" is therefore a recorded best-effort batch, with an answer and an observed outcome for each session. |
+| One owner command that stops every session | Sections 3.8 and 4.5: a restart names a revision that a busy session outruns, and there is no single act that stops everything | No single command; that is listed as needing its own decision. A restart that only stops may name the instance it ends in place of the session revision, so a busy session cannot outrun it. "Stop all agents" is a batch of those, one for each session, each with its own answer: best effort, and not a fence (section 4.5). |
 
 **Of the orchestrator.** Its commands and events reachable by the gateway;
 its "needs the owner" items as events; the one line on wakes in section
