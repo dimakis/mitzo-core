@@ -6,8 +6,11 @@
 //! be given that port, in any epoch. The kernel decides which ports are
 //! quarantined (every port recorded for a launch not recorded quiesced, from
 //! its durable log) and passes them here as reservation strings: exactly the
-//! decimal port, `"40123"`. This type keeps no quarantine state of its own
-//! beyond the sockets that hold the ports.
+//! decimal port, `"40123"`. The kernel's log stays the source of truth: this
+//! type keeps only the sockets that hold the ports and a cumulative set of
+//! every port it has been passed as quarantined, held or not (one another
+//! program took is in the set but not held). A later list adds to the set and
+//! never replaces it; only [`RelayPorts::release`] removes a port.
 //!
 //! - [`RelayPorts::rebind`] (step R1, before any session opens): bind every
 //!   quarantined port again, on loopback, **without listening**, and hold it.
