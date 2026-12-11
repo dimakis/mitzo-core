@@ -812,17 +812,15 @@ arrives, it is handed over the same way:
   not met refuses the row with a reason; and again before every attempt,
   where a condition not met holds the row, shown with that reason, until it
   is met or the row is withdrawn. A pipeline's conditions are that its
-  group's generation is current, its key is not cancelled, its limit
-  holds, and the target session has a finite request budget in the
-  kernel's record. The inbox evaluates that from the kernel's current
-  record each time. It never uses a value remembered from an earlier
-  check, or from the owner's approval, as evidence. While it cannot read
-  the record it treats the condition as not met: it refuses the wake at
-  acceptance and holds one already accepted. That last guard does not
-  freeze anything: the owner can
-  raise or remove a session's budget at any time, and a turn already
-  submitted is not recalled when he does. Whether a spent budget stops a
-  turn is the kernel's to decide, and the row shows its refusal.
+  group's generation is current, its key is not cancelled and its limit
+  holds. The inbox evaluates each from current state every time, and never
+  from a value remembered from an earlier check.
+- **What a woken session may spend is the session's own budget.** Every
+  session has a request budget. It is always a number, the owner set it
+  when he opened the session, and he can change it. So the inbox tests
+  nothing about it: a wake for a session whose budget is spent is refused
+  by the kernel, and the row shows that reason. Section 12.1 says what
+  that budget is not.
 - **After that it is the inbox's.** The creator does not wait for the
   session and owns nothing in it: it cannot cancel a turn, stop the
   session or answer an approval.
@@ -1240,7 +1238,7 @@ a stub model.**
 | 15 | **Services as a provider**: the tool table with each tool's class and marks; idempotency by operation ID | A handler killed after its effect and called again has one effect. While services are down, a tool call is denied as the kernel specifies and the turn goes on. A tool missing from the table cannot be called. |
 | 16 | **Work-item tools** | A change against a stale revision returns a typed conflict. A write made by today's app in between is never overwritten. A result over the bound is cut, and a ranged read returns the rest. Neither process opens the service's store. |
 | 17 | **Knowledge** | The digest in the launch record equals the digest of the compiled instructions. A new publication reaches the next instance and not a running one. With no verified publication, opening says so. The read tool names the revision it answered from. |
-| 18 | **The session inbox** | A hand-over repeated with the same key returns the same row, also after a restart of either side. A hand-over the inbox will not take is refused with its reason and stores nothing. A hand-over over its creator's limit for a group and a session is refused with that reason, also when two arrive together. A read by key answers "no such row" for a key never handed over, and the row's state otherwise. A cancel of a key with no row is recorded, and a later hand-over for that key is refused. A cancel answers prevented, already delivered or delivery unknown, and the same again when repeated. Removing a group refuses every later hand-over that names the old generation and lists what became of each row. A cancel and a hand-over for one key, raced, never both succeed. A row with unknown delivery counts against its creator's limit until it settles. A pipeline's row for a session with no finite budget is refused at acceptance, and one whose session loses its budget while it waits is held with that reason. When the budget cannot be read, the row is refused or held as if it were not met, and a value read earlier is not used. A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. An attempt paused between being stored and being handed over, while a stop drops its row and restarts a recipient that had no instance, is refused at the hand-over and never sent. One killed after its hand-over was recorded is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until its answer arrives, or the session is seen at another revision and the repeat returns the original receipt or a stale refusal. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A row withdrawn by its creator is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. Services restart and the inbox is ready before the gateway has reconnected: nothing is handed over until the exchange with the gateway completes, the stop made meanwhile is applied first, and the stored attempt does not leave. With the channel to the gateway down, nothing is handed over, and running turns go on. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
+| 18 | **The session inbox** | A hand-over repeated with the same key returns the same row, also after a restart of either side. A hand-over the inbox will not take is refused with its reason and stores nothing. A hand-over over its creator's limit for a group and a session is refused with that reason, also when two arrive together. A read by key answers "no such row" for a key never handed over, and the row's state otherwise. A cancel of a key with no row is recorded, and a later hand-over for that key is refused. A cancel answers prevented, already delivered or delivery unknown, and the same again when repeated. Removing a group refuses every later hand-over that names the old generation and lists what became of each row. A cancel and a hand-over for one key, raced, never both succeed. A row with unknown delivery counts against its creator's limit until it settles. A wake for a session whose budget is spent is refused by the kernel and the row shows that reason; the inbox makes no budget test of its own. A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. An attempt paused between being stored and being handed over, while a stop drops its row and restarts a recipient that had no instance, is refused at the hand-over and never sent. One killed after its hand-over was recorded is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until its answer arrives, or the session is seen at another revision and the repeat returns the original receipt or a stale refusal. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A row withdrawn by its creator is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. Services restart and the inbox is ready before the gateway has reconnected: nothing is handed over until the exchange with the gateway completes, the stop made meanwhile is applied first, and the stored attempt does not leave. With the channel to the gateway down, nothing is handed over, and running turns go on. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
 | 19 | **Messages between agents** | A recipient with no running instance is started. A running recipient is steered when the row allows it. The recipient's input shows the sender's session as its origin. The sender's result says recorded or written, and nothing more. |
 | 20 | **Questions to the owner** | The tool returns at once. The question is in the second group of Needs you and survives restarts of both processes. The same question asked again replaces the first. The answer is kept in the gateway's store and reaches the session as the owner's input. An answer that cannot be delivered says why and can be sent again. |
 | 21 | **Seats and the seat card** | The card's counts come from kernel events alone. A worker waiting on an approval counts under "needs you". An address resolves to the seat's session. The seat's name appears once. An edit to a seat reaches services only through the gateway's channel. |
@@ -1271,7 +1269,7 @@ accepted, and revision 19 governs until it is.
 |---|---|---|
 | The application's service may read the events, without content, of **every** session | The inbox delivers to any session, and a room's members are opened by the owner | Before the owner, recommended yes. Until he answers, configuration names the sessions a service may read one by one. The other route is that the gateway forwards state events to services. The inbox already stops while the gateway cannot be reached (section 3.4), so that route adds traffic on the channel and no new dependency. |
 | A filter on reading and subscribing, by session and by group of event | Section 3.3 | In the proposed client schemas |
-| A read of each session's current state, with the cursor it is as of | Section 3.3. It must include the session's request budget, and say whether a session can be without one: a pipeline's wake is refused or held unless the inbox can read that its session has a finite budget now (section 5.1). Pipelines' agent stages are unavailable until this read exists. | Named, not yet specified |
+| A read of each session's current state, with the cursor it is as of | Section 3.3. | Named, not yet specified |
 | How the gateway's owner credential and the services' credentials are provisioned | Revision 19 leaves provisioning open | Stated as requirements: one credential for each caller, made at the owner's machine by a local kernel command, and replaced by adding the new one before removing the old. The gateway's owner credential is not a device's login. |
 | The fresh start kind built, and a rule for which roles may restart a session with a seed | Section 4.6 | The fresh start kind is completed. Only an owner's command chooses the start kind or the seed; a service's submit that names either is refused. Before the owner: one exact authority, that a named service may send a restart that sets a fresh start and a seed, only for sessions configured for it and only when no turn is running, cancelling or waiting. Until then each fresh context is one tap. Which build implements it first is not set. |
 | A steer refused while an earlier steer in the same turn is unread | The gateway and the services each hold back a second steer (sections 4.5 and 5.1), and the two can race | Adopted: the kernel refuses a steer while an earlier steer of the turn is pending, which is from its acceptance to its first outcome. The two holders then only wait, and send the next message on any outcome of the first or at the turn's end. |
@@ -1334,7 +1332,7 @@ that they are not counted among the ten above.
 | # | Question | Options | Recommendation |
 |---|---|---|---|
 | A | When is a pipeline's agent stage finished? | (a) When the inbox has durably accepted its message; the run does not wait for the agent. (b) When the agent's turn ends; the run waits for it. | **(a)**. What (a) means is listed below. With (b) a run would wait behind anything the session waits behind, including the owner's stop, and the orchestrator would need the kernel's turn state and recovery, which makes it a second owner of the turn. |
-| B | What bounds what a woken session spends? | (a) The session's own request budget, which the inbox keeps as a standing condition: it refuses a wake for a session with no finite budget, and holds one whose session loses it. The pipeline's own budgets do not cap the session. (b) Agent stages stay off until an owner-set finite budget on the target session and a limit on the inbox's backlog both exist. | **(a)**, built in the order (b) asks for: the agent stage is not offered until the budget condition and the limit of section 5.1 are both built and pass slice 18's tests. |
+| B | What bounds what a woken session spends? | (a) The session's own request budget: the number the owner set when he opened the session, and can change. Every session has one, so the inbox adds no test of its own, and the pipeline's own budgets do not cap the session. (b) As (a), and a separate allowance for what one pipeline's wakes may spend in a session, which does not exist today and would have to be designed. | **(a)**. The agent stage is not offered until the inbox's limit of section 5.1 is built and passes slice 18's tests. |
 
 What follows from A(a), so that it is chosen knowingly:
 
@@ -1347,12 +1345,22 @@ What follows from A(a), so that it is chosen knowingly:
   delivered.
 - At most one message from a pipeline can be waiting for a session.
 
-What B(a) does not do: it freezes nothing. The owner can raise or remove a
-session's budget at any time, and a turn already submitted is not recalled
-when he does. It also rests on the services process being able to read a
-session's current budget from the kernel, which is not settled (section
-10). Until it can, the condition counts as not met, and agent stages stay
-unavailable. There is no fallback to a check made once at approval.
+What B(a) is not, so that it is chosen knowingly:
+
+- **A budget existing is not room left in it.** A session whose budget is
+  spent refuses the turn, and the wake waits or is refused with that
+  reason.
+- **It is not a fixed ceiling.** The owner can change a session's budget at
+  any time. A change applies from the next request, and a turn already
+  submitted is not recalled.
+- **It is not an allowance for a pipeline.** It bounds the session, whoever
+  woke it. Nothing bounds what one pipeline's wakes spend within it. That
+  is option (b).
+- **It does not bound many sessions together.** Only the installation's
+  daily cap does that, and the cap is off until the owner sets one.
+
+A service can read a session's budget only for the sessions it serves. The
+inbox does not need to read it.
 
 ## 13. Not decided here, and not verified
 
@@ -1427,12 +1435,11 @@ unavailable. There is no fallback to a check made once at approval.
   Section 4.3's recommendation depends on it.
 - **Whether the application can restart a session without the owner** is
   open (section 10). Until it is answered, a fresh context is one tap.
-- **Whether the services process can read a session's request budget** is
-  not settled (section 10). Until it can, the budget condition on a
-  pipeline's wake in section 5.1 cannot be evaluated, and pipelines' agent
-  stages stay unavailable. A check made once, when the owner approves the
-  pipeline, is not a substitute: the budget could be removed afterwards
-  and unattended wakes would still be delivered.
+- **That every session has a request budget, always a number**, is stated
+  by the kernel design note for the owner's command that changes one, and
+  was checked against the accepted revision by the proposed revision's
+  independent reviewer, not by this document's author. Decision B and
+  section 5.1 rest on it.
 - **The channel from the gateway to services is named, not specified**
   (section 3.4): what it carries is listed, and how it is authenticated is
   left to slice 1.
