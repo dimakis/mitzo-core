@@ -25,7 +25,7 @@ Code's messages. This document fills in those seams.
 | What does Codex do differently that the kernel must know? | An interrupt does not stop a command that is already running, and a steer that loses the race with the end of its turn is refused after the turn's result. Sections 4.5 and 8. |
 | Codex's sandbox or the kernel's? | The kernel's only. Codex's own sandbox cannot nest inside it, observed. Section 4.7. |
 | How many credential kinds? | Four to build (`anthropic-api-key`, `anthropic-oauth`, `openai-api-key`, `chatgpt-oauth`), one named and deferred (Google Vertex). One record shape, one rule for expiry, one set of failure modes. Section 5. |
-| What does the harness see? | A loopback address and a stand-in value, whatever the account kind. It cannot tell which account pays. Section 5.5. |
+| What does the harness see? | A loopback address and a stand-in value, whatever the account kind. It cannot tell which account pays. One route for one kind lets it learn that a provider's login is in use, and nothing more. Section 5.5. |
 | What does Codex cost the version 1 release gate? | Nothing. The gate stays Claude Code only. Codex is a second manifest, admitted when its own suites pass. Section 6. |
 | Are the admission suites themselves protected from the code they gate? | Not as placed. They are in an ordinary crate that a kernel pull request can edit. Section 6 gives three ways to close that, and it is a decision for the owner. |
 
@@ -159,13 +159,28 @@ implementation does not work around it.
 |---|---|
 | `identity()` | The manifest's harness triple: kind, version, binary digest |
 | `descriptor()` | The static table below |
-| `plan(&LaunchInputs) -> LaunchPlan` | From the manifest's inputs (session directories, relay port, stand-in, model list, tool table, session instructions) to exactly what is run: arguments, an environment built from nothing, the files to write into the session's private configuration directory, and the tool table. The table has one row for each native name, each naming its function, so a function may have several rows: Claude Code's sub-agent tool has one name in its init message and another in the model's tool list [capture, Claude]. A plan is data. Nothing is launched here; the backend launches it. |
+| `plan(&LaunchInputs) -> LaunchPlan` | From the manifest's inputs (session directories, relay port, stand-in, login mode, model list, tool table, session instructions) to exactly what is run: arguments, an environment built from nothing, the files to write into the session's private configuration directory, and the tool table. The table has one row for each native name, each naming its function, so a function may have several rows: Claude Code's sub-agent tool has one name in its init message and another in the model's tool list [capture, Claude]. A plan is data. Nothing is launched here; the backend launches it. |
 | `resume_plan(&LaunchInputs, &SavedState) -> LaunchPlan` | The same, for a new instance of a session that has saved state |
 | `open(&LaunchPlan, Transport, Limits) -> Box<dyn HarnessAdapter>` | Takes the pipes of a launched instance. It needs the plan: Claude Code's adapter registers its pre-tool hook and answers the in-band tool list from it, and Codex's declares its dynamic tools from it. |
 
-Neither `LaunchInputs` nor `LaunchPlan` ever carries a credential kind. A
-harness is given the relay's address and a stand-in, and must not be able
-to tell which account pays (section 5.5).
+Neither `LaunchInputs` nor `LaunchPlan` ever carries a credential kind,
+a credential, or anything that identifies an account. A harness is given
+the relay's address and a stand-in, and must not be able to tell which
+account pays (section 5.5).
+
+What the inputs do carry is a **login mode**, which says how the
+stand-in is handed to the harness and nothing about whose account is
+behind the relay. It has two values. `key`: the stand-in is given as an
+API key, which is the mode of every route this document prefers and the
+only one built first. `provider-login`: the stand-in is given through the
+harness's own login interface, which one route needs (route C of section
+5.3, for a ChatGPT subscription on Codex). The mode is chosen by the
+kernel from the manifest and the account's kind, so the mapping from kind
+to mode lives in one place and no adapter sees a kind. A harness launched
+in `provider-login` mode can tell that a login of that provider's is in
+use, and that is the whole of what it learns; section 5.5 states the
+same narrowing. A manifest lists the login modes it has been admitted
+with, and a launch in a mode it does not list is refused.
 
 **`HarnessAdapter`**: one live instance.
 
@@ -835,12 +850,14 @@ Route C has three costs, and they are why route A is still tried first:
    it is still worthless anywhere else.
 2. **The login type is marked unstable and for internal use** in the
    schema, and it needs the experimental interface.
-3. **The launch differs by account kind.** With route C, Codex is told it
-   is using an OpenAI login, so a Codex session can tell that much about
-   who pays, though never the credential and never the real account: the
-   account ID Codex is given is a placeholder, and the relay replaces the
-   header with the one declared at enrolment. That is a narrowing of
-   section 5.5's rule, for this one kind, and is stated there.
+3. **The launch differs.** With route C the launch plan is given the
+   login mode `provider-login` (section 3.3), never the credential kind.
+   Codex is then told it is using an OpenAI login, so a Codex session can
+   tell that much about who pays, though never the credential and never
+   the real account: the account ID Codex is given is a placeholder, and
+   the relay replaces the header with the one declared at enrolment. That
+   is a narrowing of section 5.5's rule, for this one kind, and is stated
+   there.
 
 In route C Codex may ask the client to refresh its tokens
 (`account/chatgptAuthTokens/refresh`) [schema]. The adapter refuses,
@@ -919,9 +936,11 @@ it [src]. The harness cannot tell which kind of account is behind the
 relay, and nothing the harness sends can change it: authentication,
 billing-selector and forwarding headers from the agent are removed or
 refused [src]. One narrowing, for one kind: if the ChatGPT subscription
-has to use route C of section 5.3, Codex is told it is using an OpenAI
+has to use route C of section 5.3, the launch is in the login mode
+`provider-login` (section 3.3) and Codex is told it is using an OpenAI
 login, so it can tell that much. It still holds only a stand-in and a
-placeholder account ID.
+placeholder account ID, and the launch plan is still never given the
+credential kind.
 
 Which kinds a harness can use is one table:
 
@@ -1009,7 +1028,8 @@ make the suites run for any harness with no suite written twice.
 **1. The manifest states what it claims.** Beside
 `harness {kind, version, digest}` it states each capability of section
 3.3's closed list on or off. It also names the relay's provider, request
-profile and the credential kinds it may be opened with. A manifest is
+profile, the credential kinds it may be opened with, and the login modes
+it was admitted with (section 3.3). A manifest is
 invalid if its provider is not its harness's `model_api`. That check is
 an equality of two names: a provider's spelling and a `model_api` are the
 same closed set (`anthropic-messages`, `openai-responses`,
