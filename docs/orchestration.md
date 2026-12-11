@@ -51,31 +51,35 @@ keeps them separate:
   parts with two owners.
   - The **definition** is a file in the *domain repository* that owns the
     work (for example `pipelines/<name>.toml`). It lists the stages, the
-    authority the pipeline asks for (named folders and how each is used),
-    its limits, and a suggested trigger. It is read at one pinned commit of
+    authority the pipeline asks for (named folders and how each is used,
+    and a name for any session it wakes), its limits, and a suggested
+    trigger. It is read at one pinned commit of
     that repository, the same commit the stage programs are run from.
   - The **binding** is the owner's part, kept by the orchestrator. It holds
     the pinned commit, enabled or paused, the trigger, the model account
-    and model, the real path of each named folder, and the budget for one
-    run.
+    and model, the real path of each named folder, the session each
+    session name stands for, and the budget for one run.
 
   The domain repository says what the pipeline is. The owner says what it
   may do, when it runs and which account pays.
 - **Authority digest.** One digest of everything the owner approves: the
   pipeline's name and repository, the kinds of stage it has, the folders
   with their real paths and modes, the network it asks for, the account,
-  the model, the budget for one run, and the trigger. It does **not** cover
-  the pinned commit. So new code that asks for nothing new has the same
-  digest, and anything that asks for more, or runs more often, has a
-  different one. This is the only digest of a binding.
+  the model, the budget for one run, the trigger, and the session an agent
+  stage may wake. It does **not** cover the pinned commit. So new code that
+  asks for nothing new has the same digest, and anything that asks for
+  more, runs more often or wakes a different session has a different one.
+  This is the only digest of a binding.
 - **Revision.** Every change to a binding, including a new pinned commit,
   makes a new numbered revision. A run records the revision and the
   authority digest it ran under.
 - **Trigger.** What starts a run: a **schedule**, an **event** from a named
   source, or **manual** (run now). Section 2.5.
-- **Occurrence.** One firing of a trigger, with a key that makes the same
-  firing act once. Every occurrence gets exactly one recorded outcome:
-  `started` or `skipped` with a reason.
+- **Occurrence.** One firing of a schedule or an event, or one admitted
+  "run now", with a key that makes the same firing act once. Every
+  occurrence gets exactly one recorded outcome: `started` or `skipped`
+  with a reason. A "run now" that cannot start a run is a refused command,
+  not an occurrence (section 2.5).
 - **Run.** One execution of one pipeline revision.
 - **Stage.** One step of a run. Section 3 gives the three kinds.
 - **Receipt.** The small typed result a stage leaves: a status, a reason
@@ -99,13 +103,14 @@ keeps them separate:
 
 Rules, kept few on purpose:
 
-- **One run of a pipeline at a time.** An occurrence that fires while a run
-  of the same pipeline is `running` or `waiting` is `skipped {overlap}`.
-  Nothing queues.
-- **Missed time is caught up once.** If one or more scheduled times passed
-  while the orchestrator was not running, or while the pipeline was paused
-  or held, a single catch-up run starts when that ends, and its occurrence
-  records how many were missed. A backlog is never replayed.
+- **One run of a pipeline at a time.** A schedule or event occurrence that
+  fires while a run of the same pipeline is `running` or `waiting` is
+  `skipped {overlap}`. Nothing queues.
+- **Missed time is caught up once.** If one or more scheduled times passed,
+  or events arrived, while the orchestrator was not running, while the
+  pipeline was paused or held, or while the ledger was full, a single
+  catch-up run starts when that ends, and its occurrence records how many
+  it stands for. A backlog is never replayed.
 - **A stage may end the run early.** A receipt with status `nothing_to_do`
   ends the run as `succeeded {nothing_to_do}` and marks later stages
   `skipped`. This is how a cheap check ("has anything changed?") stops a
@@ -115,19 +120,20 @@ Rules, kept few on purpose:
   ended. Nothing more of that run starts, and no new run of that pipeline
   starts, until the owner has the check retried or abandons the run.
 - **No retries inside a run.** A failed stage fails the run. The next
-  occurrence is the retry, and "run now" is always available.
+  occurrence is the retry, and the owner has "run now".
 - **Repeated failure pauses the pipeline.** After three consecutive failed
   runs the pipeline is paused and the owner gets one item to act on. Any
   successful run resets the count; a cancelled run does not change it. A
   job that fires every fifteen minutes must not fail ninety-six times a
   day.
-- **Pause, hold and cancel are different.**
-  - *Pause* is for one pipeline. Its schedule and events start nothing. A
-    run in progress finishes. **"Run now" still works**, so the owner can
-    try a fix.
-  - *Hold* is for every pipeline, for maintenance. **Nothing new starts,
-    "run now" included.** Runs in progress finish.
-  - *Cancel* stops one run now (section 5.4).
+- **Pause and hold stop new runs. Cancel and remove stop current work.**
+  - *Pause* stops new **automatic** runs of one pipeline: its schedule and
+    events start nothing. A run in progress finishes. **"Run now" still
+    works**, so the owner can try a fix.
+  - *Hold* stops **all** new runs of every pipeline, for maintenance,
+    **"run now" included.** Runs in progress finish.
+  - *Cancel* stops one run now, and *remove* stops a pipeline's run and
+    takes its authority away (section 5.4).
 
 ### 2.3 The ledger's durable steps
 
@@ -137,25 +143,36 @@ the action beside it is taken.
 
 | # | When | Written and flushed first | Then |
 |---|---|---|---|
-| L1 | A trigger fires | The occurrence and its outcome. If it starts a run, the run's creation is in the same record, with the event cursor if an event caused it. | Nothing outside the ledger |
+| L1 | A trigger fires | The occurrence and its outcome. If it starts a run, the same record creates the run, reserves the run's whole request budget against the day (section 4.2), and carries the event cursor if an event caused it. | Nothing outside the ledger |
 | L2 | A stage is to start | The **intent**: run, stage, attempt, and the name the host will launch it under | Ask the host to launch under that name |
 | L3 | The host has launched it | **Accepted**, with what the host returned | Wait |
-| L4 | The stage ended, or was stopped and shown ended | **Ended**: state, reason, and the digest of its receipt | Only now go on: the next stage's intent, or the run's end |
-| L5 | The run ends | The run's final state | Count it for the failure rule |
+| L3a | A stop is asked for: a cancel or a removal, or a stage's time limit | The **stop intent**: the run, the cause, and the command's ID if a command caused it | Ask the host to stop the stage; then L4 and L5 |
+| L4 | The stage ended, or was stopped and shown ended | **Ended**: state, reason, the digest of its receipt, and for a model stage that attempt's charge, all in one record | Only now go on: the next stage's intent, or the run's end |
+| L5 | The run ends | The run's final state, with its reservation settled | Count it for the failure rule |
 
 Intent, accepted and ended are three different facts and are never
-inferred from one another.
+inferred from one another. An agent stage has no launch; its steps are in
+section 3.
+
+- **A stop intent is final.** It is written before anything is stopped.
+  Once a run has one, nothing of that run is launched or started again, by
+  recovery or by anything else.
 
 - **One writer.** The orchestrator takes an exclusive lock on the ledger
   when it starts. If the lock is held, it exits.
 - **A failed write or flush stops everything.** The record may or may not
   be on disk. The orchestrator starts nothing further and exits; what
   happened is settled by recovery at the next start (section 2.4).
-- **Nothing is launched while recovering.**
+- **Recovery finishes before anything starts.** It first settles every
+  stage left without an ending, and records what it found (section 2.4).
+  Only when all of them are settled does anything start, repeats
+  included, and each start goes through step L2.
 - **Space for endings is kept back.** Creating a run reserves room for
-  every record needed to end it and each of its stages, so a stop, a
-  cancel and an ending can always be recorded. At the storage bound new
-  runs are refused and the owner is told; nothing is deleted.
+  every record needed to stop and end it and each of its stages, so a
+  stop, a cancel and an ending can always be recorded. At the storage
+  bound no run is created: triggers are not evaluated, "run now" is
+  refused, and the owner is told. Nothing is deleted. When there is room
+  again, the missed-time rule applies.
 - **Damage is not skipped.** An incomplete final record is discarded and
   counted. Any other unreadable record means the ledger cannot be
   trusted: the orchestrator starts nothing and says why.
@@ -172,16 +189,26 @@ end that way.
 | The owner's login expires or the owner signs out | None. A run's authority is its binding, not a login (section 5.1). |
 | The orchestrator stops, crashes or the machine restarts | Recovery, below. A crash does not mean a stage's processes are gone. |
 
-At start, before anything is launched, each stage that has an intent and no
-ending is settled from two things: the ledger, and what the host finds
-under that stage's launch name.
+At start, before anything is launched, each code or model stage that has an
+intent and no ending is settled from two things: the ledger, and what the
+host finds under that stage's launch name.
 
 | The ledger has | The host finds | Then |
 |---|---|---|
-| Intent only, or an intent the journal cannot confirm | No launch under that name | Launch it. It is the same attempt. |
-| Intent or accepted | A launch whose processes are shown ended, and a complete receipt | Record the ending from the receipt, and go on. Nothing is run again. |
-| Intent or accepted | A launch with no complete receipt | End whatever survives and show it ended. Only then record the attempt as `interrupted` and start a new attempt. |
-| Intent or accepted | A launch that cannot be shown ended | The run is `waiting {host_unavailable}`, with the host's reason. Nothing is replayed. |
+| Intent only, or an intent the journal cannot confirm | No launch under that name | Nothing ran. Mark it to start once recovery is complete. It is the same attempt. |
+| Intent or accepted | A launch whose processes are shown ended, and a complete receipt | Record the ending from the receipt. Nothing is run again. |
+| Intent or accepted | A launch with no complete receipt | End whatever survives and show it ended. Only then record the attempt as `interrupted`. A new attempt starts once recovery is complete. |
+| Intent or accepted | A launch that cannot be shown ended | The run is `waiting {host_unavailable}`, with the host's reason. Nothing is started again. |
+
+**A run with a stop intent is only stopped.** Whatever the host finds for
+it, recovery ends what survives, shows it ended and records the ending:
+the run is `cancelled`, or its stage is `failed {timeout}` when the cause
+was the time limit. The first and third rows' "start" never applies to
+such a run. This is what stops a crash between a stop and its record from
+bringing cancelled work back.
+
+An agent stage left with an intent and no outcome has an `unknown`
+hand-over; section 3 says how it is settled.
 
 A stage is started at most three times; after that it fails with
 `interrupted`.
@@ -210,8 +237,10 @@ survive a crash (the first adopter does, with leases and content hashes).
   not exist on a day is skipped; one that happens twice fires once. The
   last time fired only moves forward, so a clock set back fires nothing
   again.
-- **Manual.** The command's ID is the occurrence key, so a repeated command
-  starts one run.
+- **Manual.** "Run now" is a command. If it is admitted, its ID is the
+  occurrence key, so a repeated command starts one run. If it cannot start
+  a run it is refused with a reason, `held`, `overlap`, `day_cap` or
+  `storage_full`, and no occurrence is recorded.
 - **Event.** An event comes from a source the binding names. Three rules:
   the orchestrator must be able to authenticate the source; the source's
   cursor is recorded in the same step as the occurrence (L1), so an event
@@ -219,6 +248,13 @@ survive a crash (the first adopter does, with leases and content hashes).
   fires the trigger**. It cannot choose a commit, an account, a folder or
   anything else. Event triggers are not built until a source's
   authentication is specified (section 10, slice 16).
+- **Events while nothing may start.** While a pipeline is paused or held,
+  or the ledger is full, its source is not read and its cursor does not
+  move. When that ends, the events waiting are read together: one catch-up
+  run starts, its occurrence records how many events it stands for, and
+  the cursor moves past them in that same step. An event that arrives
+  while a run of the pipeline is in progress, or when the day cap has no
+  room, is recorded as `skipped` and the cursor moves past it.
 - **Keys do not collide.** An occurrence key is the trigger kind, the
   source's name and the firing's own ID.
 - **Spending.** Schedules are bounded by their own timing. Manual and event
@@ -251,7 +287,8 @@ in a provider-neutral shape: instructions, input, an optional output schema
 (JSON Schema) and a maximum output size. The model stage sends each request
 as one call, with no tools and no conversation, and writes one *reply file*
 for each: the output, the model the provider says answered, and the usage
-the provider reported. If a schema was given, the reply is validated against
+the provider reported. A call that fails leaves a failure record instead
+(section 4.2). If a schema was given, the reply is validated against
 it, and an invalid reply fails the stage. The definition gives the most
 requests one run may send. The stage stops at the first failed call. A code
 stage after it applies the replies, and still owns every check of meaning.
@@ -264,16 +301,32 @@ in the picker without the domain code changing.
 **Agent stage.** In this version an agent stage does one thing: it **wakes
 a session the owner opened**. It is always a pipeline's last stage.
 
-- The orchestrator hands the application one message for one named
-  session, with the run and stage as its key. The application's inbox is
-  the only thing that delivers turns to sessions, so there is one
-  deliverer, not two. A repeated hand-over with the same key returns the
-  same inbox entry. If the inbox will not accept the message, the stage
-  fails with `inbox_refused`.
+- The orchestrator hands the application one message for one session,
+  with the run and stage as its key. The session is the one the binding
+  names, and it is in the authority digest: a definition, an event or a
+  stage's output cannot choose another, and changing it needs the owner's
+  approval. The application's inbox is the only thing that delivers turns
+  to sessions, so there is one deliverer, not two. A repeated hand-over
+  with the same key returns the same inbox entry.
+- **A hand-over has four outcomes, and the ledger records which.** The
+  intent is written first (step L2); until something is sent the outcome
+  is `unsent`. Once it is sent and no answer is recorded it is `unknown`.
+  The answer makes it `accepted` or `refused`. An `unknown` outcome is
+  never guessed: it is settled by asking the inbox about the same key.
+  With no stop intent, that is a repeat of the hand-over, which returns
+  the existing entry or stores it now. Section 5.4 covers a stop.
 - **The stage succeeds when the inbox has durably accepted the message.**
   The run then ends. It does not wait for the session, and it owns nothing
   in that session: it cannot cancel its turn, stop it or answer its
-  approvals.
+  approvals. If the inbox refuses the message, the stage fails with
+  `inbox_refused`.
+- **Success means delivery was accepted, not that the agent's work
+  succeeded.** A turn that later fails does not fail the run and does not
+  count towards the failure rule.
+- **One undelivered message at a time.** The inbox refuses a message from
+  a pipeline that already has one undelivered for that session. So
+  messages cannot pile up unseen: the stage fails, and the failure rule
+  pauses the pipeline and tells the owner.
 - What happens next is the application's and the kernel's business. The
   inbox delivers when the session can take a turn, keeps the kernel's real
   refusal reason if there is one, and never submits an accepted turn
@@ -423,35 +476,61 @@ it claims nothing about the kernel's (section 6.2).
 - **The unit is requests.** Every budget record names its unit. Token
   counts are recorded for each call as the provider reported them, and
   labelled as such.
+- **These are budgets for program and model stages.** They bound what a
+  pipeline's own model stages send. They do not bound what a session uses
+  after an agent stage wakes it (last item below).
 - **A run's budget is a hard maximum.** It is the most requests the run
   may send, across all its model stages and all their attempts. A crash
   can waste part of it; it never adds to it.
-- **Each reply is published before the next request is sent.** The model
-  stage's client writes the reply to a temporary file, flushes it, renames
-  it into place and flushes the folder. Only then does it send the next
-  request. A temporary or incomplete file is never a reply. So at most one
-  call can have been sent without a published reply.
-- **The ledger is the account.** When an attempt ends, however it ends,
-  the host counts what that attempt published and writes the run's total
-  charge to the ledger before anything else starts. An attempt that did
-  not end cleanly is charged **one more**, for the call that may have been
-  in flight. Reply files are the evidence that charge is computed from,
-  once; after that the ledger's number is used and the files are not
-  counted again.
+- **Every request sent leaves a record before the next is sent.** For each
+  request, the model stage's client writes the reply, or the failure if
+  the call failed, to a temporary file, flushes it, renames it into place
+  and flushes the folder. Only then does it send the next request. A
+  temporary or incomplete file is never a record. So at most one request
+  can have been sent without a record.
+- **Every request sent is charged, whatever came back.** A provider error,
+  a timeout, a reply from the wrong model and an invalid reply are all
+  charged. Whether a stage succeeded and whether its accounting is
+  complete are separate questions: a stage can fail cleanly and still be
+  fully accounted for.
+- **The charge is counted only after nothing can send.** When an attempt
+  ends, however it ends, the host first shows that the attempt's client
+  and relay have ended. Then it counts the records that attempt published.
+  If the attempt left no complete receipt, it adds **one more**, for a
+  request that may have been in flight. The charge is never more than the
+  allowance that attempt's relay was given.
+- **The ledger is the account.** That charge is written in the stage's
+  ended record (step L4), in the same record as the ending, so it is
+  written once or not at all. After that the ledger's number is used and
+  the files are not counted again.
 - **An attempt cannot overspend.** Its relay is started with an allowance
   of the run's budget less the charge so far, and the relay refuses the
   request after that. A later attempt sends only the requests that have no
-  published reply.
+  record.
 - **A day cap, if the owner sets one.** It covers all pipelines together.
-  A run starts only if the requests charged so far that day, plus the
-  whole budget of the run about to start, fit under the cap. Otherwise the
-  occurrence is `skipped {day_cap}` and the owner is told once. The day is
-  a calendar day in a configured time zone and only moves forward. This is
-  the orchestrator's own count of pipeline runs. It is not the kernel's
-  installation cap, and it does not count chats.
-- **An agent stage spends nothing from the run's budget.** What the woken
-  session then uses is that session's own, under whatever budget its
-  session has.
+  - *Reserved at admission.* When a run is created (step L1), its whole
+    budget is reserved against the day in that same record. A run is
+    admitted only if the day's settled charges, plus every reservation
+    still outstanding, plus this run's budget, fit under the cap. So two
+    runs that overlap cannot both spend the same room.
+  - *Settled once.* When the run ends (step L5) its reservation is
+    replaced by what it was actually charged. Recovery settles a run it
+    ends in the same way. A run that is abandoned is charged its whole
+    reservation, because what it used is not known.
+  - *The day is the day of admission.* A run that crosses midnight stays
+    on the day it was admitted, reservation and charge alike. The day is a
+    calendar day in a configured time zone and only moves forward.
+  - *When there is no room,* a schedule or event occurrence is
+    `skipped {day_cap}`, a "run now" is refused with the same reason, and
+    the owner is told once.
+  - It is the orchestrator's own count of pipeline runs. It is not the
+    kernel's installation cap, and it does not count chats.
+- **An agent stage spends nothing from these budgets, and they do not
+  bound what it causes.** What the woken session then uses is that
+  session's own. A pipeline with an agent stage should therefore be
+  enabled only when its target session has a finite budget that the owner
+  set (decision 7). The inbox's limit of one undelivered message bounds
+  how many wakes can be waiting.
 
 ## 5. Authority
 
@@ -464,9 +543,10 @@ A run may do what its binding says and nothing else.
   no credential. Its whole authority is the set of enabled bindings. Each
   was approved by the owner under a login at the time, and each is also
   recorded with the custodian, which releases a key only against that
-  record (section 4.1). The owner stops runs by pausing a pipeline, by a
-  hold, or by stopping the service. The owner takes the authority away by
-  removing the pipeline, which is the one act that also stops the
+  record (section 4.1). Pausing a pipeline stops its new automatic runs;
+  a hold, or stopping the service, stops all new runs. Cancelling a run
+  stops current work. Removing the pipeline stops its current work and
+  takes the authority away, and is the one act that also stops the
   custodian releasing its key. No login's expiry, sign-out or revocation
   is an input to any of this.
 - **Why it is outside the login rules.** The existing application binds
@@ -528,23 +608,38 @@ the woken agent later asks for belongs to that session.
 
 The orchestrator stops its own stages; nobody else has to.
 
-- **What stops a stage:** the owner cancels the run, the stage reaches its
-  time limit, or the pipeline is removed.
-- **How:** the host ends the stage's processes and its relay, and shows
-  that they have ended. The relay is the host's child, so the key it held
-  is gone with it. Only then is the ending recorded (step L4) and the run
-  ended.
+- **What stops a run:** the owner cancels it, a stage reaches its time
+  limit, or the pipeline is removed.
+- **The stop is recorded before it is done.** The stop intent, with the
+  command's ID, is written and flushed first (step L3a). From then on
+  nothing of that run is launched or started again, and recovery only
+  stops and settles it (section 2.4). A repeated cancel with the same ID
+  has one effect.
+- **Then a code or model stage is stopped:** the host ends the stage's
+  processes and its relay, and shows that they have ended. The relay is
+  the host's child, so the key it held is gone with it. Only then is the
+  ending recorded (step L4) and the run ended.
 - **If it cannot be shown ended:** the run is `waiting {host_unavailable}`.
   Nothing more of it starts, and no new run of that pipeline starts, until
   the owner has the check retried or abandons the run.
+- **Stopping an agent stage depends on its hand-over.** The orchestrator
+  writes one record at a time, so a stop intent and a hand-over cannot
+  cross.
+  - `unsent`: nothing is sent. The run is `cancelled`.
+  - `unknown`: the orchestrator asks the inbox about the key. If there is
+    no entry, the run is `cancelled`, and its record says the hand-over's
+    outcome was unknown, so an entry that appears later is explained. If
+    there is an undelivered entry, it is withdrawn and the run is
+    `cancelled`. If the entry was delivered, the run is `succeeded` and
+    the cancel is answered "already delivered".
+  - `accepted`: the run is already over. A cancel has no effect.
+- **A cancel or a pause never takes back an accepted message.** Removing
+  the pipeline does withdraw its undelivered messages. A delivered message
+  cannot be taken back by anything here.
 - **Removing a pipeline** withdraws the custodian's record first, so no
   new key is released; then stops its run as above; then withdraws from
   the inbox any message of that pipeline's that has not been delivered. It
   is complete only when the run has ended or been abandoned.
-- **An agent stage has nothing to stop.** Once its message is accepted the
-  run is over and the message is the application's. A run cancelled before
-  that has handed nothing over. Pause and hold leave an accepted message
-  alone: it is finished work. Only removing the pipeline withdraws it.
 
 ## 6. Placement
 
@@ -696,11 +791,11 @@ cursor.
 |---|---|
 | Binding revision | Pipeline, revision, pinned commit, authority digest, trigger, account, model, budget, and who approved it |
 | Pipeline state | Paused or resumed, and by whom: the owner or the failure rule |
-| Occurrence | Pipeline, trigger, key, outcome and reason, the missed count on a catch-up, and the event cursor if an event caused it |
-| Run | Run ID, pipeline, revision, occurrence, start and end, state and reason |
-| Stage intent, accepted, ended | Run, stage, kind, attempt, the launch name, times, state, reason code, exit status, receipt counts, digests of its inputs and outputs |
+| Occurrence | Pipeline, trigger, key, outcome and reason, how many firings a catch-up stands for, the event cursor if an event caused it, and the reservation if it started a run |
+| Run | Run ID, pipeline, revision, occurrence, start and end, state and reason, and at its end the reservation settled to what was charged |
+| Stage intent, accepted, ended | Run, stage, kind, attempt, the launch name, times, state, reason code, exit status, receipt counts, digests of its inputs and outputs; for a model stage the attempt's charge and unit; for an agent stage the hand-over's outcome |
+| Stop intent | Run, cause, and the command's ID |
 | Model call | Run, stage, request digest, reply digest, account, model asked for, model that answered, reported tokens, the provider's request ID |
-| Charge | Run, the total charged so far, the unit, and whether an interrupted attempt added to it |
 | Orchestrator | Started, with whether the previous stop was clean; hold set and cleared |
 
 **Reasons are closed lists** in the schemas, one list for each place a
@@ -709,6 +804,7 @@ reason appears, and a value outside its list is a defect.
 | List | Values |
 |---|---|
 | Why an occurrence was skipped | `overlap`, `day_cap` |
+| Why "run now" was refused | `held`, `overlap`, `day_cap`, `storage_full` |
 | Why a run is waiting | `host_unavailable` |
 | Who cancelled a run | `owner` |
 | Why a stage failed: any kind | `timeout`, `interrupted` |
@@ -791,21 +887,21 @@ that pass in CI against stubs. No slice makes a live model call in CI.
 | # | Slice | Acceptance tests |
 |---|---|---|
 | 1 | **Schemas**: the definition file, the binding, ledger records, receipts, request and reply files, reason lists (a protected path, so its own pull request) | Valid and invalid fixtures for every schema; a reason outside its list is rejected; a definition asking for an undeclared folder is rejected |
-| 2 | **Ledger and durable steps** (sections 2.3 and 2.4) on the `journal` crate, with a stub host | With the fault-injecting device: a stop before and after the host accepts; a lost acknowledgement; a torn final record; an unreadable earlier record (the orchestrator starts nothing); a full ledger while a run is stopping (the ending is still recorded); a second orchestrator refuses to start. After each, every occurrence has one outcome and nothing is launched before recovery ends |
-| 3 | **Triggers**: schedule and manual; overlap, pause, hold, catch-up | With a fake clock: a local time that does not exist and one that happens twice; a clock set back fires nothing; an overlap is skipped; three missed times make one catch-up run; **a paused pipeline starts no scheduled run but "run now" starts one; a held installation refuses "run now" too**; the same manual command ID starts one run; a faster trigger changes the authority digest |
+| 2 | **Ledger and durable steps** (sections 2.3 and 2.4) on the `journal` crate, with a stub host | With the fault-injecting device: a stop before and after the host accepts; a lost acknowledgement; a torn final record; an unreadable earlier record (the orchestrator starts nothing); a full ledger while a run is stopping (the ending is still recorded); a second orchestrator refuses to start; a crash just before and just after a stop, with the stop intent recorded (recovery stops and settles the run and starts nothing). After each, every occurrence has one outcome and nothing starts before recovery has settled every stage |
+| 3 | **Triggers**: schedule and manual; overlap, pause, hold, catch-up | With a fake clock: a local time that does not exist and one that happens twice; a clock set back fires nothing; an overlap is skipped; three missed times make one catch-up run; **a paused pipeline starts no scheduled run but "run now" starts one; a held installation refuses "run now" too**; the same manual command ID starts one run; a refused "run now" records no occurrence and gives its reason; a faster trigger changes the authority digest, and so does a change of nothing but the session an agent stage wakes |
 | 4 | **Harness changes for a code stage**: a program with no relay, no network rule and no provider settings; write folders named by the caller | The environment is empty apart from the run's identifiers; a network attempt fails; a write outside the named folders fails; every existing harness test passes unchanged |
 | 5 | **Code stage on the first host**: clean checkout at the pin, launch, receipt, stop, and the recovery table | A hung program is stopped and shown stopped; an orchestrator crash with a surviving child ends the child before a new attempt starts; a launch that cannot be shown ended parks the run and replays nothing; a complete receipt found at recovery is recorded and nothing is run again; a sample stage whose effect happened before its receipt was written gives the same final state when repeated; the host refuses any other stage kind and has no approval or mode |
 | 6 | **Relay: providers chosen at start.** Routes, body policy, credential kind and provider address belong to a provider. A change to the relay's contract, so it has its own review | Every existing relay test passes unchanged, with Anthropic's behaviour byte for byte the same |
 | 7 | **Relay: the OpenAI provider** | Against the stub: the allowed request passes; provider-run tools, remote tool servers, URL-fetched sources, unknown fields and duplicate keys are refused; a model not on the list is refused; the credential is sent only in that provider's form |
 | 8 | **Enrolment, host side** (section 4.1), against a stub custodian. Includes the harness change for a relay in front of a real provider | The host starts the relay with exactly the custodian's answer: the credential, kind and expiry in the relay's existing enrolment frame with a stand-in the host made, and the model and provider address as start settings; each refusal reason reaches the run as its own code; the key appears in no argument, environment, file or log |
-| 9 | **Model stage and accounting** (section 4.2): the neutral request, one adapter for each provider, schema validation, usage | Against the stub, for each provider: a valid reply is published with usage; an invalid reply, a different answering model, a refused credential and a timeout each fail with their own code; no second account or model is ever tried. Accounting: a crash after a reply arrived and before it was published charges one and sends that request again; a torn reply file is not counted; three crashes never send more than the budget; two model stages share one budget; with one request left, one is sent and the next is refused with no upstream call |
+| 9 | **Model stage and accounting** (section 4.2): the neutral request, one adapter for each provider, schema validation, usage | Against the stub, for each provider: a valid reply is published with usage; an invalid reply, a different answering model, a refused credential and a timeout each fail with their own code; no second account or model is ever tried. Accounting: a failed response and an invalid reply are each charged; a crash after a reply arrived and before its record was published charges one and sends that request again; a torn file is not counted; the charge is counted only after the client and relay are shown ended, and never exceeds the allowance issued; the charge and the ending are one record, so a crash around it charges once; three crashes never send more than the budget; two model stages share one budget; with one request left, one is sent and the next is refused with no upstream call |
 | 10 | **Enrolment, custodian side** (in the application's repository): the approval record and the socket | A pipeline with no record, a removed pipeline and a different authority digest are each refused with their own reason; an expired credential fails before any upstream call |
 | 11 | **Commands and events**: enable, approve, pause, resume, hold, run now, cancel, remove; read events from a cursor | Every command is refused without owner authentication; a repeated command ID has one effect; a client that reconnects reads everything since its cursor; removing a pipeline with a live run ends its stage and relay, and withdraws its undelivered inbox messages, before the removal is complete; pausing it withdraws nothing |
-| 12 | **Failure rule, day cap and attention** | Three failures pause the pipeline and raise one item; no fourth run starts; a success before the third resets the count; resuming clears the item; a run whose whole budget does not fit under the day cap is skipped with `day_cap` |
+| 12 | **Failure rule, day cap and attention** | Three failures pause the pipeline and raise one item; no fourth run starts; a success before the third resets the count; resuming clears the item; a run whose whole budget does not fit under the day cap is skipped with `day_cap`; two pipelines admitted at the same moment cannot together exceed the cap; a run that crosses midnight stays on its day of admission; a reservation is settled exactly once, also when recovery ends the run; an abandoned run is charged its whole reservation |
 | 13 | **First adopter** (in its own repository): the definition, the split, the attempt count; shadow run and cut-over | The shadow run's deterministic results equal the old job's; with the stub model, an accepted batch is committed once across a forced restart |
 | 14 | **Interface** (in the application's repository): the section in 7 | Every element is rendered from recorded events alone; the picker shows an unusable account as disabled with its reason |
-| 15 | **Agent stage**: hand one message to the new application's inbox | The same run and stage key gives one inbox entry, also across an orchestrator restart; a refusal by the inbox fails the stage with `inbox_refused`; the run ends at acceptance and holds nothing in the session |
-| 16 | **Event triggers**: an authenticated source and its cursor | A duplicate, a reordered and a forged event start nothing extra; a crash between an event and its record neither loses nor repeats it; an event cannot change the pin or anything in the binding |
+| 15 | **Agent stage**: hand one message to the new application's inbox | The same run and stage key gives one inbox entry, also across an orchestrator restart; a crash before and after the inbox accepts, with the answer lost, ends with one entry and the right outcome; a cancel while the outcome is unknown withdraws an undelivered entry, and reports "already delivered" for a delivered one; a refusal by the inbox, including for a second undelivered message, fails the stage with `inbox_refused`; a session the binding does not name cannot be woken; the run ends at acceptance and holds nothing in the session |
+| 16 | **Event triggers**: an authenticated source and its cursor | A duplicate, a reordered and a forged event start nothing extra; a crash between an event and its record neither loses nor repeats it; while a pipeline is paused its cursor does not move, and on resume the waiting events make one catch-up run; an event cannot change the pin, the target session or anything else in the binding |
 | 17 | **Following the merge gate**, if the owner chooses it. Needs slice 16 and a check that a commit is an accepted one | A new commit with the same authority digest is adopted as a new revision and its model stage enrols with no new approval; a commit with a different digest, and one that is not an accepted commit, are not adopted |
 | 18 | **Kernel hosting.** Not a build slice yet. First the kernel note answers the four questions of section 6.2; then a design for moving the first host onto it; only then implementation | None until that design exists |
 
@@ -821,10 +917,10 @@ the rule in section 4.
 | 1 | How does the first adopter run before the kernel can host it? | (a) On a bounded first host with its own contract, retired when the kernel can host runs; (b) wait for the kernel's hosting contract; (c) in the existing application's server | **(a)**. The cross-family reviewer prefers (b), and (a) only in this bounded form. Section 6.1. |
 | 2 | May a pipeline open agent sessions of its own? | (a) Not now: an agent stage only wakes a session the owner opened; (b) yes, by a standing approval, once the kernel has a rule for it; (c) the owner approves each open | **(a)**, with (b) put to the kernel note's next revision. Section 6.2. |
 | 3 | Who makes the model call? | (a) Mitzo, from a neutral request file; (b) domain code, through a per-run endpoint | **(a)**. Section 3. |
-| 4 | When is an agent stage finished? | (a) When the inbox has accepted the message; the run does not wait for the agent; (b) when the agent's turn ends | **(a)**. With (b) a run would need to stop sessions and answer for their effects, which it has no authority to do. Section 3. |
+| 4 | When is an agent stage finished? | (a) When the inbox has accepted the message; the run does not wait for the agent; (b) when the agent's turn ends | **(a)**, with its consequences accepted: a run's success means delivery, not that the agent's work succeeded; a turn that later fails does not fail the run or count towards the pause after three failures; cancel and pause do not take back an accepted message, and only removing the pipeline withdraws undelivered ones; at most one message can be waiting. With (b) a run would need to stop sessions and answer for their effects, which it has no authority to do. Section 3. |
 | 5 | How does a pinned commit move? | (a) The owner moves each one; (b) code follows the merge gate and authority follows the owner | **(a)** now. (b) later, only with an authenticated source of accepted commits. Section 5.2. |
 | 6 | How is a run's work published? | (a) The run ends at "committed locally" and hands off; (b) the run pushes with the owner's token | **(a)**. Never (b). Section 5.1. |
-| 7 | Budgets for unattended runs. | (a) A request budget for each run is required and is a hard maximum, and the owner may set a day cap across pipelines; (b) budgets optional, as for chats | **(a)**. Section 4.2. |
+| 7 | Request budgets for program and model stages. | (a) A request budget for each run is required and is a hard maximum, and the owner may set a day cap across pipelines; (b) budgets optional, as for chats | **(a)**. These budgets do not cap what a woken session uses. So a pipeline with an agent stage is enabled only when its target session has a finite budget the owner set; until sessions can have one, agent stages stay off. Section 4.2. |
 | 8 | Repeated failure. | (a) Pause after three consecutive failures, one item to act on; (b) keep trying and report each failure; (c) retry inside the run | **(a)**. Section 2.2. |
 | 9 | The existing application's reserved "task run" and "task schedule" slices. | (a) Not built for scheduled work; pipelines replace them once the first adopter has cut over; (b) build both | **(a)**. Section 6.3. |
 | 10 | How does the key reach a run's relay? | (a) The host asks the custodian, which checks its own record of the approval, and hands the key to the relay's pipe; (b) the relay fetches it from the custodian; (c) the custodian starts the relay | **(a)**, once the custodian's side has been reviewed by its owner. Section 4.1. |
@@ -852,9 +948,10 @@ the rule in section 4.
   reviewed by the application's maintainers.
 - **The application's inbox** that an agent stage hands its message to is
   specified with the new application, not here. This document states only
-  what it needs from it: a key that makes a hand-over act once, durable
-  acceptance or a refusal with a reason, the message's later state
-  readable by that key, and withdrawal of an undelivered message.
+  what it needs from it: a key that makes a hand-over act once; durable
+  acceptance or a refusal with a reason; a way to ask about a key, and the
+  message's later state by that key; withdrawal of an undelivered message;
+  and a limit of one undelivered message for each pipeline and session.
 - **The provider's address for an account** may not be the provider's
   public one. How an account states it is part of slice 6.
 - **Event sources** are not specified. Slice 16 does that, and no event
@@ -881,6 +978,24 @@ note as it stands. This revision stops claiming otherwise.
 | S8 | Triggers were outside the approval, events had no identity or cursor, and an event might steer the pin. | Accepted. The trigger is in the binding and in the authority digest. Section 2.5 gives the rules for time changes, a clock set back, source authentication, the cursor, key namespaces, and that an event only fires. Following the merge gate is no longer recommended now (section 5.2; decision 5). Spending by manual and event runs is bounded by the day cap. |
 | a | Pause and hold were not told apart. | Section 2.2: pause still allows "run now"; hold allows nothing new. Slice 3 tests both. |
 | b | "One session per slice" was contradicted by a slice said to need two; kernel design must come before kernel building. | The slices are renumbered so that each is one session (the relay change is slices 6 and 7). Slice 18 puts the kernel's answers and a design before any implementation. |
+
+**The reviewer's second pass**, on the revision at `d8adf138`, found it
+converging and still not ready: two new blocking findings and two others.
+The automated reviewer raised two findings on the same revision; the first
+is the same as the second row below.
+
+| # | The finding, in plain words | What changed |
+|---|---|---|
+| 1 | A cancel or a removal was not recorded before the stop. A crash in between let recovery start the cancelled work again. For an agent stage, "nothing was handed over" was not always true. | A stop intent is written first and is final (step L3a; sections 2.3 and 5.4). Recovery only stops and settles such a run (section 2.4). A hand-over has four recorded outcomes, and an unknown one is settled by asking the inbox about the same key (sections 3 and 5.4). Nothing promises to take back an accepted message except removal, which withdraws undelivered ones. |
+| 2 | The day cap counted only settled charges, so two runs could each be admitted against the same room. | A run's whole budget is reserved at admission, in the record that creates it. Admission counts settled charges and outstanding reservations. A reservation is settled once, belongs to its day of admission, and an abandoned run is charged all of it (section 4.2). |
+| 3 | A request that failed was not charged; the charge and the ending were two records; the count could be taken while something could still send. | Every request sent is recorded and charged, whatever came back. The charge is in the stage's ended record. It is counted only after the client and relay are shown ended, and never exceeds the allowance issued (section 4.2). |
+| 4 | The session an agent stage wakes was outside the approval. | It is in the binding and in the authority digest. A change of target needs approval, and events and stage output cannot choose one (sections 2.1 and 3). |
+| a | "Nothing is launched while recovering" contradicted "launch it". | Recovery settles every stage first and records what it found; only then does anything start (sections 2.3 and 2.4). |
+| b | Pause and hold were described loosely in section 5.1. | Pause stops new automatic runs; hold stops all new runs; cancel and remove stop current work (sections 2.2 and 5.1). |
+| c | The skip reasons did not cover a hold, a full ledger, or events reaching a paused pipeline. | A "run now" that cannot start is a refused command with its own reasons, not an occurrence. A full ledger creates no run. While a pipeline is paused or held its event cursor does not move, and the waiting events make one catch-up run (sections 2.3, 2.5 and 8). |
+
+The reviewer's stated consequences for decisions 4 and 7 are written into
+those decisions.
 
 The reviewer also gave its own view of section 11, against the earlier
 list. On decisions 3 and 5 to 10 it agrees with this revision. Decisions 2
