@@ -444,6 +444,21 @@ mod tests {
             encode_relay(&RelayFrame::Ask(Ask::request(1, Route::Messages))),
             "{\"amount\":1,\"id\":1,\"route\":\"messages\",\"type\":\"ask\",\"unit\":\"requests\",\"v\":1}\n"
         );
+        // Every route's spelling, which the kernel's side depends on.
+        for (route, name) in [
+            (Route::Messages, "messages"),
+            (Route::CountTokens, "count_tokens"),
+            (Route::ModelsList, "models_list"),
+            (Route::ModelGet, "model_get"),
+            (Route::ChatCompletions, "chat_completions"),
+        ] {
+            let line = encode_relay(&RelayFrame::Ask(Ask::request(2, route)));
+            assert!(line.contains(&format!("\"route\":\"{name}\"")), "{line}");
+            assert_eq!(
+                decode_relay(line.trim_end()),
+                Ok(RelayFrame::Ask(Ask::request(2, route)))
+            );
+        }
         assert_eq!(
             encode_answer(&AnswerFrame {
                 id: 2,
