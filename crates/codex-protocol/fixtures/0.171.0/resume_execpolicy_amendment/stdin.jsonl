@@ -1,0 +1,10 @@
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"thread/start","params":{"approvalPolicy":"untrusted","sandbox":"danger-full-access"}}
+{"id":3,"method":"turn/start","params":{"input":[{"text":"[stub:touch] Touch the probe.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":0,"result":{"decision":{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["touch","mitzo-fixture-probe"]}}}}
+{"id":4,"method":"turn/start","params":{"input":[{"text":"[stub:touch] Touch the probe again.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"thread/resume","params":{"approvalPolicy":"untrusted","sandbox":"danger-full-access","threadId":"@uuid:2@"}}
+{"id":3,"method":"turn/start","params":{"input":[{"text":"[stub:touch] Touch the probe.","type":"text"}],"threadId":"@uuid:2@"}}

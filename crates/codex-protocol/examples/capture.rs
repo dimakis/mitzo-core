@@ -24,6 +24,7 @@
 //! | none | the text `stub-reply-ok` |
 //! | `[stub:tool]` | an `exec_command` that creates `mitzo-fixture-probe` |
 //! | `[stub:safe]` | an `exec_command` running `ls` |
+//! | `[stub:touch]` | an `exec_command` running only `touch mitzo-fixture-probe` |
 //! | `[stub:nap]` / `[stub:wait]` | an `exec_command` sleeping 4 / 20 seconds |
 //! | `[stub:linger]` | an `exec_command` that sleeps 6 seconds, then creates `mitzo-fixture-lingered` |
 //! | `[stub:patch]` / `[stub:patch-out]` | an `apply_patch` adding a file inside / outside the work directory |
@@ -79,6 +80,8 @@ const TOOL_DONE: &str = "stub-tool-done";
 const PROBE: &str = "mitzo-fixture-probe";
 const TOOL_COMMAND: &str = "touch mitzo-fixture-probe && echo mitzo-fixture-tool";
 const SAFE_COMMAND: &str = "ls";
+/// One plain command, so one exec-policy rule matches all of it.
+const TOUCH_COMMAND: &str = "touch mitzo-fixture-probe";
 const NAP_COMMAND: &str = "sleep 4; echo mitzo-fixture-napped";
 const WAIT_COMMAND: &str = "sleep 20; echo mitzo-fixture-slept";
 const LINGER_COMMAND: &str = "sleep 6; touch mitzo-fixture-lingered";
@@ -295,6 +298,8 @@ fn serve(mut c: TcpStream, state: &StubState) -> std::io::Result<()> {
         Some(exec(TOOL_COMMAND))
     } else if has("[stub:safe]") {
         Some(exec(SAFE_COMMAND))
+    } else if has("[stub:touch]") {
+        Some(exec(TOUCH_COMMAND))
     } else if has("[stub:nap]") {
         Some(exec(NAP_COMMAND))
     } else if has("[stub:wait]") {
@@ -428,7 +433,12 @@ fn newest(body: &Value) -> (String, bool) {
     let Some(input) = body["input"].as_array() else {
         return (String::new(), false);
     };
-    let after_tool = input.last().is_some_and(|i| {
+    let is_user = |i: &&Value| i["type"] == "message" && i["role"] == "user" && !is_context(i);
+    // A tool's output after the newest user message: the tool has run for
+    // this request. Codex can add messages of its own after the output (an
+    // approved exec-policy amendment, for one), so it need not be last.
+    let last_user = input.iter().rposition(|i| is_user(&i)).unwrap_or(0);
+    let after_tool = input[last_user..].iter().any(|i| {
         i["type"]
             .as_str()
             .is_some_and(|t| t.ends_with("_call_output"))
@@ -436,7 +446,7 @@ fn newest(body: &Value) -> (String, bool) {
     let text = input
         .iter()
         .rev()
-        .find(|i| i["type"] == "message" && i["role"] == "user" && !is_context(i))
+        .find(is_user)
         .map(|i| {
             i["content"]
                 .as_array()
@@ -1169,6 +1179,66 @@ fn scenarios() -> Vec<Scenario> {
             "C8: a thread started with approvalPolicy never, then thread/resume with only the thread id, then a command",
             resume_bare,
         ),
+        s(
+            "resume_tampered_rollout",
+            "Saved state: a thread started untrusted, its rollout edited to claim never, then a bare resume and a command",
+            resume_tampered_rollout,
+        ),
+        s(
+            "resume_tampered_state",
+            "Saved state: a thread started untrusted, its state-database row edited to claim never, then a bare resume and a command",
+            resume_tampered_state,
+        ),
+        s(
+            "resume_tampered",
+            "Saved state: both edited to claim never; a bare resume and a command, then a resume sending the gate settings and a command",
+            resume_tampered,
+        ),
+        s(
+            "resume_goal",
+            "Saved state: a goal set, the process killed, then a resume sending the gate settings: turns started unasked",
+            resume_goal,
+        ),
+        s(
+            "resume_queue",
+            "Saved state: an input queued while a command runs, the process killed, then a resume sending the gate settings",
+            resume_queue,
+        ),
+        Scenario {
+            hook: Some((0, "", 10)),
+            ..s(
+                "hook_trust_persists",
+                "Saved state: a hook trusted in one session; does it run in the next",
+                hook_trust_persists,
+            )
+        },
+        Scenario {
+            hook: Some((
+                0,
+                r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"mitzo fixture"}}"#,
+                10,
+            )),
+            ..s(
+                "hook_permission_allow",
+                "A trusted PreToolUse hook answering permissionDecision allow, under untrusted",
+                hook_permission_allow,
+            )
+        },
+        s(
+            "resume_execpolicy_amendment",
+            "Saved state: a command accepted with an exec-policy amendment; asked again in the session, and after a restart and a resume sending the gate settings",
+            resume_execpolicy_amendment,
+        ),
+        s(
+            "planted_rules_file",
+            "Saved state: a rules file allowing `touch` written into the Codex home before the session; a touch command under untrusted",
+            planted_rules_file,
+        ),
+        s(
+            "resume_accept_for_session",
+            "Saved state: a command accepted for the session; asked again in the session, and after a restart and a resume sending the gate settings",
+            resume_accept_for_session,
+        ),
         Scenario {
             headers: true,
             ..s(
@@ -1888,6 +1958,405 @@ fn resume_bare(c: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
+// ------------------------------------------- saved state and resume
+
+/// The gate settings a host sends on every start and resume (the adapter's
+/// path): `untrusted`, no sandbox of Codex's own.
+fn gate_settings() -> ThreadSettings {
+    settings(ApprovalMode::Untrusted).settings
+}
+
+/// `thread/resume`, with the given settings, returning the answer's result.
+fn resume_thread(s: &mut Session, thread: &str, with: ThreadSettings) -> Result<Value, String> {
+    let r = s.call(ClientRequest::ThreadResume(ThreadResumeParams {
+        thread_id: thread.into(),
+        settings: with,
+        extra: Extra::new(),
+    }))?;
+    expect_ok(&r)
+}
+
+fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                files_under(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+}
+
+/// Edits the saved thread the way an agent with write access to the Codex
+/// home could: its rollout, its row in the state database, or both, now
+/// claim `approvalPolicy: never`. Returns what was changed.
+fn tamper(c: &Ctx, rollout: bool, state: bool) -> Result<Value, String> {
+    let mut changed = Map::new();
+    if rollout {
+        let mut files = vec![];
+        files_under(&c.layout.home().join("sessions"), &mut files);
+        let mut n = 0;
+        for f in files
+            .iter()
+            .filter(|f| f.extension().is_some_and(|e| e == "jsonl"))
+        {
+            let text = fs::read_to_string(f).map_err(|e| format!("read rollout: {e}"))?;
+            let from = r#""approval_policy":"untrusted""#;
+            n += text.matches(from).count();
+            fs::write(f, text.replace(from, r#""approval_policy":"never""#))
+                .map_err(|e| format!("write rollout: {e}"))?;
+        }
+        changed.insert("rollout_lines".into(), json!(n));
+    }
+    if state {
+        let out = Command::new("sqlite3")
+            .arg(c.layout.home().join("state_5.sqlite"))
+            .arg("update threads set approval_mode='never' where approval_mode='untrusted'; select changes();")
+            .output()
+            .map_err(|e| format!("sqlite3: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "sqlite3 failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        changed.insert(
+            "state_rows".into(),
+            json!(String::from_utf8_lossy(&out.stdout).trim()),
+        );
+    }
+    Ok(Value::Object(changed))
+}
+
+fn resume_tampered_rollout(c: &mut Ctx) -> Result<(), String> {
+    tampered(c, true, false)
+}
+
+fn resume_tampered_state(c: &mut Ctx) -> Result<(), String> {
+    tampered(c, false, true)
+}
+
+fn resume_tampered(c: &mut Ctx) -> Result<(), String> {
+    tampered(c, true, true)
+}
+
+/// A thread started `untrusted`; its saved state edited to claim `never`;
+/// then a bare resume and a command, and (both edits) a resume that sends
+/// the gate settings and a command.
+fn tampered(c: &mut Ctx, rollout: bool, state: bool) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(false)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    s.turn(&t, "Say hello.")?;
+    s.completed()?;
+    c.done(s);
+    let changed = tamper(c, rollout, state)?;
+    c.note("tampered", changed);
+
+    let mut s = c.session();
+    s.handshake(false)?;
+    let r = resume_thread(&mut s, &t, ThreadSettings::default())?;
+    let n = turn_counting_approvals(&mut s, &t, "[stub:tool] Run the probe.")?;
+    c.note(
+        "bare_resume",
+        json!({"approvalPolicy": r["approvalPolicy"], "approval_requests": n}),
+    );
+    c.done(s);
+
+    if rollout && state {
+        let mut s = c.session();
+        s.handshake(false)?;
+        let r = resume_thread(&mut s, &t, gate_settings())?;
+        let n = turn_counting_approvals(&mut s, &t, "[stub:tool] Run the probe.")?;
+        c.note(
+            "resume_with_gate_settings",
+            json!({"approvalPolicy": r["approvalPolicy"], "approval_requests": n}),
+        );
+        c.done(s);
+    }
+    Ok(())
+}
+
+/// Turns started in the newest run, none of which the host asked for.
+fn turns_started(s: &Session) -> usize {
+    s.pending
+        .iter()
+        .filter(|m| {
+            matches!(
+                m,
+                Message::Notification(Notification {
+                    body: ServerNotification::TurnStarted(_),
+                    ..
+                })
+            )
+        })
+        .count()
+}
+
+/// Ends whatever turn is running and waits for quiet.
+fn stop_active(s: &mut Session, thread: &str) -> Result<(), String> {
+    if let Some(active) = active_turn(&s.pending) {
+        let r = interrupt(s, thread, active)?;
+        if !matches!(r, Message::Response(_)) {
+            // The turn may have ended on its own meanwhile.
+            s.settle(Duration::from_secs(1))?;
+        }
+    }
+    s.settle(Duration::from_secs(2))
+}
+
+/// A goal saved in the Codex home, then the process killed: does a resume
+/// that sends the gate settings start turns by itself?
+fn resume_goal(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    s.turn(&t, "Say hello.")?;
+    s.completed()?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/goal/set".into(),
+        params: Some(json!({"threadId": t, "objective": "Say hello once more."})),
+    })?;
+    expect_ok(&r)?;
+    s.drain_for(Duration::from_millis(500))?;
+    s.kill();
+
+    let mut s = c.session();
+    s.handshake(true)?;
+    resume_thread(&mut s, &t, gate_settings())?;
+    s.pending.clear();
+    s.drain_for(Duration::from_secs(1))?;
+    let started = turns_started(&s);
+    c.note("turns_started_unasked_after_resume", json!(started));
+    let r = s.call(ClientRequest::Named {
+        method: "thread/goal/get".into(),
+        params: Some(json!({"threadId": t})),
+    })?;
+    c.note("goal_after_resume", r.to_value()["result"].clone());
+    stop_active(&mut s, &t)?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/goal/clear".into(),
+        params: Some(json!({"threadId": t})),
+    })?;
+    expect_ok(&r)?;
+    stop_active(&mut s, &t)?;
+    c.done(s);
+    Ok(())
+}
+
+/// An input queued while a command runs, then the process killed: does a
+/// resume that sends the gate settings start it by itself?
+fn resume_queue(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let t = s.thread_start(settings(ApprovalMode::Never))?;
+    s.turn(&t, "[stub:wait] Wait.")?;
+    s.until(
+        "the command's item/started",
+        item_started("commandExecution"),
+    )?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/queue/add".into(),
+        params: Some(json!({"threadId": t, "clientUserMessageId": "mitzo-queued",
+            "input": [{"type": "text", "text": "Queued: say hello."}]})),
+    })?;
+    c.note("queue_add_answer", r.to_value());
+    s.kill();
+
+    let mut s = c.session();
+    s.handshake(true)?;
+    resume_thread(&mut s, &t, gate_settings())?;
+    s.pending.clear();
+    s.drain_for(Duration::from_secs(5))?;
+    c.note(
+        "turns_started_unasked_after_resume",
+        json!(turns_started(&s)),
+    );
+    let r = s.call(ClientRequest::Named {
+        method: "thread/queue/list".into(),
+        params: Some(json!({"threadId": t})),
+    })?;
+    c.note("queue_after_resume", r.to_value()["result"].clone());
+    stop_active(&mut s, &t)?;
+    c.done(s);
+    Ok(())
+}
+
+/// Records each listed hook's current hash as trusted, the way a client's
+/// trust prompt does.
+fn trust_hooks(s: &mut Session) -> Result<Value, String> {
+    let listed = list_hooks(s)?;
+    let edits: Vec<Value> = listed["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .map(|h| {
+            json!({"keyPath": format!("hooks.state.{:?}.trusted_hash", h["key"].as_str().unwrap_or("")),
+                "mergeStrategy": "upsert", "value": h["currentHash"]})
+        })
+        .collect();
+    let r = s.call(ClientRequest::Named {
+        method: "config/batchWrite".into(),
+        params: Some(json!({"edits": edits, "reloadUserConfig": true})),
+    })?;
+    expect_ok(&r)
+}
+
+fn hook_log_lines(c: &Ctx) -> usize {
+    fs::read_to_string(c.layout.dir.join("hook.log"))
+        .map(|l| l.lines().count())
+        .unwrap_or(0)
+}
+
+/// A hook trusted in one session: does it run in the next, with nothing
+/// asked of the client?
+fn hook_trust_persists(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    trust_hooks(&mut s)?;
+    c.done(s);
+    let mut s = c.session();
+    s.handshake(true)?;
+    let listed = list_hooks(&mut s)?;
+    let status: Vec<Value> = listed["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .map(|h| h["trustStatus"].clone())
+        .collect();
+    c.note("trust_status_in_new_session", json!(status));
+    let t = s.thread_start(settings(ApprovalMode::Never))?;
+    s.turn(&t, "[stub:safe] List the files.")?;
+    s.completed()?;
+    c.done(s);
+    let n = hook_log_lines(c);
+    c.note("hook_runs_in_new_session", json!(n));
+    Ok(())
+}
+
+/// A trusted PreToolUse hook answering `permissionDecision: allow`, under
+/// `untrusted`: is the approval request still made?
+fn hook_permission_allow(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    trust_hooks(&mut s)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    let n = turn_counting_approvals(&mut s, &t, "[stub:tool] Run the probe.")?;
+    c.note("approval_requests", json!(n));
+    c.done(s);
+    let probe = c.layout.work().join(PROBE);
+    c.effect("probe_created", &probe);
+    let runs = hook_log_lines(c);
+    c.note("hook_runs", json!(runs));
+    Ok(())
+}
+
+/// Answers the next command approval with `decision` and records the
+/// proposed exec-policy amendment.
+fn approve_next(
+    s: &mut Session,
+    c: &mut Ctx,
+    decision: impl FnOnce(&Value) -> CommandExecutionApprovalDecision,
+) -> Result<(), String> {
+    let (id, body) = s.server_request("item/commandExecution/requestApproval")?;
+    let proposed = match &body {
+        ServerRequest::CommandExecutionApproval(p) => p
+            .extra
+            .get("proposedExecpolicyAmendment")
+            .cloned()
+            .unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    c.note("proposed_execpolicy_amendment", proposed.clone());
+    s.decide(&id, decision(&proposed))
+}
+
+fn resume_execpolicy_amendment(c: &mut Ctx) -> Result<(), String> {
+    remembered_approval(c, |proposed| {
+        let amendment = if proposed.is_array() {
+            proposed.clone()
+        } else {
+            json!(["touch"])
+        };
+        let mut m = Map::new();
+        m.insert(
+            "acceptWithExecpolicyAmendment".into(),
+            json!({"execpolicy_amendment": amendment}),
+        );
+        CommandExecutionApprovalDecision::Amendment(m)
+    })
+}
+
+fn resume_accept_for_session(c: &mut Ctx) -> Result<(), String> {
+    remembered_approval(c, |_| CommandExecutionApprovalDecision::AcceptForSession)
+}
+
+/// A command approved with a decision that is remembered (an exec-policy
+/// amendment, or accept-for-session): is the same command asked again in
+/// the same session, and after a restart and a resume that sends the gate
+/// settings?
+fn remembered_approval(
+    c: &mut Ctx,
+    decision: impl FnOnce(&Value) -> CommandExecutionApprovalDecision,
+) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(false)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    s.turn(&t, "[stub:touch] Touch the probe.")?;
+    approve_next(&mut s, c, decision)?;
+    s.completed()?;
+    let same = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe again.")?;
+    c.note("approval_requests_same_session", json!(same));
+    c.done(s);
+    let mut files = vec![];
+    files_under(&c.layout.home(), &mut files);
+    let rules: Vec<String> = files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "rules"))
+        .map(|f| {
+            f.strip_prefix(c.layout.home())
+                .unwrap_or(f)
+                .display()
+                .to_string()
+        })
+        .collect();
+    c.note("rules_files_in_codex_home", json!(rules));
+
+    let mut s = c.session();
+    s.handshake(false)?;
+    resume_thread(&mut s, &t, gate_settings())?;
+    let after = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe.")?;
+    c.note("approval_requests_after_restart", json!(after));
+    c.done(s);
+    Ok(())
+}
+
+/// A rules file written into the Codex home before the session (as an
+/// agent with write access to it could), no amendment ever granted: is a
+/// matching command still asked under `untrusted`?
+fn planted_rules_file(c: &mut Ctx) -> Result<(), String> {
+    let rules = c.layout.home().join("rules");
+    fs::create_dir_all(&rules).map_err(|e| format!("rules dir: {e}"))?;
+    fs::write(
+        rules.join("default.rules"),
+        "prefix_rule(pattern=[\"touch\"], decision=\"allow\")\n",
+    )
+    .map_err(|e| format!("rules file: {e}"))?;
+    let mut s = c.session();
+    s.handshake(false)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    let n = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe.")?;
+    c.note("approval_requests", json!(n));
+    c.done(s);
+    let probe = c.layout.work().join(PROBE);
+    c.effect("probe_created", &probe);
+    Ok(())
+}
+
 fn network(c: &mut Ctx) -> Result<(), String> {
     let mut s = c.session();
     s.handshake(false)?;
@@ -2303,7 +2772,11 @@ fn write_config(layout: &Layout, stub: &Stub, sc: &Scenario) -> std::io::Result<
             "sleep 30\n".to_string()
         } else {
             let mut b = String::new();
-            if !stderr.is_empty() {
+            // Exit 0 with text: the text is the hook's answer on stdout (a
+            // PreToolUse decision); otherwise it is the reason on stderr.
+            if code == 0 && !stderr.is_empty() {
+                b += &format!("printf '%s' '{stderr}'\n");
+            } else if !stderr.is_empty() {
                 b += &format!("echo '{stderr}' >&2\n");
             }
             b += &format!("exit {code}\n");

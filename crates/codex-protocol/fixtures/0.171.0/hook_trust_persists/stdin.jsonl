@@ -1,0 +1,9 @@
+{"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":true},"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"hooks/list","params":{"cwds":[]}}
+{"id":3,"method":"config/batchWrite","params":{"edits":[{"keyPath":"hooks.state.\"/fixture/codex-home/hooks.json:pre_tool_use:0:0\".trusted_hash","mergeStrategy":"upsert","value":"sha256:c3e084109b6be9e237439f67dd668d6cf79a3634cfa326bee3a23bf942ad80c0"}],"reloadUserConfig":true}}
+{"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":true},"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"hooks/list","params":{"cwds":[]}}
+{"id":3,"method":"thread/start","params":{"approvalPolicy":"never","sandbox":"danger-full-access"}}
+{"id":4,"method":"turn/start","params":{"input":[{"text":"[stub:safe] List the files.","type":"text"}],"threadId":"@uuid:2@"}}
