@@ -16,6 +16,7 @@
 //! | a tool result | `ToolResult`; "may have run" results are `uncertain` |
 //! | `control_cancel_request` | `Withdraw` |
 //! | `command_lifecycle` | `Input`, by the input ID the seam gave the line's `uuid` |
+//! | the answer to `initialize` | `Ready` |
 //! | `system/init` | `TurnAnnounced` |
 //! | `result` | `TurnResult`, for the prompt that started the turn |
 //! | an interrupt's `still_queued` | `InterruptLeftQueued` |
@@ -28,13 +29,14 @@ use mitzo_claude_adapter::{
     ProcessExit as CExit, RequestId, Stopped as CStopped, ToolOutcome, Transport as CTransport,
     UserContent,
 };
-use mitzo_claude_protocol::content::MessageContent;
+use mitzo_claude_protocol::content::{ContentBlock, MessageContent, TextBlock};
 use mitzo_claude_protocol::control::{
     Allow, Deny, HookOutput, HookPermissionDecision, Initialize, PermissionResult,
 };
 use mitzo_harness::{
-    Command, Containment, Event, GateRoute, HarnessAdapter, InBandTool, InputId, InputState,
-    LaunchPlan, Limits, Process, ProcessExit, SavedState, SendError, Stopped, Transport,
+    Command, Containment, Event, GateRoute, HarnessAdapter, InBandTool, InputId, InputPart,
+    InputState, LaunchPlan, Limits, Process, ProcessExit, SavedState, SendError, Stopped,
+    Transport,
 };
 use serde_json::{Map, Value, json};
 
@@ -160,7 +162,10 @@ impl ClaudeSeam {
     /// Turn one adapter event into neutral events on the queue.
     fn absorb(&mut self, e: CEvent) {
         match e {
-            CEvent::Ready { .. } => self.ready = true,
+            CEvent::Ready { .. } => {
+                self.ready = true;
+                self.queue.push_back(Event::Ready);
+            }
             CEvent::Answered {
                 kind: HostRequestKind::Initialize,
                 answer: HostAnswer::Refused(err),
@@ -441,6 +446,30 @@ fn map_err(e: mitzo_claude_adapter::CommandError) -> SendError {
     }
 }
 
+/// An input's parts as one user message: one text block for each part, as
+/// [`mitzo_harness::frame`] renders it, in order and with nothing between.
+fn framed(parts: &[InputPart]) -> Result<MessageContent, SendError> {
+    if parts.is_empty() {
+        return Err(SendError::InvalidInput("an input has no parts".into()));
+    }
+    parts
+        .iter()
+        .map(|p| {
+            mitzo_harness::frame(p)
+                .map(|text| {
+                    ContentBlock::Text(TextBlock {
+                        text,
+                        extra: Map::new(),
+                    })
+                })
+                .ok_or_else(|| {
+                    SendError::InvalidInput(format!("origin {:?} cannot be framed", p.origin))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(MessageContent::Blocks)
+}
+
 /// A random version 4 UUID.
 fn new_uuid() -> Result<String, String> {
     use ring::rand::SecureRandom;
@@ -464,26 +493,28 @@ fn new_uuid() -> Result<String, String> {
 impl HarnessAdapter for ClaudeSeam {
     fn send(&mut self, command: Command) -> Result<(), SendError> {
         match command {
-            Command::Prompt { input, text } => {
+            Command::Prompt { input, parts } => {
+                let content = framed(&parts)?;
                 self.wait_ready()?;
                 let uuid = self.uuid_for(&input)?;
                 self.adapter
                     .submit(UserContent {
-                        content: MessageContent::Text(text),
+                        content,
                         uuid: Some(uuid),
                     })
                     .map_err(map_err)?;
                 self.prompt = Some(input);
                 Ok(())
             }
-            Command::Steer { input, turn, text } => {
+            Command::Steer { input, turn, parts } => {
                 if self.prompt.as_ref() != Some(&turn) {
                     return Err(SendError::NoTurnRunning);
                 }
+                let content = framed(&parts)?;
                 let uuid = self.uuid_for(&input)?;
                 self.adapter
                     .steer(UserContent {
-                        content: MessageContent::Text(text),
+                        content,
                         uuid: Some(uuid),
                     })
                     .map(drop)
