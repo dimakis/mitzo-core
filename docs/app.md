@@ -108,6 +108,7 @@ phone, web ──► gateway ───(owner's role)───► kernel ◄─�
 gateway ──► orchestrator        (pipeline events by cursor; his commands)
 gateway ──► work-item service   (the owner's own reads and edits)
 gateway ──► GitHub              (the owner's merge, with his own login)
+orchestrator ──► services       (a pipeline's last stage hands one wake to the inbox)
 ```
 
 Each process has its own store. The gateway reads the services' store and
@@ -741,12 +742,33 @@ delivers it. The owner's own waiting messages have the same shape and obey
 the same rules, and the gateway delivers them (section 4.5), because only
 the gateway holds his credential (rule 5).
 
+Rows come from four places: the application's own tools (a message between
+agents, a wake an agent sets), the pull-request watch, rooms, and the
+orchestrator, whose pipelines can end by waking a session. However a row
+arrives, it is handed over the same way:
+
+- **By key.** The creator gives the hand-over a key of its own (a pipeline
+  uses its run and stage). A hand-over repeated with the same key returns
+  the same row, also after either side has restarted. It never makes a
+  second row.
+- **Accepted durably, or refused with a reason.** The answer comes only
+  once the row is stored. If the inbox will not take it, for example
+  because the session is closed or does not exist, it says why, and the
+  creator decides what that means. A pipeline's stage fails.
+- **After that it is the inbox's.** The creator does not wait for the
+  session and owns nothing in it: it cannot cancel a turn, stop the
+  session or answer an approval. It can read the row's later state by its
+  key, and withdraw the row before delivery.
+
 - **Delivery is the kernel's.** A row is delivered with `turn.submit`, or
   with `turn.steer` if the session is running, the row allows it and no
   earlier steer in that turn is still unread. A row
   from an agent names the tool operation that created it, and the kernel
-  sets the origin to that agent's session. Any other row carries the
-  service's name. The application writes no provenance into the text.
+  sets the origin to that agent's session. Any other row carries the name
+  of the service that delivered it, which is the kernel's to set from the
+  caller. Which pipeline, pull request or room a row came from is on the
+  row, and the chat shows it beside the kernel's origin. The application
+  writes no provenance into the text.
 - **Delivery is driven by events, not a tick.** A row is tried when it is
   created, when its time arrives, and when the kernel reports that the
   recipient's turn ended or its session changed state. While nothing
@@ -824,8 +846,9 @@ A wake is an inbox row, and its optional time is a single due time. If it
 ever needs to repeat, it is no longer a wake. A pipeline belongs to the
 orchestrator: anything recurring, anything with more than one stage,
 anything that runs a program or a brokered model call. A pipeline's agent
-stage that delivers a turn calls the kernel itself, under its own service
-role, and does not pass through the inbox.
+stage produces a wake and hands it to the same inbox, so there is one
+deliverer too. The orchestrator never submits a turn itself: two deliverers
+would each need the rules of section 5.1, and would race on them.
 
 So "wake me at three", set by an agent, is a wake, and so is a pull-request
 event for the session that owns the pull request. "Every weekday at seven,
@@ -1111,7 +1134,7 @@ a stub model.**
 | 15 | **Services as a provider**: the tool table with each tool's class and marks; idempotency by operation ID | A handler killed after its effect and called again has one effect. While services are down, a tool call is denied as the kernel specifies and the turn goes on. A tool missing from the table cannot be called. |
 | 16 | **Work-item tools** | A change against a stale revision returns a typed conflict. A write made by today's app in between is never overwritten. A result over the bound is cut, and a ranged read returns the rest. Neither process opens the service's store. |
 | 17 | **Knowledge** | The digest in the launch record equals the digest of the compiled instructions. A new publication reaches the next instance and not a running one. With no verified publication, opening says so. The read tool names the revision it answered from. |
-| 18 | **The session inbox** | A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. An attempt paused between being stored and being handed over, while a stop drops its row and restarts a recipient that had no instance, is refused at the hand-over and never sent. One killed after its hand-over was recorded is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until its answer arrives, or the session is seen at another revision and the repeat returns the original receipt or a stale refusal. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A row withdrawn by its creator is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. After a start, services deliver nothing until the gateway has sent the current holds, so a hold placed while services were down is in force before the first delivery. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
+| 18 | **The session inbox** | A hand-over repeated with the same key returns the same row, also after a restart of either side. A hand-over the inbox will not take is refused with its reason and stores nothing. A row's state can be read by its key. A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. An attempt paused between being stored and being handed over, while a stop drops its row and restarts a recipient that had no instance, is refused at the hand-over and never sent. One killed after its hand-over was recorded is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until its answer arrives, or the session is seen at another revision and the repeat returns the original receipt or a stale refusal. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A row withdrawn by its creator is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. After a start, services deliver nothing until the gateway has sent the current holds, so a hold placed while services were down is in force before the first delivery. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
 | 19 | **Messages between agents** | A recipient with no running instance is started. A running recipient is steered when the row allows it. The recipient's input shows the sender's session as its origin. The sender's result says recorded or written, and nothing more. |
 | 20 | **Questions to the owner** | The tool returns at once. The question is in the second group of Needs you and survives restarts of both processes. The same question asked again replaces the first. The answer is kept in the gateway's store and reaches the session as the owner's input. An answer that cannot be delivered says why and can be sent again. |
 | 21 | **Seats and the seat card** | The card's counts come from kernel events alone. A worker waiting on an approval counts under "needs you". An address resolves to the seat's session. The seat's name appears once. An edit to a seat reaches services only through the gateway's channel. |
@@ -1152,8 +1175,9 @@ None of these is agreed unless its row says so.
 | One owner command that stops every session | Sections 3.8 and 4.5: "Stop all agents" is one restart for each session, each naming a revision that a busy session outruns, so an emergency stop can end "incomplete" | Open; a suggestion |
 
 **Of the orchestrator.** Its commands and events reachable by the gateway;
-its "needs the owner" items as events; and the one line on wakes in section
-5.2.
+its "needs the owner" items as events; the one line on wakes in section
+5.2; and that a pipeline's agent stage hands its wake to the inbox by run
+and stage, as section 5.1 describes, and submits no turn itself.
 
 **Of the work-item service.** Nothing new now. To be lifted out of today's
 app before retirement (section 3.6).
