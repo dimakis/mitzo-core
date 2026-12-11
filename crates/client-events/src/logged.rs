@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::cursor::Position;
 use crate::event::{Event, Scope};
@@ -17,7 +18,10 @@ use crate::ids::SessionId;
 ///  "session": "s-1", "session_revision": 7,
 ///  "type": "turn.started", "data": {...}}
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// Decoding refuses a member it does not know, in the envelope as in
+/// `data`: the event list is closed, and so is every shape in it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LoggedEvent {
     /// Where it is in the log.
     #[serde(rename = "cursor")]
@@ -54,8 +58,6 @@ pub enum InvalidEvent {
         /// The event's type.
         event_type: &'static str,
     },
-    /// The start position, which no event has.
-    StartPosition,
 }
 
 impl fmt::Display for InvalidEvent {
@@ -71,21 +73,52 @@ impl fmt::Display for InvalidEvent {
                 f,
                 "{event_type}: 'session_revision' must be present exactly when the event is session-scoped"
             ),
-            InvalidEvent::StartPosition => f.write_str("an event cannot have position c1.0.0"),
         }
     }
 }
 
 impl std::error::Error for InvalidEvent {}
 
+/// The envelope as it arrives, with no member it does not name. `flatten`
+/// cannot be combined with `deny_unknown_fields`, so the event is decoded
+/// from `type` and `data` in a second step.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    cursor: Position,
+    epoch: u64,
+    at: u64,
+    #[serde(default)]
+    session: Option<SessionId>,
+    #[serde(default)]
+    session_revision: Option<u64>,
+    #[serde(rename = "type")]
+    event_type: String,
+    data: serde_json::Value,
+}
+
+impl<'de> Deserialize<'de> for LoggedEvent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let e = Envelope::deserialize(deserializer)?;
+        let event: Event =
+            serde_json::from_value(serde_json::json!({"type": e.event_type, "data": e.data}))
+                .map_err(D::Error::custom)?;
+        Ok(LoggedEvent {
+            position: e.cursor,
+            epoch: e.epoch,
+            at: e.at,
+            session: e.session,
+            session_revision: e.session_revision,
+            event,
+        })
+    }
+}
+
 impl LoggedEvent {
     /// Checks the envelope's rules. The kernel core runs this on what it
     /// emits; the judge checks the same rules.
     pub fn check(&self) -> Result<(), InvalidEvent> {
         let event_type = self.event.type_name();
-        if self.position == Position::START {
-            return Err(InvalidEvent::StartPosition);
-        }
         let scoped = self.event.scope() == Scope::Session;
         if scoped != self.session.is_some() {
             return Err(InvalidEvent::Scope { event_type });
@@ -143,7 +176,34 @@ mod tests {
         assert!(matches!(e.check(), Err(InvalidEvent::Revision { .. })));
         e.session_revision = Some(1);
         e.check().unwrap();
-        e.position = Position::START;
-        assert_eq!(e.check(), Err(InvalidEvent::StartPosition));
+    }
+
+    #[test]
+    fn unknown_members_are_refused_at_every_level() {
+        let good = json!({"cursor": "c1.0.0", "epoch": 1, "at": 0,
+                          "type": "kernel.started", "data": {"epoch": 1}});
+        let e: LoggedEvent = serde_json::from_value(good.clone()).unwrap();
+        assert_eq!(
+            e.position,
+            Position::new(0, 0),
+            "c1.0.0 is an ordinary position"
+        );
+        let mut extra = good.clone();
+        extra["bogus"] = json!(1);
+        assert!(
+            serde_json::from_value::<LoggedEvent>(extra).is_err(),
+            "envelope"
+        );
+        let mut data = good.clone();
+        data["data"]["bogus"] = json!(1);
+        assert!(serde_json::from_value::<LoggedEvent>(data).is_err(), "data");
+        let mut missing = good;
+        missing.as_object_mut().unwrap().remove("at");
+        assert!(
+            serde_json::from_value::<LoggedEvent>(missing).is_err(),
+            "missing at"
+        );
+        let bare = json!({"type": "kernel.started", "data": {"epoch": 1}, "bogus": 1});
+        assert!(serde_json::from_value::<Event>(bare).is_err(), "bare event");
     }
 }

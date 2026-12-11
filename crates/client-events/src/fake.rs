@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::cursor::Position;
+use crate::cursor::{Cursor, Position};
 use crate::event::{Event, Group};
 use crate::hub::Hub;
 use crate::ids::{Principal, SessionId};
@@ -74,7 +74,13 @@ impl FakeSource {
         &self,
         step: Vec<(Option<SessionId>, Event)>,
     ) -> Result<Vec<LoggedEvent>, InvalidEvent> {
-        let mut st = self.lock();
+        Self::append_locked(&mut self.lock(), step)
+    }
+
+    fn append_locked(
+        st: &mut State,
+        step: Vec<(Option<SessionId>, Event)>,
+    ) -> Result<Vec<LoggedEvent>, InvalidEvent> {
         let seq = st.next_seq;
         let (epoch, at) = (st.epoch, st.clock);
         let mut bumped: HashMap<SessionId, u64> = HashMap::new();
@@ -89,7 +95,7 @@ impl FakeSource {
         }
         let mut out = Vec::with_capacity(step.len());
         for (index, (session, event)) in step.into_iter().enumerate() {
-            let index = u32::try_from(index).map_err(|_| InvalidEvent::StartPosition)?;
+            let index = u32::try_from(index).expect("a step holds fewer than 2^32 events");
             let session_revision = session.as_ref().map(|s| {
                 bumped
                     .get(s)
@@ -122,13 +128,17 @@ impl FakeSource {
     }
 
     /// Appends a step and publishes it to `hub`, as the kernel core does
-    /// after a step's flush receipt.
+    /// after a step's flush receipt. Both happen under the source's lock, so
+    /// steps committed from several threads are published in log order
+    /// (rule 3 of the seam). Publishing never calls back into the source, so
+    /// holding the lock is safe (rule 4).
     pub fn commit(
         &self,
         hub: &Hub,
         step: Vec<(Option<SessionId>, Event)>,
     ) -> Result<Vec<LoggedEvent>, InvalidEvent> {
-        let events = self.append(step)?;
+        let mut st = self.lock();
+        let events = Self::append_locked(&mut st, step)?;
         hub.publish(&events);
         Ok(events)
     }
@@ -148,20 +158,22 @@ fn moves_revision(e: &Event) -> bool {
 }
 
 impl EventSource for FakeSource {
-    fn read_after(&self, after: Position, limit: usize) -> Result<Vec<LoggedEvent>, SourceError> {
+    fn read_after(&self, after: Cursor, limit: usize) -> Result<Vec<LoggedEvent>, SourceError> {
         let st = self.lock();
         if let Some(e) = &st.fail_reads {
             return Err(e.clone());
         }
-        let from = st.events.partition_point(|e| e.position <= after);
+        let from = st
+            .events
+            .partition_point(|e| Cursor::At(e.position) <= after);
         Ok(st.events[from..].iter().take(limit).cloned().collect())
     }
 
-    fn head(&self) -> Position {
+    fn head(&self) -> Cursor {
         self.lock()
             .events
             .last()
-            .map_or(Position::START, |e| e.position)
+            .map_or(Cursor::Start, |e| Cursor::At(e.position))
     }
 
     fn session_opened_by(&self, session: &SessionId) -> Option<Principal> {

@@ -6,9 +6,13 @@
 //! continue across log generations, so a cursor from an older generation
 //! still orders correctly.
 //!
-//! On the wire a cursor is the string `c1.<seq>.<index>`, both decimal with
-//! no leading zeros. A client should treat it as a token: store it, send it
-//! back, compare two only for equality.
+//! On the wire a position is the string `c1.<seq>.<index>`, both decimal
+//! with no leading zeros. A [`Cursor`] is a position or `start`, before the
+//! first event; it is what a read returns as `next` and `head`, and what a
+//! subscription resumes after. `start` is its own token because any
+//! position, `c1.0.0` included, may be a real event. A client should treat
+//! cursors as tokens: store them, send them back, compare two only for
+//! equality.
 
 use std::fmt;
 use std::str::FromStr;
@@ -29,10 +33,6 @@ pub struct Position {
 }
 
 impl Position {
-    /// Before the first event of the log. Reading after it reads everything.
-    /// No event has this position: journal sequence numbers start at 1.
-    pub const START: Position = Position { seq: 0, index: 0 };
-
     /// Builds a position.
     pub const fn new(seq: u64, index: u32) -> Self {
         Self { seq, index }
@@ -81,6 +81,51 @@ impl From<Position> for String {
     }
 }
 
+/// A place to read after: before the first event, or after an event.
+/// Ordered: `Start` comes before every position.
+///
+/// On the wire: `"start"` or a position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Cursor {
+    /// Before the first event of the log.
+    Start,
+    /// After this event.
+    At(Position),
+}
+
+impl From<Position> for Cursor {
+    fn from(p: Position) -> Self {
+        Cursor::At(p)
+    }
+}
+
+impl fmt::Display for Cursor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Cursor::Start => f.write_str("start"),
+            Cursor::At(p) => p.fmt(f),
+        }
+    }
+}
+
+impl TryFrom<String> for Cursor {
+    type Error = InvalidValue;
+    fn try_from(s: String) -> Result<Self, InvalidValue> {
+        if s == "start" {
+            Ok(Cursor::Start)
+        } else {
+            s.parse().map(Cursor::At)
+        }
+    }
+}
+
+impl From<Cursor> for String {
+    fn from(c: Cursor) -> String {
+        c.to_string()
+    }
+}
+
 /// Where a read or a subscription starts.
 ///
 /// On the wire: `"start"`, `"head"`, or a cursor.
@@ -93,6 +138,16 @@ pub enum After {
     Head,
     /// After this event.
     Cursor(Position),
+}
+
+impl From<Cursor> for After {
+    /// Read or subscribe after a cursor the kernel returned.
+    fn from(c: Cursor) -> Self {
+        match c {
+            Cursor::Start => After::Start,
+            Cursor::At(p) => After::Cursor(p),
+        }
+    }
 }
 
 impl TryFrom<String> for After {
@@ -125,7 +180,7 @@ mod tests {
         let p = Position::new(42, 3);
         assert_eq!(p.to_string(), "c1.42.3");
         assert_eq!("c1.42.3".parse::<Position>().unwrap(), p);
-        assert_eq!("c1.0.0".parse::<Position>().unwrap(), Position::START);
+        assert_eq!("c1.0.0".parse::<Position>().unwrap(), Position::new(0, 0));
         let max = Position::new(u64::MAX, u32::MAX);
         assert_eq!(max.to_string().parse::<Position>().unwrap(), max);
     }
@@ -152,7 +207,17 @@ mod tests {
     fn positions_order_by_seq_then_index() {
         assert!(Position::new(1, 9) < Position::new(2, 0));
         assert!(Position::new(2, 0) < Position::new(2, 1));
-        assert!(Position::START < Position::new(1, 0));
+    }
+
+    #[test]
+    fn start_is_before_every_position_including_zero() {
+        assert!(Cursor::Start < Cursor::At(Position::new(0, 0)));
+        assert!(Cursor::At(Position::new(0, 0)) < Cursor::At(Position::new(0, 1)));
+        for s in ["start", "c1.0.0", "c1.9.2"] {
+            let c: Cursor = serde_json::from_value(serde_json::json!(s)).unwrap();
+            assert_eq!(serde_json::to_value(c).unwrap(), serde_json::json!(s));
+        }
+        assert!(serde_json::from_value::<Cursor>(serde_json::json!("head")).is_err());
     }
 
     #[test]

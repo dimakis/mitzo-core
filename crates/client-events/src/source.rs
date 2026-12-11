@@ -19,7 +19,7 @@
 
 use std::fmt;
 
-use crate::cursor::Position;
+use crate::cursor::Cursor;
 use crate::ids::{Principal, SessionId};
 use crate::logged::LoggedEvent;
 
@@ -45,11 +45,11 @@ impl std::error::Error for SourceError {}
 pub trait EventSource: Send + Sync {
     /// Up to `limit` durable events after `after`, in log order. Fewer than
     /// `limit` (possibly none) means the head was reached.
-    fn read_after(&self, after: Position, limit: usize) -> Result<Vec<LoggedEvent>, SourceError>;
+    fn read_after(&self, after: Cursor, limit: usize) -> Result<Vec<LoggedEvent>, SourceError>;
 
-    /// The position of the last durable event, or [`Position::START`] if the
+    /// The position of the last durable event, or [`Cursor::Start`] if the
     /// log has none.
-    fn head(&self) -> Position;
+    fn head(&self) -> Cursor;
 
     /// Who opened `session`, as recorded on its `session.opening`. `None` if
     /// the session is not known.

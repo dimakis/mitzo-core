@@ -15,7 +15,8 @@
 //!   subscriber, over an [`EventSource`] the kernel core implements;
 //! - [`fake::FakeSource`]: an in-memory source for tests and examples.
 //!
-//! The JSON schemas for the same wire live in `schemas/client/v1/`.
+//! The JSON schemas for the same wire are proposed for `schemas/client/v1/`
+//! in a separate pull request; a test that the two agree lands after both.
 
 pub mod cursor;
 pub mod event;
@@ -26,7 +27,7 @@ pub mod logged;
 pub mod rules;
 pub mod source;
 
-pub use cursor::{After, Position};
+pub use cursor::{After, Cursor, Position};
 pub use event::{Event, Group, Scope};
 pub use hub::{
     CloseReason, Delivery, Hub, HubConfig, Page, ReadRefusal, ReadRequest, SubscribeRequest,

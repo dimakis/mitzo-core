@@ -532,7 +532,9 @@ pub struct SessionQuiesced {
 pub struct SessionUnavailable {
     /// Why.
     pub reason: UnavailableReason,
-    /// The marker directory, for the owner.
+    /// The marker directory, which the owner needs to retry or abandon
+    /// (row S6). It is state, not content: a service that serves the
+    /// session reads it too.
     pub marker_dir: String,
 }
 
@@ -540,7 +542,9 @@ pub struct SessionUnavailable {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionAbandoned {
-    /// The marker directory, for the owner.
+    /// The marker directory, which the owner may still need after a reboot
+    /// (step R1). It is state, not content: a service that serves the
+    /// session reads it too.
     pub marker_dir: String,
 }
 
@@ -1037,7 +1041,7 @@ macro_rules! events {
     ($($(#[$vm:meta])* $var:ident($data:ty) = $s:literal, $group:ident, $scope:ident;)+) => {
         /// One event of the closed list. On the wire: `{"type": ..., "data": {...}}`.
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[serde(tag = "type", content = "data")]
+        #[serde(tag = "type", content = "data", deny_unknown_fields)]
         pub enum Event {
             $($(#[$vm])* #[serde(rename = $s)] $var($data),)+
         }

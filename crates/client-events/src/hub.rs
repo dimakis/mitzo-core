@@ -13,13 +13,18 @@
 //! it subscribed; events published meanwhile wait in its buffer. So a long
 //! catch-up costs the kernel nothing, and a subscriber that catches up too
 //! slowly to keep its buffer is dropped like any other.
+//!
+//! **Failures are visible.** A source that breaks the seam's rules (a gap
+//! below its head, positions out of order, a step published out of order)
+//! ends the read or the subscription with `read_failed`; nothing is skipped
+//! in silence.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use crate::cursor::{After, Position};
+use crate::cursor::{After, Cursor};
 use crate::event::Event;
 use crate::ids::{Principal, SessionId};
 use crate::logged::LoggedEvent;
@@ -36,7 +41,7 @@ pub struct HubConfig {
     /// Most events one read examines, visible or not. A read that reaches
     /// it returns what it has, with `next` past everything it examined.
     pub max_scan: usize,
-    /// Most live subscriptions at once.
+    /// Most live subscriptions at once. One that has ended does not count.
     pub max_subscribers: usize,
 }
 
@@ -65,11 +70,12 @@ pub enum ReadRefusal {
     /// The cursor is after the log's head: it is not from this log.
     CursorAhead {
         /// The head.
-        head: Position,
+        head: Cursor,
     },
     /// Too many live subscriptions.
     Limit,
-    /// The source failed. Diagnostic detail stays in the kernel's log.
+    /// The source failed, or broke the seam's rules. Diagnostic detail stays
+    /// in the kernel's log.
     ReadFailed(SourceError),
 }
 
@@ -127,10 +133,12 @@ pub struct Page {
     /// The events, in log order.
     pub events: Vec<LoggedEvent>,
     /// Read after this next time. Past every event the read examined,
-    /// including ones this reader may not see.
-    pub next: Position,
-    /// The log's head when the read began. `next == head`: nothing more yet.
-    pub head: Position,
+    /// including ones this reader may not see; `start` if it examined none
+    /// and started there.
+    pub next: Cursor,
+    /// The log's head when the read began; `start` for an empty log.
+    /// `next == head`: nothing more yet.
+    pub head: Cursor,
 }
 
 /// `event.subscribe`'s request.
@@ -170,14 +178,14 @@ pub enum Delivery {
     /// after `resume_after`, the last position it was given or skipped.
     Dropped {
         /// Resume after this.
-        resume_after: Position,
+        resume_after: Cursor,
     },
     /// The subscription was ended by the hub. Resume after `resume_after`.
     Closed {
         /// Why.
         reason: CloseReason,
         /// Resume after this.
-        resume_after: Position,
+        resume_after: Cursor,
     },
 }
 
@@ -201,16 +209,46 @@ struct SubShared {
     /// The head read just after it registered. Catch-up reads up to here;
     /// publish buffers only what is after it. Until it is set, publish
     /// buffers everything and the delivery skips what catch-up covered.
-    live_floor: OnceLock<Position>,
+    live_floor: OnceLock<Cursor>,
     state: Mutex<SubState>,
     ready: Condvar,
 }
 
+impl SubShared {
+    fn ended(&self) -> bool {
+        lock(&self.state).end.is_some()
+    }
+}
+
+/// The read rules and the subscribers, under one lock, so that a change of
+/// rules and a new subscription are ordered: a subscription registers under
+/// the rules it was authorised by, or not at all.
+#[derive(Debug)]
+struct Registry {
+    rules: ReadRules,
+    /// Goes up with every change of rules.
+    generation: u64,
+    shut: bool,
+    subscribers: Vec<Weak<SubShared>>,
+}
+
+impl Registry {
+    /// Forgets subscriptions that were dropped, and returns how many are
+    /// still live (not ended).
+    fn prune(&mut self) -> usize {
+        self.subscribers.retain(|w| w.strong_count() > 0);
+        self.subscribers
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|s| !s.ended())
+            .count()
+    }
+}
+
 struct Inner {
     source: Arc<dyn EventSource>,
-    rules: RwLock<ReadRules>,
     config: HubConfig,
-    subscribers: Mutex<Vec<Weak<SubShared>>>,
+    registry: Mutex<Registry>,
     /// Who opened each session, once known. A session's opener never changes.
     openers: Mutex<HashMap<SessionId, Principal>>,
 }
@@ -229,6 +267,14 @@ impl fmt::Debug for Inner {
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+fn broken(stage: &'static str, detail: String) -> ReadRefusal {
+    ReadRefusal::ReadFailed(SourceError { stage, detail })
+}
+
+/// How many times `subscribe` re-authorises when the rules change under it
+/// before it gives up with `read_failed`.
+const RULE_RACE_RETRIES: usize = 8;
 
 /// The event hub: reads, subscriptions and publishing, over one source.
 #[derive(Debug, Clone)]
@@ -250,9 +296,13 @@ impl Hub {
         Self {
             inner: Arc::new(Inner {
                 source,
-                rules: RwLock::new(rules),
                 config,
-                subscribers: Mutex::new(Vec::new()),
+                registry: Mutex::new(Registry {
+                    rules,
+                    generation: 0,
+                    shut: false,
+                    subscribers: Vec::new(),
+                }),
                 openers: Mutex::new(HashMap::new()),
             }),
         }
@@ -265,33 +315,36 @@ impl Hub {
 
     /// The read rules in force.
     pub fn rules(&self) -> ReadRules {
-        self.inner
-            .rules
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock(&self.inner.registry).rules.clone()
+    }
+
+    fn rules_and_generation(&self) -> (ReadRules, u64) {
+        let reg = lock(&self.inner.registry);
+        (reg.rules.clone(), reg.generation)
     }
 
     /// Replaces the read rules. Every subscription that is not the owner's
-    /// is closed with [`CloseReason::RulesChanged`], so none keeps reading
-    /// under rules that no longer hold.
+    /// is closed with [`CloseReason::RulesChanged`], in the same critical
+    /// section, so none keeps reading under rules that no longer hold.
     pub fn set_rules(&self, rules: ReadRules) {
-        *self
-            .inner
-            .rules
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = rules;
-        self.close_where(CloseReason::RulesChanged, |s| s.reader != Reader::Owner);
+        let mut reg = lock(&self.inner.registry);
+        reg.rules = rules;
+        reg.generation += 1;
+        Self::close_where(&reg, CloseReason::RulesChanged, |s| {
+            s.reader != Reader::Owner
+        });
     }
 
-    /// Ends every subscription with [`CloseReason::Shutdown`].
+    /// Ends every subscription with [`CloseReason::Shutdown`]. A subscription
+    /// made afterwards ends at once, the same way.
     pub fn shutdown(&self) {
-        self.close_where(CloseReason::Shutdown, |_| true);
+        let mut reg = lock(&self.inner.registry);
+        reg.shut = true;
+        Self::close_where(&reg, CloseReason::Shutdown, |_| true);
     }
 
-    fn close_where(&self, reason: CloseReason, pick: impl Fn(&SubShared) -> bool) {
-        let subs = lock(&self.inner.subscribers);
-        for sub in subs.iter().filter_map(Weak::upgrade) {
+    fn close_where(reg: &Registry, reason: CloseReason, pick: impl Fn(&SubShared) -> bool) {
+        for sub in reg.subscribers.iter().filter_map(Weak::upgrade) {
             if pick(&sub) {
                 let mut st = lock(&sub.state);
                 if st.end.is_none() {
@@ -302,11 +355,9 @@ impl Hub {
         }
     }
 
-    /// The number of live subscriptions.
+    /// The number of live subscriptions: subscribed, not dropped, not ended.
     pub fn subscriber_count(&self) -> usize {
-        let mut subs = lock(&self.inner.subscribers);
-        subs.retain(|w| w.strong_count() > 0);
-        subs.len()
+        lock(&self.inner.registry).prune()
     }
 
     /// Delivers a durable step's events to the subscribers. Called by the
@@ -327,13 +378,16 @@ impl Hub {
                 }
             }
         }
-        let mut subs = lock(&self.inner.subscribers);
-        subs.retain(|w| w.strong_count() > 0);
-        for sub in subs.iter().filter_map(Weak::upgrade) {
+        let mut reg = lock(&self.inner.registry);
+        reg.subscribers.retain(|w| w.strong_count() > 0);
+        for sub in reg.subscribers.iter().filter_map(Weak::upgrade) {
             let wanted: Vec<&Arc<LoggedEvent>> = shared
                 .iter()
                 .filter(|e| {
-                    sub.live_floor.get().is_none_or(|f| e.position > *f) && self.prefilter(&sub, e)
+                    sub.live_floor
+                        .get()
+                        .is_none_or(|f| Cursor::At(e.position) > *f)
+                        && self.prefilter(&sub, e)
                 })
                 .collect();
             if wanted.is_empty() {
@@ -414,12 +468,12 @@ impl Hub {
         Ok(())
     }
 
-    fn resolve(after: After, head: Position) -> Result<Position, ReadRefusal> {
+    fn resolve(after: After, head: Cursor) -> Result<Cursor, ReadRefusal> {
         match after {
-            After::Start => Ok(Position::START),
+            After::Start => Ok(Cursor::Start),
             After::Head => Ok(head),
-            After::Cursor(p) if p > head => Err(ReadRefusal::CursorAhead { head }),
-            After::Cursor(p) => Ok(p),
+            After::Cursor(p) if Cursor::At(p) > head => Err(ReadRefusal::CursorAhead { head }),
+            After::Cursor(p) => Ok(Cursor::At(p)),
         }
     }
 
@@ -444,10 +498,10 @@ impl Hub {
         reader: &Reader,
         rules: &ReadRules,
         filter: &Filter,
-        start: Position,
-        upto: Position,
+        start: Cursor,
+        upto: Cursor,
         limit: usize,
-    ) -> Result<(Vec<LoggedEvent>, Position), ReadRefusal> {
+    ) -> Result<(Vec<LoggedEvent>, Cursor), ReadRefusal> {
         let max_scan = self.inner.config.max_scan;
         let mut out = Vec::new();
         let mut cursor = start;
@@ -460,22 +514,31 @@ impl Hub {
                 .read_after(cursor, chunk)
                 .map_err(ReadRefusal::ReadFailed)?;
             if batch.is_empty() {
-                return Err(ReadRefusal::ReadFailed(SourceError {
-                    stage: "read_gap",
-                    detail: format!("source returned nothing after {cursor} below its head {upto}"),
-                }));
+                return Err(broken(
+                    "read_gap",
+                    format!("source returned nothing after {cursor} below its head {upto}"),
+                ));
             }
             for e in &batch {
-                if e.position <= cursor {
-                    return Err(ReadRefusal::ReadFailed(SourceError {
-                        stage: "read_order",
-                        detail: format!("source returned {} after {}", e.position, cursor),
-                    }));
+                let at = Cursor::At(e.position);
+                if at <= cursor {
+                    return Err(broken(
+                        "read_order",
+                        format!("source returned {} after {cursor}", e.position),
+                    ));
                 }
-                if e.position > upto {
-                    break 'outer;
+                if at > upto {
+                    // The head is an event, so something at or before it
+                    // follows the cursor. The source skipped it.
+                    return Err(broken(
+                        "read_gap",
+                        format!(
+                            "source returned {} after {cursor}, past its head {upto}",
+                            e.position
+                        ),
+                    ));
                 }
-                cursor = e.position;
+                cursor = at;
                 scanned += 1;
                 if filter.matches(e)
                     && let Some(v) = self.visible(reader, rules, e)
@@ -485,7 +548,7 @@ impl Hub {
                         break 'outer;
                     }
                 }
-                if scanned == max_scan {
+                if scanned == max_scan || cursor == upto {
                     break 'outer;
                 }
             }
@@ -499,29 +562,47 @@ impl Hub {
         reader: &Reader,
         req: &SubscribeRequest,
     ) -> Result<Subscription, ReadRefusal> {
-        let rules = self.rules();
-        self.authorize(reader, &rules, &req.filter)?;
-        let mut subs = lock(&self.inner.subscribers);
-        subs.retain(|w| w.strong_count() > 0);
-        if subs.len() >= self.inner.config.max_subscribers {
-            return Err(ReadRefusal::Limit);
-        }
-        let shared = Arc::new(SubShared {
-            reader: reader.clone(),
-            filter: req.filter.clone(),
-            rules,
-            live_floor: OnceLock::new(),
-            state: Mutex::new(SubState {
-                queue: VecDeque::new(),
-                end: None,
-            }),
-            ready: Condvar::new(),
-        });
-        subs.push(Arc::downgrade(&shared));
-        drop(subs);
-        // Register first, then read the head, with no hub lock held: the core
-        // may hold its own lock while it publishes (rule 4), so reading the
-        // source under the subscribers lock could deadlock. Any step
+        let mut attempt = 0;
+        let shared = loop {
+            // Authorise outside the lock: it may ask the source who opened a
+            // session, and the source must never be read under a hub lock
+            // (rule 4). Then register only if the rules are still the ones
+            // it was authorised by.
+            let (rules, generation) = self.rules_and_generation();
+            self.authorize(reader, &rules, &req.filter)?;
+            let mut reg = lock(&self.inner.registry);
+            if reg.generation != generation {
+                drop(reg);
+                attempt += 1;
+                if attempt >= RULE_RACE_RETRIES {
+                    return Err(broken(
+                        "rules_changing",
+                        "the read rules kept changing while subscribing".into(),
+                    ));
+                }
+                continue;
+            }
+            if reg.prune() >= self.inner.config.max_subscribers {
+                return Err(ReadRefusal::Limit);
+            }
+            let end = reg.shut.then_some(End::Closed(CloseReason::Shutdown));
+            let shared = Arc::new(SubShared {
+                reader: reader.clone(),
+                filter: req.filter.clone(),
+                rules,
+                live_floor: OnceLock::new(),
+                state: Mutex::new(SubState {
+                    queue: VecDeque::new(),
+                    end,
+                }),
+                ready: Condvar::new(),
+            });
+            reg.subscribers.push(Arc::downgrade(&shared));
+            break shared;
+        };
+        // Registered first, then read the head, with no hub lock held: the
+        // core may hold its own lock while it publishes (rule 4), so reading
+        // the source under the registry lock could deadlock. Any step
         // published before registering is within this head (rule 2); any
         // published after is buffered, and the delivery skips those that
         // catch-up already covers.
@@ -534,6 +615,7 @@ impl Hub {
             floor,
             cursor: start,
             finished: false,
+            fault: None,
         })
     }
 }
@@ -544,16 +626,23 @@ pub struct Subscription {
     hub: Hub,
     shared: Arc<SubShared>,
     /// The head just after it registered: catch-up reads up to here.
-    floor: Position,
+    floor: Cursor,
     /// The last position given to or skipped for this subscriber.
-    cursor: Position,
+    cursor: Cursor,
     finished: bool,
+    /// A fault that ended it; every later call returns it again.
+    fault: Option<ReadRefusal>,
 }
 
 impl Subscription {
     /// The last position delivered or skipped: where to resume after.
-    pub fn cursor(&self) -> Position {
+    pub fn cursor(&self) -> Cursor {
         self.cursor
+    }
+
+    /// The log's head just after it subscribed: catch-up reads up to here.
+    pub fn floor(&self) -> Cursor {
+        self.floor
     }
 
     /// Whether it is still catching up from the log.
@@ -563,8 +652,14 @@ impl Subscription {
 
     /// The next delivery, waiting up to `timeout` (`None`: no limit).
     /// `Ok(None)`: nothing within the timeout. After `Dropped` or `Closed`,
-    /// every call returns the same end again.
+    /// every call returns the same end again. A source or publisher that
+    /// broke the seam's rules ends it with `read_failed`, returned from
+    /// every later call too; a failed catch-up read is returned and can be
+    /// retried.
     pub fn next(&mut self, timeout: Option<Duration>) -> Result<Option<Delivery>, ReadRefusal> {
+        if let Some(fault) = &self.fault {
+            return Err(fault.clone());
+        }
         let deadline = timeout.map(|t| Instant::now() + t);
         while self.catching_up() {
             let st_end = lock(&self.shared.state).end;
@@ -625,11 +720,27 @@ impl Subscription {
             };
             let mut out = Vec::with_capacity(popped.len());
             for e in &popped {
-                if e.position <= self.cursor {
+                let at = Cursor::At(e.position);
+                if at <= self.floor {
                     // Buffered before the floor was set; catch-up gave it.
                     continue;
                 }
-                self.cursor = e.position;
+                if at <= self.cursor {
+                    // After the floor yet not after what was delivered: the
+                    // publisher broke rule 3. End visibly, never skip.
+                    let fault = broken(
+                        "publish_order",
+                        format!("{} published after {}", e.position, self.cursor),
+                    );
+                    self.finished = true;
+                    self.fault = Some(fault.clone());
+                    // Deliver what was valid before it; the fault comes next.
+                    if out.is_empty() {
+                        return Err(fault);
+                    }
+                    return Ok(Some(Delivery::Events(out)));
+                }
+                self.cursor = at;
                 if let Some(v) = self.hub.visible(&self.shared.reader, &self.shared.rules, e) {
                     out.push(v);
                 }
@@ -653,7 +764,7 @@ impl Subscription {
         }
     }
 
-    /// Whether it has ended (dropped or closed).
+    /// Whether it has ended (dropped, closed, or ended by a fault).
     pub fn is_finished(&self) -> bool {
         self.finished
     }

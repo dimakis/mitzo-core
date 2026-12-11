@@ -60,7 +60,7 @@ fn read_all(hub: &Hub, reader: &Reader, filter: Filter) -> Vec<LoggedEvent> {
         if page.next == page.head {
             return out;
         }
-        after = After::Cursor(page.next);
+        after = After::from(page.next);
     }
 }
 
@@ -97,13 +97,13 @@ fn a_page_says_where_to_read_next() {
         )
         .unwrap();
     assert_eq!(page.events.len(), 2);
-    assert_eq!(page.next, page.events[1].position);
-    assert_eq!(page.head, src.all().last().unwrap().position);
+    assert_eq!(page.next, Cursor::At(page.events[1].position));
+    assert_eq!(page.head, Cursor::At(src.all().last().unwrap().position));
     let rest = hub
         .read(
             &Reader::Owner,
             &ReadRequest {
-                after: After::Cursor(page.next),
+                after: After::from(page.next),
                 filter: Filter::all(),
                 limit: None,
             },
@@ -262,7 +262,10 @@ fn a_cursor_after_the_head_is_refused() {
     let (src, hub) = setup(ReadRules::default(), HubConfig::default());
     seed(&src, &hub);
     let head = src.head();
-    let ahead = Position::new(head.seq + 1, 0);
+    let Cursor::At(last) = head else {
+        panic!("seeded log is empty")
+    };
+    let ahead = Position::new(last.seq + 1, 0);
     let req = ReadRequest {
         after: After::Cursor(ahead),
         filter: Filter::all(),
@@ -347,7 +350,7 @@ fn a_scan_limit_bounds_one_read_and_still_advances() {
         if page.next == page.head {
             break;
         }
-        after = After::Cursor(page.next);
+        after = After::from(page.next);
     }
     assert!(reads > 1);
     assert_eq!(seen.len(), 5);
@@ -460,7 +463,7 @@ fn a_subscriber_that_falls_behind_is_dropped_and_loses_nothing() {
         }
     };
     assert_eq!(got.len(), 4, "the buffer's contents are still delivered");
-    assert_eq!(resume_after, got[3].position);
+    assert_eq!(resume_after, Cursor::At(got[3].position));
     assert!(sub.is_finished());
     assert_eq!(
         sub.next(NOW).unwrap(),
@@ -472,7 +475,7 @@ fn a_subscriber_that_falls_behind_is_dropped_and_loses_nothing() {
         .read(
             &Reader::Owner,
             &ReadRequest {
-                after: After::Cursor(resume_after),
+                after: After::from(resume_after),
                 filter: Filter::all(),
                 limit: None,
             },
@@ -491,7 +494,7 @@ fn publish_never_waits_for_a_subscriber() {
             ..HubConfig::default()
         },
     );
-    let _stalled: Vec<Subscription> = (0..16)
+    let mut stalled: Vec<Subscription> = (0..16)
         .map(|_| {
             hub.subscribe(
                 &Reader::Owner,
@@ -509,7 +512,151 @@ fn publish_never_waits_for_a_subscriber() {
         src.commit(&hub, vec![s("s-own", ended(&format!("t-{n}")))])
             .unwrap();
     }
-    assert_eq!(hub.subscriber_count(), 16);
+    // Every one was dropped, and an ended subscription no longer counts
+    // against the limit, even before its holder lets it go.
+    assert_eq!(hub.subscriber_count(), 0);
+    for sub in &mut stalled {
+        let mut last = None;
+        while let Some(d) = sub.next(NOW).unwrap() {
+            if !matches!(d, Delivery::Events(_)) {
+                last = Some(d);
+                break;
+            }
+        }
+        assert!(matches!(last, Some(Delivery::Dropped { .. })), "{last:?}");
+    }
+}
+
+#[test]
+fn rule_changes_and_subscribes_racing_never_leave_old_rules_running() {
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    seed(&src, &hub);
+    let narrowed = ReadRules {
+        opened_by_self: false,
+        ..ReadRules::default()
+    };
+    for _ in 0..200 {
+        hub.set_rules(ReadRules::default());
+        let racer = {
+            let (hub, narrowed) = (hub.clone(), narrowed.clone());
+            thread::spawn(move || hub.set_rules(narrowed))
+        };
+        let sub = hub.subscribe(
+            &service(),
+            &SubscribeRequest {
+                after: After::Head,
+                filter: Filter::all(),
+            },
+        );
+        racer.join().unwrap();
+        // Either it registered before the change and was closed by it, or
+        // it registered after and runs under the narrowed rules: then it
+        // sees nothing of s-svc.
+        if let Ok(mut sub) = sub {
+            src.commit(&hub, vec![s("s-svc", ended("t-race"))]).unwrap();
+            match sub.next(NOW).unwrap() {
+                None | Some(Delivery::Closed { .. }) => {}
+                Some(Delivery::Events(es)) => {
+                    let Some(Delivery::Closed { .. }) = sub.next(NOW).unwrap() else {
+                        panic!("delivered under replaced rules: {es:?}");
+                    };
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_subscribe_after_shutdown_ends_at_once() {
+    let (_src, hub) = setup(ReadRules::default(), HubConfig::default());
+    hub.shutdown();
+    let mut sub = hub
+        .subscribe(
+            &Reader::Owner,
+            &SubscribeRequest {
+                after: After::Head,
+                filter: Filter::all(),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        sub.next(T).unwrap(),
+        Some(Delivery::Closed {
+            reason: CloseReason::Shutdown,
+            ..
+        })
+    ));
+}
+
+/// A source that breaks the seam's rules is reported, never skipped in
+/// silence: a gap past the head on a read, and a step published out of
+/// order to a subscriber.
+#[test]
+fn seam_violations_are_reported_as_read_failed() {
+    use std::sync::Mutex;
+
+    struct Gappy {
+        inner: FakeSource,
+        skip_first: Mutex<bool>,
+    }
+    impl EventSource for Gappy {
+        fn read_after(&self, after: Cursor, limit: usize) -> Result<Vec<LoggedEvent>, SourceError> {
+            let mut all = self.inner.read_after(after, limit + 1)?;
+            if *self.skip_first.lock().unwrap() && !all.is_empty() {
+                all.remove(0);
+            }
+            Ok(all)
+        }
+        fn head(&self) -> Cursor {
+            // Claims the first event is the head, then returns a later one.
+            self.inner.read_after(Cursor::Start, 1).unwrap()[0]
+                .position
+                .into()
+        }
+        fn session_opened_by(&self, s: &SessionId) -> Option<Principal> {
+            self.inner.session_opened_by(s)
+        }
+    }
+    let gappy = Arc::new(Gappy {
+        inner: FakeSource::new(1, 0),
+        skip_first: Mutex::new(true),
+    });
+    gappy.inner.append(vec![i(kernel_started(1))]).unwrap();
+    gappy.inner.append(vec![i(kernel_started(1))]).unwrap();
+    let hub = Hub::new(gappy.clone(), ReadRules::default(), HubConfig::default());
+    let req = ReadRequest {
+        after: After::Start,
+        filter: Filter::all(),
+        limit: None,
+    };
+    assert!(
+        matches!(hub.read(&Reader::Owner, &req), Err(ReadRefusal::ReadFailed(e)) if e.stage == "read_gap"),
+        "an event past the head with the head's event missing"
+    );
+
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    let mut sub = hub
+        .subscribe(
+            &Reader::Owner,
+            &SubscribeRequest {
+                after: After::Head,
+                filter: Filter::all(),
+            },
+        )
+        .unwrap();
+    let first = src.append(vec![s("s-own", ended("t-1"))]).unwrap();
+    let second = src.append(vec![s("s-own", ended("t-2"))]).unwrap();
+    hub.publish(&second);
+    hub.publish(&first);
+    assert!(matches!(sub.next(T).unwrap(), Some(Delivery::Events(_))));
+    let fault = sub.next(T).unwrap_err();
+    assert!(
+        matches!(&fault, ReadRefusal::ReadFailed(e) if e.stage == "publish_order"),
+        "{fault:?}"
+    );
+    assert_eq!(sub.next(NOW).unwrap_err(), fault, "the fault is sticky");
+    assert!(sub.is_finished());
 }
 
 #[test]
@@ -659,7 +806,7 @@ fn a_client_that_goes_away_changes_nothing_and_reads_on_from_its_cursor() {
         .subscribe(
             &Reader::Owner,
             &SubscribeRequest {
-                after: After::Cursor(cursor),
+                after: After::from(cursor),
                 filter: Filter::all(),
             },
         )
@@ -730,7 +877,7 @@ fn concurrent_publish_and_subscribe_lose_and_repeat_nothing() {
         }
         publisher.join().unwrap();
         let after = resume.unwrap_or(sub.cursor());
-        let mut next = After::Cursor(after);
+        let mut next = After::from(after);
         loop {
             let page = hub
                 .read(
@@ -746,7 +893,7 @@ fn concurrent_publish_and_subscribe_lose_and_repeat_nothing() {
             if page.next == page.head {
                 break;
             }
-            next = After::Cursor(page.next);
+            next = After::from(page.next);
         }
         assert_eq!(got, src.all(), "buffer {buffer}");
     }
@@ -765,15 +912,11 @@ fn subscribing_while_the_core_publishes_under_its_lock_does_not_deadlock() {
         inner: FakeSource,
     }
     impl EventSource for LockingSource {
-        fn read_after(
-            &self,
-            after: Position,
-            limit: usize,
-        ) -> Result<Vec<LoggedEvent>, SourceError> {
+        fn read_after(&self, after: Cursor, limit: usize) -> Result<Vec<LoggedEvent>, SourceError> {
             let _g = self.core.lock().unwrap();
             self.inner.read_after(after, limit)
         }
-        fn head(&self) -> Position {
+        fn head(&self) -> Cursor {
             let _g = self.core.lock().unwrap();
             self.inner.head()
         }
