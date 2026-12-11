@@ -837,21 +837,9 @@ impl<S: Storage> Kernel<S> {
     ) -> Result<Origin, Refusal> {
         match (caller, operation) {
             (Caller::Owner, _) => Ok(Origin::Owner),
-            // Interim, see r21 question (with the provider's, below): the
-            // role table (section 3.5, rule `ROLE-send`) lets a service send
-            // `turn.submit` and `turn.steer` and names no target, and the
-            // service read rule (section 3.12) only says that submitting to a
-            // session does not make a service one that serves it. Neither
-            // says a service may put input into any session, so it fails
-            // closed: only a session the configuration names for it, the
-            // list decision D2 uses. Anything else is `forbidden`.
-            (Caller::Service(name), _) => {
-                if self.provider_may_reach(name, target) {
-                    Ok(Origin::Service { name: name.clone() })
-                } else {
-                    Err(Refusal::Forbidden)
-                }
-            }
+            // Step 3 has checked that a service may reach `target`
+            // (`provider_may_reach`).
+            (Caller::Service(name), _) => Ok(Origin::Service { name: name.clone() }),
             // Section 3.5, "How `agent:<session>` is set": a provider names
             // the operation it is serving; it must have been dispatched to
             // that provider, in flight or completed ("a completed operation
@@ -869,15 +857,10 @@ impl<S: Storage> Kernel<S> {
                             && matches!(o.state, OpState::Dispatching | OpState::Completed)
                     })
                     .ok_or(Refusal::Forbidden)?;
-                // Interim, see r21 question: the note does not say which
-                // sessions a provider may put input into (section 3.5's origin
-                // rule; rule `ROLE-send`). It fails closed: only a session the
-                // installation's configuration names for that name, the list
-                // decision D2 and the service read rule use (section 3.12,
-                // "One namespace of names"). Anything else is `forbidden`.
-                if !self.provider_may_reach(name, target) {
-                    return Err(Refusal::Forbidden);
-                }
+                // Step 3 has checked that the provider may reach `target`; a
+                // second look here keeps the origin from ever naming a
+                // session's input it may not give.
+                debug_assert!(self.provider_may_reach(name, target));
                 Ok(Origin::Agent { session: o.session })
             }
             // Rule `ROLE-send`: a provider's input names the operation it
@@ -890,8 +873,14 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// Which sessions a configured name's input may go to, as a provider or
-    /// as a service: those the installation's configuration names for it
-    /// (see [`origin`](Self::origin)).
+    /// as a service, checked at step 3 (section 3.6). Interim, see r21
+    /// question: the role table (section 3.5, rule `ROLE-send`) names no
+    /// target for a service's or a provider's submit or steer, section 3.5's
+    /// origin rule says only which operation a provider must name, and the
+    /// service read rule (section 3.12) only says that submitting to a
+    /// session does not make a service one that serves it. So it fails
+    /// closed: only a session the installation's configuration names for
+    /// that name, the list decision D2 uses ("One namespace of names").
     pub(super) fn provider_may_reach(&self, name: &ProviderName, target: SessionId) -> bool {
         self.cfg
             .services

@@ -776,14 +776,21 @@ impl<S: Storage> Kernel<S> {
                     operation: Some(_), ..
                 },
             ) => Err(Refusal::Invalid),
+            // Which sessions a service's or a provider's input may go to is
+            // role authority, decided here at step 3, before duplicates, the
+            // revision or the session's existence are looked at: a session it
+            // may not reach is `forbidden` whether or not it exists, and
+            // nothing else about it is told (section 3.6, step 3; interim,
+            // see r21 question, in `provider_may_reach`).
             (
-                Caller::Service(_) | Caller::Provider(_),
+                Caller::Service(name) | Caller::Provider(name),
                 Command::SubmitTurn {
+                    session,
                     start: None,
                     seed: None,
                     ..
                 },
-            ) => Ok(()),
+            ) => self.reach(name, *session),
             // Decision D2: the one restart a service may send sets a fresh
             // start and a seed, nothing else, names the session revision, and
             // is for a session configuration names for that service.
@@ -809,6 +816,15 @@ impl<S: Storage> Kernel<S> {
             // provider's `session.open` with no `opened_for` (rule
             // `OPEN-provider-only-for`; `opened_for` is not built yet).
             _ => Err(Refusal::Forbidden),
+        }
+    }
+
+    /// Step 3: whether `name` may put input into `session`.
+    fn reach(&self, name: &ProviderName, session: SessionId) -> Result<(), Refusal> {
+        if self.provider_may_reach(name, session) {
+            Ok(())
+        } else {
+            Err(Refusal::Forbidden)
         }
     }
 

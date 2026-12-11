@@ -1204,3 +1204,54 @@ fn origin_a_services_submit_goes_only_to_a_session_configured_for_it() {
         })
     );
 }
+
+/// CEN-C65A3205285A: which sessions a service or a provider may reach is
+/// decided at step 3, so a session it may not reach is `forbidden` whether
+/// or not it exists, and whatever revision it names; only a reachable
+/// session's revision is judged (`stale`).
+#[test]
+fn step_3_an_unreachable_session_is_forbidden_before_its_existence_or_revision_is_judged() {
+    let mut rig = Rig::new();
+    let named = rig.open_ready();
+    let other = rig.open_ready();
+    assert_eq!(
+        named,
+        SessionId(1),
+        "the session configured for the service"
+    );
+    let submit = |s: SessionId, expect: u64| json!({"method": "turn.submit", "session": s, "expect": expect, "prompt": "hi"});
+    let good = rig.rev(other).0;
+    let steps = rig.events.steps().len();
+    for (s, expect, what) in [
+        (other, good, "exists, right revision"),
+        (other, good + 7, "exists, wrong revision"),
+        (SessionId(99), 1, "does not exist"),
+    ] {
+        assert_eq!(
+            rig.send_as(&service(), submit(s, expect)),
+            Err(Refusal::Forbidden),
+            "service: {what}"
+        );
+        assert_eq!(
+            rig.send_as(&Caller::Provider(provider()), submit(s, expect)),
+            Err(Refusal::Forbidden),
+            "provider: {what}"
+        );
+    }
+    assert_eq!(rig.events.steps().len(), steps);
+    // A reachable session's wrong revision is judged at step 6.
+    let wrong = rig.rev(named).0 + 7;
+    assert_eq!(
+        rig.send_as(&service(), submit(named, wrong)),
+        Err(Refusal::Stale)
+    );
+    // The same command ID from the owner and then from a service that may
+    // not reach the session: the service is told `forbidden`, never the
+    // owner's receipt or a `mismatch`.
+    let raw = rig.raw("probe", submit(other, rig.rev(other).0));
+    receipt(rig.kernel.command(&Caller::Owner, &raw, rig.now));
+    assert_eq!(
+        rig.kernel.command(&service(), &raw, rig.now),
+        Err(Refusal::Forbidden)
+    );
+}
