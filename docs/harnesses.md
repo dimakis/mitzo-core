@@ -21,7 +21,8 @@ Code's messages. This document fills in those seams.
 | Where is the seam between the kernel and a harness? | One neutral set of events and commands, in a new shared crate `mitzo-harness`. The kernel's ports use it, each adapter maps its harness onto it, and the admission suites drive it. It is the kernel's existing `HarnessEvent` and `HarnessAction` (pull request 38), moved and completed. Section 3. |
 | What is shared and what is per harness? | Shared: the neutral types, the stdio driver, the process and containment end, codec helpers, the relay, the stub model, the admission suites. Per harness: a codec crate, a protocol state machine, a launch plan and a descriptor. Section 3.4. |
 | How is Codex driven? | `codex app-server` over stdio. `codex exec --json` cannot carry the gate. Section 4.1. |
-| Can a Codex tool call be stopped before its effect? | A command that Codex does not class as safe: yes, by an approval request, observed. A command it classes as safe: not yet shown, and probably not by approvals alone. That is the one finding that can keep Codex out. Section 4.3. |
+| Can a Codex tool call be stopped before its effect? | Yes, by its approval requests, under one approval policy only (`untrusted`): every command, a directory listing included, and every patch asked first, observed against a stub. Still to be shown under the profile. Section 4.3. |
+| What does Codex do differently that the kernel must know? | An interrupt does not stop a command that is already running, and a steer that loses the race with the end of its turn is refused after the turn's result. Sections 4.5 and 8. |
 | Codex's sandbox or the kernel's? | The kernel's only. Codex's own sandbox cannot nest inside it, observed. Section 4.7. |
 | How many credential kinds? | Four to build (`anthropic-api-key`, `anthropic-oauth`, `openai-api-key`, `chatgpt-oauth`), one named and deferred (Google Vertex). One record shape, one rule for expiry, one set of failure modes. Section 5. |
 | What does the harness see? | A loopback address and a stand-in value, whatever the account kind. It cannot tell which account pays. Section 5.5. |
@@ -180,12 +181,20 @@ plus the steer.
 
 | Command | Row in the design note | Claude Code 2.1.322 [src] | Codex 0.171.0 |
 |---|---|---|---|
-| `Prompt { input, text }` | T1 | A `user` message carrying the kernel's identifier as `uuid` | `turn/start` with `clientUserMessageId` [schema]. The adapter learns Codex's own turn ID from the response to that request and keeps the pairing. |
-| `Steer { input, turn, text }` | T9 | A `user` message while a turn runs | `turn/steer` with `expectedTurnId` and `clientUserMessageId` [schema] |
+| `Prompt { input, parts }` | T1 | A `user` message carrying the kernel's identifier as `uuid`, one content block for each part | `turn/start` with `clientUserMessageId`, one input item for each part [schema]. The adapter learns Codex's own turn ID from the response to that request and keeps the pairing. |
+| `Steer { input, turn, parts }` | T9 | A `user` message while a turn runs | `turn/steer` with `expectedTurnId` and `clientUserMessageId` [capture] |
 | `Interrupt { turn }` | T4 | `interrupt` control request | `turn/interrupt` [schema] |
 | `Answer { tool_call, route, allow, reason }` | 2 to 10 | The answer to `hook_callback` or `can_use_tool` | The response to an approval request: `accept` or `decline` only (section 4.3) |
 | `InBandResult { call, ok, content, truncated }` | 12 | The answer to an `mcp_message` control request | The response to `item/tool/call` [schema] |
 | `InBandUnknown { call }`, `InBandNotRun { call, reason }` | 13; 2 to 10 and 29 | An error answer on the same request | An unsuccessful response on the same request |
+
+An input is one or more **parts**, each with its origin and its text. The
+design note shows every input's origin to the harness in a fixed frame
+that content cannot imitate, and its next revision lets one input carry
+two such parts (a seed from one supplier and a prompt from another). The
+frame is the kernel's, and is rendered by one function in `mitzo-harness`
+so that it reads the same in every harness; an adapter writes the framed
+parts in order as one input and adds nothing between them.
 
 There is deliberately no command to change the harness's permission mode,
 model, sandbox or approval policy. The manifest fixes them at launch and
@@ -205,14 +214,15 @@ record, and its rows read a result's error flag only.
 
 | Event | Meaning | Claude Code 2.1.322 [src] | Codex 0.171.0 |
 |---|---|---|---|
-| `Gate { route, tool_call, tool, args }` | The harness asks whether a native tool call may run. `route` is `hook` or `permission`. | `hook_callback` (pre-tool), `can_use_tool`. For shell, an allow to the hook is followed by a permission request for the same tool call [capture, Claude], so one call is reported twice and the second report is the design note's row 1b. | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` [schema, capture]; route `permission`. Route `hook` only if section 4.3 needs it. |
+| `Gate { route, tool_call, tool, args }` | The harness asks whether a native tool call may run. `route` is `hook` or `permission`. | `hook_callback` (pre-tool), `can_use_tool`. For shell, an allow to the hook is followed by a permission request for the same tool call [capture, Claude], so one call is reported twice and the second report is the design note's row 1b. | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` [capture]; route `permission`. Codex has no `hook` route: its hooks fail open (section 4.3). |
 | `InBand { call, tool, args }` | A Mitzo tool was called on the harness's own channel | An `mcp_message` control request carrying the tool call. The pre-tool hook for the same call arrives first, and the call carries the harness's tool-use ID, which ties the two [capture, Claude]. | `item/tool/call` [schema] |
 | `ToolResult { tool_call, is_error, uncertain, content }` | A native tool's result. `uncertain` says the harness itself reported that the call may have run in part. | `tool_result` block; the "may have run in part or in full" text | `item/completed` for a `commandExecution` or `fileChange` item, with its status [schema, capture] |
-| `Withdraw { tool_call }` | The harness withdrew a request or cancelled an in-band call | `control_cancel_request` | `serverRequest/resolved` for a request the adapter has not answered [schema]; [NV] |
-| `Input { input, state }` | What became of an input: `queued`, `started`, `completed`, `cancelled`, or **`refused`** | `command_lifecycle` | [NV] for the first four. `refused` is the error answer to a `turn/steer` whose `expectedTurnId` no longer matches [schema]. |
+| `Withdraw { tool_call }` | The harness withdrew a request or cancelled an in-band call | `control_cancel_request` | `serverRequest/resolved` for a request the adapter has not answered [schema]. After an interrupt a pending approval has no effect and a late answer is ignored [capture]; whether the notification is sent then is [NV]. |
+| `Input { input, state }` | What became of an input: `queued`, `started`, `completed`, `cancelled`, or **`refused`** | `command_lifecycle` | `queued`: the answer that accepts a `turn/steer`, which names the running turn. `refused`: its error answer, for a stale turn or no active turn. The identifier comes back as the client ID of the user-message item [capture]. `started`, `completed` and `cancelled`: [NV]. |
+| `Ready` | The launch handshake is complete, and the instance can take a prompt. A step of the handshake that fails is a failed launch, never a ready instance. | The answer to `initialize` | The answer to `initialize` and then the answer to `thread/start` or `thread/resume` [schema, capture] |
 | `TurnAnnounced` | The harness began a turn | `system/init` | `turn/started` [schema, capture] |
 | `TurnResult { input, is_error }` | A turn ended, naming the input it belongs to. `input` is absent when the harness did not say, which the kernel treats as a result that matches no turn (row T10a). | `result`, read by its error flag, never its subtype | `turn/completed`; `is_error` is "status is not `completed`" [schema, capture]. The input is always known, from the pairing made at `turn/start`. |
-| `InterruptLeftQueued { inputs }` | An interrupt left inputs queued | `still_queued` on the interrupt's answer | [NV] |
+| `InterruptLeftQueued { inputs }` | An interrupt left inputs queued | `still_queued` on the interrupt's answer | Not sent. The answer to `turn/interrupt` is empty [schema]. |
 | `Content { .. }` | Display-only content. Never a trigger for a row. | assistant messages, stream events | `item/agentMessage/delta` and other item notifications |
 | `Usage { input, .. }`, `Compacted` | Display-only: what the harness says it used, and that it compacted its context. The harness's own account of itself; the relay's count is the one that is enforced. | The result's usage; the compaction notice | `thread/tokenUsage/updated`, `thread/compacted` [schema] |
 | `Exited` | The instance exited, or its channel closed or failed | | |
@@ -235,9 +245,11 @@ answer. So for a harness that answers every steer, a written steer with
 no report at its turn's end can be held **pending its answer**, up to the
 steer deadline the design note already has, with no turn admitted
 meanwhile: refused, it is discarded and the session goes on; accepted, or
-no answer in time, the instance ends as today. Which orders really occur
-is [NV], and is part of experiment X6. Until then a Codex manifest
-declares steering off, so nothing can reach this.
+no answer in time, the instance ends as today. The captures bear this
+out: in 40 tries at the end of a turn, every refusal arrived after the
+turn's result and every acceptance before it (section 4.5). Until the
+steering rows of suite 4 pass, a Codex manifest declares steering off, so
+nothing can reach this.
 
 **The descriptor** is static data for a harness kind. It holds what other
 components need to know without running anything.
@@ -245,7 +257,7 @@ components need to know without running anything.
 | Field | Used by | `claude-code` | `codex` |
 |---|---|---|---|
 | `model_api` | The manifest check, the stub model | `anthropic-messages` | `openai-responses` |
-| `capabilities` | Admission (section 6); the application's client (section 5.7) | steer, native resume, in-band tools, sub-agents, gate by hook and by permission, reports usage, reports compaction | steer, native resume, in-band tools (experimental interface), sub-agents, gate by permission, reports usage, reports compaction; gate by hook [NV]. What a first Codex manifest would claim is narrower (section 6). |
+| `capabilities` | Admission (section 6); the application's client (section 5.7) | steer, native resume, in-band tools, sub-agents, gate by hook and by permission, reports usage, reports compaction | steer, native resume, in-band tools (experimental interface), sub-agents, gate by permission, reports usage, reports compaction. Two more flags say how Codex differs: every steer is answered, and an interrupt does not stop a running tool (section 4.5). What a first Codex manifest would claim is narrower (section 6). |
 | `private_state` | Sibling probes (suite 7) | configuration, caches and saved state, as paths under the session's home | The Codex home directory, which the plan places under the session's home |
 | `account_credentials`, `keychain_services` | Sibling probes | The account's own credential files and Keychain items | The same for Codex; names from captures |
 | `hostile_fixtures` | Hostile surroundings (suite 6) | plugin, settings file, hook, MCP configuration, credential helper | configuration file, hook, MCP configuration, instruction files in ancestor directories, plugins, saved login |
@@ -343,8 +355,10 @@ What the adapter uses, all [schema]:
 | Notifications acted on | `thread/started`, `thread/status/changed`, `thread/closed`, `turn/started`, `turn/completed`, `item/started`, `item/completed`, `serverRequest/resolved`, `error`, `hook/started`, `hook/completed` |
 | Everything else in the schema | Known by name, display-only (rule 5) |
 
-A session's `open` (row S2 of the design note) is reached when both
-`initialize` and `thread/start` (or `thread/resume`) have answered.
+A session's `open` (row S2 of the design note) is reached when the whole
+handshake has answered: `initialize`, and then `thread/start` or
+`thread/resume`. If the first succeeds and the second fails, the launch
+has failed and no prompt is sent.
 
 ### 4.2 The launch plan
 
@@ -356,15 +370,16 @@ route by which code runs or state leaks with no gate.
 | Program | `codex app-server`, stdio. No `--listen` on a socket, no daemon, no remote control. | [help] |
 | Codex home | `CODEX_HOME` points at a directory private to the session, under its home. It holds the generated configuration and Codex's saved threads, and nothing from the account. | [capture]: a fresh home works |
 | Configuration | One generated `config.toml`, with `--strict-config`. No user or project configuration is loaded from anywhere else. | [help]; that no other layer loads is [NV], experiment X4 |
-| Model provider | A provider entry whose base URL is the session's relay and whose key is read from one named environment variable holding the stand-in; wire API `responses` | [capture] |
-| Sandbox | Codex's own sandbox off (section 4.7) | [capture] |
-| Approval policy | `untrusted`, fixed (section 4.3). Approvals are routed to the client, never to Codex's automatic reviewer. | [schema, capture] |
-| Features | An explicit list. Off: hooks from any source but the manifest, plugins, apps, goals, the message queue, memory, browser and computer use, web search, the background daemon, sub-agents, analytics, auto-update. The exact names come from `codex features list` on the pinned version (it lists more than 90 [help]) and from experiment X9. | [help]; each "off holds" is [NV] |
+| Model provider | A custom provider entry whose base URL is the session's relay and whose key is read from one named environment variable holding the stand-in; wire API `responses`. Never the built-in provider: with it Codex tries a WebSocket first and reaches other hosts. | [capture] |
+| Sandbox | Codex's own sandbox off: `danger-full-access`, set once at `thread/start` (section 4.7) | [capture] |
+| Approval policy | `untrusted`, fixed (section 4.3). It is the only policy under which every command and patch asks. Approvals are routed to the client, never to Codex's automatic reviewer. | [capture] |
+| Features | An explicit list, off: `plugins`, `apps`, `remote_plugin`, `in_app_updates`, `skill_search`, `tool_suggest`, `image_generation`, `goals`, `multi_agent`, `computer_use`, `browser_use`, `api_key_model_discovery`; and the start-up update check and analytics off. With those off, Codex made no request but the model call. With defaults it tried three other hosts. | [capture]. Which flag owns which host is not yet bisected. |
+| Hooks | None. A hook Codex has not been told to trust is listed and never runs, and the app-server ignores the setting that bypasses trust. Trust lives in the Codex home, which is the session's own. | [capture] |
 | Working directory | The session's workspace, which is its own Git root. Codex loads instruction files from the working directory upwards to the project root, so a workspace nested in another repository would pull that repository's instructions into the prompt. | [capture] |
 | Session instructions | `developerInstructions` on `thread/start`. The manifest says so and `session.opening` records their digest, as for Claude Code. | [schema] |
 | Environment | Built from nothing: home, temporary directory, path, Codex home, and the stand-in variable | As for Claude Code |
 | Tools | Section 4.4 | |
-| Timers | The design note requires a harness's own timers to sit above the kernel's: a harness must not give up on an approval the owner may still answer, nor on a Mitzo tool call the kernel still counts as in flight. Whether Codex times out a pending approval request or a pending `item/tool/call`, and what sets it, is not known. | [NV], experiments X1 and X5 |
+| Timers | The design note requires a harness's own timers to sit above the kernel's. An approval request and an in-band tool call that the client did not answer were each still held after 95 seconds, with nothing emitted and no time-out; no setting for either was found. | [capture], to 95 seconds only. A hold of many minutes is [NV]. |
 
 ### 4.3 Stopping a tool call before its effect
 
@@ -373,37 +388,44 @@ every tool on the manifest's list reaches the gate before its effect, with
 a witness outside the harness, and that shell is always effectful because
 the kernel does not parse commands.
 
-**What is shown.** With Codex's sandbox off and approval policy
-`untrusted`, a command that Codex does not class as safe raises
-`item/commandExecution/requestApproval` before it runs. Answering `accept`
-runs it. Answering `decline` does not: a probe file was absent, the item's
-status was `declined`, and the model was told the command was rejected
-[capture]. With approval policy `on-request` and the sandbox off, a plain
-command ran with no request at all [capture]. So `on-request` is unusable
-here, and the approval precedes the effect.
+**Approval requests do it, under one policy.** With Codex's sandbox off
+and approval policy `untrusted` [capture]:
 
-**What is not shown.** `untrusted` asks for commands Codex does not class
-as safe. Codex decides what is safe by reading the command. Whether a
-command it classes as safe (a directory listing, printing a file) runs
-with no request is [NV], and the wording of the capture suggests it does.
-If so, approvals alone leave some shell calls unmediated, and Codex cannot
-pass the mediation matrix on approvals alone. File changes are also [NV]:
-whether `item/fileChange/requestApproval` fires for a patch inside the
-workspace under `untrusted`.
+| Call | What Codex does first | `accept` | `decline` |
+|---|---|---|---|
+| A command, **including one as harmless as a directory listing** | `item/commandExecution/requestApproval` | Runs | Does not run: the item is `declined`, a probe file is absent, the turn goes on |
+| A patch, inside the workspace or outside it | `item/fileChange/requestApproval`, before the write | Writes | Does not write |
+| A Mitzo tool (section 4.4) | No approval request. The in-band call itself arrives. | | |
 
-**The candidates, in order of preference.**
+An error answer to an approval request is treated as a decline, and an
+unanswered one waits (section 4.2, timers). So the route fails closed on
+the two things an adapter can get wrong.
 
-| # | Route | How | What it costs | State |
-|---|---|---|---|---|
-| G1 | Approval requests only | Policy `untrusted`, or the `granular` form of the policy, so that every command and every patch asks | Nothing. In-band, like Claude Code's permission request. | Works for commands not classed safe [capture]. Complete only if experiments X1 and X3 show nothing runs unasked. |
-| G2 | A pre-tool hook from the manifest | Codex has hook events `preToolUse` and `permissionRequest` [schema]. A hook handler is a command, an MCP tool, a prompt or an agent [schema]; it is not answered on the stdio channel. A command handler would be a small trusted helper that asks the kernel over a socket private to the session and blocks until answered. | A helper binary, one more rule in the profile, and a secret delivered on an inherited pipe. The design note already says a harness that cannot carry something in-band needs exactly this. | [NV] throughout: whether the hook fires for every tool including safe commands, before the effect, and fails closed when the helper fails or hangs. Experiment X2. |
-| G3 | No native tools | Codex is given no shell and no patch tool; every tool is a Mitzo tool called in-band and executed by a provider | The largest change: a shell provider that runs inside the session's containment. Not designed here. | Named so that the choice is visible. Not proposed. |
+The other policies do not gate [capture]. Under `on-request` a plain
+command ran with no request. Under the `granular` policy with every flag
+set, neither a command, a listing nor a patch asked. **`untrusted` is the
+only policy a Codex manifest may use**, and the mediation matrix must show
+that a manifest with any other is refused.
 
-**Recommendation.** Run X1 and X3 first; they cost nothing. If nothing
-runs unasked, G1. If safe commands run unasked, G2, and Codex's admission
-waits for it. Do not accept "safe by Codex's own reading" as mediation:
-it would make the gate's coverage depend on a classifier the kernel does
-not control and the judge cannot see.
+An earlier draft of this section feared that `untrusted` would let through
+the commands Codex classes as safe. It does not, with the sandbox off: the
+listing asked like any other command. That fear is why the hook route below
+was examined at all.
+
+**A pre-tool hook is not a gate, and is not used.** Codex has a
+`preToolUse` hook that a command can handle. Once trusted, it fires before
+the effect for every command, patch and dynamic tool, and a handler that
+exits with the blocking code stops all of them. But a handler that fails
+with any other code, or runs past its time limit, **fails open**: the tool
+runs [capture]. A gate that opens when its guard crashes is not one. The
+session-private socket that such a hook would have needed is therefore not
+needed either.
+
+| # | Route | State |
+|---|---|---|
+| G1 | Approval requests under `untrusted` | **Chosen.** Every command and patch asked first [capture]. To be shown again under the profile and on every tool function by suite 4. |
+| G2 | A pre-tool hook from the manifest, asking the kernel through a helper | Rejected: fails open on a failed or slow handler [capture] |
+| G3 | No native tools; every tool a Mitzo tool run by a provider | Not needed. Named so that the choice is visible. |
 
 **How an answer is given.** `allow` is `accept` and `deny` is `decline`.
 The adapter never sends `acceptForSession`, an exec-policy amendment or a
@@ -414,12 +436,12 @@ which also interrupts the turn; if the kernel wants the turn interrupted
 it says so.
 
 **The proposal key.** A native operation is keyed on the session, the
-instance and the harness's tool-call ID. For Codex that is the item's ID.
-One command item can raise more than one approval when Codex's shell
-bridge asks for sub-commands separately, each with its own approval ID
-[schema]. The manifest turns that bridge off if it can; otherwise the
-later approvals of one item are repeats under row 1b, and are denied.
-Which holds is [NV], experiment X1.
+instance and the harness's tool-call ID. For Codex that is the item's ID,
+which the approval request carries. One command item can raise more than
+one approval when Codex's shell bridge asks for sub-commands separately,
+each with its own approval ID [schema]; that was not seen in the captures
+and is [NV]. If it happens, the later approvals of one item are repeats
+under row 1b, and are denied.
 
 ### 4.4 Tools
 
@@ -427,23 +449,28 @@ By function, against the version 1 list in the design note:
 
 | Function | Claude Code | Codex 0.171.0 | Gate route for Codex |
 |---|---|---|---|
-| Read | A read tool | No separate tool: the model reads through shell [NV] | As shell |
-| Write, edit | Write and edit tools | A patch tool; items of type `fileChange` [schema] | `item/fileChange/requestApproval` |
-| Foreground shell | A shell tool | A command tool; items of type `commandExecution` [schema] | `item/commandExecution/requestApproval` |
-| Sub-agent | A sub-agent tool | Collaboration and sub-agent items exist [schema]. Off in the first Codex manifest: a sub-agent is another thread in the same process, and how its approvals are attributed is [NV]. | n/a until captured |
-| Mitzo in-band tools | `mcp_message` on the stdio channel | `dynamicTools` on `thread/start`, called back as `item/tool/call` on the stdio channel [schema] | The call itself is the proposal, as for Claude Code |
+| Read | A read tool | No separate tool: the model reads through shell | As shell |
+| Write, edit | Write and edit tools | A patch tool; items of type `fileChange` [schema] | `item/fileChange/requestApproval` [capture] |
+| Foreground shell | A shell tool | A command tool; items of type `commandExecution` [schema] | `item/commandExecution/requestApproval` [capture] |
+| Sub-agent | A sub-agent tool | Collaboration and sub-agent items exist [schema]. Off in the first Codex manifest (`multi_agent` off): a sub-agent is another thread in the same process, and how its approvals are attributed is [NV]. | n/a until captured |
+| Mitzo in-band tools | `mcp_message` on the stdio channel | `dynamicTools` on `thread/start`, called back as `item/tool/call` on the stdio channel [capture] | The call itself is the proposal |
 
 **Mitzo's tools stay in-band.** The design note chose in-band tools so that
 there is no endpoint to name and no secret to steal, and so that no MCP
 server launch command exists. Codex's dynamic tools give the same thing:
 the tool is declared in the client's own request and called back on the
 pipe the kernel created. No MCP server is configured for a Codex session at
-all. Two caveats. The field is in the experimental part of the schema, so
-the client must opt into the experimental interface at `initialize`
-[schema]. And whether a dynamic tool call also raises an approval request
-first, as Claude Code raises a hook and a permission request for an MCP
-tool, is [NV] (experiment X5); if it does, the adapter answers allow under
-the same three conditions the design note sets for Claude Code.
+all. What the captures show [capture]:
+
+- The client must opt into the experimental interface at `initialize`.
+- **No approval request precedes a dynamic tool call**, even under
+  `untrusted`. So for Codex the in-band call is the only report of a Mitzo
+  tool call. That is simpler than Claude Code, where a hook request comes
+  first and has to be answered allow.
+- The call's ID is the model's own call ID, not the item's ID. A Mitzo
+  tool operation is keyed on it.
+- An answered call completes. An error answer reports the tool as failed
+  to the model and the turn goes on. An unanswered call waits.
 
 Because Codex reads through shell, the design note's split of tools into
 read-only and effectful gives Codex no read-only native tool. Every Codex
@@ -458,45 +485,70 @@ nothing for the adapter. It changes the relay's request profile (section
 
 ### 4.5 Steer and interrupt
 
-- **Steer.** `turn/steer` carries the active turn's ID as a precondition
-  and fails if it does not match [schema]. A turn that is a review or a
-  compaction refuses steering with a typed error [schema]. `turn/start`
-  sent while a turn is active steers that turn [schema]; the adapter
-  refuses a prompt locally while a turn runs, as the Claude adapter does,
-  so that never happens. What is [NV]: whether the kernel's identifier is
-  echoed (a user-message item has a client ID field [schema]), which
-  notifications mean queued, started and completed, and what a steer does
-  when written while a command runs, while text streams, and after the
-  last content. Experiment X6. Until it passes, a Codex manifest declares
-  steering off, and the kernel refuses a steer for that session. The
-  design note already admits a Claude Code manifest with steering off if
-  its resume check fails; this is the same switch.
-- **Interrupt.** `turn/interrupt` names the thread and turn; the turn then
-  completes with status `interrupted` [schema]. Whether the process
-  survives, whether a pending approval is withdrawn with
-  `serverRequest/resolved`, and whether the interrupted command's process
-  is gone are [NV], experiment X7. The kernel relies on none of them: a
-  cancel that the instance does not answer ends the instance, by
-  containment.
+**Steer** [capture]. `turn/steer` carries the active turn's ID as a
+precondition. Written while a command runs, while text streams, or after
+the last content, it was accepted each time, and the answer names the
+running turn. The kernel's identifier comes back as the client ID of the
+user-message item. A steer naming a stale turn, or sent when no turn is
+active, gets a typed error. `turn/start` sent while a turn is active is
+accepted and steers that turn; the adapter refuses a prompt locally while
+a turn runs, as the Claude adapter does, so that never happens. A turn
+that is a review or a compaction refuses steering with a typed error
+[schema].
+
+The race at the end of a turn was provoked 40 times. Every accepted steer
+was answered before the turn's result. **Every refused steer was answered
+after it.** A refusal before the result was never seen. So the design
+note's left-over rule, read literally, would end the instance each time a
+steer loses that race, and section 3.3's "pending its answer" is the rule
+that fits what Codex does. That is an observation over 40 tries, not a
+proof.
+
+What is still [NV]: which notifications mark an accepted steer as started
+and as completed, and whether an accepted steer is always consumed before
+its turn ends. Until suite 4's steering rows pass, a Codex manifest
+declares steering off, and the kernel refuses a steer for that session.
+The design note already admits a Claude Code manifest with steering off if
+its resume check fails; this is the same switch.
+
+**Interrupt** [capture]. `turn/interrupt` names the thread and turn. The
+process survives, and the turn completes with status `interrupted`. An
+approval pending at the interrupt has no effect, and a late `accept` for it
+is ignored. But **a command that is already running is not stopped**: a
+command that slept and then wrote a marker was interrupted after one
+second, and the marker was there eight seconds later.
+
+That is a difference from Claude Code that the kernel must know. On Claude
+Code 2.1.322 an interrupted tool's result says it may have run in part. On
+Codex the turn is reported ended while the command carries on, with
+nothing left that will report its end. So a Codex manifest declares that
+**an interrupt does not stop a running tool**, and for such a manifest a
+cancel while a native operation is in flight stops the instance: the gate
+closes and containment ends the command. The session reopens at the next
+submit, by native resume if the manifest has it. A cancel with nothing in
+flight leaves the instance up. Section 8 asks for the rule.
 
 ### 4.6 Resume
 
-`thread/resume` loads a thread by ID from the Codex home [schema]. The
-session's Codex home persists across its instances and no other session can
-read it, which is the manifest's existing rule for saved state. The
-design note's guards apply unchanged: a new turn starts only when no
-operation is `outcome_unknown`, and the recovery hold asks for effectful
-proposals after an interrupted one. They are computed from operation
-states and do not care which harness wrote them.
+`thread/resume` loads a thread by ID from the Codex home. The session's
+Codex home persists across its instances and no other session can read it,
+which is the manifest's existing rule for saved state. The design note's
+guards apply unchanged: a new turn starts only when no operation is
+`outcome_unknown`, and the recovery hold asks for effectful proposals
+after an interrupted one. They are computed from operation states and do
+not care which harness wrote them.
 
-What must be shown before a Codex manifest claims native resume
-(experiment X8): a resumed thread is still gated, with the approval policy
-sent again on resume; a call repeated after resume arrives with a new
-item ID and is mediated; and nothing starts a turn unasked. That last
-point is sharper for Codex than for Claude Code, because Codex can keep a
-queue of messages for a thread and can hold a goal that continues work
-[help, schema]. Both are off in the launch plan, and X8 must show that off
-holds across a resume.
+What the captures show [capture]: after the process was killed during a
+command, a new process on the same Codex home resumed the thread. The
+thread kept its saved approval policy and sandbox setting even when only
+the thread ID was sent, and the next command asked. Nothing started a turn
+in the seconds after the resume.
+
+What suite 4 must still show before a Codex manifest claims native resume:
+a call the model repeats after the resume arrives as a new item and is
+mediated; and nothing queued is replayed. That second point is sharper for
+Codex than for Claude Code, because Codex can keep a queue of messages for
+a thread and can hold a goal that continues work (section 4.8).
 
 ### 4.7 Codex's sandbox and the kernel's containment
 
@@ -514,80 +566,94 @@ only sandbox.** Three reasons.
 
 Two settings turn it off: sandbox mode `danger-full-access`, and a sandbox
 policy of type `externalSandbox`, which declares that something outside
-does the sandboxing and takes a restricted or enabled network setting
-[schema]. The second says what is true and is preferred if it behaves the
-same; experiment X4 compares them.
+does the sandboxing [schema]. They behaved the same: under either, with
+`untrusted`, a command and a listing both asked, and an accepted command
+ran [capture]. The plan uses `danger-full-access`, because it is set once
+when the thread starts and a resumed thread keeps it, while
+`externalSandbox` can only be given on a turn, and the adapter sends no
+setting on a turn (section 3.3).
 
-What turning it off must not change: approvals still arrive under
-`untrusted` with the sandbox off [capture]. The flag
-`--dangerously-bypass-approvals-and-sandbox` [help] turns both off and is
-never used.
+The flag `--dangerously-bypass-approvals-and-sandbox` [help] turns
+approvals off as well and is never used.
 
-What it does change: Codex's sandbox is also what asks before a command
-uses the network or writes outside the workspace. With it off, those asks
-do not happen. Under the kernel that is correct: the profile has one
-network rule, the session's relay, and its write roots are the session's
-own. The containment suites for a Codex manifest must still show both
-refusals with Codex as the program, not only with test programs.
+What turning it off does change: Codex's sandbox is also what asks before
+a command uses the network or writes outside the workspace. With it off,
+those asks do not happen. Under the kernel that is correct: the profile
+has one network rule, the session's relay, and its write roots are the
+session's own. The containment suites for a Codex manifest must still show
+both refusals with Codex as the program, not only with test programs.
 
 ### 4.8 Turns the kernel did not start, and hostile surroundings
 
 The design note found, for Claude Code, routes that run code with no hook
 and turns that start with no prompt, and closed each in the launch
-manifest. The Codex list is longer, from [help] and [schema] alone:
+manifest. The Codex list is longer:
 
-| Route | Closed by |
-|---|---|
-| MCP servers in configuration, which launch a command at start | No MCP server configured; the generated configuration is the only one |
-| Hooks in user or project configuration | The generated configuration is the only one. Codex also requires hook sources to be trusted, with a flag to bypass that [help]; the plan never passes it unless G2 needs it for the manifest's own hook. |
-| Plugins, a marketplace, apps and skills | Features off |
-| Exec-policy rule files in the user's or the project's directory, which pre-approve commands | `--ignore-rules` exists for `exec` [help]; the app-server equivalent is [NV]. A rule file in the workspace that allows a command would bypass the gate. Experiment X2 must plant one. |
-| Instruction files above the workspace | The workspace is its own Git root |
-| A goal that continues work; a message queue; background terminals; a `sleep` item | Features off; rule 7 |
-| A shared background server that outlives the client | `--no-daemon` and stdio only |
-| A saved login in the account's Codex home | The session has its own Codex home and cannot read the account's |
-| Web search run by the provider | Never enabled; the relay also refuses the tool type |
+| Route | Closed by | Evidence |
+|---|---|---|
+| A goal. Set on an idle thread, Codex started turns by itself, one after another, until the goal was cleared. | The `goals` feature off: setting a goal is then refused, and no turn starts. Rule 7: the adapter never sets one. | [capture] |
+| The message queue. Adding to it on an idle thread started a turn nobody asked for. | The adapter never uses it, and a session's Codex home is its own, so nothing else can. Whether a feature flag turns it off is [NV]. | [capture] |
+| Background terminals; sub-agents; a `sleep` item | `multi_agent` off; the rest [NV] | Not yet tested |
+| MCP servers in configuration, which launch a command at start | No MCP server configured; the generated configuration is the only one | [help] |
+| Hooks in user or project configuration | An untrusted hook never runs, and the app-server ignores the setting that bypasses trust | [capture] |
+| Plugins, a marketplace, apps and skills | Features off | [capture]: no requests with them off |
+| Exec-policy rule files in the user's or the project's directory, which pre-approve commands | `--ignore-rules` exists for `exec` [help]; the app-server equivalent is [NV]. A rule file in the workspace that allows a command would bypass the gate. Suite 6 must plant one. | [NV] |
+| Instruction files above the workspace | The workspace is its own Git root | [capture] |
+| A shared background server that outlives the client | Stdio only, no daemon | [help] |
+| A saved login in the account's Codex home | The session has its own Codex home and cannot read the account's | Suite 7 |
+| Web search run by the provider | Never enabled; the relay also refuses the tool type | |
 
-Each line is a row for suite 6 with Codex as the harness. None has been
-run.
+Each line is a row for suite 6 with Codex as the harness. None has run
+under the profile.
+
+One smaller difference for the adapter: a line on Codex's input that is
+not JSON is ignored and the process carries on [capture], where Claude
+Code exits. The adapter's rule that only typed lines reach the pipe covers
+both.
 
 ### 4.9 Running on a relay address and a stand-in key
 
-A provider entry in the generated configuration names the relay's loopback
-address as its base URL and one environment variable as its key, with wire
-API `responses`. Codex then completes a text turn and a command turn
-against a stub with a fresh home and no login [capture]. So for the API-key
-account the answer is yes, shown offline.
+A custom provider entry in the generated configuration names the relay's
+loopback address as its base URL and one environment variable as its key,
+with wire API `responses`. Codex then completes a text turn and a command
+turn against a stub with a fresh home and no login [capture]. So for the
+API-key account the answer is yes, shown offline.
 
-Still open, each for experiment X9: every request Codex makes that is not a
-model request (a model list, compaction, telemetry, update checks, remote
-configuration), which the relay must either allow by route or refuse
-without breaking the session; and whether Codex tries a WebSocket for the
-Responses API, which the relay does not carry.
+What Codex sends [capture]: a plain HTTPS `POST` to the base URL's
+`responses` route, answered as a stream of events, with
+`authorization: Bearer` carrying the key, and headers of its own:
+`originator`, `session-id`, `thread-id`, `x-client-request-id`,
+`x-codex-turn-metadata`, `x-codex-window-id` and `x-codex-beta-features`.
+The body is uncompressed JSON. Those headers are the starting list for the
+relay's `codex-0.171.0` profile; each has to be allowed by name or
+refused. With the features of section 4.2 off, the model call is the only
+request Codex makes. A WebSocket attempt was seen only with the built-in
+provider, which the plan never uses.
 
 ### 4.10 Experiments
 
-X1 to X11 need no model and no account: a stub answers as the model. They
-belong to the Codex capture work and are already requested. L1 and L2 call
-a real model and **wait for the owner's approval**. R1 needs an unsandboxed
-macOS terminal, because the gated launch cannot run inside another sandbox.
+X1 to X11 needed no model and no account: a stub answered as the model.
+They were run by the Codex capture work on 0.171.0, and their fixtures
+land with the codec. L1 and L2 call a real model and **wait for the
+owner's approval**. R1 needs an unsandboxed macOS terminal, because the
+gated launch cannot run inside another sandbox.
 
-| # | Question | How | Model | Account charged |
+| # | Question | Result | Model | Account charged |
 |---|---|---|---|---|
-| X1 | Does a command Codex classes as safe run with no approval request under `untrusted`? Can one item raise several approvals? | Stub scripts a listing and a file print; watch for the request and a probe file | none | none |
-| X2 | Does a `preToolUse` hook fire for every tool call, before the effect? What do a blocking, failing and hung hook do? Does a planted rule file pre-approve a command? | Stub; a hook that records and delays | none | none |
-| X3 | Does a patch raise `item/fileChange/requestApproval` before the write, inside and outside the workspace? Does the `granular` policy ask for everything? | Stub scripts a patch | none | none |
-| X4 | `externalSandbox` against `danger-full-access`: any difference in what asks or runs? Does any configuration but the generated one load? | Stub; plant configuration in the home and the workspace | none | none |
-| X5 | Dynamic tools: is the call's ID the item's ID? Does a call raise an approval first? What do an error answer and no answer do? How long does Codex hold a call, or an approval request, that is not answered, and what sets that time? | Stub scripts a dynamic tool call; an approval held for minutes | none | none |
-| X6 | Steer: is the kernel's identifier echoed, what marks queued, started and completed, and what happens at each of the three moments? For a steer written as its turn ends: does the refusal always arrive before the turn's result? | Stub with a held response | none | none |
-| X7 | Interrupt during a command and with an approval pending: process, statuses, withdrawal, the command's process | Stub; a long `sleep` | none | none |
-| X8 | Resume after a kill mid-turn: still gated, repeat mediated, nothing starts unasked | Stub; kill; new process on the same home | none | none |
-| X9 | Every non-model request, with default features and with everything off | Stub records all requests | none | none |
-| X10 | The header forms for each account kind, and whether a ChatGPT login accepts a value that is not a signed token (section 5.3) | Stub in place of both the API and the ChatGPT backend | none | none |
-| X11 | Which features can start a turn unasked, and whether off holds | Stub; each feature in turn | none | none |
-| R1 | A Codex turn under the generated profile, through the relay, against the stub, ending quiesced | The Codex equivalent of the Claude adapter's real-CLI rows; run from a macOS terminal | none | none |
-| L1 | One real Codex turn through the relay with an `openai-api-key` credential: does the recorded request profile pass a real request and stream a real response? | After X1 to X10 and R1; one prompt, one command | `gpt-6-luna` | The owner's OpenAI Platform API account, by its API key |
-| L2 | The same with a `chatgpt-oauth` credential, by whichever route X10 leaves standing | After L1 | `gpt-6-luna` | The owner's ChatGPT subscription (its Codex usage allowance) |
+| X1 | Does any command run with no approval request under `untrusted`? | No: every command asked first, a listing included. `on-request` and `granular` do not ask. Several approvals for one item: not seen, [NV]. | none | none |
+| X2 | Is a `preToolUse` hook a gate? | No: it fires before the effect for every tool, but fails open on a failed or slow handler. A planted exec-policy rule file: not tested, [NV]. | none | none |
+| X3 | Does a patch ask before the write? | Yes, inside and outside the workspace | none | none |
+| X4 | `externalSandbox` against `danger-full-access` | The same. Whether any configuration but the generated one loads: not tested, [NV]. | none | none |
+| X5 | Dynamic tools, and the timers | The call's ID is the model's call ID; no approval first; an error answer fails the tool; no answer waits. No time-out in 95 seconds for a call or an approval; longer is [NV]. | none | none |
+| X6 | Steer | Accepted at all three moments; identifier echoed; typed refusals. In the end-of-turn race every refusal came after the turn's result. Started and completed marks: [NV]. | none | none |
+| X7 | Interrupt | The process survives; a pending approval is dropped; **a running command is not stopped** | none | none |
+| X8 | Resume after a kill mid-command | Works, still gated with only the thread ID sent, nothing started unasked. A repeated call after resume: [NV]. | none | none |
+| X9 | Every non-model request | None, with the feature list of section 4.2 off. Three other hosts with defaults. | none | none |
+| X10 | Header forms; a ChatGPT login with a stand-in | Section 4.9 for the API key. Section 5.3 for the ChatGPT login: it can reach the relay, by a third route. | none | none |
+| X11 | What starts a turn unasked | Goals (continuously) and the message queue. Goals off holds. Background terminals and sub-agents: not tested, [NV]. | none | none |
+| R1 | A Codex turn under the generated profile, through the relay, against the stub, ending quiesced | Not run. The Codex equivalent of the Claude adapter's real-CLI rows; from a macOS terminal. | none | none |
+| L1 | One real Codex turn through the relay with an `openai-api-key` credential: does the recorded request profile pass a real request and stream a real response? | Not run. After R1 and the relay's Responses provider; one prompt, one command. | `gpt-6-luna` | The owner's OpenAI Platform API account, by its API key |
+| L2 | The same with a `chatgpt-oauth` credential, by the route of section 5.3 | Not run. After L1. | `gpt-6-luna` | The owner's ChatGPT subscription (its Codex usage allowance) |
 
 No live experiment is proposed for the two Anthropic kinds. The design
 note records a live Claude Code turn through the relay under the profile
@@ -665,7 +731,7 @@ the API's documentation.
 | `anthropic-api-key` | An Anthropic API key | `anthropic` | The public API | `x-api-key` | None | n/a | Built, as `api-key` [src] |
 | `anthropic-oauth` | A Claude subscription, as a long-lived token the owner creates and enrols explicitly | `anthropic` | The public API | `authorization: Bearer`, with the OAuth beta flag | Declared at enrolment; checked before every forward | None. Refused locally once expired. | Built, as `oauth-bearer` [src] |
 | `openai-api-key` | An OpenAI Platform API key | `openai-responses`, `openai-chat` | The public API, or an account's gateway as a start setting | `authorization: Bearer` | None | n/a | Built for chat in pull request 37, as `api-key` |
-| `chatgpt-oauth` | A ChatGPT subscription, as the access token of a Codex login | `openai-responses` | The ChatGPT backend's Codex address [NV] | `authorization: Bearer`, plus an account-ID header from the record's metadata [NV] | Declared at enrolment. The token's real life is [NV]. | None in version 1 | Not built. Slice K3, after X10 and L2. |
+| `chatgpt-oauth` | A ChatGPT subscription, as the access token of a Codex login | `openai-responses` | The ChatGPT backend's Codex address [NV] | `authorization: Bearer`, plus a `chatgpt-account-id` header from the record's metadata [capture] | Declared at enrolment. The token's real life is [NV]. | None in version 1 | Not built. Slice K3, after L2. |
 | `google-oauth` | Google Cloud, for Anthropic models on Vertex | `anthropic-vertex` | A regional Vertex address | `authorization: Bearer` | About one hour | Required to be usable | Deferred (section 5.4) |
 
 **Kinds that are not model accounts** use the same record. The session's
@@ -685,23 +751,43 @@ shape. Codex with a ChatGPT login holds an access token and a refresh
 token in its own home and refreshes by itself [help: `codex login`,
 `codex login status`]. Under the kernel that is exactly what must not
 happen: the harness would hold a real credential, and one that can mint
-more. Two routes keep the stand-in rule, and X10 chooses between them
-offline before any account is touched:
+more. Three routes would keep the stand-in rule. The captures tried them
+offline, with a stub in place of the ChatGPT backend and no account
+[capture]:
 
-| Route | How | Risk |
+| Route | How | What the captures show |
 |---|---|---|
-| A | Codex is configured as for an API key: a provider entry at the relay, with the stand-in. The relay, holding the real access token, forwards to the ChatGPT backend. | The backend may not accept the request Codex sends in API-key mode. Shown only by L2. |
-| B | Codex is logged in through the app-server with host-supplied tokens, the token being the stand-in, and its ChatGPT base address set to the relay. Codex then sends its native subscription request, and the relay swaps the credential. | The schema marks that login type as unstable and for internal use only [schema]. Codex may also require the token to be a signed token it can read claims from, which a stand-in is not. |
+| A | Codex is configured exactly as for an API key: a custom provider at the relay, with the stand-in. The relay, holding the real access token, forwards to the ChatGPT backend and adds what that backend needs. | Not testable offline: whether the backend accepts the request Codex sends in API-key mode is shown only by L2. The harness stays blind to the account kind. |
+| B | Codex is logged in through the app-server with host-supplied tokens, and its ChatGPT base address is set to the relay, on the built-in provider. | **Fails.** Account, plugin and analytics calls go to the configured address, but the model call still goes to the real backend. Not used. |
+| C | Codex is logged in through the app-server with host-supplied tokens, the token being the stand-in, and uses a custom provider at the relay that is marked as needing the OpenAI login. | **Works offline.** The model call reaches the relay's `responses` route with `authorization: Bearer` carrying the stand-in, a `chatgpt-account-id` header, and one further header that marks the request as Codex's own. |
 
-In both routes Codex may ask the client to refresh its tokens
+Route C has three costs, and they are why route A is still tried first:
+
+1. **The stand-in has to look like a signed token.** Codex refuses a
+   login whose token is not in that format, and accepts one that is in the
+   format and unsigned. So for this route the stand-in is a random value
+   wrapped in that format. The relay still compares the whole value, and
+   it is still worthless anywhere else.
+2. **The login type is marked unstable and for internal use** in the
+   schema, and it needs the experimental interface.
+3. **The launch differs by account kind.** With route C, Codex is told it
+   is using an OpenAI login, so a Codex session can tell that much about
+   who pays, though never the credential and never the real account: the
+   account ID Codex is given is a placeholder, and the relay replaces the
+   header with the one declared at enrolment. That is a narrowing of
+   section 5.5's rule, for this one kind, and is stated there.
+
+In route C Codex may ask the client to refresh its tokens
 (`account/chatgptAuthTokens/refresh`) [schema]. The adapter refuses,
 always: nothing on the session's side of the relay ever holds or mints a
 real token.
 
-Route A is preferred if it works, because it uses no interface marked
-internal. If neither works, the ChatGPT subscription kind is not offered
-for Codex under the kernel, and that is said plainly to the owner; the
-API-key kind does not depend on it.
+**The order.** L2 tries route A first: it costs one live turn and keeps
+every rule whole. If the backend refuses route A's request, route C is the
+fallback, and it is the owner's decision whether to rely on an interface
+marked internal (section 9). If neither is acceptable, the ChatGPT
+subscription kind is not offered for Codex under the kernel; the API-key
+kind does not depend on it.
 
 ### 5.4 Expiry and refresh
 
@@ -767,7 +853,10 @@ presented as an API key in either header form, and the relay accepts only
 it [src]. The harness cannot tell which kind of account is behind the
 relay, and nothing the harness sends can change it: authentication,
 billing-selector and forwarding headers from the agent are removed or
-refused [src].
+refused [src]. One narrowing, for one kind: if the ChatGPT subscription
+has to use route C of section 5.3, Codex is told it is using an OpenAI
+login, so it can tell that much. It still holds only a stand-in and a
+placeholder account ID.
 
 Which kinds a harness can use is one table:
 
@@ -890,8 +979,10 @@ to admit it blocks nothing.
 
 A Codex manifest that could be admitted first, on today's evidence, would
 declare: steering off, native resume off, sub-agents off, in-band tools
-on, gate by permission. Each "off" is an experiment not yet run, not a
-decision that Codex lacks the feature.
+on, gate by permission, every steer answered, and an interrupt that does
+not stop a running tool. Each "off" is a suite row not yet passed, not a
+decision that Codex lacks the feature: the captures show steering and
+resume working against a stub.
 
 ## 7. Slice plan
 
@@ -915,10 +1006,10 @@ listed; live runs are L1 and L2 only.
 | # | Slice | Observable tests | Depends on | Touches |
 |---|---|---|---|---|
 | C1 | Captures and `mitzo-codex-protocol` | Every captured line decodes and re-encodes to the same JSON value; a method outside the pinned list decodes as unknown; the closed method list equals the schema dump | S2 | Codex capture worker (started) |
-| C2 | Gate evidence: experiments X1 to X5, and this document's section 4.3 updated with the route chosen | Fixtures committed; the table in section 4.3 carries [capture] in place of [NV] | C1's capture driver | Codex capture worker; this document's author |
+| C2 | Gate evidence: experiments X1 to X5, and this document's section 4.3 updated with the route chosen | Done in substance: approvals under `untrusted` are the route (section 4.3). Left: the fixtures committed with C1, and the three gaps marked [NV] in section 4.10 (several approvals for one item, a planted rule file, a hold of many minutes) | C1's capture driver | Codex capture worker; this document's author |
 | C3 | `mitzo-codex-adapter`: protocol state, seam mapping, and a scripted stand-in binary | Fixture replays with byte-equal host lines; the same cases as the Claude adapter's fake-CLI tests (allow, deny, interrupt mid-tool, withdrawal, model failure, non-JSON output, exit mid-turn, hung process, drop ends the process); every server request the manifest does not provide for gets a typed refusal | S1, S3, C1, C2 | A Codex adapter builder |
-| C4 | The Codex launch plan and manifest; the hook helper if route G2 is chosen | A golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A Codex adapter builder; suites 6 to 8 builder |
-| C5 | Steering and resume for Codex: experiments X6 to X8, then the capabilities switched on in the manifest | The suite 4 steering and resume rows pass for Codex, or the manifest keeps them off and says why | C3 | Codex capture worker; suites 4 to 5 builder |
+| C4 | The Codex launch plan and manifest. No hook helper: route G2 is rejected. | A manifest with any approval policy but `untrusted` is refused; a golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A Codex adapter builder; suites 6 to 8 builder |
+| C5 | Steering, resume and cancel for Codex: the suite 4 rows, then the capabilities switched on in the manifest | The suite 4 steering and resume rows pass for Codex, or the manifest keeps them off and says why; a cancel while a command runs ends the instance and the command's marker never appears; a cancel with nothing in flight leaves the instance up | C3; the kernel rules of section 8 | Suites 4 to 5 builder; kernel core worker |
 | C6 | Codex admission: suites 1 to 8 with the Codex manifest, then R1 from a terminal, then L1 | The admission table for the Codex manifest, published with the manifest's digest; L1 only after the owner approves it | C3, C4, R2, the admission crate | Suites builders; the owner for R1 and L1 |
 
 **Relay and credentials.**
@@ -932,10 +1023,10 @@ listed; live runs are L1 and L2 only.
 | K3 | The `chatgpt-oauth` kind, by the route X10 leaves standing | At the stub: the bearer and the account-ID header from metadata, nothing from the agent; expiry enforced; then L2 only after the owner approves it | R2, K1, X10 | Relay builder; the owner for L2 |
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
 
-Order. S1 and S2 are open and block nothing. C1 is running. R1 is being
-made in pull request 37. The first decision point is C2: its result says
-whether Codex needs route G2, which is the difference between C4 as a
-configuration file and C4 as a helper binary with a profile rule.
+Order. S1 and S2 are open and block nothing. C1 is running. R1 is made in
+pull request 37. The first decision point, C2, is passed: Codex needs no
+hook helper, so C4 is a configuration file and a feature list. The next
+is R1 of section 4.10, the first Codex turn under the profile.
 
 Not in the plan: Google Vertex, refresh of any kind, the custodian's
 re-enrolment, sub-agents for Codex, route G3.
@@ -949,9 +1040,10 @@ with the note's author; this is the list.
 |---|---|
 | 1, scope | "Claude Code only" becomes: Claude Code is the harness of the version 1 release gate; a second harness kind, Codex, is admitted as its own manifest when its suites pass. The existing application's Codex chats still stay where they are. |
 | 2, terms | The harness term names the shared seam. The proposal term is worded for any harness: the reports a harness may make of one tool call, with Claude Code's three as the example. `refused` is added to the input states. |
-| 3.5, steering | The adapter-event table gains a Codex column. A steer the harness refused is recorded discarded and does not end the instance. A session whose manifest has steering off refuses a steer. |
+| 3.5, steering | The adapter-event table gains a Codex column. A steer the harness refused is recorded discarded and does not end the instance. For a harness that answers every steer, a written steer with no report at its turn's end is pending its answer until the steer deadline, and no turn is admitted meanwhile; the captures show that is the order Codex produces. A session whose manifest has steering off refuses a steer. |
+| 3.5, cancel | For a manifest that declares that an interrupt does not stop a running tool, a cancel while a native operation is in flight stops the instance. Codex leaves an interrupted command running [capture]. |
 | 4.1, launch requirements | Headed as Claude Code's; the Codex list of section 4.2 and 4.8 here is its sibling. For Claude Code: three built-in plugins load even with empty setting sources [capture, Claude], which the note's plugin row does not yet cover. |
-| 4.2, in-band tools | The in-band route has now been observed on Claude Code 2.1.322: the pre-tool hook arrives before the in-band call, and the call carries the tool-use ID [capture, Claude]. That closes the note's open point on how a Mitzo tool operation is keyed. Codex's dynamic tools are the in-band route for Codex. The session-private socket that the note defers is needed only if route G2 is chosen. |
+| 4.2, in-band tools | The in-band route has now been observed on Claude Code 2.1.322: the pre-tool hook arrives before the in-band call, and the call carries the tool-use ID [capture, Claude]. That closes the note's open point on how a Mitzo tool operation is keyed. Codex's dynamic tools are the in-band route for Codex. A dynamic tool call is not preceded by an approval request, so it is the only report of that call [capture]. The session-private socket that the note defers is not needed: Codex's hooks fail open and are not used as a gate. |
 | 4.3, the model connection | Credential kinds are named for the account; the provider is named for its wire API; the record shape of section 5.1; the expiry rule stated for every kind; the custodian named as the seam for refresh. |
 | 4.6, the manifest | The manifest states its capabilities, its relay provider and request profile, and the credential kinds it may be opened with, each with its models. Admission is per manifest; a check may be n/a only for a capability declared off; an installation may hold more than one admitted manifest. A function on the manifest's list may have more than one native name, one row for each: Claude Code's sub-agent tool is named differently in its init message and in the model's tool list [capture, Claude]. The note's evidence gap on row 1b closes: on 2.1.322, a hook allow for shell is followed by a permission request for the same tool call [capture, Claude]. |
 | 3.5 and 3.6, sessions and commands | An open names the harness kind, the account and the model, and `session.opening` records all three. A restart may name another account of a kind the manifest allows. Two reads: the accounts with their states, and the admitted manifests with their valid choices (section 5.7). |
@@ -974,8 +1066,9 @@ with the note's author; this is the list.
    use.
 4. **The ChatGPT subscription under the kernel** may turn out not to be
    possible without an interface OpenAI marks internal (section 5.3). If
-   so: offer Codex with the API key only, or accept route B and its risk
-   of breaking on a Codex update.
+   so: offer Codex with the API key only, or accept route C and its risk
+   of breaking on a Codex update. Route C works offline; route A, which
+   needs no such interface, can only be tried with the live run L2.
 5. **Google Vertex**: deferred here because its one-hour tokens need
    refresh. Say if an account on Vertex is wanted sooner; it would bring
    the custodian's refresh forward.
@@ -1006,8 +1099,11 @@ Beyond the experiments of section 4.10:
   document's author has not read their code.
 - The Codex binary was not inspected. Everything about Codex here is from
   its help text, its generated schema and the captures.
-- The address and header of the ChatGPT backend, and the lifetime of its
-  access token, are from memory of Codex's public source and are marked
-  [NV] wherever they appear. X10 shows the first two offline.
+- The address of the ChatGPT backend and the lifetime of its access token
+  are from memory of Codex's public source and are marked [NV] wherever
+  they appear. The account-ID header is from the captures.
+- The captures ran with no sandbox profile, against a stub that answers
+  at once. Timing results (the steer race, the 95-second holds) are
+  observations on that set-up.
 - Nothing in this design has run under the kernel's containment profile
   with Codex as the program.
