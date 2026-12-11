@@ -216,6 +216,8 @@ pub enum Refusal {
     Revoked,
     /// Step 9, and row 1a.
     Capacity,
+    /// Section 3.8: a configured limit for the session is reached.
+    Limit,
     /// The command table: the session is busy (opening, or has a turn).
     Busy,
     /// The command table: the session is closed or abandoned.

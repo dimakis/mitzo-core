@@ -90,7 +90,8 @@ impl ReserveConfig {
     /// A session (row S1): its close (receipt, request and close) or its
     /// abandonment (receipt, record and the later marker removal); one
     /// revocation (receipt and record); the containment retries, three
-    /// records each.
+    /// records each (receipt, stopping, and the outcome). Section 3.8 limits
+    /// the retries to `containment_retries`, so the allowance covers them.
     pub fn session(&self) -> u64 {
         (3 + 2 + 3 * self.containment_retries) * self.record()
     }
@@ -127,6 +128,9 @@ pub enum Payer {
 pub struct Ledger {
     sessions: BTreeMap<SessionId, u64>,
     launches: BTreeMap<(SessionId, InstanceNo), u64>,
+    /// What an abandoned session keeps: room for its markers' removal after
+    /// a reboot, and for nothing else.
+    kept: BTreeMap<SessionId, u64>,
     /// Bytes charged beyond an allowance. A correct kernel keeps this zero.
     overdrawn: u64,
 }
@@ -135,8 +139,9 @@ impl Ledger {
     /// Bytes held by allowances, plus room for further starts with `live`
     /// live sessions.
     pub fn held(&self, cfg: &ReserveConfig, live: u64) -> u64 {
-        let allowances: u64 =
-            self.sessions.values().sum::<u64>() + self.launches.values().sum::<u64>();
+        let allowances: u64 = self.sessions.values().sum::<u64>()
+            + self.launches.values().sum::<u64>()
+            + self.kept.values().sum::<u64>();
         allowances + cfg.further_starts * cfg.start(live)
     }
 
@@ -146,19 +151,37 @@ impl Ledger {
     }
 
     /// The payer of `record`, given the session's current instance.
-    pub fn payer(record: &Record, instance: Option<InstanceNo>) -> Payer {
+    ///
+    /// A record that a session's allowance would pay, about a session that no
+    /// longer has one (closed or abandoned), is paid from free space instead:
+    /// a finished session's allowance is never drawn on again (section 3.10,
+    /// "Everything that can still be written about a finished thing").
+    pub fn payer(&self, record: &Record, instance: Option<InstanceNo>) -> Payer {
+        match Self::table_payer(record, instance) {
+            Payer::Session(s) if !self.sessions.contains_key(&s) => Payer::Admission,
+            p => p,
+        }
+    }
+
+    fn table_payer(record: &Record, instance: Option<InstanceNo>) -> Payer {
         use Record::*;
         match record {
             KernelStarted { .. } | SelfTest { .. } => Payer::Start,
             CommandAdmitted { method, scope, .. } => match (method, scope) {
-                (Method::Close | Method::Revoke | Method::Abandon, crate::Scope::Session(s)) => {
-                    Payer::Session(*s)
-                }
+                (
+                    Method::Close | Method::Revoke | Method::Abandon | Method::RetryContainment,
+                    crate::Scope::Session(s),
+                ) => Payer::Session(*s),
                 _ => Payer::Admission,
             },
             SessionOpening {
                 session, instance, ..
             } => Payer::Launch(*session, *instance),
+            // Row S7: a retry's stop is paid by the session's retries.
+            SessionStopping {
+                session,
+                cause: crate::record::StopCause::Retry,
+            } => Payer::Session(*session),
             SessionOpen { session, .. }
             | SessionStopping { session, .. }
             | SessionQuiesced { session, .. }
@@ -195,7 +218,7 @@ impl Ledger {
             self.launches.insert((*session, *instance), cfg.launch());
         }
         let size = record_size(record.encoded_len());
-        match Self::payer(record, instance) {
+        match self.payer(record, instance) {
             Payer::Admission | Payer::Start => {}
             Payer::Session(s) => self.charge_session(s, size),
             Payer::Launch(s, i) => {
@@ -219,12 +242,19 @@ impl Ledger {
             }
             Record::SessionClosed { session } => {
                 self.sessions.remove(session);
-                self.launches.retain(|(s, _), _| s != session);
+                // A launch whose clean-up is not yet recorded keeps room for
+                // that one record (rows S5 and S8, step R1): its removal is
+                // still owed after the close.
+                for ((s, _), left) in self.launches.iter_mut() {
+                    if s == session {
+                        *left = (*left).min(cfg.record());
+                    }
+                }
             }
             Record::SessionAbandoned { session } => {
                 self.launches.retain(|(s, _), _| s != session);
-                if let Some(left) = self.sessions.get_mut(session) {
-                    *left = (*left).min(cfg.abandoned_keeps());
+                if let Some(left) = self.sessions.remove(session) {
+                    self.kept.insert(*session, left.min(cfg.abandoned_keeps()));
                 }
             }
             _ => {}
@@ -272,6 +302,14 @@ mod tests {
         assert_eq!(l.held(&cfg, 0), after);
         l.account(
             &cfg,
+            &Record::SessionCleanup {
+                session: SessionId(1),
+                instance: InstanceNo(1),
+            },
+            Some(InstanceNo(1)),
+        );
+        l.account(
+            &cfg,
             &Record::SessionClosed {
                 session: SessionId(1),
             },
@@ -294,6 +332,38 @@ mod tests {
             Some(InstanceNo(1)),
         );
         assert_eq!(l.held(&cfg, 0), cfg.abandoned_keeps() + 2 * cfg.start(0));
+        // A later record about it is paid from free space, not by what it kept.
+        let revoked = Record::GrantRevoked {
+            session: SessionId(1),
+            expired: false,
+            policy: crate::ids::PolicyRevision(2),
+        };
+        assert_eq!(l.payer(&revoked, None), Payer::Admission);
+    }
+
+    #[test]
+    fn a_closed_session_whose_clean_up_failed_keeps_one_record_for_it() {
+        let cfg = ReserveConfig::default();
+        let mut l = Ledger::default();
+        l.account(&cfg, &opening(1, 1), Some(InstanceNo(1)));
+        l.account(
+            &cfg,
+            &Record::SessionClosed {
+                session: SessionId(1),
+            },
+            Some(InstanceNo(1)),
+        );
+        assert_eq!(l.held(&cfg, 0), cfg.record() + 2 * cfg.start(0));
+        l.account(
+            &cfg,
+            &Record::SessionCleanup {
+                session: SessionId(1),
+                instance: InstanceNo(1),
+            },
+            Some(InstanceNo(1)),
+        );
+        assert_eq!(l.held(&cfg, 0), 2 * cfg.start(0));
+        assert_eq!(l.overdrawn(), 0);
     }
 
     #[test]
