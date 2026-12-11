@@ -748,21 +748,29 @@ agents, a wake an agent sets), the pull-request watch, rooms, and the
 orchestrator, whose pipelines can end by waking a session. However a row
 arrives, it is handed over the same way:
 
-- **By key.** The creator gives the hand-over a key of its own (a pipeline
-  uses its run and stage). A hand-over repeated with the same key returns
-  the same row, also after either side has restarted. It never makes a
-  second row.
+- **By key, and in a group.** The creator gives the hand-over a key of its
+  own (a pipeline uses its run and stage) and a group it chose, such as a
+  pipeline or a room. A hand-over repeated with the same key returns the
+  same row, also after either side has restarted. It never makes a second
+  row.
 - **Accepted durably, or refused with a reason.** The answer comes only
   once the row is stored. If the inbox will not take it, for example
   because the session is closed or does not exist, it says why, and the
   creator decides what that means. A pipeline's stage fails.
+- **A limit, if the creator asks for one.** A hand-over can say: at most so
+  many undelivered rows for this group and this session. The inbox applies
+  it in the same write that stores the row, and refuses over the limit
+  with that reason. A pipeline asks for one, so its wakes do not pile up
+  behind a session the owner has stopped.
 - **After that it is the inbox's.** The creator does not wait for the
   session and owns nothing in it: it cannot cancel a turn, stop the
-  session or answer an approval. It can read the row's later state by its
-  key, and withdraw the row before delivery. A row also carries a group
-  that its creator chose, such as a pipeline or a room, and a creator can
-  list or withdraw its own undelivered rows by that group. That is how
-  removing a pipeline withdraws what its finished runs left waiting.
+  session or answer an approval.
+- **What the creator can still do.** Read by key: the answer says whether
+  there is a row for that key at all, and if so its state. A creator that
+  lost the answer to a hand-over uses this to learn whether the row exists
+  without creating it. Withdraw an undelivered row by its key. List or
+  withdraw its own undelivered rows by group, which is how removing a
+  pipeline withdraws what its finished runs left waiting.
 
 - **Delivery is the kernel's.** A row is delivered with `turn.submit`, or
   with `turn.steer` if the session is running, the row allows it and no
@@ -1145,7 +1153,7 @@ a stub model.**
 | 15 | **Services as a provider**: the tool table with each tool's class and marks; idempotency by operation ID | A handler killed after its effect and called again has one effect. While services are down, a tool call is denied as the kernel specifies and the turn goes on. A tool missing from the table cannot be called. |
 | 16 | **Work-item tools** | A change against a stale revision returns a typed conflict. A write made by today's app in between is never overwritten. A result over the bound is cut, and a ranged read returns the rest. Neither process opens the service's store. |
 | 17 | **Knowledge** | The digest in the launch record equals the digest of the compiled instructions. A new publication reaches the next instance and not a running one. With no verified publication, opening says so. The read tool names the revision it answered from. |
-| 18 | **The session inbox** | A hand-over repeated with the same key returns the same row, also after a restart of either side. A hand-over the inbox will not take is refused with its reason and stores nothing. A row's state can be read by its key. A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. An attempt paused between being stored and being handed over, while a stop drops its row and restarts a recipient that had no instance, is refused at the hand-over and never sent. One killed after its hand-over was recorded is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until its answer arrives, or the session is seen at another revision and the repeat returns the original receipt or a stale refusal. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A row withdrawn by its creator is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. After a start, services deliver nothing until the gateway has sent the current holds, so a hold placed while services were down is in force before the first delivery. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
+| 18 | **The session inbox** | A hand-over repeated with the same key returns the same row, also after a restart of either side. A hand-over the inbox will not take is refused with its reason and stores nothing. A hand-over over its creator's limit for a group and a session is refused with that reason, also when two arrive together. A read by key answers "no such row" for a key never handed over, and the row's state otherwise. A creator withdraws one undelivered row by key, and all of a group's undelivered rows at once. A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. An attempt paused between being stored and being handed over, while a stop drops its row and restarts a recipient that had no instance, is refused at the hand-over and never sent. One killed after its hand-over was recorded is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until its answer arrives, or the session is seen at another revision and the repeat returns the original receipt or a stale refusal. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A row withdrawn by its creator is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. After a start, services deliver nothing until the gateway has sent the current holds, so a hold placed while services were down is in force before the first delivery. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
 | 19 | **Messages between agents** | A recipient with no running instance is started. A running recipient is steered when the row allows it. The recipient's input shows the sender's session as its origin. The sender's result says recorded or written, and nothing more. |
 | 20 | **Questions to the owner** | The tool returns at once. The question is in the second group of Needs you and survives restarts of both processes. The same question asked again replaces the first. The answer is kept in the gateway's store and reaches the session as the owner's input. An answer that cannot be delivered says why and can be sent again. |
 | 21 | **Seats and the seat card** | The card's counts come from kernel events alone. A worker waiting on an approval counts under "needs you". An address resolves to the seat's session. The seat's name appears once. An edit to a seat reaches services only through the gateway's channel. |
