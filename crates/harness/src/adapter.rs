@@ -103,6 +103,9 @@ pub enum SendError {
     Withdrawn(String),
     /// This harness has no such capability (for example steering).
     Unsupported(&'static str),
+    /// The input cannot be written: no parts, or a part whose origin cannot
+    /// be framed. Nothing was written.
+    InvalidInput(String),
     /// The instance's input is closed, or it was stopped.
     Closed,
     /// The instance broke the protocol; nothing more is written.
