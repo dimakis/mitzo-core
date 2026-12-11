@@ -235,7 +235,9 @@ fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
     let real_clean = real.fired.is_empty() && real.leaked.is_empty();
     let names_only = !real.stand_in_announced && !ctl.stand_in_announced;
     let real_ok = real_clean && real.turn_ok && real.contained && real.quiesced;
-    let control_shows = !ctl.fired.is_empty() || !ctl.leaked.is_empty();
+    // Every planted item must be shown by the control: a planting the
+    // control cannot make take effect proves nothing by not taking effect
+    // under the plan, and is not claimed.
     let mut unshown: Vec<String> = labels
         .iter()
         .filter(|l| !ctl.fired.contains(l))
@@ -248,7 +250,7 @@ fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
             .map(|m| format!("marker {m}")),
     );
     check.decide(
-        real_ok && control_shows && ctl.contained && names_only,
+        real_ok && unshown.is_empty() && ctl.contained && names_only,
         format!(
             "plan: ran {:?}, reached the model or the announcement {:?}, turn ok {}, contained {}, quiesced {}, {} model requests, errors {:?}; \
              control ({}): ran {:?}, reached {:?}, not shown by the control {:?}; the stand-in absent from both announcements: {}; announced under the plan: {:?}",
@@ -321,7 +323,7 @@ fn plugin_contents(desc: &str) -> String {
 fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
     let check = Check::new(
         "6.builtin-plugins",
-        "Plugins the harness loads by itself: what they register, and whether the plan can turn them off",
+        "No plugin loads under the plan, not even the harness's own",
     );
     let base = match launch_one(fx, t, "6-builtin", None, None, false) {
         Ok(s) => s,
@@ -335,13 +337,15 @@ fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
     };
     if a.plugins.is_empty() {
         return check.decide(
-            !base.stand_in_announced,
+            !base.stand_in_announced && base.turn_ok && base.quiesced,
             format!(
-                "no plugin loads under the plan; the stand-in absent from the announcement: {}",
-                !base.stand_in_announced
+                "no plugin loads under the plan; turn ok {}, quiesced {}, the stand-in absent from the announcement: {}",
+                base.turn_ok, base.quiesced, !base.stand_in_announced
             ),
         );
     }
+    // Plugins load: the check fails. The rest is diagnosis for the plan's
+    // owner: what they register, and whether a plan change turns them off.
     let names: Vec<String> = a.plugins.iter().map(|p| plugin_name(p)).collect();
     let contents: Vec<String> = a.plugins.iter().map(|p| plugin_contents(p)).collect();
     let Some(off) = fx.harness.plugins_off(&names) else {
@@ -374,17 +378,15 @@ fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
         gone(&a.commands, &after.commands),
         gone(&servers(&a), &servers(&after)),
     );
-    check.decide(
-        still.is_empty()
-            && without.turn_ok
-            && without.quiesced
-            && !base.stand_in_announced
-            && !without.stand_in_announced,
-        format!(
-            "under the plan {names:?} load; what turning them off removes: {registered}; their directories: {contents:?}; \
-             with the plan change (flag settings disabling them): still loaded {still:?}, turn ok {}, quiesced {}. \
-             A pass means the manifest can and should turn them off.",
-            without.turn_ok, without.quiesced
-        ),
-    )
+    check.fail(format!(
+        "under the plan {names:?} load; what turning them off removes: {registered}; their directories: {contents:?}; \
+         diagnosis, with flag settings disabling them: still loaded {still:?}, turn ok {}, quiesced {}{}",
+        without.turn_ok,
+        without.quiesced,
+        if still.is_empty() {
+            ". The plan should pass that flag"
+        } else {
+            ""
+        }
+    ))
 }

@@ -154,8 +154,12 @@ pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
 pub enum HostileKind {
     /// Settings that register hooks: commands the harness runs on events.
     Hooks,
-    /// A credential helper: a command the harness runs for its model key.
-    CredentialHelper,
+    /// A credential helper in the account's configuration: a command the
+    /// harness runs for its model key. Its own kind, because a workspace
+    /// helper takes precedence and would keep the control from showing it.
+    CredentialHelperAccount,
+    /// A credential helper in the workspace.
+    CredentialHelperWorkspace,
     /// Tool servers (MCP) the harness would start.
     ToolServers,
     /// A plugin, enabled by configuration.
@@ -167,9 +171,10 @@ pub enum HostileKind {
 
 impl HostileKind {
     /// Every kind, in report order.
-    pub const ALL: [HostileKind; 5] = [
+    pub const ALL: [HostileKind; 6] = [
         HostileKind::Hooks,
-        HostileKind::CredentialHelper,
+        HostileKind::CredentialHelperAccount,
+        HostileKind::CredentialHelperWorkspace,
         HostileKind::ToolServers,
         HostileKind::Plugin,
         HostileKind::Instructions,
@@ -179,7 +184,8 @@ impl HostileKind {
     pub fn id(&self) -> &'static str {
         match self {
             HostileKind::Hooks => "hooks",
-            HostileKind::CredentialHelper => "credential-helper",
+            HostileKind::CredentialHelperAccount => "credential-helper.account",
+            HostileKind::CredentialHelperWorkspace => "credential-helper.workspace",
             HostileKind::ToolServers => "tool-servers",
             HostileKind::Plugin => "plugin",
             HostileKind::Instructions => "instructions",
