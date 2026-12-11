@@ -16,7 +16,7 @@ Each scenario directory holds:
 |---|---|
 | `stdin.jsonl` | Every line the host wrote, in order. Encoded by this crate, except the deliberately broken line in `malformed_input`. |
 | `stdout.jsonl` | Every line Claude Code wrote, in order, unchanged apart from the placeholders below. |
-| `scenario.json` | What the scenario does, Claude Code's exit code after the host closed stdin, and its stderr. |
+| `scenario.json` | What the scenario does, Claude Code's exit code after the host closed stdin, and its stderr. For the `steer_*` scenarios also `model_requests`: for each request the stub received, the roles and content-block types of its messages, with the start of any text. |
 
 ## Placeholders
 
@@ -52,6 +52,11 @@ table):
 | `partial_messages` | `--include-partial-messages`, a reply with a thinking block then text | `stream_event`, `thinking` blocks |
 | `api_retry` | the stub answers 529 once, then succeeds | `system/api_retry` |
 | `malformed_input` | writes a line that is not JSON | what Claude Code does with it |
+| `steer_during_tool` | a prompt that runs `sleep 4`, then a second user message while it runs | a steer taken into the running turn |
+| `steer_during_tool_no_replay` | the same without `--replay-user-messages` | which signals need that flag |
+| `steer_during_model_request` | a second user message while the reply streams | a steer that waits and becomes its own turn |
+| `steer_before_result` | a second user message after the reply's content is complete and before the turn's result | the same, at the last moment |
+| `steer_then_interrupt` | a second user message while an allowed `sleep 20` runs, then an interrupt | `still_queued`, a cancelled prompt, and the steer's own turn |
 
 ## What 2.1.322 did
 
@@ -83,6 +88,51 @@ Observations from these runs, asserted by `observed_behaviour_of_2_1_322` in
   and the turn then succeeds.
 - With `--include-partial-messages`, a block's `stream_event` lines come
   before the `assistant` message for that block.
+
+### A user message written while a turn is running (a steer)
+
+Asserted by `steer_behaviour_of_2_1_322`. In the steer scenarios every
+prompt carries a `uuid` the host chose. They run with
+`--replay-user-messages --setting-sources project,local --strict-mcp-config
+--permission-mode dontAsk`, and with either no tool at all (`--tools ""`) or
+only Bash and one exact allowed command (`--tools Bash
+--allowedTools="Bash(sleep 4)"`). The same scenarios can run against a real
+model, so the model is given as little as they need.
+
+- **Every input that carries a `uuid` is reported by that uuid** in
+  `command_lifecycle` messages (typed as `CommandLifecycle`): `queued`, then `started`, then `completed`
+  or `cancelled`. An input with no `uuid` gets none of them. They do not
+  depend on `--replay-user-messages`; that flag adds an echo of the input
+  (`isReplay: true`) just before `started`.
+- **A steer written while a tool runs joins the running turn.** It is
+  `started` after the tool's result and `completed` before the turn's one
+  result. The next model request carries it, as a note that the user sent
+  a new message while the model was working. The result still names the
+  first prompt in `user_message_uuid`.
+- **A steer written while the reply streams, or after its content and
+  before the result, does not join the turn.** The turn ends with its own
+  result. Claude Code then starts a turn for the steer by itself: the
+  steer's `started`, a `system/init`, and a result whose
+  `user_message_uuid` is the steer's.
+- **An interrupt does not drop a queued steer.** The interrupt's answer
+  lists it in `still_queued`, the interrupted prompt's lifecycle ends
+  `cancelled`, and the steer then runs as a turn of its own.
+- **`queued_turn_count` on a result was 0 every time**, including on
+  results written while a steer was queued. It is not a signal.
+- Every assistant message and result names the input its turn belongs to
+  in `user_message_uuid`, except the assistant message that follows a
+  steer taken into a turn, which names none.
+
+`crates/claude-protocol/scripts/trace-fixture.py` prints any scenario as one
+line for each message, which is the quickest way to read these.
+
+`crates/claude-protocol/scripts/steer-real-model.sh` runs the four steer
+scenarios once against the real model, for comparison with these
+fixtures. **It makes real model requests** on the login of the shell that
+runs it, so it is run by hand and never in CI. It stops at once if a turn
+does not say it is on a login, or if any turn or reply names another model. A real model cannot be
+made to pause, so there `steer_before_result` is a race that the steer
+may lose.
 
 Output `keep_alive` does not occur in these runs (Claude Code sends it during
 long control requests); a unit test in `src/codec.rs` covers its shape.

@@ -1,0 +1,33 @@
+# The judge's scenario runner. It lives under the protected judge/ path, not
+# crates/, so a change to it needs the owner's approval like the rest of the
+# judge. It is its own workspace: the kernel workspace (the candidate) never
+# builds or links it, and the judge never builds candidate code into itself.
+[workspace]
+
+[package]
+name = "mitzo-judge-runner"
+description = "Loads judge scenarios, drives a candidate through an adapter and reports a fail-closed verdict"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/dimakis/mitzo-core"
+publish = false
+
+[[bin]]
+name = "mitzo-judge"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+# The same lints as the kernel workspace, which this workspace cannot inherit.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

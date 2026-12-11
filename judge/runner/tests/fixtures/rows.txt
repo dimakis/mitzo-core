@@ -1,0 +1,4 @@
+# Row IDs for the runner's own tests. Not transition-table rows.
+K1
+K2
+K3

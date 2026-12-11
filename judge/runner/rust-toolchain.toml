@@ -1,0 +1,6 @@
+# The judge pins its own toolchain under the protected path, so a change to the
+# repository root's pin cannot change how the judge is built.
+[toolchain]
+channel = "1.96.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

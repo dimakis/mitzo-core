@@ -35,19 +35,31 @@ rust-toolchain.toml   pinned toolchain
 crates/
   containment/        per-session process containment (macOS)
   relay/              per-session model relay: loopback, enrolled credential,
-                      default-deny request policy, harness profiles
+                      default-deny request policy, harness profiles; asks its
+                      host before each forward
+  relay-control/      the relay's control channel: ask before each forward,
+                      report after it, final report; the host trait and its
+                      line-delimited JSON codec (no TLS dependencies)
   session-harness/    runs one program as a contained session: gated launch,
                       relay in front of a stub provider, bounded output,
                       always-quiesced end (used by tests and the Judge runner)
+  protocol-support/   shared parts of the harness codecs: tolerant tagged
+                      unions, open string sets, the one decode error, checked
+                      wire lines, and fixture support for their tests
   claude-protocol/    typed codec for Claude Code's stdio stream-json
                       protocol, with fixtures captured from the pinned version
   claude-adapter/     drives one Claude Code process over that protocol and
                       reports typed events (turns, tools, control requests,
                       exits); decides nothing
+  journal/            durable append-only record log: checksummed versioned
+                      envelopes, explicit flush, honest recovery, fail-stop
+                      latch, preallocated reserve, byte-level storage seam
+                      with a fault-injecting device for the judge
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
-judge/                protected: scenarios, reference model, checker,
-                      planted bugs, waivers, and the JUDGING_REVISION marker
+judge/                protected: scenario runner, scenarios, reference model,
+                      checker, planted bugs, waivers, and the
+                      JUDGING_REVISION marker
 .github/              protected: CI, the Judge and the review gates
 ```
 
@@ -66,7 +78,9 @@ The judge must not be weakened by the code it judges. So `contract/`,
   the pinned judge, not its own. See
   [`judge/README.md`](judge/README.md).
 
-The judge is currently a stub that checks the candidate builds.
+The judge's runner is in place, but no scenarios are defined yet, so the judge
+only checks that the candidate builds and says plainly that this is not
+conformance.
 
 ## Contributing
 

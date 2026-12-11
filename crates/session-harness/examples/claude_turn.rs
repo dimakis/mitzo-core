@@ -29,7 +29,8 @@ mod mac {
 
     use mitzo_containment::journal::FileJournal;
     use mitzo_containment::macos::{
-        ApplyMode, Containment, LaunchRequest, StdioSpec, self_is_sandboxed,
+        ApplyMode, Containment, LaunchRequest, SelfTestConfig, StdioSpec, self_is_sandboxed,
+        self_test,
     };
     use mitzo_containment::markers::MarkerStore;
     use mitzo_containment::profile::AgentProfile;
@@ -161,8 +162,13 @@ mod mac {
         println!(
             "session end: {}",
             match &report.end {
-                End::Quiesced { rounds, killed } =>
-                    format!("quiesced in {rounds} rounds, killed {killed}"),
+                End::Quiesced {
+                    rounds,
+                    killed,
+                    sweep_signals,
+                } => format!(
+                    "quiesced in {rounds} rounds, killed {killed}, escalation signals {sweep_signals}"
+                ),
                 End::Unavailable { reason } => format!("UNAVAILABLE {reason}"),
                 End::NotRecorded { quiesced, error } =>
                     format!("not recorded (quiesced={quiesced}): {error}"),
@@ -218,7 +224,7 @@ mod mac {
             println!("nohup with a terminal: could not open the journal or markers");
             return;
         };
-        let c = Containment::new(
+        let mut c = Containment::new(
             journal,
             markers,
             PathBuf::from(gate),
@@ -226,6 +232,21 @@ mod mac {
             ApplyMode::SandboxExec,
             EndPolicy::default(),
         );
+        // Like any kernel: no launch before the self-test passes.
+        let report = self_test(&SelfTestConfig {
+            work_dir: root.join("nohup-selftest"),
+            gate: PathBuf::from(gate),
+            mode: ApplyMode::SandboxExec,
+            policy: EndPolicy::default(),
+        });
+        let admitted = match report.proof() {
+            Some(p) => c.admit(p).map_err(|e| e.to_string()),
+            None => Err(format!("self-test failed: {:?}", report.checks)),
+        };
+        if let Err(e) = admitted {
+            println!("nohup with a terminal: not admitted: {e}");
+            return;
+        }
         let witness = base.join("work").join("nohup-ran");
         // The launch adds the setid denials and the protected paths.
         let profile = AgentProfile {

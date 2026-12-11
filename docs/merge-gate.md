@@ -6,7 +6,7 @@ commit:
 | Check | Source | What it proves |
 |---|---|---|
 | `CI` | `.github/workflows/ci.yml` | fmt, clippy (warnings denied) and tests on macOS and Linux, the workflow policy, the public-safety scan and the secrets scan all passed |
-| `Rust (macos-latest)` | same | the version 1 platform built and tested, named separately so it cannot be dropped from the matrix silently |
+| `Rust (macos-latest)` | same | the version 1 platform built and tested, after the Linux job passed; runs only for pull requests that are not drafts, and on `main` |
 | `Conventional commits` | `.github/workflows/conventional-commits.yml` | the title and commits are conventional; re-run whenever the title is edited |
 | `Judge (default branch)` | `.github/workflows/judge.yml` (posted by the status App) | the judge named by the protected marker accepted the candidate |
 | `Centaur final LGTM` | `.github/workflows/centaur-gate.yml` | the automated reviewer posted a clean final approval, with zero findings of every kind, for this head |
@@ -40,10 +40,30 @@ workflow harmless; that is what the environment and the App binding are for.
 Pull request opens, pushes and reopens targeting `main`, and review
 submissions, edits and dismissals, run the `Centaur review event` workflow
 (`pull_request` and `pull_request_review`). It holds no token or secret; its
-completion only wakes the default-branch writer through `workflow_run`. The
-writer re-reads every open pull request from the API and trusts nothing in the
-event. Review comments, manual dispatches and a five-minute schedule also wake
-it; GitHub does not guarantee the schedule's interval. The writer does not use
+completion only wakes the default-branch writer through `workflow_run`.
+Review comments and manual dispatches also wake it.
+
+The writer's status App installation is shared by every gated repository, so
+its reads are budgeted:
+
+- An event reconciles only its own pull request (about four reads). The signal
+  names that pull request; for a fork, whose signal carries none, the writer
+  finds it with one filtered list call. The writer trusts nothing else in the
+  event.
+- Only a 30-minute fallback schedule re-reads every open pull request. GitHub
+  does not guarantee the schedule's interval.
+- Concurrency groups are per pull request, so a newer wake replaces only an
+  older wake for the same pull request, and no event can cancel the fallback.
+- An unchanged verdict is never rewritten. Each status records when its reading
+  started, so an overlapping older reading never overwrites a newer one.
+- Success is published only if the approving report is still the latest and
+  unchanged when re-read just before writing.
+
+`Judge (default branch)` makes no reads. When GitHub refuses its one status
+write for a rate limit, it waits for the limit to reset and retries, rather
+than leaving the head without a verdict. Reports for one commit share a
+concurrency group, so a newer run's report cancels an older one still waiting
+and an older verdict never lands on top of a newer one. The writer does not use
 `pull_request_target`: GitHub's default Actions policy blocks it in public
 repositories. Stacked pull requests (base other than `main`) do not wake it.
 
@@ -56,9 +76,33 @@ secrets and no environment. It chooses the candidate with
 `.github/scripts/judge-candidate.sh` from the default branch: for a pull
 request run there is no fallback, so a missing head repository counts as a fork
 and a missing head commit is refused. A separate job, which checks out nothing,
-posts the status on `workflow_run.head_sha` from the judge job's result alone,
-and posts nothing for a cancelled run. Concurrency is set on the judge job after
-its event filter, so a no-op run cannot cancel the push run on `main`.
+posts the status on `workflow_run.head_sha` from the judge job's result alone.
+Concurrency is set on the judge job after its event filter, so a no-op run
+cannot cancel the push run on `main`.
+
+## Spending macOS runners only on heads that can merge
+
+macOS runners are scarce and every macOS build is cold (no caches, above), so:
+
+- **CI** runs `Rust (ubuntu-latest)` first on every pull-request event.
+  `Rust (macos-latest)` needs it green, and runs only for pull requests that
+  are not drafts and for pushes to `main`. Marking a draft ready for review
+  runs CI again, macOS included. The `CI` job fails on every draft and on any
+  failed, cancelled or skipped job, so a skipped macOS job never counts as a
+  pass.
+- **The Judge** judges a pull request only when its CI concluded success.
+  Otherwise the report job posts `Judge (default branch)` as failure, "CI not
+  green" or "Superseded" when CI was cancelled by a newer push, so no head keeps
+  a stale or missing verdict. Pull-request runs share one concurrency group per
+  pull request, so a newer head cancels an older head's Judge, and a cancelled
+  Judge also posts failure ("Superseded"). The `supersede` job joins that group
+  when CI did not succeed, because a job skipped by its `if` never joins one.
+
+Work on drafts: iterate on the Linux job and local tests, and mark the pull
+request ready only when the head is final.
+`.github/scripts/check-runner-economy.py` keeps the workflows in this shape,
+and `test-runner-economy.py` runs the report and `CI` steps as written. Both run
+in CI's `Workflow policy` job.
 
 The Judge builds the pull request's code in the default branch's Actions scope.
 Two rules follow: pull requests from forks are not judged automatically (a
