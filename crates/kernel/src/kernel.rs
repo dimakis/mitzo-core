@@ -767,7 +767,11 @@ impl<S: Storage> Kernel<S> {
                     operation: Some(_), ..
                 },
             ) => Err(Refusal::Invalid),
-            (Caller::Service(_) | Caller::Provider(_), Command::SteerTurn { .. }) => Ok(()),
+            // Its reach is decided here too, as for a submit (below).
+            (
+                Caller::Service(name) | Caller::Provider(name),
+                Command::SteerTurn { session, .. },
+            ) => self.reach(name, *session),
             // A service or a provider: a submit that names no start kind and
             // no seed. A service never names an operation.
             (
