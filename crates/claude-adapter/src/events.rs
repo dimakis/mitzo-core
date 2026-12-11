@@ -23,26 +23,26 @@ use crate::process::ProcessExit;
 pub struct TurnId(pub u64);
 
 /// A control request id, either side's. The caller chooses the ids of its own
-/// requests; Claude Code chooses the ids of its requests.
+/// requests; Claude Code chooses the ids of its requests. Every `RequestId`
+/// is 1 to 200 printable ASCII bytes, whichever side chose it: an id from
+/// Claude Code that is not is a [`Violation::MalformedRequestId`], and never
+/// becomes a `RequestId`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestId(String);
 
 impl RequestId {
     /// A request id. It must be non-empty, at most 200 bytes, and printable
-    /// ASCII, so that it is safe to log and to key records on.
+    /// ASCII, so that it is safe to log and to key records on. The error
+    /// does not repeat the refused id, which may be long or unprintable.
     pub fn new(id: impl Into<String>) -> Result<Self, String> {
         let id = id.into();
         if id.is_empty() || id.len() > 200 || !id.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(format!(
-                "request id {id:?} is not 1 to 200 printable ASCII characters"
+                "a request id must be 1 to 200 printable ASCII characters; this one is {} bytes",
+                id.len()
             ));
         }
         Ok(Self(id))
-    }
-
-    /// An id received from Claude Code, kept exactly as sent.
-    pub(crate) fn from_wire(id: String) -> Self {
-        Self(id)
     }
 
     /// The id as sent on the wire.
@@ -183,6 +183,12 @@ pub enum Violation {
     UnmatchedResponse { request_id: RequestId },
     /// A control request reusing the id of one still pending.
     DuplicateRequest { request_id: RequestId },
+    /// A `request_id` from Claude Code that is not a valid [`RequestId`],
+    /// on a message of type `message`. The id itself is not kept.
+    MalformedRequestId {
+        message: &'static str,
+        detail: String,
+    },
     /// A success answer whose payload is not that request's shape.
     MalformedAnswer {
         request_id: RequestId,

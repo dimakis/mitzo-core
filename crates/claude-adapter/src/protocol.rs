@@ -579,6 +579,23 @@ impl Protocol {
         events.push_back(Event::ProtocolViolation(v));
     }
 
+    /// A `request_id` from Claude Code as a [`RequestId`]. None, with a
+    /// violation recorded, if it breaks the id rules.
+    fn wire_id(
+        &mut self,
+        id: String,
+        message: &'static str,
+        events: &mut VecDeque<Event>,
+    ) -> Option<RequestId> {
+        match RequestId::new(id) {
+            Ok(id) => Some(id),
+            Err(detail) => {
+                self.violate(Violation::MalformedRequestId { message, detail }, events);
+                None
+            }
+        }
+    }
+
     /// Records that the caller closed the process's input.
     pub fn input_closed(&mut self) {
         self.input_closed = true;
@@ -710,7 +727,9 @@ impl Protocol {
             OutputMessage::ControlRequest(r) => self.on_claude_request(r, events),
             OutputMessage::ControlResponse(r) => self.on_answer(r, events),
             OutputMessage::ControlCancelRequest(c) => {
-                let id = RequestId::from_wire(c.request_id);
+                let Some(id) = self.wire_id(c.request_id, "control_cancel_request", events) else {
+                    return;
+                };
                 let (answered, known) = match self.claude.remove(&id) {
                     Some(kind) => {
                         if let ClaudeKind::Permission { tool_use_id } = kind
@@ -825,7 +844,9 @@ impl Protocol {
     }
 
     fn on_claude_request(&mut self, r: ControlRequest, events: &mut VecDeque<Event>) {
-        let id = RequestId::from_wire(r.request_id);
+        let Some(id) = self.wire_id(r.request_id, "control_request", events) else {
+            return;
+        };
         if self.claude.contains_key(&id) {
             self.violate(Violation::DuplicateRequest { request_id: id }, events);
             return;
@@ -882,7 +903,13 @@ impl Protocol {
     }
 
     fn on_answer(&mut self, r: ControlResponse, events: &mut VecDeque<Event>) {
-        let id = RequestId::from_wire(r.response.request_id().to_string());
+        let Some(id) = self.wire_id(
+            r.response.request_id().to_string(),
+            "control_response",
+            events,
+        ) else {
+            return;
+        };
         let Some(pending) = self.host.remove(&id) else {
             self.violate(Violation::UnmatchedResponse { request_id: id }, events);
             return;
@@ -1067,6 +1094,42 @@ mod tests {
         assert!(RequestId::new("has space").is_err());
         assert!(RequestId::new("x".repeat(201)).is_err());
         assert!(RequestId::new("ok-1").is_ok());
+    }
+
+    #[test]
+    fn request_ids_from_claude_code_are_checked_like_the_callers() {
+        let long = "x".repeat(201);
+        for (line, message) in [
+            (
+                r#"{"type":"control_request","request_id":"has space","request":{"subtype":"mcp_message","server_name":"s","message":{}}}"#.to_string(),
+                "control_request",
+            ),
+            (
+                r#"{"type":"control_request","request_id":"bell\u0007","request":{"subtype":"mcp_message","server_name":"s","message":{}}}"#.to_string(),
+                "control_request",
+            ),
+            (
+                format!(r#"{{"type":"control_cancel_request","request_id":"{long}"}}"#),
+                "control_cancel_request",
+            ),
+            (
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":""}}"#
+                    .to_string(),
+                "control_response",
+            ),
+        ] {
+            let mut p = ready(Limits::default());
+            let ev = feed(&mut p, &line);
+            // Only the violation: no request, withdrawal or answer carries
+            // the unchecked id, and the id is not echoed.
+            assert_eq!(ev.len(), 1, "{line}: {ev:?}");
+            let [Violation::MalformedRequestId { message: m, detail }] = violations(&ev)[..] else {
+                panic!("{line}: {ev:?}")
+            };
+            assert_eq!(*m, message);
+            assert!(!detail.contains("has space") && !detail.contains("xxx"));
+            assert_eq!(p.status().lifecycle(), Lifecycle::Violated);
+        }
     }
 
     #[test]
