@@ -109,6 +109,7 @@ name = "mitzo-claude-protocol"
 version = "0.0.0"
 dependencies = [
  "fastrand",
+ "mitzo-protocol-support",
  "serde",
  "serde_json",
 ]
@@ -135,9 +136,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-protocol-support"
+version = "0.0.0"
+dependencies = [
+ "fastrand",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mitzo-relay"
 version = "0.0.0"
 dependencies = [
+ "mitzo-relay-control",
  "rcgen",
  "ring",
  "rustls",
@@ -147,6 +158,14 @@ dependencies = [
  "tempfile",
  "webpki-roots",
  "zeroize",
+]
+
+[[package]]
+name = "mitzo-relay-control"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
