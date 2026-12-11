@@ -84,10 +84,14 @@ launch and submits turn `t1`.
 
 **What a step returns.** A command or message returns a table with `reply`
 (the caller's receipt or refusal code) when the action has a caller, and
-`sent` (what left the send gate during the step, in order) when anything
-did. A key is present only when it has a value, so `expect = {}` means "no
-reply and nothing sent". What left the gate is what the judge's witnesses
-received:
+`sent` (what left the send gate during the step) when anything did. A key
+is present only when it has a value, so `expect = {}` means "no reply and
+nothing sent". A message from the scripted harness on a channel the kernel
+no longer reads replies `detached`. The gate keeps order within one
+destination and none between destinations (section 3.9), so `sent` is
+grouped by destination, destinations in name order, each destination's
+items in the order it received them. What left the gate is what the
+judge's witnesses received:
 
 | Witness item | Meaning |
 |---|---|
@@ -130,10 +134,14 @@ scenario that rests on a reading says so here.
    outcome. `op-turn-ends-without-result` rests on this.
 4. **Row 1a's order, and a session that is not open.** Row 1a lists five
    reasons but no order, and none for "session not open". The model checks
-   in the listed order (`stale_instance`, `no_running_turn`, `unknown_tool`,
-   `limit`, `capacity`), uses `no_running_turn` when the session is not
-   open, and reads "under its limits" as operations in flight and pending
-   approvals. No scenario combines two failures.
+   `stale_instance`, then `no_running_turn`, `unknown_tool`, `limit` and
+   `capacity`, and reads "under its limits" as operations in flight and
+   pending approvals. No scenario combines two failures. A session that is
+   not open has no attached channel: before row S2 the instance is not yet
+   attached, and from row S4 on its channel is detached. So the kernel never
+   reads a report there, and the guard "session `open`" cannot fail for a
+   report it reads. The scripted harness's action replies `detached`
+   (`op-report-on-detached-channel`).
 5. **A native result before the operation was decided.** A harness result
    for an operation still `proposed` or `awaiting_approval` has no row; the
    model treats it as a violation under section 3.7. No scenario yet.

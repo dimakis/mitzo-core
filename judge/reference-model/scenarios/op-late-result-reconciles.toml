@@ -17,17 +17,21 @@ input = { call = "c1", tool = "mitzo.search", via = "inband" }
 expect = { sent = ["mitzo invoke c1"] }
 
 [[step]]
+action = "observe.log"
+
+[[step]]
 action = "clock.advance"
 input = { ms = 1000 }
 expect = { sent = ["harness unknown c1"] }
 
 [[step]]
+action = "observe.log"
+expect = { steps = [["op.outcome_unknown c1 reason=timeout scope=external"]] }
+
+[[step]]
 action = "observe.op"
 input = { call = "c1" }
 expect = { state = "outcome_unknown" }
-
-[[step]]
-action = "observe.log"
 
 [[step]]
 action = "provider.result"

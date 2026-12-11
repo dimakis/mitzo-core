@@ -36,3 +36,13 @@ expect = { reply = "ok" }
 action = "harness.report"
 input = { call = "c3", tool = "Edit", via = "hook" }
 expect = { sent = ["harness allow c3 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "Edit", via = "hook", args = { not_outside = true } }
+expect = { sent = ["harness allow c4 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c5", tool = "Edit", via = "hook", args = { outside = "true" } }
+expect = { sent = ["harness allow c5 hook"] }

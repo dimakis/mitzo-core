@@ -280,7 +280,6 @@ struct Session {
     violation_instance: Option<u32>,
     release_pos: Option<usize>,
     launch_due: u64,
-    markers_removed: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -288,6 +287,10 @@ struct Provider {
     connected: bool,
     stalled: bool,
     violation_epoch: Option<u64>,
+    /// `provider.query` requests waiting for the provider to read. They
+    /// concern operations of any session, open or not, so they are queued
+    /// on the provider's connection rather than a session's gate.
+    queries: VecDeque<String>,
 }
 
 /// What a call produced: the caller's answer, if it is a command, and what
@@ -419,6 +422,11 @@ impl Model {
 
     /// Hand over everything that can leave: each destination that is reading.
     fn flush(&mut self) {
+        for prov in self.providers.values_mut() {
+            if prov.connected && !prov.stalled {
+                self.sent.extend(prov.queries.drain(..));
+            }
+        }
         let names: Vec<String> = self.sessions.keys().cloned().collect();
         for s in names {
             loop {
@@ -658,7 +666,6 @@ impl Model {
                     violation_instance: None,
                     release_pos: None,
                     launch_due: m.now + m.cfg.launch_deadline,
-                    markers_removed: false,
                 },
             );
             m.commit(vec![format!(
@@ -1179,7 +1186,6 @@ impl Model {
                 m.sess(s).state = SessionState::Quiesced;
                 m.bump(s);
                 m.commit(vec![format!("session.quiesced {s}")]);
-                m.sess(s).markers_removed = true;
                 m.commit(vec![format!("session.cleanup {s}")]);
                 m.sess(s).restart_requested = false;
                 if m.sessions[s].close_requested {
@@ -1205,7 +1211,10 @@ impl Model {
         (sess.state == SessionState::Open && sess.gate_open).then_some(n)
     }
 
-    /// A report of a tool call from the harness (rows 1, 1a and 1b).
+    /// A report of a tool call from the harness (rows 1, 1a and 1b). `args`
+    /// is the canonical argument list; `outside` says whether a file edit
+    /// targets a path outside the session's write roots.
+    #[allow(clippy::too_many_arguments)]
     pub fn report(
         &mut self,
         s: &str,
@@ -1213,6 +1222,7 @@ impl Model {
         call: &str,
         tool: &str,
         args: &str,
+        outside: bool,
         via: Via,
     ) -> Effect {
         self.call(|m| {
@@ -1226,7 +1236,7 @@ impl Model {
                 Some(op) if !m.has(Fault::RepeatReportCreatesOperation) => {
                     m.repeat_report(op, tool, args, via);
                 }
-                _ => m.propose(s, n, call, tool, args, via),
+                _ => m.propose(s, n, call, tool, args, outside, via),
             }
             None
         })
@@ -1236,7 +1246,17 @@ impl Model {
         self.harness_send(s, format!("deny {call} {} {reason}", via.name()));
     }
 
-    fn propose(&mut self, s: &str, n: u32, call: &str, tool: &str, args: &str, via: Via) {
+    #[allow(clippy::too_many_arguments)]
+    fn propose(
+        &mut self,
+        s: &str,
+        n: u32,
+        call: &str,
+        tool: &str,
+        args: &str,
+        outside: bool,
+        via: Via,
+    ) {
         let current = self.sessions[s].instance;
         let spec = self.cfg.tools.get(tool).cloned();
         // Row 1's guard, in the order of row 1a's reasons.
@@ -1295,7 +1315,7 @@ impl Model {
             tool: tool.to_owned(),
             kind: spec.kind,
             class: spec.class,
-            outside: args.contains("outside=true"),
+            outside,
             args: args.to_owned(),
             provider: spec.provider.clone(),
             turn,
@@ -1742,13 +1762,16 @@ impl Model {
 
     // ----- approvals and acknowledgements --------------------------------
 
-    /// An approval answer (rows 6, 7, 8 and 11). `matching` is false when
-    /// the answer names another approval ID.
-    pub fn answer(&mut self, call: &str, approve: bool, matching: bool) -> Effect {
+    /// An approval answer (rows 6, 7, 8 and 11) for the operation of `call`.
+    /// It names `approval`, an approval ID; `None` names the one the
+    /// operation was raised with, as an owner answering the card does.
+    pub fn answer(&mut self, call: &str, approve: bool, approval: Option<u32>) -> Effect {
         self.call(|m| {
             let Some(op) = m.find_op(call) else {
                 return Some("stale".to_owned());
             };
+            let raised = m.ops[op].approval;
+            let matching = approval.unwrap_or(raised) == raised;
             let applies = m.ops[op].state == OpState::Awaiting
                 && (matching || m.has(Fault::MismatchedApprovalApplied))
                 && m.now < m.ops[op].expiry;
@@ -1913,7 +1936,11 @@ impl Model {
     /// operation the message was for, if it can be tied to one.
     pub fn provider_violation(&mut self, provider: &str, call: Option<&str>) -> Effect {
         self.call(|m| {
-            let op = call.and_then(|c| m.find_op(c));
+            // Only an operation of this provider can be tied to its message;
+            // otherwise the message applies to all its operations (3.7).
+            let op = call
+                .and_then(|c| m.find_op(c))
+                .filter(|&i| m.ops[i].kind == Kind::K && m.ops[i].provider == provider);
             m.provider_violation_inner(provider, op);
             None
         })
@@ -1979,6 +2006,7 @@ impl Model {
         if let Some(p) = self.providers.get_mut(provider) {
             p.connected = false;
             p.stalled = false;
+            p.queries.clear();
         }
         let queued: Vec<usize> = (0..self.ops.len())
             .filter(|&i| {
@@ -2010,15 +2038,22 @@ impl Model {
                 .entry(provider.to_owned())
                 .or_default()
                 .connected = true;
-            for op in 0..m.ops.len() {
-                let o = &m.ops[op];
-                if o.provider == provider
-                    && o.sent
-                    && matches!(o.state, OpState::Dispatching | OpState::Unknown)
-                {
-                    m.sent.push(format!("{provider} query {}", o.call));
-                }
-            }
+            // The queries wait for the provider to read, like any action.
+            let queries: Vec<String> = m
+                .ops
+                .iter()
+                .filter(|o| {
+                    o.provider == provider
+                        && o.sent
+                        && matches!(o.state, OpState::Dispatching | OpState::Unknown)
+                })
+                .map(|o| format!("{provider} query {}", o.call))
+                .collect();
+            m.providers
+                .get_mut(provider)
+                .expect("provider")
+                .queries
+                .extend(queries);
             None
         })
     }

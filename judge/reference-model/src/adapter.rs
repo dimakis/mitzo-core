@@ -140,15 +140,25 @@ fn strings(items: Vec<String>) -> Value {
     Value::Array(items.into_iter().map(Value::String).collect())
 }
 
+/// The step's observation. The send gate keeps order within a destination
+/// and none between destinations (section 3.9), so `sent` is grouped by
+/// destination, destinations by name, each in the order it received.
 fn effect(e: Effect) -> Observation {
     let mut table = Table::new();
     if let Some(reply) = e.reply {
         table.insert("reply".to_owned(), Value::String(reply));
     }
     if !e.sent.is_empty() {
-        table.insert("sent".to_owned(), strings(e.sent));
+        let mut sent = e.sent;
+        sent.sort_by(|a, b| destination(a).cmp(destination(b)));
+        table.insert("sent".to_owned(), strings(sent));
     }
     Value::Table(table)
+}
+
+/// The destination of a witness item: its first word.
+fn destination(item: &str) -> &str {
+    item.split_once(' ').map_or(item, |(dest, _)| dest)
 }
 
 fn one(key: &str, value: Value) -> Observation {
@@ -230,9 +240,11 @@ impl Adapter for ModelAdapter {
             }
             "approval.approve" | "approval.reject" => {
                 let call = text(step, "call", None)?.to_owned();
-                let matching = !flag(step, "other_approval", false)?;
+                // `other_approval` answers with an approval ID that was never
+                // raised for this operation.
+                let approval = flag(step, "other_approval", false)?.then_some(u32::MAX);
                 let approve = step.action == "approval.approve";
-                self.model().answer(&call, approve, matching)
+                self.model().answer(&call, approve, approval)
             }
             "op.acknowledge" => {
                 let call = text(step, "call", None)?.to_owned();
@@ -264,7 +276,16 @@ impl Adapter for ModelAdapter {
                     .ok_or_else(|| bad(step, "via is hook, permission or inband"))?;
                 let instance = opt_number(step, "instance")?;
                 let args = args(step)?;
-                self.model().report(&s, instance, &call, &tool, &args, via)
+                // A file edit is outside the write roots when its arguments
+                // say so with the boolean `outside = true`.
+                let outside = step
+                    .input
+                    .get("args")
+                    .and_then(Value::as_table)
+                    .and_then(|a| a.get("outside"))
+                    == Some(&Value::Boolean(true));
+                self.model()
+                    .report(&s, instance, &call, &tool, &args, outside, via)
             }
             "harness.result" => {
                 let call = text(step, "call", None)?.to_owned();

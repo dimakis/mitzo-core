@@ -1,0 +1,31 @@
+format = 1
+id = "op-query-waits-for-provider-reading"
+row = "12"
+title = "The query sent at reconnection waits, like any action, until the provider reads"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "provider.disconnect"
+expect = {}
+
+[[step]]
+action = "provider.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "provider.connect"
+expect = {}
+
+[[step]]
+action = "provider.reading"
+input = { reading = true }
+expect = { sent = ["mitzo query c1"] }

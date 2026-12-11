@@ -82,7 +82,9 @@ main() {
     if command -v rustup >/dev/null; then
       rustup toolchain install --no-self-update
     fi
-    cargo build --locked --release --target-dir "$runner_dir/target"
+    # Only the runner: the reference model shares its workspace but never
+    # judges a candidate.
+    cargo build --locked --release -p mitzo-judge-runner --target-dir "$runner_dir/target"
   )
   runner=$runner_dir/target/release/mitzo-judge
   digest=$(inputs_digest "$runner" "$judge_dir")
