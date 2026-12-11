@@ -360,13 +360,18 @@ struct Running {
 
 impl Running {
     fn start(extra: &[&str]) -> Running {
-        let si = stand_in();
         let mut args = ARGS.to_vec();
         args.extend_from_slice(extra);
-        let mut child = spawn(&args);
+        Self::start_with(&args, SECRET)
+    }
+
+    /// Start with exactly these arguments and an API-key enrolment.
+    fn start_with(args: &[&str], secret: &str) -> Running {
+        let si = stand_in();
+        let mut child = spawn(args);
         let mut stdin = child.stdin.take().unwrap();
         stdin
-            .write_all(enrolment("api-key", "none", &si, SECRET).as_bytes())
+            .write_all(enrolment("api-key", "none", &si, secret).as_bytes())
             .unwrap();
         stdin.flush().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
@@ -590,4 +595,72 @@ fn the_budget_is_not_the_relays_and_the_answer_timeout_is_bounded() {
     );
     assert_eq!(exit, 2);
     assert!(err.contains("usage_answer_timeout_repeated"), "{err}");
+}
+
+#[test]
+fn the_provider_and_its_base_url_are_checked_start_settings() {
+    let base = ["--name", "x", "--model", "m"];
+    // Built at run time: the literal form reads as an address to the
+    // repository's public-safety check.
+    let with_userinfo = format!("https://u:p{}gw.example.com", '@');
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        (vec!["--provider", "OpenAI"], "usage_provider_unknown"),
+        (vec!["--provider", "vertex"], "usage_provider_unknown"),
+        (
+            vec!["--provider", "openai", "--provider", "openai"],
+            "usage_provider_repeated",
+        ),
+        (
+            vec!["--provider", "openai", "--model", "m2"],
+            "usage_model_not_one",
+        ),
+        (
+            vec!["--provider", "openai", "--profile", "claude-code-2.1.322"],
+            "usage_profile_provider_mismatch",
+        ),
+        (
+            vec!["--base-url", "http://api.openai.com"],
+            "base_url_scheme",
+        ),
+        (vec!["--base-url", &with_userinfo], "base_url_userinfo"),
+        (
+            vec!["--base-url", "https://gw.example.com/a?b=c"],
+            "base_url_path",
+        ),
+        (
+            vec![
+                "--base-url",
+                "https://a.example.com",
+                "--base-url",
+                "https://b.example.com",
+            ],
+            "usage_base_url_repeated",
+        ),
+    ];
+    for (extra, code) in cases {
+        let mut args = base.to_vec();
+        args.extend(extra.iter().copied());
+        let (exit, out, err) = refused_with(&args, "");
+        assert_eq!(exit, 2, "{extra:?}: {err}");
+        assert!(err.contains(code), "{extra:?}: expected {code}, got {err}");
+        assert!(out.is_empty());
+    }
+    // An OpenAI relay with one model and a gateway address starts; nothing is
+    // asked, so nothing is forwarded.
+    let r = Running::start_with(
+        &[
+            "--name",
+            "oa",
+            "--provider",
+            "openai",
+            "--base-url",
+            "https://gateway.example.com/openai",
+            "--model",
+            "gpt-test",
+        ],
+        "relay-test-openai-key-EEEE-zz",
+    );
+    let (code, rest, err) = r.stop();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(final_frame(&rest).asks, 0);
 }

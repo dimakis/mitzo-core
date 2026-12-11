@@ -150,6 +150,14 @@ impl Stub {
         Upstream::with_roots("localhost", self.addr.port(), self.roots.clone()).unwrap()
     }
 
+    /// The stub as a base URL with a path prefix, as an account's gateway.
+    pub fn upstream_at(&self, prefix: &str) -> Upstream {
+        let base =
+            mitzo_relay::BaseUrl::parse(&format!("https://localhost:{}{prefix}", self.addr.port()))
+                .unwrap();
+        Upstream::at(&base, self.roots.clone()).unwrap()
+    }
+
     pub fn set(&self, mode: Mode) {
         *self.mode.lock().unwrap() = mode;
     }

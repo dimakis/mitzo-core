@@ -8,8 +8,8 @@ use mitzo_relay::control::{
     Outcome as ControlOutcome, RelayHost, Report, Route, UpstreamRefusal,
 };
 use mitzo_relay::{
-    AccessLog, CredentialKind, JsonLinesLog, Limits, MemoryLog, Outcome, Relay, RelayConfig,
-    RelayHandle, RequestPolicy, StandIn,
+    AccessLog, CredentialKind, JsonLinesLog, Limits, MemoryLog, Outcome, Provider, Relay,
+    RelayConfig, RelayHandle, RequestPolicy, StandIn,
 };
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -635,6 +635,241 @@ fn concurrent_connections_are_capped() {
     assert_eq!(r.status, 503);
     assert!(r.body_text().contains("busy"));
     drop(hold);
+}
+
+// ---- 3b. Providers: OpenAI Chat Completions, and the base URL ----
+
+const OPENAI_MODEL: &str = "gpt-test";
+const OPENAI_KEY: &str = "relay-test-openai-key-EEEE-zz";
+const CHAT: &str = r#"{"model":"gpt-test","messages":[{"role":"user","content":"hi"}]}"#;
+
+fn openai_fixture(host: Option<Arc<dyn RelayHost>>) -> Fixture {
+    fixture(Options {
+        kind: CredentialKind::ApiKey,
+        secret: OPENAI_KEY,
+        host,
+        policy: RequestPolicy::for_provider(Provider::OpenAi, &[OPENAI_MODEL]),
+        ..Default::default()
+    })
+}
+
+/// A request as an OpenAI client sends it: bearer stand-in, no Anthropic
+/// headers. `extra` is more header lines.
+fn post_openai(f: &Fixture, target: &str, extra: &str, body: &str) -> Resp {
+    let si = f.stand_in.expose();
+    let req = format!(
+        "POST {target} HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\nauthorization: Bearer {si}\r\n{extra}content-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    raw(f.relay.local_addr(), req.as_bytes())
+}
+
+fn openai_code(r: &Resp) -> String {
+    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    v["error"]["code"].as_str().unwrap_or_default().to_string()
+}
+
+#[test]
+fn an_openai_chat_completion_is_forwarded_with_the_key_as_a_bearer_token() {
+    let host = Arc::new(LocalBudget::new(5));
+    let f = openai_fixture(Some(host.clone()));
+    let r = post_openai(&f, "/v1/chat/completions", "", CHAT);
+    assert_eq!(r.status, 200, "{}", r.body_text());
+    let seen = f.stub.seen();
+    assert_eq!(seen.len(), 1);
+    let s = &seen[0];
+    assert!(s.head.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
+    // The credential only in the provider's form; the stand-in never.
+    assert_eq!(s.header("authorization"), [format!("Bearer {OPENAI_KEY}")]);
+    assert!(s.header("x-api-key").is_empty());
+    assert!(s.header("anthropic-beta").is_empty());
+    assert!(!s.head.contains(f.stand_in.expose()));
+    assert_eq!(s.body, CHAT.as_bytes());
+    assert_eq!(host.state().asks, [Ask::request(1, Route::ChatCompletions)]);
+    // Model reads are the same routes as Anthropic's.
+    let si = f.stand_in.expose();
+    let models = raw(
+        f.relay.local_addr(),
+        format!("GET /v1/models HTTP/1.1\r\nauthorization: Bearer {si}\r\n\r\n").as_bytes(),
+    );
+    assert_eq!(models.status, 200);
+}
+
+#[test]
+fn openai_refusals_are_typed_in_openai_error_shape_and_reach_nobody() {
+    let f = openai_fixture(None);
+    let msg = r#""messages":[{"role":"user","content":"hi"}]"#;
+    const CC: &str = "/v1/chat/completions";
+    let with = |extra: &str| format!(r#"{{"model":"gpt-test",{msg},{extra}}}"#);
+    let cases: Vec<(&str, &str, String, u16, &str)> = vec![
+        (
+            CC,
+            "",
+            r#"{"model":"gpt-other","messages":[]}"#.into(),
+            403,
+            "model_not_allowed",
+        ),
+        (CC, "", with(r#""store":true"#), 403, "field_not_allowed"),
+        (
+            CC,
+            "",
+            with(r#""web_search_options":{}"#),
+            403,
+            "field_not_allowed",
+        ),
+        (
+            CC,
+            "",
+            with(r#""tools":[{"type":"mcp","server_url":"https://x"}]"#),
+            403,
+            "tool_not_allowed",
+        ),
+        (
+            CC,
+            "",
+            r#"{"model":"gpt-test","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://evil.example/a.png"}}]}]}"#.into(),
+            403,
+            "block_type_not_allowed",
+        ),
+        (
+            CC,
+            "",
+            r#"{"model":"gpt-test","model":"gpt-other","messages":[]}"#.into(),
+            400,
+            "bad_request",
+        ),
+        (
+            CC,
+            "openai-organization: org-x\r\n",
+            CHAT.into(),
+            403,
+            "header_not_allowed",
+        ),
+        (
+            CC,
+            "openai-project: proj-x\r\n",
+            CHAT.into(),
+            403,
+            "header_not_allowed",
+        ),
+        (
+            CC,
+            "anthropic-beta: x\r\n",
+            CHAT.into(),
+            403,
+            "header_not_allowed",
+        ),
+        ("/v1/messages", "", CHAT.into(), 403, "not_allowlisted"),
+        ("/v1/responses", "", CHAT.into(), 403, "not_allowlisted"),
+        ("/v1/files", "", CHAT.into(), 403, "not_allowlisted"),
+    ];
+    for (target, extra, body, status, code) in cases {
+        let r = post_openai(&f, target, extra, &body);
+        assert_eq!(r.status, status, "{target} {body}: {}", r.body_text());
+        assert_eq!(openai_code(&r), code, "{target} {body}");
+        assert!(r.head.contains("x-should-retry: false"));
+    }
+    assert!(f.stub.seen().is_empty());
+    assert_eq!(f.relay.forwarded(), 0);
+}
+
+#[test]
+fn a_base_url_prefix_goes_before_every_route() {
+    let stub = Stub::start();
+    let si = StandIn::generate().unwrap();
+    let cred = mitzo_relay::Credential::enrol(
+        CredentialKind::ApiKey,
+        OPENAI_KEY.as_bytes(),
+        None,
+        std::time::SystemTime::now(),
+    )
+    .unwrap();
+    let cfg = RelayConfig::new(
+        "prefix",
+        si.clone(),
+        cred,
+        stub.upstream_at("/gateway/openai"),
+        5,
+        RequestPolicy::for_provider(Provider::OpenAi, &[OPENAI_MODEL]),
+    );
+    let relay = Relay::bind(cfg, Arc::new(MemoryLog::default()))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let f = Fixture {
+        relay,
+        stub,
+        stand_in: si,
+        log: Arc::new(MemoryLog::default()),
+    };
+    assert_eq!(
+        post_openai(&f, "/v1/chat/completions", "", CHAT).status,
+        200
+    );
+    assert!(
+        f.stub.seen()[0]
+            .head
+            .starts_with("POST /gateway/openai/v1/chat/completions HTTP/1.1\r\n")
+    );
+}
+
+#[test]
+fn an_openai_relay_will_not_start_outside_its_rules() {
+    let stub = Stub::start();
+    let start = |kind: CredentialKind, secret: &str, policy: RequestPolicy| -> String {
+        let cred = mitzo_relay::Credential::enrol(
+            kind,
+            secret.as_bytes(),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+        let cfg = RelayConfig::new(
+            "rules",
+            StandIn::generate().unwrap(),
+            cred,
+            stub.upstream(),
+            1,
+            policy,
+        );
+        match Relay::bind(cfg, Arc::new(MemoryLog::default())) {
+            Ok(_) => "started".into(),
+            Err(e) => e.to_string(),
+        }
+    };
+    let one = || RequestPolicy::for_provider(Provider::OpenAi, &[OPENAI_MODEL]);
+    assert_eq!(start(CredentialKind::ApiKey, OPENAI_KEY, one()), "started");
+    // One model, no fallback.
+    assert_eq!(
+        start(
+            CredentialKind::ApiKey,
+            OPENAI_KEY,
+            RequestPolicy::for_provider(Provider::OpenAi, &["gpt-a", "gpt-b"])
+        ),
+        "model_allowlist_not_one"
+    );
+    // Only an API key, and never an Anthropic one.
+    assert_eq!(
+        start(CredentialKind::OAuthBearer, OPENAI_KEY, one()),
+        "credential_kind_not_supported"
+    );
+    assert_eq!(
+        start(
+            CredentialKind::ApiKey,
+            "sk-ant-api03-not-for-openai-zz",
+            one()
+        ),
+        "credential_provider_mismatch"
+    );
+    // No Anthropic betas, so no Claude Code profile.
+    assert_eq!(
+        start(
+            CredentialKind::ApiKey,
+            OPENAI_KEY,
+            one().apply(&mitzo_relay::policy::CLAUDE_CODE_2_1_322)
+        ),
+        "betas_not_supported"
+    );
 }
 
 // ---- 4. Ask before each forward, report after it ----

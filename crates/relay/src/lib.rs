@@ -61,12 +61,13 @@
 //!
 //! - The upstream ([`Upstream`]) is fixed when the relay is built: one host
 //!   and port over TLS with certificate verification. There is no plain-text
-//!   mode. The binary's upstream is `api.anthropic.com:443` with the
-//!   `webpki-roots` trust store.
-//! - Allowed: `POST /v1/messages`, `POST /v1/messages/count_tokens`,
-//!   `GET /v1/models` and `GET /v1/models/{id}`. A query string of
-//!   `[A-Za-z0-9._~=&-]`, at most 256 bytes, is passed through (Claude Code
-//!   sends `?beta=true`). Anything else is refused with 403.
+//!   mode. The binary's upstream is its provider's base URL (section 3b) with
+//!   the `webpki-roots` trust store.
+//! - Allowed for Anthropic: `POST /v1/messages`, `POST
+//!   /v1/messages/count_tokens`, `GET /v1/models` and `GET /v1/models/{id}`;
+//!   for OpenAI, section 3b. A query string of `[A-Za-z0-9._~=&-]`, at most
+//!   256 bytes, is passed through (Claude Code sends `?beta=true`). Anything
+//!   else is refused with 403.
 //! - `CONNECT` is refused with 405; absolute-form and asterisk-form targets
 //!   with 403. The relay is not a general proxy.
 //! - Redirects are not followed: an upstream 3xx is replaced with 502 and its
@@ -204,6 +205,42 @@
 //! when it is a short plain identifier, so a failing turn can be diagnosed.
 //! The item is never written to the access log.
 //!
+//! ### 3b. The provider and its address are start settings
+//!
+//! A relay serves one [`Provider`], named in its [`RequestPolicy`], at one
+//! [`BaseUrl`], both fixed when it starts. Neither is ever chosen by the
+//! session, and there is no fallback to another provider, address or model.
+//!
+//! - **Base URL**: `https://host[:port][/prefix]`, defaulting to the
+//!   provider's public address. No user information, query, fragment,
+//!   escapes or dot segments; the host is a DNS name or an IPv4 address.
+//!   Every route is sent after the prefix, so an account's gateway can sit
+//!   at a path. The kernel takes it from the account's custodian and records
+//!   it with the launch.
+//! - **Anthropic** keeps every rule in sections 3 and 3a.
+//! - **OpenAI** (Chat Completions): `POST /v1/chat/completions`, `GET
+//!   /v1/models` and `GET /v1/models/{id}`; every other route, including
+//!   `/v1/messages` and `/v1/responses`, is refused. Exactly one model, so a
+//!   session uses the model it was given or fails. Only an API key, sent as
+//!   `authorization: Bearer`; a relay will not start with any other kind,
+//!   with an `sk-ant-` value, or with any beta. Headers are an allowlist
+//!   ([`provider::OPENAI_HEADERS`]): `openai-organization` and
+//!   `openai-project`, which choose who pays, are refused. The body is
+//!   checked by type, default deny, with duplicate keys refused at any
+//!   depth: only [`provider::OPENAI_FIELDS`] at the top level (so `store`,
+//!   `metadata`, `web_search_options`, `service_tier` and any later field
+//!   are refused); only the message fields in
+//!   [`provider::OPENAI_MESSAGE_FIELDS`] and the five roles; only `function`
+//!   and `custom` tools and tool calls (so `web_search`, `file_search`,
+//!   `mcp` and other provider-run tools are refused); only `text` and
+//!   `refusal` content parts by default. An `image_url` part, if enabled, must
+//!   carry an inline `data:` URL, and a `file` part never a stored `file_id`.
+//!   Refusals use OpenAI's error shape, with the outcome code in
+//!   `error.code`.
+//!
+//! The credential kinds will follow one credential model shared by every
+//! provider and account kind; this section states only what is built.
+//!
 //! ### 4. Ask before each forward, report after it
 //!
 //! The relay keeps no budget. Its host (the kernel) does, and the relay
@@ -259,6 +296,7 @@ mod host;
 mod http;
 pub mod log;
 pub mod policy;
+pub mod provider;
 mod server;
 pub mod standin;
 mod upstream;
@@ -268,6 +306,7 @@ pub use host::{DEFAULT_ANSWER_TIMEOUT, HostLink, PipeHost};
 pub use log::{AccessLog, AccessRecord, JsonLinesLog, MemoryLog, Outcome};
 pub use mitzo_relay_control as control;
 pub use policy::{BodyRefusal, Profile, Refused, RequestPolicy, Route, Widening};
+pub use provider::{BaseUrl, BaseUrlError, Provider};
 pub use server::{Limits, Relay, RelayConfig, RelayHandle};
 pub use standin::StandIn;
 pub use upstream::Upstream;

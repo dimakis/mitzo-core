@@ -3,6 +3,7 @@
 use crate::credential::{Credential, CredentialKind};
 use crate::http::RequestHead;
 use crate::log::Outcome;
+use crate::provider::{BaseUrl, Provider};
 use crate::server::Limits;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -20,11 +21,13 @@ fn stripped(name: &str) -> bool {
     name == "anthropic-beta" || crate::policy::CONSUMED_HEADERS.contains(&name)
 }
 
-/// The one provider a relay talks to, fixed when the relay is built.
+/// The one provider address a relay talks to, fixed when the relay is built.
 #[derive(Clone)]
 pub struct Upstream {
     host: String,
     port: u16,
+    /// Path before each route, from the base URL: empty or `/a[/b...]`.
+    prefix: String,
     tls: Arc<rustls::ClientConfig>,
 }
 
@@ -33,17 +36,33 @@ impl std::fmt::Debug for Upstream {
         f.debug_struct("Upstream")
             .field("host", &self.host)
             .field("port", &self.port)
+            .field("prefix", &self.prefix)
             .finish()
+    }
+}
+
+fn public_roots() -> rustls::RootCertStore {
+    rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     }
 }
 
 impl Upstream {
     /// `api.anthropic.com:443`, verified against the `webpki-roots` store.
     pub fn anthropic() -> Self {
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        Self::with_roots("api.anthropic.com", 443, roots).expect("built-in upstream is valid")
+        Self::public(&Provider::Anthropic.public_base_url()).expect("built-in upstream is valid")
+    }
+
+    /// `base`, verified against the `webpki-roots` store.
+    pub fn public(base: &BaseUrl) -> Result<Self, rustls::Error> {
+        Self::at(base, public_roots())
+    }
+
+    /// `base`, verified against `roots`.
+    pub fn at(base: &BaseUrl, roots: rustls::RootCertStore) -> Result<Self, rustls::Error> {
+        let mut u = Self::with_roots(base.host(), base.port(), roots)?;
+        u.prefix = base.prefix().to_string();
+        Ok(u)
     }
 
     /// A TLS upstream verified against `roots`. Used by the kernel's tests to
@@ -64,6 +83,7 @@ impl Upstream {
         Ok(Upstream {
             host: host.to_string(),
             port,
+            prefix: String::new(),
             tls: Arc::new(tls),
         })
     }
@@ -74,6 +94,10 @@ impl Upstream {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    pub fn prefix(&self) -> &str {
+        &self.prefix
     }
 }
 
@@ -88,6 +112,7 @@ pub(crate) struct Forwarded {
 /// Build the upstream request head. It contains the credential, so it is
 /// zeroed on drop and never formatted into any message.
 fn build_head(
+    provider: Provider,
     head: &RequestHead,
     target: &str,
     upstream: &Upstream,
@@ -107,7 +132,11 @@ fn build_head(
         format!("{}:{}", upstream.host, upstream.port)
     };
     out.extend_from_slice(
-        format!("{} {} HTTP/1.1\r\nhost: {}\r\n", head.method, target, host).as_bytes(),
+        format!(
+            "{} {}{} HTTP/1.1\r\nhost: {}\r\n",
+            head.method, upstream.prefix, target, host
+        )
+        .as_bytes(),
     );
     let mut betas: Vec<String> = Vec::new();
     for v in head.all("anthropic-beta") {
@@ -126,8 +155,15 @@ fn build_head(
         out.extend_from_slice(v.as_bytes());
         out.extend_from_slice(b"\r\n");
     }
-    match cred.kind() {
-        CredentialKind::OAuthBearer => {
+    match (provider, cred.kind()) {
+        // OpenAI takes an API key as a bearer token. The relay refuses to
+        // start an OpenAI relay with any other kind.
+        (Provider::OpenAi, _) => {
+            out.extend_from_slice(b"authorization: Bearer ");
+            out.extend_from_slice(cred.secret().as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        (Provider::Anthropic, CredentialKind::OAuthBearer) => {
             out.extend_from_slice(b"authorization: Bearer ");
             out.extend_from_slice(cred.secret().as_bytes());
             out.extend_from_slice(b"\r\n");
@@ -135,7 +171,7 @@ fn build_head(
                 betas.push(OAUTH_BETA.to_string());
             }
         }
-        CredentialKind::ApiKey => {
+        (Provider::Anthropic, CredentialKind::ApiKey) => {
             out.extend_from_slice(b"x-api-key: ");
             out.extend_from_slice(cred.secret().as_bytes());
             out.extend_from_slice(b"\r\n");
@@ -188,6 +224,7 @@ fn parse_status(head: &[u8]) -> Option<u16> {
 /// Forward one request and stream the response to the agent.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn forward(
+    provider: Provider,
     agent: &mut TcpStream,
     head: &RequestHead,
     target: &str,
@@ -227,7 +264,7 @@ pub(crate) fn forward(
     }
     let mut tls = rustls::StreamOwned::new(conn, sock);
 
-    let request_head = build_head(head, target, upstream, cred, body.len());
+    let request_head = build_head(provider, head, target, upstream, cred, body.len());
     let sent = tls
         .write_all(&request_head)
         .and_then(|_| tls.write_all(body))
