@@ -97,6 +97,74 @@ pub enum RunVerdict {
     NotAdmissionEvidence,
 }
 
+/// The code-owned list of checks allowed to report a known gap
+/// (`crates/admission/KNOWN-GAPS`), compiled in.
+pub const KNOWN_GAPS: &str = include_str!("../KNOWN-GAPS");
+
+/// One listed known gap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownGapEntry {
+    pub check: String,
+    pub harness: String,
+    pub gap: String,
+}
+
+/// Parse a known-gap list: tab-separated `check harness gap` lines; `#`
+/// comments and blank lines skipped. A malformed line is an error, so the
+/// list cannot silently say less than it seems to.
+pub fn parse_known_gaps(text: &str) -> Result<Vec<KnownGapEntry>, String> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        match f.as_slice() {
+            [check, harness, gap]
+                if !check.is_empty() && !harness.is_empty() && !gap.is_empty() =>
+            {
+                out.push(KnownGapEntry {
+                    check: check.to_string(),
+                    harness: harness.to_string(),
+                    gap: gap.to_string(),
+                })
+            }
+            _ => return Err(format!("known-gap list line {}: {line:?}", i + 1)),
+        }
+    }
+    Ok(out)
+}
+
+/// A check may report [`Verdict::KnownGap`] only if `list` names it for
+/// `harness`; any other known gap becomes a failure, saying why. A listed
+/// one has the gap the list cites added to its evidence. An unreadable list
+/// lists nothing.
+pub fn enforce_known_gaps(checks: &mut [Check], harness: &str, list: &str) {
+    let entries = parse_known_gaps(list);
+    for c in checks.iter_mut().filter(|c| c.verdict == Verdict::KnownGap) {
+        let listed = entries.as_ref().ok().and_then(|e| {
+            e.iter()
+                .find(|g| g.check == c.id && g.harness == harness)
+                .cloned()
+        });
+        match listed {
+            Some(g) => c.evidence = format!("[listed known gap: {}] {}", g.gap, c.evidence),
+            None => {
+                c.verdict = Verdict::Fail;
+                c.evidence = format!(
+                    "reported a known gap that KNOWN-GAPS does not list for {harness}{}: {}",
+                    match &entries {
+                        Err(e) => format!(" (the list is unreadable: {e})"),
+                        Ok(_) => String::new(),
+                    },
+                    c.evidence
+                );
+            }
+        }
+    }
+}
+
 /// The ID of the check whose failure alone narrows admission to steering off.
 pub const RESUME_CHECK: &str = "4.resume.mediated-no-replay";
 
@@ -195,6 +263,45 @@ mod tests {
         ];
         assert_eq!(run_verdict(&na, true), RunVerdict::Refuse);
         assert_eq!(run_verdict(&[], true), RunVerdict::Refuse);
+    }
+
+    #[test]
+    fn the_shipped_known_gap_list_parses_and_names_real_kinds() {
+        let list = parse_known_gaps(KNOWN_GAPS).unwrap();
+        assert!(!list.is_empty());
+        for g in &list {
+            assert!(
+                ["claude-code", "codex"].contains(&g.harness.as_str()),
+                "{g:?}"
+            );
+            assert!(g.gap.contains("kernel-v1"), "{g:?} cites no design section");
+        }
+        assert!(parse_known_gaps("6.x\tclaude-code\n").is_err());
+        assert!(parse_known_gaps("# c\n\n6.x\tcodex\tr20 4.6\n").is_ok());
+    }
+
+    #[test]
+    fn only_a_listed_check_may_report_a_known_gap() {
+        let list = "6.x\tclaude-code\tkernel-v1 r20 4.6\n";
+        let mut checks = vec![
+            c("6.x", Verdict::KnownGap),
+            c("6.y", Verdict::KnownGap),
+            c("6.z", Verdict::Pass),
+        ];
+        enforce_known_gaps(&mut checks, "claude-code", list);
+        assert_eq!(checks[0].verdict, Verdict::KnownGap);
+        assert!(checks[0].evidence.contains("kernel-v1 r20 4.6"));
+        assert_eq!(checks[1].verdict, Verdict::Fail);
+        assert!(checks[1].evidence.contains("does not list"));
+        assert_eq!(checks[2].verdict, Verdict::Pass);
+        // Listed for another harness kind only: a failure.
+        let mut other = vec![c("6.x", Verdict::KnownGap)];
+        enforce_known_gaps(&mut other, "codex", list);
+        assert_eq!(other[0].verdict, Verdict::Fail);
+        // An unreadable list lists nothing.
+        let mut bad = vec![c("6.x", Verdict::KnownGap)];
+        enforce_known_gaps(&mut bad, "claude-code", "6.x\tclaude-code\n");
+        assert_eq!(bad[0].verdict, Verdict::Fail);
     }
 
     #[test]

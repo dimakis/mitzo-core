@@ -82,10 +82,18 @@ pub fn run(fx: &Fixture, timing: &Timing, checks: Vec<Planned>, jobs: usize) -> 
         }
     });
     let results = results.into_inner().unwrap_or_default();
-    ids.into_iter()
+    let mut checks: Vec<Check> = ids
+        .into_iter()
         .zip(results)
         .map(|(id, r)| {
             r.unwrap_or_else(|| Check::new(&id, "no result").fail("the check did not run"))
         })
-        .collect()
+        .collect();
+    // A known gap counts only where the code-owned list names it.
+    report::enforce_known_gaps(
+        &mut checks,
+        fx.harness.identity().kind.as_str(),
+        report::KNOWN_GAPS,
+    );
+    checks
 }
