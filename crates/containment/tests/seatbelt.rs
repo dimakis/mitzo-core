@@ -1046,14 +1046,22 @@ mod mac {
         }
         // Every row below launches through an admitted instance; without a
         // passed self-test each launch is refused, and the rows fail.
-        match main_proof.into_inner() {
-            Some(p) => {
-                if let Err(e) = ctx.c.admit(&p) {
-                    println!("FAIL admission: {e}");
-                }
-            }
-            None => println!("FAIL admission: the self-test did not pass, so nothing may launch"),
-        }
+        // Admission is a row of its own, so a failure names its cause in the
+        // summary rather than only in the launch rows it then fails.
+        let admission = match main_proof.into_inner() {
+            Some(p) => ctx
+                .c
+                .admit(&p)
+                .map(|()| "admitted".to_string())
+                .map_err(|e| format!("admission refused: {e}")),
+            None => Err("the self-test did not pass, so nothing may launch".to_string()),
+        };
+        run_mode(
+            &ctx,
+            "admission (the main instance, with the SandboxExec self-test's proof)",
+            |_| admission,
+            &mut results,
+        );
 
         for m in [
             "plain",

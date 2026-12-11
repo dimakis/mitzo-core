@@ -236,7 +236,8 @@ impl fmt::Display for AdmitError {
 impl std::error::Error for AdmitError {}
 
 /// What admission holds for the instance's life: the exclusive lock on the
-/// marker root. Released when the instance is dropped.
+/// marker root, which guards launches (see [`Containment::admit`] for what it
+/// does not cover). Released when the instance is dropped.
 #[derive(Debug)]
 struct Admission {
     _lock: std::fs::File,
@@ -621,10 +622,23 @@ impl<J: LaunchJournal> Containment<J> {
     /// proof of a self-test that passed on this machine with this instance's
     /// gate and apply mode ([`SelfTestReport::proof`](super::SelfTestReport::proof)),
     /// and takes an exclusive lock on the marker root, held until the
-    /// instance is dropped. A second instance over the same marker root, in
-    /// this process or another, is refused. The kernel holds its own lock on
-    /// its data directory as well; this one means no containment instance can
-    /// launch without proof, whoever calls it.
+    /// instance is dropped. The admission of a second instance over the same
+    /// marker root, in this process or another, is refused, so it can launch
+    /// nothing.
+    ///
+    /// **What the lock does not cover.** It is taken at admission and guards
+    /// launches only. It does not cover what a caller does before admitting:
+    /// opening the journal (`FileJournal::open` truncates a trailing partial
+    /// record, which could be another kernel's write in progress) or running
+    /// [`recover`](crate::recovery::recover) on the journal and markers. It
+    /// does not exclude two instances that share a journal but not a marker
+    /// root. Those are excluded by the kernel's lock on its data directory,
+    /// which holds the journal and the marker root and is taken (step R0)
+    /// before the kernel opens anything; a caller of this crate that is not
+    /// the kernel must hold an equivalent lock before opening the journal.
+    /// This lock is the second, local guarantee that no instance launches
+    /// without a proof and that two admitted instances never launch over one
+    /// marker root.
     pub fn admit(&mut self, proof: &SelfTestProof) -> Result<(), AdmitError> {
         if proof.gate() != self.gate {
             return Err(AdmitError::GateMismatch {
