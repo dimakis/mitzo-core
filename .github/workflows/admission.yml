@@ -25,9 +25,7 @@ on:
       - "Cargo.lock"
       - ".github/workflows/admission.yml"
   push:
-    # TEMPORARY: the admission branch, so the stacked draft gets its first
-    # profile runs. Removed before the pull request is marked ready.
-    branches: [main, feat/admission-suites-4-5]
+    branches: [main]
   workflow_dispatch:
     inputs:
       hold_secs:
