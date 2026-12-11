@@ -40,7 +40,7 @@ pub struct Stopped {
 }
 
 /// The process behind an instance's pipes.
-pub trait Process: std::fmt::Debug + Send {
+pub trait Process: std::fmt::Debug {
     fn pid(&self) -> Option<i32>;
     /// Its exit, waiting at most `limit`; `None` while it runs.
     fn exit(&mut self, limit: Duration) -> Option<ProcessExit>;
@@ -121,7 +121,7 @@ impl std::fmt::Display for SendError {
 impl std::error::Error for SendError {}
 
 /// One live harness instance, as neutral commands and events.
-pub trait HarnessAdapter: std::fmt::Debug + Send {
+pub trait HarnessAdapter: std::fmt::Debug {
     /// Write one command.
     fn send(&mut self, command: Command) -> Result<(), SendError>;
     /// The next event, waiting at most `limit`.
@@ -130,6 +130,10 @@ pub trait HarnessAdapter: std::fmt::Debug + Send {
     fn close_input(&mut self);
     /// The process's ID, while it has one.
     fn pid(&self) -> Option<i32>;
+    /// What a later instance needs to continue this one
+    /// ([`crate::HarnessLauncher::resume_plan`]), once the harness has
+    /// reported it.
+    fn saved_state(&self) -> Option<crate::SavedState>;
     /// End the instance.
     fn stop(self: Box<Self>) -> Stopped;
 }
