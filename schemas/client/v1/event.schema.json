@@ -28,10 +28,6 @@
     "session_revision": {
       "$ref": "common.schema.json#/$defs/u64"
     },
-    "command_id": {
-      "$ref": "common.schema.json#/$defs/id",
-      "description": "The ID of the command whose step wrote this event, if a command did. A caller that lost the kernel's answer learns from it whether its command was admitted, without sending it again."
-    },
     "type": {
       "enum": [
         "session.opening",
@@ -1031,13 +1027,9 @@
               },
               "turn": {
                 "$ref": "common.schema.json#/$defs/id"
-              },
-              "cause": {
-                "$ref": "common.schema.json#/$defs/discard_cause"
               }
             },
             "required": [
-              "cause",
               "steer",
               "turn"
             ]
@@ -1546,50 +1538,17 @@
               "op": {
                 "$ref": "common.schema.json#/$defs/id"
               },
-              "not_sent": {
-                "type": "boolean"
-              },
               "reason": {
                 "$ref": "common.schema.json#/$defs/cancelled_reason"
               },
-              "cause": {
-                "$ref": "common.schema.json#/$defs/not_sent_cause"
+              "not_sent": {
+                "type": "boolean"
               }
             },
             "required": [
               "not_sent",
-              "op"
-            ],
-            "allOf": [
-              {
-                "if": {
-                  "properties": {
-                    "not_sent": {
-                      "const": true
-                    }
-                  }
-                },
-                "then": {
-                  "required": [
-                    "cause"
-                  ],
-                  "not": {
-                    "required": [
-                      "reason"
-                    ]
-                  }
-                },
-                "else": {
-                  "required": [
-                    "reason"
-                  ],
-                  "not": {
-                    "required": [
-                      "cause"
-                    ]
-                  }
-                }
-              }
+              "op",
+              "reason"
             ]
           }
         },
@@ -1672,42 +1631,6 @@
               "locality",
               "op",
               "reason"
-            ],
-            "allOf": [
-              {
-                "if": {
-                  "properties": {
-                    "locality": {
-                      "const": "external"
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "reason": {
-                      "enum": [
-                        "timeout",
-                        "provider_protocol",
-                        "kernel_restart"
-                      ]
-                    }
-                  }
-                },
-                "else": {
-                  "properties": {
-                    "reason": {
-                      "enum": [
-                        "no_result",
-                        "harness_lost",
-                        "revoked",
-                        "protocol_violation",
-                        "session_stopped",
-                        "kernel_restart"
-                      ]
-                    }
-                  }
-                }
-              }
             ]
           }
         },
@@ -1785,10 +1708,6 @@
               "late": {
                 "type": "boolean"
               },
-              "not_applied": {
-                "type": "boolean",
-                "description": "The provider never applied it, on a durable no-apply record (row 18). Only with failed."
-              },
               "result": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1823,28 +1742,9 @@
             },
             "required": [
               "late",
-              "not_applied",
               "op",
               "outcome",
               "result"
-            ],
-            "allOf": [
-              {
-                "if": {
-                  "properties": {
-                    "not_applied": {
-                      "const": true
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "outcome": {
-                      "const": "failed"
-                    }
-                  }
-                }
-              }
             ]
           }
         },
@@ -2005,34 +1905,10 @@
             "properties": {
               "reason": {
                 "$ref": "common.schema.json#/$defs/upstream_refusal"
-              },
-              "resets_at": {
-                "$ref": "common.schema.json#/$defs/millis",
-                "description": "When the usage limit resets. Only with limit_reached, when the provider gave it."
               }
             },
             "required": [
               "reason"
-            ],
-            "allOf": [
-              {
-                "if": {
-                  "properties": {
-                    "reason": {
-                      "not": {
-                        "const": "limit_reached"
-                      }
-                    }
-                  }
-                },
-                "then": {
-                  "not": {
-                    "required": [
-                      "resets_at"
-                    ]
-                  }
-                }
-              }
             ]
           }
         },
