@@ -835,7 +835,21 @@ impl<S: Storage> Kernel<S> {
     ) -> Result<Origin, Refusal> {
         match (caller, operation) {
             (Caller::Owner, _) => Ok(Origin::Owner),
-            (Caller::Service(name), _) => Ok(Origin::Service { name: name.clone() }),
+            // Interim, see r21 question (with the provider's, below): the
+            // role table (section 3.5, rule `ROLE-send`) lets a service send
+            // `turn.submit` and `turn.steer` and names no target, and the
+            // service read rule (section 3.12) only says that submitting to a
+            // session does not make a service one that serves it. Neither
+            // says a service may put input into any session, so it fails
+            // closed: only a session the configuration names for it, the
+            // list decision D2 uses. Anything else is `forbidden`.
+            (Caller::Service(name), _) => {
+                if self.provider_may_reach(name, target) {
+                    Ok(Origin::Service { name: name.clone() })
+                } else {
+                    Err(Refusal::Forbidden)
+                }
+            }
             // Section 3.5, "How `agent:<session>` is set": a provider names
             // the operation it is serving; it must have been dispatched to
             // that provider, in flight or completed ("a completed operation
@@ -873,12 +887,13 @@ impl<S: Storage> Kernel<S> {
         }
     }
 
-    /// Which sessions a provider's input may go to: those the installation's
-    /// configuration names for its name (see [`origin`](Self::origin)), and
-    /// those it opened itself for an approved operation (section 3.5, rule
-    /// 3), whose `session.opening` names it as the opener. Interim, see r21
-    /// question: these are the sessions the service read rule says a name
-    /// serves (section 3.12, "One namespace of names").
+    /// Which sessions a configured name's input may go to, as a provider or
+    /// as a service: those the installation's configuration names for it
+    /// (see [`origin`](Self::origin)), and those its provider side opened for
+    /// an approved operation (section 3.5, rule 3), whose `session.opening`
+    /// names it as the opener. Interim, see r21 question: these are the
+    /// sessions the service read rule says a name serves (section 3.12, "One
+    /// namespace of names").
     pub(super) fn provider_may_reach(&self, name: &ProviderName, target: SessionId) -> bool {
         let configured = self
             .cfg

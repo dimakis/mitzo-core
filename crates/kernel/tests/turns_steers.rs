@@ -952,3 +952,35 @@ fn the_steer_allowance_is_given_back_at_each_outcome() {
     assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
     let _ = ACCOUNT_B;
 }
+
+/// CEN-33821031E77C (see r21 question): a service's steer goes only to a
+/// session the configuration names for it; another session's is `forbidden`,
+/// with nothing written.
+#[test]
+fn origin_a_services_steer_goes_only_to_a_session_configured_for_it() {
+    let mut rig = steering();
+    let named = rig.open_ready();
+    assert_eq!(
+        named,
+        SessionId(1),
+        "the session configured for the service"
+    );
+    let tn = rig.turn(named, "x");
+    let other = rig.open_ready();
+    let to = rig.turn(other, "y");
+    let service = Caller::Service(ProviderName::new(SERVICE));
+    let steps = rig.events.steps().len();
+    assert_eq!(
+        rig.send_as(&service, steer_cmd(&rig, other, to, "from the seat")),
+        Err(Refusal::Forbidden)
+    );
+    assert_eq!(rig.events.steps().len(), steps);
+    receipt(rig.send_as(&service, steer_cmd(&rig, named, tn, "from the seat")));
+    let st = last_steer(&rig);
+    assert_eq!(
+        rig.kernel.state().steers[&st].origin,
+        Origin::Service {
+            name: ProviderName::new(SERVICE)
+        }
+    );
+}

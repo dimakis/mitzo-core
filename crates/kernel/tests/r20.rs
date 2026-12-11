@@ -1165,3 +1165,40 @@ fn origin_a_providers_input_goes_only_to_a_session_configured_for_it() {
     );
     assert_eq!(rig.events.steps().len(), steps);
 }
+
+/// CEN-33821031E77C (see r21 question): a service's input goes only to a
+/// session the configuration names for it; another session is `forbidden`,
+/// with nothing written. The steer half is in the steer slice's tests.
+#[test]
+fn origin_a_services_submit_goes_only_to_a_session_configured_for_it() {
+    let mut rig = Rig::new();
+    let named = rig.open_ready();
+    let other = rig.open_ready();
+    assert_eq!(
+        named,
+        SessionId(1),
+        "the session configured for the service"
+    );
+    let steps = rig.events.steps().len();
+    let rev = rig.rev(other);
+    assert_eq!(
+        rig.send_as(
+            &service(),
+            json!({"method": "turn.submit", "session": other, "expect": rev, "prompt": "hi"})
+        ),
+        Err(Refusal::Forbidden)
+    );
+    assert_eq!(rig.events.steps().len(), steps);
+    assert!(rig.session(other).turn.is_none());
+    let rev = rig.rev(named);
+    receipt(rig.send_as(
+        &service(),
+        json!({"method": "turn.submit", "session": named, "expect": rev, "prompt": "hi"}),
+    ));
+    assert_eq!(
+        started_origin(&rig, named),
+        Some(Origin::Service {
+            name: ProviderName::new(SERVICE)
+        })
+    );
+}
