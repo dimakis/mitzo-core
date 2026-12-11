@@ -157,7 +157,8 @@ impl RelayPorts {
 }
 
 /// Bind `127.0.0.1:port` without listening: a dial to it never connects
-/// (refused on Linux, timed out on macOS), and no other socket can bind it. On macOS, `SO_REUSEADDR` lets the bind
+/// (refused on Linux, timed out on macOS), and no other socket can bind it.
+/// The descriptor is close-on-exec. On macOS, `SO_REUSEADDR` lets the bind
 /// succeed while the dead relay's connections linger in TIME_WAIT; there it
 /// never lets another socket share the port.
 fn hold(port: u16) -> io::Result<OwnedFd> {
@@ -169,7 +170,11 @@ fn hold(port: u16) -> io::Result<OwnedFd> {
             return Err(io::Error::last_os_error());
         }
         let fd = OwnedFd::from_raw_fd(fd);
-        libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        // Close-on-exec, checked: a child that inherited the bound socket
+        // could listen on the quarantined port. (macOS has no SOCK_CLOEXEC.)
+        if libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
+            return Err(io::Error::last_os_error());
+        }
         // macOS only: there it bypasses TIME_WAIT and nothing else. On Linux
         // two sockets with SO_REUSEADDR may share a port while neither
         // listens, so another reusing socket could bind the held port and
