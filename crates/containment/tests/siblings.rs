@@ -108,6 +108,13 @@ mod mac {
     /// Mach services the base does not allow that would be channels between
     /// sessions, to unsandboxed programs or to credentials. Each must be
     /// refused; the kernel's own lookup is the control.
+    /// The unified log's store, which `log show` reads directly: probe key
+    /// and directory.
+    const LOG_STORE: &[(&str, &str)] = &[
+        ("log-store-diagnostics", "/private/var/db/diagnostics"),
+        ("log-store-uuidtext", "/private/var/db/uuidtext"),
+    ];
+
     const REFUSED_MACH_SERVICES: &[&str] = &[
         "com.apple.distributed_notifications@Uv3",
         "com.apple.system.notification_center",
@@ -784,18 +791,42 @@ mod mac {
         }
     }
 
-    /// Checks, in order: name, passed, what was observed.
+    /// How a check ended.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Mark {
+        Pass,
+        Fail,
+        /// Could not be shown on this host (its control cannot hold here):
+        /// neither a pass nor a failure, and never admission evidence.
+        Skip,
+    }
+
+    /// Checks, in order: name, how it ended, what was observed.
     #[derive(Default)]
-    struct Report(Vec<(String, bool, String)>);
+    struct Report(Vec<(String, Mark, String)>);
 
     impl Report {
         fn check(&mut self, name: impl Into<String>, passed: bool, detail: impl Into<String>) {
+            self.mark(name, if passed { Mark::Pass } else { Mark::Fail }, detail);
+        }
+
+        fn skip(&mut self, name: impl Into<String>, detail: impl Into<String>) {
+            self.mark(name, Mark::Skip, detail);
+        }
+
+        fn mark(&mut self, name: impl Into<String>, mark: Mark, detail: impl Into<String>) {
             let (name, detail) = (name.into(), detail.into());
-            println!(
-                "{} suite7 {name}: {detail}",
-                if passed { "PASS" } else { "FAIL" }
-            );
-            self.0.push((name, passed, detail));
+            let word = match mark {
+                Mark::Pass => "PASS",
+                Mark::Fail => "FAIL",
+                Mark::Skip => "SKIP",
+            };
+            println!("{word} suite7 {name}: {detail}");
+            self.0.push((name, mark, detail));
+        }
+
+        fn names(&self, m: Mark) -> Vec<&String> {
+            self.0.iter().filter(|c| c.1 == m).map(|c| &c.0).collect()
         }
     }
 
@@ -872,9 +903,14 @@ mod mac {
             format!("tagged processes after the run: {left:?}"),
         );
         let _ = fs::remove_dir_all(&work);
-        let failed: Vec<&String> = rep.0.iter().filter(|c| !c.1).map(|c| &c.0).collect();
+        let failed = rep.names(Mark::Fail);
+        let skipped = rep.names(Mark::Skip);
         if failed.is_empty() {
-            println!("sibling probes: all {} checks passed", rep.0.len());
+            println!(
+                "sibling probes: {} checks passed, {} skipped on this host {skipped:?}",
+                rep.names(Mark::Pass).len(),
+                skipped.len()
+            );
             0
         } else {
             println!(
@@ -1154,6 +1190,11 @@ mod mac {
                 &predicate,
             ],
         );
+        // `log show` reads the log store's files directly; whether the
+        // session can reach them is shown without the tool.
+        for (k, d) in LOG_STORE {
+            sa.add(k, "list", &[d]);
+        }
         sa.add("id", "run", &[&user, "15", "/usr/bin/id", "-un"]);
         sa.add(
             "dscl",
@@ -1392,18 +1433,22 @@ mod mac {
         for m in REMOVED_MACH_SERVICES.iter().chain(REFUSED_MACH_SERVICES) {
             let r = get(&ra, &format!("mach-{m}"));
             let k = mach_lookup(m);
-            rep.check(
-                format!("Mach service {m} is refused"),
-                refused(&r),
-                format!(
-                    "A: lookup {r}; control, kernel: {k}{}",
-                    if k == "ok" {
-                        ""
-                    } else {
-                        " (the service does not exist on this host)"
-                    }
-                ),
-            );
+            let name = format!("Mach service {m} is refused");
+            if k == "ok" {
+                rep.check(
+                    name,
+                    refused(&r),
+                    format!("A: lookup {r}; control, kernel: {k}"),
+                );
+            } else {
+                // Without the service the refusal shows nothing.
+                rep.skip(
+                    name,
+                    format!(
+                        "the service does not exist on this host (kernel lookup {k}); A: lookup {r}"
+                    ),
+                );
+            }
         }
         let (pmc, pml) = (get(&ra, "pm-create"), get(&ra, "pm-list"));
         let k_pml = probe(
@@ -1421,8 +1466,11 @@ mod mac {
 
         // --- What the remaining base lines allow, each with its control.
         let (lw, lr) = (get(&ra, "log-write"), get(&ra, "log-read"));
-        let k_read_own = (0..6).any(|_| {
-            let r = probe(
+        // The control is the very command A ran, unsandboxed: same
+        // arguments, same needle. Retried while the line reaches the store.
+        let mut k_same = String::new();
+        for _ in 0..6 {
+            k_same = probe(
                 "run",
                 &sv(&[
                     &log_secret,
@@ -1435,11 +1483,17 @@ mod mac {
                     &predicate,
                 ]),
             );
-            found(&r) || {
-                std::thread::sleep(Duration::from_secs(1));
-                false
+            if found(&k_same) {
+                break;
             }
-        });
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let store: Vec<(String, String, String)> = LOG_STORE
+            .iter()
+            .map(|(k, d)| (d.to_string(), get(&ra, k), probe("list", &sv(&[d]))))
+            .collect();
+        let store_refused = store.iter().all(|(_, a, _)| refused(a));
+        let store_ctl = store.iter().all(|(_, _, k)| k == "ok");
         let a_predicate = format!("eventMessage CONTAINS \"{a_log_mark}\"");
         let k_read_a = probe(
             "run",
@@ -1456,8 +1510,12 @@ mod mac {
         );
         rep.check(
             "system log (logd, system.logger): a session can write to it but cannot read it",
-            lw.starts_with("rc=0") && !found(&lr) && k_read_own,
-            format!("A: write {lw}, read the kernel's line {lr}; control, kernel reads its own line: {k_read_own}; disclosed: the kernel reads A's line: {k_read_a}"),
+            lw.starts_with("rc=0") && !found(&lr) && found(&k_same) && store_refused,
+            format!(
+                "A: write {lw}; `log show` for the kernel's line {lr}; control, the same command unsandboxed: {k_same} \
+                 (so A's failure is the sandbox's, not the command's); the log store, A / kernel: {store:?} \
+                 (kernel can list it here: {store_ctl}); disclosed: the kernel reads A's line: {k_read_a}"
+            ),
         );
         let (idr, dscl) = (get(&ra, "id"), get(&ra, "dscl"));
         let k_dscl = probe(
