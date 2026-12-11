@@ -714,3 +714,43 @@ fn the_child_and_its_operation_survive_a_restart() {
         Ok(Answer::Duplicate(first))
     );
 }
+
+/// CEN-023027B309E8 on the provider-opened path (see r21 question): a
+/// provider may put input, for the operation it serves, into the child it
+/// opened for that operation, whose origin is the parent's session; a
+/// session neither configured for it nor opened by it is `forbidden`.
+#[test]
+fn a_provider_may_put_input_only_into_a_child_it_opened_or_a_configured_session() {
+    let (mut rig, parent, op, child_cfg) = approved_open(Mode::Auto);
+    let r = receipt(provider_open(&mut rig, &child_cfg, Some(op)));
+    let Admitted::Opened { session: child } = r.admitted else {
+        panic!("opened")
+    };
+    rig.ready(child, mitzo_kernel::ids::InstanceNo(1));
+    let provider = Caller::Provider(provider());
+    let submit = |rig: &mut Rig, s: SessionId| {
+        let rev = rig.rev(s);
+        rig.send_as(
+            &provider,
+            json!({"method": "turn.submit", "session": s, "expect": rev,
+                "prompt": "your task", "operation": op}),
+        )
+    };
+    receipt(submit(&mut rig, child));
+    let origin = rig.events.steps().iter().rev().find_map(|(_, st)| {
+        st.records.iter().find_map(|r| match r {
+            Record::TurnStarted {
+                session, origin, ..
+            } if *session == child => Some(origin.clone()),
+            _ => None,
+        })
+    });
+    assert_eq!(
+        origin,
+        Some(mitzo_kernel::op::Origin::Agent { session: parent })
+    );
+    let other = rig.open_ready();
+    let steps = rig.events.steps().len();
+    assert_eq!(submit(&mut rig, other), Err(Refusal::Forbidden));
+    assert_eq!(rig.events.steps().len(), steps);
+}

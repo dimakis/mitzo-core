@@ -41,7 +41,7 @@ impl<S: Storage> Kernel<S> {
         receipt: Record,
         now: u64,
     ) -> Result<(), Refusal> {
-        let origin = self.origin(caller, operation)?;
+        let origin = self.origin(caller, sid, operation)?;
         let Some(s) = self.state.sessions.get(&sid).cloned() else {
             return Err(Refusal::Invalid);
         };
@@ -390,7 +390,7 @@ impl<S: Storage> Kernel<S> {
         receipt: Record,
         now: u64,
     ) -> Result<(), Refusal> {
-        let origin = self.origin(caller, operation)?;
+        let origin = self.origin(caller, sid, operation)?;
         let Some(s) = self.state.sessions.get(&sid).cloned() else {
             return Err(Refusal::Invalid);
         };
