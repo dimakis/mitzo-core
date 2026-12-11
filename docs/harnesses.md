@@ -222,7 +222,11 @@ steer is left over that was never reported queued, because nothing shows
 that it will not run later. Codex gives that evidence: a steer whose turn
 has ended is refused by precondition and never enters a queue. Without a
 `refused` state, every Codex steer that loses the race with the end of its
-turn would end the instance. Section 8 asks for the row.
+turn would end the instance. Section 8 asks for the row. The row holds
+only if the refusal reaches the kernel before the turn's result: a steer
+with no outcome when its turn ends is still left over, and still ends the
+instance. Whether Codex can report the end of a turn before it answers a
+steer written during that turn is [NV], and is part of experiment X6.
 
 **The descriptor** is static data for a harness kind. It holds what other
 components need to know without running anything.
@@ -349,6 +353,7 @@ route by which code runs or state leaks with no gate.
 | Session instructions | `developerInstructions` on `thread/start`. The manifest says so and `session.opening` records their digest, as for Claude Code. | [schema] |
 | Environment | Built from nothing: home, temporary directory, path, Codex home, and the stand-in variable | As for Claude Code |
 | Tools | Section 4.4 | |
+| Timers | The design note requires a harness's own timers to sit above the kernel's: a harness must not give up on an approval the owner may still answer, nor on a Mitzo tool call the kernel still counts as in flight. Whether Codex times out a pending approval request or a pending `item/tool/call`, and what sets it, is not known. | [NV], experiments X1 and X5 |
 
 ### 4.3 Stopping a tool call before its effect
 
@@ -431,9 +436,9 @@ the same three conditions the design note sets for Claude Code.
 
 Because Codex reads through shell, the design note's split of tools into
 read-only and effectful gives Codex no read-only native tool. Every Codex
-native call is effectful. In Ask mode that means every read asks. That is
-correct by the note's rules and will feel heavy; it is listed for the owner
-in section 9.
+native call is effectful. So every read asks the owner in every mode in
+which shell asks: Ask, and Agent too. That is correct by the note's rules
+and will feel heavy; it is listed for the owner in section 9.
 
 Codex in its "code mode" declares its tools to the model in a developer
 message and not in the request's `tools` array [capture]. That changes
@@ -562,8 +567,8 @@ macOS terminal, because the gated launch cannot run inside another sandbox.
 | X2 | Does a `preToolUse` hook fire for every tool call, before the effect? What do a blocking, failing and hung hook do? Does a planted rule file pre-approve a command? | Stub; a hook that records and delays | none | none |
 | X3 | Does a patch raise `item/fileChange/requestApproval` before the write, inside and outside the workspace? Does the `granular` policy ask for everything? | Stub scripts a patch | none | none |
 | X4 | `externalSandbox` against `danger-full-access`: any difference in what asks or runs? Does any configuration but the generated one load? | Stub; plant configuration in the home and the workspace | none | none |
-| X5 | Dynamic tools: is the call's ID the item's ID? Does a call raise an approval first? What do an error answer and no answer do? | Stub scripts a dynamic tool call | none | none |
-| X6 | Steer: is the kernel's identifier echoed, what marks queued, started and completed, and what happens at each of the three moments? | Stub with a held response | none | none |
+| X5 | Dynamic tools: is the call's ID the item's ID? Does a call raise an approval first? What do an error answer and no answer do? How long does Codex hold a call, or an approval request, that is not answered, and what sets that time? | Stub scripts a dynamic tool call; an approval held for minutes | none | none |
+| X6 | Steer: is the kernel's identifier echoed, what marks queued, started and completed, and what happens at each of the three moments? For a steer written as its turn ends: does the refusal always arrive before the turn's result? | Stub with a held response | none | none |
 | X7 | Interrupt during a command and with an approval pending: process, statuses, withdrawal, the command's process | Stub; a long `sleep` | none | none |
 | X8 | Resume after a kill mid-turn: still gated, repeat mediated, nothing starts unasked | Stub; kill; new process on the same home | none | none |
 | X9 | Every non-model request, with default features and with everything off | Stub records all requests | none | none |
@@ -950,8 +955,9 @@ with the note's author; this is the list.
 2. **Live runs L1 and L2**, each one real turn on `gpt-6-luna`: L1 on the
    OpenAI Platform API key, L2 on the ChatGPT subscription. Neither is
    needed until the offline experiments pass.
-3. **Codex in Ask mode asks for every read**, because Codex reads through
-   shell and the kernel does not parse commands. The alternative is a
+3. **Codex asks for every read, in Ask and in Agent mode**, because Codex
+   reads through shell, shell asks in both, and the kernel does not parse
+   commands. The alternative is a
    kernel-side list of read-only commands, which the design note rejected
    for Claude Code. Recommended: accept the asks, and revisit only with
    use.
