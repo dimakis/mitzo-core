@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Provider {
     /// The Anthropic Messages API.
-    Anthropic,
+    AnthropicMessages,
     /// The OpenAI Chat Completions API.
     OpenAiChat,
 }
@@ -77,16 +77,16 @@ pub const OPENAI_MESSAGE_FIELDS: &[&str] = &[
 pub const OPENAI_ROLES: &[&str] = &["system", "developer", "user", "assistant", "tool"];
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::Anthropic, Provider::OpenAiChat];
+    pub const ALL: [Provider; 2] = [Provider::AnthropicMessages, Provider::OpenAiChat];
 
-    /// Parse the start-setting spelling: `anthropic` or `openai`.
+    /// Parse the start-setting spelling: `anthropic-messages` or `openai-chat`.
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|p| p.name() == s)
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Provider::Anthropic => "anthropic",
+            Provider::AnthropicMessages => "anthropic-messages",
             Provider::OpenAiChat => "openai-chat",
         }
     }
@@ -95,7 +95,7 @@ impl Provider {
     /// (for example an account's gateway) as a start setting.
     pub fn public_base_url(self) -> BaseUrl {
         let s = match self {
-            Provider::Anthropic => "https://api.anthropic.com",
+            Provider::AnthropicMessages => "https://api.anthropic.com",
             Provider::OpenAiChat => "https://api.openai.com",
         };
         BaseUrl::parse(s).expect("built-in base URL is valid")
@@ -105,7 +105,7 @@ impl Provider {
     /// enrolment and never inferred.
     pub fn credential_kinds(self) -> &'static [CredentialKind] {
         match self {
-            Provider::Anthropic => &[
+            Provider::AnthropicMessages => &[
                 CredentialKind::AnthropicOauth,
                 CredentialKind::AnthropicApiKey,
             ],
@@ -115,40 +115,40 @@ impl Provider {
 
     /// Whether this provider has beta flags (`anthropic-beta`).
     pub fn has_betas(self) -> bool {
-        self == Provider::Anthropic
+        self == Provider::AnthropicMessages
     }
 
     pub fn default_fields(self) -> &'static [&'static str] {
         match self {
-            Provider::Anthropic => policy::DEFAULT_FIELDS,
+            Provider::AnthropicMessages => policy::DEFAULT_FIELDS,
             Provider::OpenAiChat => OPENAI_FIELDS,
         }
     }
 
     pub fn default_headers(self) -> &'static [&'static str] {
         match self {
-            Provider::Anthropic => policy::DEFAULT_HEADERS,
+            Provider::AnthropicMessages => policy::DEFAULT_HEADERS,
             Provider::OpenAiChat => OPENAI_HEADERS,
         }
     }
 
     pub fn default_block_types(self) -> &'static [&'static str] {
         match self {
-            Provider::Anthropic => policy::DEFAULT_BLOCK_TYPES,
+            Provider::AnthropicMessages => policy::DEFAULT_BLOCK_TYPES,
             Provider::OpenAiChat => OPENAI_PART_TYPES,
         }
     }
 
     pub fn default_source_types(self) -> &'static [&'static str] {
         match self {
-            Provider::Anthropic => policy::DEFAULT_SOURCE_TYPES,
+            Provider::AnthropicMessages => policy::DEFAULT_SOURCE_TYPES,
             Provider::OpenAiChat => OPENAI_SOURCE_TYPES,
         }
     }
 
     pub(crate) fn client_tool_types(self) -> &'static [&'static str] {
         match self {
-            Provider::Anthropic => &[],
+            Provider::AnthropicMessages => &[],
             Provider::OpenAiChat => OPENAI_CLIENT_TOOL_TYPES,
         }
     }
@@ -156,7 +156,7 @@ impl Provider {
     /// Match an origin-form request against this provider's allowlist.
     pub(crate) fn classify(self, method: &str, target: &str) -> Option<Route> {
         match self {
-            Provider::Anthropic => policy::classify_anthropic(method, target),
+            Provider::AnthropicMessages => policy::classify_anthropic(method, target),
             Provider::OpenAiChat => {
                 let path = policy::checked_path(target)?;
                 match (method, path) {
@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn each_provider_has_its_own_routes() {
-        let a = Provider::Anthropic;
+        let a = Provider::AnthropicMessages;
         let o = Provider::OpenAiChat;
         assert_eq!(a.classify("POST", "/v1/messages"), Some(Route::Messages));
         assert_eq!(a.classify("POST", "/v1/chat/completions"), None);

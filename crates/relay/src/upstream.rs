@@ -50,7 +50,8 @@ fn public_roots() -> rustls::RootCertStore {
 impl Upstream {
     /// `api.anthropic.com:443`, verified against the `webpki-roots` store.
     pub fn anthropic() -> Self {
-        Self::public(&Provider::Anthropic.public_base_url()).expect("built-in upstream is valid")
+        Self::public(&Provider::AnthropicMessages.public_base_url())
+            .expect("built-in upstream is valid")
     }
 
     /// `base`, verified against the `webpki-roots` store.
