@@ -925,7 +925,7 @@ fixtures, and no running kernel.
 **Wave 1. Needs the kernel's schemas and the event interface's fixtures,
 and no running kernel.**
 
-The client schemas are proposed in this repository's pull request 34, and
+The client schemas are proposed in this repository's pull request 35, and
 the crate that types them in pull request 32. Neither is merged, and these
 slices wait for them.
 
@@ -1068,7 +1068,7 @@ Stop holds a session's inbox (4.5).
   manifest. It did not read the note's experiments or its network section
   in full.
 - **The kernel's client schemas are proposed and not merged** (pull request
-  34, with the crate that types them in pull request 32), and the Judge's
+  35, with the crate that types them in pull request 32), and the Judge's
   reference model is being built one section of the table at a time. The
   command and event names here are the note's. What section 3.3 says about
   filters, cursors and the read of current state is what the event
