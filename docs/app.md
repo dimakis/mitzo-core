@@ -618,9 +618,13 @@ pipeline.
 
 - It lists every enrolled model account, of every provider, by name.
 - An account that cannot be used where the picker is open is shown,
-  disabled, with the reason. In version 1 of the kernel a chat runs Claude
-  Code only, and a credential is not refreshed, so a login-style credential
-  that has expired says so.
+  disabled, with the reason. Revision 19 of the kernel design note has a
+  chat run Claude Code only. A second harness, Codex, and four kinds of
+  credential (an API key and a personal account, for each of two providers)
+  are planned for version 1 in the note's next revision. Their interfaces
+  follow that revision, and this document invents none. Revision 19 does
+  not refresh a credential, so a login-style credential that has expired
+  says so.
 - **For a chat, the account and model are chosen when it is opened.**
   Version 1 of the kernel does not change the model mid-session, and this
   design does not change the account either. "Continue in a new chat on
@@ -870,7 +874,8 @@ on the owner's own machine, as a prototype and not a release. So:
 - **Daily coding, with pull requests, needs the kernel's network relay and
   the agents' own GitHub principal.**
 - **Chats on another harness, and review by another model family, need a
-  second harness in the kernel.** That is a later version of the kernel.
+  second harness in the kernel.** Revision 19 of the note defers it. It is
+  now planned for version 1, in the note's next revision.
 
 **So the date today's app can be retired is set by the kernel, not by
 application work.** The application can be ready early; it cannot retire
@@ -909,7 +914,7 @@ measured. Decision 8 asks him to correct the list.
 | 9 | Rooms | The rooms design | Its own slices |
 | 10 | Capturing notes into the knowledge store | A drafting tool | Tool providers |
 | 11 | The owner's terminal, voice, previews of generated pages, search of old chats | Each its own small design | Nothing in the kernel |
-| 12 | Chats on another harness; review by another model family | Not by application work | A second harness in the kernel |
+| 12 | Chats on another harness; review by another model family | Not by application work | A second harness in the kernel, planned for version 1 in the note's next revision |
 
 ### 8.4 Retirement
 
@@ -920,7 +925,7 @@ anything else.
 
 | The bar for row 12 | For | Against |
 |---|---|---|
-| **Today's app stays until the kernel has a second harness (recommended)** | Nothing the owner uses is lost | Two applications for longer |
+| **Today's app stays until the kernel carries chats on a second harness (recommended)** | Nothing the owner uses is lost. If the note's next revision puts that harness in version 1, as planned, this adds no wait of its own. | Two applications for longer, if that harness slips to a later version |
 | Retire without it | One application sooner | No chats on the other harness, and no independent review by another model family from a chat, until the kernel catches up |
 | Keep today's app for that alone, with no end date | Nothing lost, nothing blocked | The thing being retired is never retired |
 
@@ -1068,7 +1073,7 @@ study's mockups are the starting point for sections 4.2, 4.5 and 4.6.
 | 7 | Timers and wakes. | (a) One-shot wakes are inbox rows in the application, everything recurring is a pipeline, and seats drop their check-in on a clock; (b) the same, and seats keep a recurring check-in as a pipeline; (c) every wake is a pipeline | **(a)**. Section 5.2. The line between a wake and a pipeline is already agreed between the two documents; what is asked is the check-in. |
 | 8 | The prototype and the order of flows. | (a) Needs you, chats, work items and pipelines first, with the Pipelines tab built once and here, then the order in section 8.3; (b) a different first set or order | **(a)**, and he corrects the list of flows. Sections 4.8 and 8. |
 | 9 | Where does the work-item service run? | (a) Inside today's app while both run, lifted out before retirement; (b) lifted out first | **(a)**. Section 3.6. |
-| 10 | When is today's app retired, given chats on another harness? | (a) When the kernel has a second harness; (b) without it; (c) kept for that alone, with no end date | **(a)**. Section 8.4. |
+| 10 | When is today's app retired, given chats on another harness? | (a) When the kernel carries chats on a second harness, which the note's next revision plans for version 1; (b) without it; (c) kept for that alone, with no end date | **(a)**. Section 8.4. |
 
 Three things are recommended and not asked, because each is easy to reverse:
 the owner's first message during a turn is a steer and later ones wait for
@@ -1080,11 +1085,16 @@ Stop holds a session's inbox (4.5).
 - **Nothing in this document has been run.** It was written from the kernel
   design note, the orchestration proposal, the three studies and this
   repository.
-- **The kernel design note is a proposal and is not accepted.** This
-  document read its sections on what version 1 is, turns and sessions,
-  admitting a command, the policy, events and clients, and the launch
-  manifest. It did not read the note's experiments or its network section
-  in full.
+- **This document was written against revision 19 of the kernel design
+  note**, which the owner accepted on 2026-12-11, and was checked against
+  the accepted text afterwards. It read the note's sections on what
+  version 1 is, turns and sessions, admitting a command, the policy, events
+  and clients, and the launch manifest. It did not read the note's
+  experiments or its network section in full.
+- **One change of scope is decided as direction and is not yet in the
+  note:** a second harness and further kinds of credential in version 1.
+  Sections 4.9 and 8 say where it applies. Their wording will follow the
+  note's next revision.
 - **The kernel's client schemas are proposed and not merged** (pull request
   35, with the crate that types them in pull request 32), and the Judge's
   reference model is being built one section of the table at a time. The
