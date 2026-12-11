@@ -11,8 +11,11 @@ background services (timers, pull-request triggers, pipelines).
 | `event.schema.json` | One event as a client receives it: the envelope and, for each of the closed list of types, its `data` |
 | `event-methods.schema.json` | `event.read`, `event.subscribe` and `event.unsubscribe`: params, results, the notifications `event.batch`, `event.end` and `kernel.failing`, and the refusal carried as a JSON-RPC error's data |
 
-The Rust crate `crates/client-events` implements the same wire. Its tests
-check its recorded examples against these lists.
+The Rust crate `crates/client-events` implements the same wire; it is
+proposed in its own pull request. Until a test that reads these files lands
+with it, nothing in CI checks the two against each other. The lists here
+were checked by hand, by validating the crate's recorded events against
+these schemas.
 
 ## An event
 
@@ -27,6 +30,10 @@ check its recorded examples against these lists.
   within that step. A cursor gives one order for the whole installation:
   across sessions, across kernel restarts and across log rotation (sequence
   numbers continue into a new generation). Clients treat it as a token.
+  Any position, `c1.0.0` included, may be a real event, so "before the
+  first event" has its own token, `start`. A read's `next` and `head`, a
+  subscription's `head` and an `event.end`'s `resume_after` are each a
+  position or `start`.
 - `epoch` is the epoch of the kernel that wrote it.
 - `at` is the kernel's clock when the step was written, in milliseconds since
   the Unix epoch. It is information only; order is the cursor's.
@@ -61,9 +68,21 @@ text of prompts, steers and `fresh` seeds. It lives **only** in a
 | Reader | Reads |
 |---|---|
 | The owner | Everything, content included |
-| `service:<name>` | The events of the sessions it serves, without content: `data.content` is removed and `turn.content` is not delivered. By default it serves a session whose `session.opening` names it as the opener (`opened_by` is `provider:<name>`; services and providers share one namespace of names). The installation's configuration can also name sessions for it. Installation events only if configuration allows it. |
+| `service:<name>` | The events of the sessions it serves, without content: `data.content` is removed and `turn.content` is not delivered. By default it serves a session whose `session.opening` names `provider:<name>` as the opener. The installation's configuration can also name sessions for it. Installation-scoped events only if configuration allows it. |
 | `provider:<name>` | Nothing. A read or subscribe is refused `forbidden`. |
 | An agent session | Nothing. It has no client connection. |
+
+- **One name, one caller.** A configured name is one caller, which may
+  hold both roles: `service:x` and `provider:x` are the same caller `x`.
+  That is why a service serves the sessions its own provider side opened.
+- **Scope decides, not group.** Who may read an event follows its scope in
+  `x-mitzo-event-table`. `adapter.protocol_violation` is in the
+  `installation` group but has session scope: it names a harness instance,
+  so a service reads it for a session it serves, like any session event. A
+  `session` filter keeps exactly the events of that session, whatever their
+  group, and a `groups` filter then narrows them. So `adapter.protocol_violation`
+  for that session passes `groups: ["installation"]`, and no
+  installation-scoped event passes a `session` filter.
 
 A service that names a session it does not serve is refused `forbidden`,
 whether or not the session exists. The owner naming a session that does not
@@ -79,7 +98,9 @@ longer hold.
 - `event.read {after, filter?, limit?}` returns `{events, next, head}`. `after`
   is a cursor, `"start"` or `"head"`. `next` is past every event the read
   examined, including ones this caller may not see: read after it next time.
-  When `next` equals `head`, there is nothing more yet. A read examines a
+  It is `start` only if the read started there and examined nothing; `head`
+  is `start` for an empty log. When `next` equals `head`, there is nothing
+  more yet. A read examines a
   bounded number of events, so a reader that sees little of the log may get
   an empty page with `next` moved on.
 - `event.subscribe {after, filter?}` returns `{subscription, head}`. Events

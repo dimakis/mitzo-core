@@ -30,7 +30,7 @@
     "cursor": {
       "type": "string",
       "pattern": "^c1\\.(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,9})$",
-      "description": "A position in the installation's log: c1.<journal seq of the step>.<index within the step>. Treat as a token. seq fits in 64 bits and index in 32."
+      "description": "A position in the installation's log: c1.<journal seq of the step>.<index within the step>. Treat as a token. Any position, c1.0.0 included, may be a real event. The pattern bounds the digits; readers also refuse a seq above 18446744073709551615 (2^64 - 1) or an index above 4294967295 (2^32 - 1)."
     },
     "after": {
       "description": "Where a read or a subscription starts.",
@@ -58,7 +58,8 @@
     },
     "u64": {
       "type": "integer",
-      "minimum": 0
+      "minimum": 0,
+      "maximum": 18446744073709551615
     },
     "day": {
       "type": "string",
@@ -266,6 +267,17 @@
         "recovery",
         "content",
         "installation"
+      ]
+    },
+    "cursor_or_start": {
+      "description": "Where a reader is: start, before the first event, or after the event at a position. It is what a read returns as next and head, and what a subscription resumes after. start is its own token because c1.0.0 may be a real event.",
+      "anyOf": [
+        {
+          "const": "start"
+        },
+        {
+          "$ref": "#/$defs/cursor"
+        }
       ]
     }
   }

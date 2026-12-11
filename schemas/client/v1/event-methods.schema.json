@@ -35,10 +35,10 @@
           }
         },
         "next": {
-          "$ref": "common.schema.json#/$defs/cursor"
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
         },
         "head": {
-          "$ref": "common.schema.json#/$defs/cursor"
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
         }
       },
       "required": [
@@ -46,7 +46,7 @@
         "head",
         "next"
       ],
-      "description": "next is past every event the read examined, including ones the caller may not see; read after it next time. next equal to head: nothing more yet."
+      "description": "next is past every event the read examined, including ones the caller may not see; read after it next time. It is start only if the read started there and examined nothing. head is start for an empty log. next equal to head: nothing more yet."
     },
     "event.subscribe.params": {
       "type": "object",
@@ -72,7 +72,7 @@
           "$ref": "common.schema.json#/$defs/id"
         },
         "head": {
-          "$ref": "common.schema.json#/$defs/cursor"
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
         }
       },
       "required": [
@@ -135,7 +135,7 @@
           ]
         },
         "resume_after": {
-          "$ref": "common.schema.json#/$defs/cursor"
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
         }
       },
       "required": [
@@ -178,13 +178,39 @@
           "type": "string"
         },
         "head": {
-          "$ref": "common.schema.json#/$defs/cursor"
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
         }
       },
       "required": [
         "code"
       ],
-      "description": "Why a read or subscription was refused, carried as the JSON-RPC error's data. head is present with cursor_ahead."
+      "description": "Why a read or subscription was refused, carried as the JSON-RPC error's data. head is present with cursor_ahead.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "cursor_ahead"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "required": [
+              "head"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "head"
+              ]
+            }
+          }
+        }
+      ]
     }
   }
 }
