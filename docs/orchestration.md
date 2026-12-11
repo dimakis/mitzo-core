@@ -217,8 +217,9 @@ relay, and a way for the host to get a key from the custodian.
 - **The key reaches the relay the way the relay already requires:** on its
   standard-input pipe, from the host that started it (section 4.1). It is
   never in arguments, an environment, a file or the ledger.
-- **Bound to one run, one account and one model.** The relay's provider
-  address and its one allowed model come from the custodian's answer. The
+- **Bound to one run, one account and one model.** The host starts the
+  relay with the provider address and the one allowed model that the
+  custodian's answer names, and with nothing of its own choosing. The
   stand-in is given only to the model stage's client. A code stage has no
   network rule at all, so it could not use the stand-in even if it had it.
 - **A budget for the run, in the kernel's terms.** Each run has a request
@@ -278,8 +279,8 @@ relay, and a way for the host to get a key from the custodian.
 
 ### 4.1 The enrolment interface
 
-The relay's contract stays as it is: its credential arrives on its
-standard-input pipe, from the process that started it, and the relay never
+The way a credential reaches the relay stays as it is: on its
+standard-input pipe, from the process that started it. The relay never
 fetches anything. The kernel design note says the kernel reads the key and
 hands it over that pipe. What is missing is how the host gets the key,
 when only the application's signed helper can read it.
@@ -307,11 +308,17 @@ so it is specified once, here.
    `unknown_binding`, `authority_changed`, `account_unavailable` or
    `credential_missing`. It logs every answer and refusal, without the
    secret.
-4. **Hand over.** The host starts the relay as its own child and writes
-   the answer to the relay's standard-input pipe, unchanged. It keeps the
-   key only for that hand-over and writes it nowhere else. It records on
-   the run that the relay was enrolled, with the authority digest and the
-   model and without the secret.
+4. **Hand over.** The host starts the relay as its own child and turns
+   the answer into what the relay takes today. The credential, its kind
+   and its expiry go on the relay's standard-input pipe, in the relay's
+   existing enrolment frame, together with a stand-in that the host makes
+   for this run. The model is passed as the relay's allowed-model
+   setting. The provider address is a start setting too; the relay has
+   one built-in address today, and choosing it at start arrives with the
+   second provider (section 10, slice 5). The host adds nothing else and
+   changes no value. It keeps the key only for that hand-over and writes
+   it nowhere else. It records on the run that the relay was enrolled,
+   with the authority digest and the model and without the secret.
 
 **What ties a relay to its run:** the host started it for that run, with an
 answer the custodian gave for that run's authority digest. **What limits a
@@ -326,7 +333,7 @@ host is part of the orchestrator's process.
 
 | Option | For | Against |
 |---|---|---|
-| **The host asks the custodian and hands the key to the relay's pipe (recommended)** | The relay's contract and the kernel design note are unchanged; the custodian's side is one socket endpoint | The key passes through the host's memory |
+| **The host asks the custodian and hands the key to the relay's pipe (recommended)** | The relay's enrolment frame and the kernel design note's hand-over are unchanged; the custodian's side is one socket endpoint | The key passes through the host's memory |
 | The relay fetches its key from the custodian | The key has one hop | Reverses the relay's contract, and gives the relay a socket it does not have today |
 | The custodian starts the relay | No socket | The relay is no longer its host's child, which the kernel's stop and restart rules need |
 
@@ -676,8 +683,8 @@ against stubs. No slice makes a live model call in CI.
 | 2 | **Run state machine and ledger** on the `journal` crate | With the fault-injecting device, stop at every record boundary: after recovery each occurrence has exactly one outcome and each run is terminal, `waiting`, or resumed exactly once |
 | 3 | **Triggers**: schedule and manual; overlap, pause, hold, catch-up | With a fake clock: a daylight-saving change; an overlap is skipped; three missed times make one catch-up run; a paused or held pipeline starts nothing and catches up once afterwards; the same manual request ID starts one run |
 | 4 | **Code stage on the first host**: clean checkout at the pin, contained run, receipt. Includes the harness changes for a program with no relay, no network rule and no provider settings, and with write folders named by the caller | The environment is empty apart from the run's identifiers; a network attempt fails; a write outside the named folders fails; a hung program is stopped and shown stopped; a stage killed at a random point and started again gives the same final state; after an orchestrator restart the stage's processes are gone and it runs as a new attempt; the host refuses an agent stage and has no approval or mode of any kind |
-| 5 | **A second provider in the relay.** A change to the relay's contract, so it has its own review, and it is probably two sessions: first make routes, body policy, credential kind and provider address belong to a provider, with Anthropic's behaviour unchanged; then add OpenAI's | Every existing relay test passes unchanged. Against the stub, for the new provider: the allowed request passes; provider-run tools, remote tool servers, URL-fetched sources, unknown fields and duplicate keys are refused; a model not on the list is refused; the credential is sent only in that provider's form |
-| 6 | **Enrolment, host side** (section 4.1), against a stub custodian, and the run budget. Includes the harness change for a relay in front of a real provider | The relay gets its credential, provider address and model only from the custodian's answer, on its pipe; each refusal reason reaches the run as its own code; the request after the budget is spent is refused with no upstream call; a relay started for a second attempt is given only the unspent budget; every budget record names its unit |
+| 5 | **A second provider in the relay.** A change to the relay's contract, so it has its own review, and it is probably two sessions: first make routes, body policy, credential kind and provider address belong to a provider that is chosen when the relay starts, with Anthropic's behaviour unchanged; then add OpenAI's | Every existing relay test passes unchanged. Against the stub, for the new provider: the allowed request passes; provider-run tools, remote tool servers, URL-fetched sources, unknown fields and duplicate keys are refused; a model not on the list is refused; the credential is sent only in that provider's form |
+| 6 | **Enrolment, host side** (section 4.1), against a stub custodian, and the run budget. Includes the harness change for a relay in front of a real provider | The host starts the relay with exactly the custodian's answer: the credential, kind and expiry in the relay's existing enrolment frame with a stand-in the host made, and the model and provider address as start settings; each refusal reason reaches the run as its own code; the request after the budget is spent is refused with no upstream call; a relay started for a second attempt is given only the unspent budget; every budget record names its unit |
 | 7 | **Model stage**: the neutral request, one adapter for each provider, schema validation, usage | Against the stub, for each provider: a valid reply is written with usage; an invalid reply, a different answering model, a refused credential and a timeout each fail with their own code; a second attempt sends only the requests that have no reply; no second account or model is ever tried |
 | 8 | **Enrolment, custodian side** (in the application's repository): the approval record and the socket | A pipeline with no record, a removed pipeline and a different authority digest are each refused with their own reason; the key appears in no argument, environment, file or log of any process; an expired credential fails before any upstream call |
 | 9 | **Commands and events**: enable, approve, pause, resume, hold, run now, cancel; read events from a cursor | Every command is refused without owner authentication; a repeated command ID has one effect; a client that reconnects reads everything since its cursor |
@@ -706,7 +713,7 @@ slice 7, by hand, follows the rule in section 4.
 | 7 | Budgets for unattended runs. | (a) A request budget for each run is required, and the daily cap is offered when the first schedule is enabled; (b) budgets optional, as for chats | **(a)**. Section 4. |
 | 8 | Repeated failure. | (a) Pause after three consecutive failures, one item to act on; (b) keep trying and report each failure; (c) retry inside the run | **(a)**. Section 2.2. |
 | 9 | The existing application's reserved "task run" and "task schedule" slices. | (a) Not built for scheduled work; pipelines replace them, and the library task editor may later become a way to write a definition; (b) build both | **(a)**. Section 6.2. |
-| 10 | How does the key reach a run's relay? | (a) The host asks the custodian, which checks its own record of the approval, and hands the key to the relay's pipe; (b) the relay fetches it from the custodian; (c) the custodian starts the relay | **(a)**. The relay's contract is unchanged; the custodian's side is a new interface with an owner in the application. Section 4.1. |
+| 10 | How does the key reach a run's relay? | (a) The host asks the custodian, which checks its own record of the approval, and hands the key to the relay's pipe; (b) the relay fetches it from the custodian; (c) the custodian starts the relay | **(a)**. The relay's enrolment frame is unchanged; the custodian's side is a new interface with an owner in the application. Section 4.1. |
 
 ## 12. Not decided here, and not verified
 
