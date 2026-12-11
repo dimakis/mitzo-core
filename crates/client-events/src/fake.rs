@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::cursor::Position;
 use crate::event::{Event, Group};
 use crate::hub::Hub;
-use crate::ids::{Principal, SessionId};
+use crate::ids::{CommandId, Principal, SessionId};
 use crate::logged::{InvalidEvent, LoggedEvent};
 use crate::source::{EventSource, SourceError};
 
@@ -74,6 +74,16 @@ impl FakeSource {
         &self,
         step: Vec<(Option<SessionId>, Event)>,
     ) -> Result<Vec<LoggedEvent>, InvalidEvent> {
+        self.append_for(None, step)
+    }
+
+    /// As [`FakeSource::append`], for a step a command wrote: every event
+    /// carries the command's ID.
+    pub fn append_for(
+        &self,
+        command: Option<CommandId>,
+        step: Vec<(Option<SessionId>, Event)>,
+    ) -> Result<Vec<LoggedEvent>, InvalidEvent> {
         let mut st = self.lock();
         let seq = st.next_seq;
         let (epoch, at) = (st.epoch, st.clock);
@@ -103,6 +113,7 @@ impl FakeSource {
                 at,
                 session,
                 session_revision,
+                command_id: command.clone(),
                 event,
             };
             e.check()?;

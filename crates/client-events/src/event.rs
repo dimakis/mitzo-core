@@ -192,27 +192,53 @@ closed_enum!(
 );
 
 closed_enum!(
-    /// Why an operation was cancelled (rows 10 and 29). With `not_sent`
-    /// true, its dispatch was recorded and the send gate took the action back.
+    /// Why an operation was cancelled before it was decided or dispatched (row 10).
     CancelledReason {
         /// Its turn was cancelled.
         TurnCancelled = "turn_cancelled",
         /// Its turn ended.
         TurnEnded = "turn_ended",
-        /// Its session stopped (row 10).
+        /// Its session stopped.
         SessionStopped = "session_stopped",
         /// The harness withdrew the request.
         Withdrawn = "withdrawn",
-        /// The harness cancelled its in-band call (row 29, K).
+    }
+);
+
+closed_enum!(
+    /// Why the send gate took back an operation's dispatched action before
+    /// it left (row 29, `not_sent`).
+    NotSentCause {
+        /// Its turn was cancelled.
+        TurnCancelled = "turn_cancelled",
+        /// Its turn ended.
+        TurnEnded = "turn_ended",
+        /// The harness withdrew the request.
+        Withdrawn = "withdrawn",
+        /// The harness cancelled its in-band call (K).
         InBandCancelled = "in_band_cancelled",
-        /// Its deadline passed while the invoke was still queued (row 29, K).
+        /// Its deadline passed while the invoke was still queued (K).
         Deadline = "deadline",
-        /// Its provider's connection was lost while the invoke was still queued (row 29, K).
+        /// Its provider's connection was lost while the invoke was still queued (K).
         ProviderDisconnected = "provider_disconnected",
-        /// The send gate closed (row 29).
+        /// The send gate closed, whatever closed it.
         GateClosed = "gate_closed",
-        /// Its sender reported a result for an action still queued (row 29).
+        /// Its sender reported a result for an action still queued.
         ResultBeforeSend = "result_before_send",
+    }
+);
+
+closed_enum!(
+    /// Why a written steer was discarded (section 3.5, row T9b, step R5).
+    DiscardCause {
+        /// Left over when its instance was ended for it (row S4, `steer_unresolved`).
+        LeftOver = "left_over",
+        /// Left over when its session stopped for another cause (row S4).
+        Stopped = "stopped",
+        /// The kernel restarted (step R5).
+        KernelRestart = "kernel_restart",
+        /// The harness refused it and will never run it (row T9b).
+        Refused = "refused",
     }
 );
 
@@ -291,12 +317,16 @@ closed_enum!(
 );
 
 closed_enum!(
-    /// Why the upstream refused the model credential (row B3).
+    /// Why the model credential could not be used (row B3).
     UpstreamRefusal {
         /// The upstream did not accept the credential.
-        CredentialRejected = "credential_rejected",
-        /// The upstream said the credential has expired.
+        CredentialRefused = "credential_refused",
+        /// The credential is valid but not allowed this request.
+        PermissionRefused = "permission_refused",
+        /// The credential has expired, upstream or by its own expiry.
         CredentialExpired = "credential_expired",
+        /// The account's usage limit is reached.
+        LimitReached = "limit_reached",
     }
 );
 
@@ -674,6 +704,18 @@ pub struct SteerBecameTurn {
     pub new_turn: TurnId,
 }
 
+/// `steer.discarded`: a written steer that will never run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SteerDiscarded {
+    /// The steer.
+    pub steer: SteerId,
+    /// The turn it was written to.
+    pub turn: TurnId,
+    /// Why.
+    pub cause: DiscardCause,
+}
+
 /// `turn.content`: the harness's content, in a display-only envelope.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -809,10 +851,16 @@ pub struct OpDenied {
 pub struct OpCancelled {
     /// The operation.
     pub op: OperationId,
-    /// Why.
-    pub reason: CancelledReason,
     /// Its dispatch was recorded and the send gate took the action back (row 29).
     pub not_sent: bool,
+    /// Why, when it was cancelled before dispatch (row 10). Present exactly
+    /// when `not_sent` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<CancelledReason>,
+    /// Why, when the gate took it back (row 29). Present exactly when
+    /// `not_sent` is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<NotSentCause>,
 }
 
 /// `op.outcome_unknown`.
@@ -837,6 +885,9 @@ pub struct OpReconciled {
     pub outcome: Outcome,
     /// The result arrived after its deadline.
     pub late: bool,
+    /// The provider says it never applied the operation, on a durable
+    /// no-apply record (row 18). Only with `failed`.
+    pub not_applied: bool,
     /// What is known about the result.
     pub result: ResultMeta,
     /// The result. Content.
@@ -884,6 +935,10 @@ pub struct BudgetRefused {
 pub struct RelayUpstreamRefused {
     /// Why.
     pub reason: UpstreamRefusal,
+    /// When the usage limit resets, in milliseconds since the Unix epoch.
+    /// Only with `limit_reached`, and only when the provider gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
 }
 
 /// `budget.day` (row B4): a new accounting day.
@@ -1012,6 +1067,7 @@ without_content!(
     TurnCancelling,
     TurnEnded,
     SteerBecameTurn,
+    SteerDiscarded,
     OpAwaitingApproval,
     OpDispatching,
     OpDenied,
@@ -1074,6 +1130,51 @@ macro_rules! events {
     };
 }
 
+impl Event {
+    /// Checks the rules that tie one field of an event to another, which
+    /// decoding alone does not enforce. `Err` names the rule broken.
+    pub fn check_data(&self) -> Result<(), &'static str> {
+        match self {
+            Event::OpCancelled(c) => match (c.not_sent, c.reason.is_some(), c.cause.is_some()) {
+                (false, true, false) | (true, false, true) => Ok(()),
+                (false, ..) => Err("op.cancelled without not_sent carries a reason and no cause"),
+                (true, ..) => Err("op.cancelled with not_sent carries a cause and no reason"),
+            },
+            Event::OpOutcomeUnknown(u) => {
+                use UnknownReason::*;
+                let ok = match u.locality {
+                    Locality::External => {
+                        matches!(u.reason, Timeout | ProviderProtocol | KernelRestart)
+                    }
+                    Locality::Local => matches!(
+                        u.reason,
+                        NoResult
+                            | HarnessLost
+                            | Revoked
+                            | ProtocolViolation
+                            | SessionStopped
+                            | KernelRestart
+                    ),
+                };
+                if ok {
+                    Ok(())
+                } else {
+                    Err("op.outcome_unknown reason does not match its locality")
+                }
+            }
+            Event::OpReconciled(r) if r.not_applied && r.outcome != Outcome::Failed => {
+                Err("op.reconciled not_applied only with failed")
+            }
+            Event::RelayUpstreamRefused(r)
+                if r.resets_at.is_some() && r.reason != UpstreamRefusal::LimitReached =>
+            {
+                Err("relay.upstream_refused resets_at only with limit_reached")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 events! {
     /// A harness instance is being launched.
     SessionOpening(SessionOpening) = "session.opening", Session, Session;
@@ -1119,7 +1220,7 @@ events! {
     /// A steer became the next turn.
     SteerBecameTurn(SteerBecameTurn) = "steer.became_turn", Turn, Session;
     /// A left-over steer was discarded with its instance.
-    SteerDiscarded(SteerRef) = "steer.discarded", Turn, Session;
+    SteerDiscarded(SteerDiscarded) = "steer.discarded", Turn, Session;
     /// A steer was not written, for certain.
     SteerNotDelivered(SteerRef) = "steer.not_delivered", Turn, Session;
     /// The kernel restarted between a steer's records; it is never sent again.

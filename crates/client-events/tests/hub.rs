@@ -825,3 +825,33 @@ fn subscribing_while_the_core_publishes_under_its_lock_does_not_deadlock() {
     subscriber.join().unwrap();
     publisher.join().unwrap();
 }
+
+/// A caller that lost the kernel's answer to a command learns from the
+/// events whether it was admitted: every event its step wrote carries its ID.
+#[test]
+fn a_commands_events_carry_its_id() {
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    seed(&src, &hub);
+    let cmd = CommandId::new("cmd-42").unwrap();
+    let step = src
+        .append_for(
+            Some(cmd.clone()),
+            vec![
+                s("s-svc", started("t-2", "next")),
+                s("s-svc", proposed("op-9", "t-2", "ls")),
+            ],
+        )
+        .unwrap();
+    hub.publish(&step);
+    let svc = read_all(&hub, &service(), Filter::all());
+    let carried: Vec<_> = svc
+        .iter()
+        .filter(|e| e.command_id.as_ref() == Some(&cmd))
+        .collect();
+    assert_eq!(
+        carried.len(),
+        2,
+        "a service sees the command ID with the state"
+    );
+    assert!(src.all().iter().filter(|e| e.command_id.is_some()).count() == 2);
+}
