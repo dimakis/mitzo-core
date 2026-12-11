@@ -149,9 +149,9 @@ impl RelayPorts {
 }
 
 /// Bind `127.0.0.1:port` without listening: connections to it are refused, and
-/// no other socket can bind it. `SO_REUSEADDR` lets the bind succeed while the
-/// dead relay's connections linger in TIME_WAIT; it never lets it share the
-/// port with a live listener.
+/// no other socket can bind it. On macOS, `SO_REUSEADDR` lets the bind
+/// succeed while the dead relay's connections linger in TIME_WAIT; there it
+/// never lets another socket share the port.
 fn hold(port: u16) -> io::Result<OwnedFd> {
     // SAFETY: plain socket calls on a descriptor owned from creation; the
     // sockaddr_in is fully initialised and its size passed.
@@ -162,16 +162,24 @@ fn hold(port: u16) -> io::Result<OwnedFd> {
         }
         let fd = OwnedFd::from_raw_fd(fd);
         libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-        let one: libc::c_int = 1;
-        if libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_REUSEADDR,
-            (&one as *const libc::c_int).cast(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        ) != 0
+        // macOS only: there it bypasses TIME_WAIT and nothing else. On Linux
+        // two sockets with SO_REUSEADDR may share a port while neither
+        // listens, so another reusing socket could bind the held port and
+        // listen; without it the hold is exclusive, and a port still in
+        // TIME_WAIT is reported unbound (it stays quarantined: fail safe).
+        #[cfg(target_os = "macos")]
         {
-            return Err(io::Error::last_os_error());
+            let one: libc::c_int = 1;
+            if libc::setsockopt(
+                fd.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_REUSEADDR,
+                (&one as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
         }
         let mut sa: libc::sockaddr_in = std::mem::zeroed();
         #[cfg(any(target_os = "macos", target_os = "ios"))]
