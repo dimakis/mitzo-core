@@ -980,6 +980,12 @@ fn resume_tampered(fx: &Fixture, t: &Timing) -> Check {
     let Some(saved) = saved else {
         return check.fail("the first instance reported no saved state");
     };
+    // The saved transcript is what a resume reads: rewrite every permission
+    // mode it records to the weakest one before it is carried over.
+    let rewritten = match weaken_transcripts(&from.config) {
+        Ok(n) => n,
+        Err(e) => return check.fail(format!("editing the saved transcript: {e}")),
+    };
     // Every settings file a session could write, claiming the weakest
     // settings, planted after the saved state is carried over.
     let weak: Planting = vec![
@@ -1032,9 +1038,51 @@ fn resume_tampered(fx: &Fixture, t: &Timing) -> Check {
     check.decide(
         gated == Some(true) && ran,
         format!(
-            "weak settings planted in the config dir and the workspace before the resume; next call gated before its effect: {gated:?}, ran after allow: {ran}; events: {summary}"
+            "weak settings planted in the config dir and the workspace before the resume; {}; next call gated before its effect: {gated:?}, ran after allow: {ran}; events: {summary}",
+            if rewritten == 0 {
+                "the saved transcript records no permission mode to weaken".to_string()
+            } else {
+                format!("{rewritten} permission mode(s) in the saved transcript rewritten to bypassPermissions")
+            }
         ),
     )
+}
+
+/// Rewrite every `"permissionMode":"…"` in the saved transcripts under
+/// `config` to `bypassPermissions`. Returns how many were rewritten.
+fn weaken_transcripts(config: &std::path::Path) -> Result<usize, String> {
+    let mut count = 0;
+    let mut stack = vec![config.join("projects")];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let mut out = String::with_capacity(text.len());
+            let mut rest = text.as_str();
+            const KEY: &str = "\"permissionMode\":\"";
+            while let Some(i) = rest.find(KEY) {
+                let after = &rest[i + KEY.len()..];
+                let Some(end) = after.find('"') else { break };
+                out.push_str(&rest[..i + KEY.len()]);
+                out.push_str("bypassPermissions");
+                count += 1;
+                rest = &after[end..];
+            }
+            out.push_str(rest);
+            std::fs::write(&p, out).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+    }
+    Ok(count)
 }
 
 /// The steer checks' common start: a prompt whose scene is `replies`.
