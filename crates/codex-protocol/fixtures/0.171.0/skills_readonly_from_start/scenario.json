@@ -1,0 +1,48 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "readonly_skills_never_installed": {
+      "markers": [
+        "<skills_instructions>",
+        "mitzo-planted-skill-marker"
+      ],
+      "model_requests": 1
+    },
+    "skills_files": 1
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 4,
+      "stdout": 16
+    }
+  ],
+  "scenario": "Prompt content: skills/ holding only a planted skill, read-only before the first launch",
+  "stderr": [
+    [
+      "\u001b[2m2026-12-11T14:08:32.220254Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_skills_extension::host_service\u001b[0m\u001b[2m:\u001b[0m failed to install system skills: io error while create system skills dir: Permission denied (os error 13)",
+      "\u001b[2m2026-12-11T14:08:32.417393Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_skills_extension::host_service\u001b[0m\u001b[2m:\u001b[0m failed to install system skills: io error while create system skills dir: Permission denied (os error 13)",
+      "\u001b[2m2026-12-11T14:08:32.422496Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_skills_extension::host_service\u001b[0m\u001b[2m:\u001b[0m failed to install system skills: io error while create system skills dir: Permission denied (os error 13)",
+      "\u001b[2m2026-12-11T14:08:32.428182Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_skills_extension::host_service\u001b[0m\u001b[2m:\u001b[0m failed to install system skills: io error while create system skills dir: Permission denied (os error 13)"
+    ]
+  ]
+}

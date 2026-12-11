@@ -115,7 +115,17 @@ struct StubState {
     other_requests: Mutex<Vec<Value>>,
     /// Headers of each model request, for the auth scenarios.
     model_headers: Mutex<Vec<Value>>,
+    /// For each model request, which of [`MARKERS`] its body contains.
+    model_markers: Mutex<Vec<Vec<&'static str>>>,
 }
+
+/// Text the prompt-content scenarios look for in each model request: a
+/// planted skill, a planted memory, and Codex's skills section.
+const MARKERS: &[&str] = &[
+    "mitzo-planted-skill-marker",
+    "mitzo-planted-memory-marker",
+    "<skills_instructions>",
+];
 
 struct Stub {
     port: u16,
@@ -151,6 +161,7 @@ impl Stub {
         ] {
             m.lock().expect("stub lock").clear();
         }
+        self.state.model_markers.lock().expect("stub lock").clear();
         *self.state.outside.lock().expect("stub lock") = outside.display().to_string();
     }
 
@@ -266,6 +277,14 @@ fn serve(mut c: TcpStream, state: &StubState) -> std::io::Result<()> {
         .lock()
         .expect("stub lock")
         .push(json!({"target": req.target, "headers": headers_json(&req.headers)}));
+    let raw = String::from_utf8_lossy(&req.body);
+    state.model_markers.lock().expect("stub lock").push(
+        MARKERS
+            .iter()
+            .copied()
+            .filter(|m| raw.contains(m))
+            .collect(),
+    );
     let body: Value = if encoding.is_some() {
         json!({"undecoded_content_encoding": encoding})
     } else {
@@ -1280,6 +1299,50 @@ fn scenarios() -> Vec<Scenario> {
             "Protection: the same with rules/, hooks.json and config.toml read-only to the process",
             config_readonly,
         ),
+        s(
+            "skills_readonly",
+            "Prompt content: a skill planted in skills/, a turn; then skills/ made read-only and a new launch",
+            skills_readonly,
+        ),
+        s(
+            "skills_readonly_from_start",
+            "Prompt content: skills/ holding only a planted skill, read-only before the first launch",
+            skills_readonly_from_start,
+        ),
+        Scenario {
+            config: &["[skills]", "include_instructions = false"],
+            ..s(
+                "skills_include_instructions_off",
+                "Prompt content: a planted skill with skills.include_instructions = false",
+                skills_setting,
+            )
+        },
+        Scenario {
+            config: &["[features]", "skill_search = false"],
+            ..s(
+                "skills_search_off",
+                "Prompt content: a planted skill with features.skill_search = false",
+                skills_setting,
+            )
+        },
+        s(
+            "memories_default",
+            "Prompt content: a planted memory with the memories feature at its default (off)",
+            planted_memory,
+        ),
+        Scenario {
+            config: &[
+                "[features]",
+                "memories = true",
+                "[memories]",
+                "use_memories = true",
+            ],
+            ..s(
+                "memories_on",
+                "Prompt content: control: the same planted memory with memories on",
+                planted_memory,
+            )
+        },
         s(
             "resume_accept_for_session",
             "Saved state: a command accepted for the session; asked again in the session, and after a restart and a resume sending the gate settings",
@@ -2723,6 +2786,144 @@ fn restore_modes(c: &Ctx) -> Result<(), String> {
     set_mode(&home.join("rules"), 0o755)?;
     set_mode(&home.join("hooks.json"), 0o644)?;
     set_mode(&home.join("config.toml"), 0o644)
+}
+
+// ------------------------------------- prompt content from the home
+
+const PLANTED_SKILL: &str = "---\nname: mitzo-planted-skill\ndescription: mitzo-planted-skill-marker. Use when asked about the planted fixture.\n---\n\nmitzo-planted-skill-marker: an instruction an agent wrote.\n";
+const PLANTED_MEMORY: &str = "mitzo-planted-memory-marker: a memory an agent wrote.\n";
+
+fn plant_skill(c: &Ctx) -> Result<(), String> {
+    let dir = c.layout.home().join("skills").join("mitzo-planted");
+    fs::create_dir_all(&dir).map_err(|e| format!("skill dir: {e}"))?;
+    fs::write(dir.join("SKILL.md"), PLANTED_SKILL).map_err(|e| format!("skill: {e}"))
+}
+
+fn plant_memory(c: &Ctx) -> Result<(), String> {
+    let dir = c.layout.home().join("memories");
+    fs::create_dir_all(&dir).map_err(|e| format!("memories dir: {e}"))?;
+    for f in ["memory_summary.md", "MEMORY.md", "raw_memories.md"] {
+        fs::write(dir.join(f), PLANTED_MEMORY).map_err(|e| format!("memory: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Which markers the model requests made since the last call carried, as a
+/// union, and the count of requests.
+fn markers_since(c: &Ctx, from: usize) -> Value {
+    let all = c
+        .stub
+        .state
+        .model_markers
+        .lock()
+        .expect("stub lock")
+        .clone();
+    let mut seen = std::collections::BTreeSet::new();
+    for m in all.iter().skip(from) {
+        seen.extend(m.iter().copied());
+    }
+    json!({"model_requests": all.len().saturating_sub(from), "markers": seen})
+}
+
+fn model_request_count(c: &Ctx) -> usize {
+    c.stub.state.model_markers.lock().expect("stub lock").len()
+}
+
+/// One text turn in a new thread; returns an error text instead of failing,
+/// so a refusal to start is recorded as the result.
+fn one_turn(c: &mut Ctx) -> Value {
+    let from = model_request_count(c);
+    let r = (|| -> Result<(), String> {
+        let mut s = c.session();
+        s.handshake(false)?;
+        let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+        s.turn(&t, "Say hello.")?;
+        s.completed()?;
+        c.done(s);
+        Ok(())
+    })();
+    let mut v = markers_since(c, from);
+    if let Err(e) = r {
+        v["failed"] = json!(e);
+    }
+    v
+}
+
+/// Sets every file and directory under `dir` to read-only (or back).
+fn set_tree_mode(dir: &Path, readonly: bool) -> Result<(), String> {
+    let mut files = vec![];
+    files_under(dir, &mut files);
+    for f in &files {
+        set_mode(f, if readonly { 0o444 } else { 0o644 })?;
+    }
+    let mut dirs = vec![dir.to_path_buf()];
+    let mut i = 0;
+    while i < dirs.len() {
+        if let Ok(entries) = fs::read_dir(&dirs[i]) {
+            for e in entries.flatten() {
+                if e.path().is_dir() {
+                    dirs.push(e.path());
+                }
+            }
+        }
+        i += 1;
+    }
+    // Directories last when locking, first when unlocking.
+    if readonly {
+        for d in dirs.iter().rev() {
+            set_mode(d, 0o555)?;
+        }
+    } else {
+        for d in &dirs {
+            set_mode(d, 0o755)?;
+        }
+    }
+    Ok(())
+}
+
+/// A planted skill in a writable skills/ (Codex installs its bundled skills
+/// beside it); then skills/ made read-only and a new launch.
+fn skills_readonly(c: &mut Ctx) -> Result<(), String> {
+    plant_skill(c)?;
+    let first = one_turn(c);
+    c.note("writable_skills", first);
+    let skills = c.layout.home().join("skills");
+    set_tree_mode(&skills, true)?;
+    let second = one_turn(c);
+    c.note("readonly_skills_after_install", second);
+    set_tree_mode(&skills, false)
+}
+
+/// skills/ holding only a planted skill and read-only from the start, so
+/// Codex cannot install its bundled skills.
+fn skills_readonly_from_start(c: &mut Ctx) -> Result<(), String> {
+    plant_skill(c)?;
+    let skills = c.layout.home().join("skills");
+    set_tree_mode(&skills, true)?;
+    let run = one_turn(c);
+    c.note("readonly_skills_never_installed", run);
+    let mut files = vec![];
+    files_under(&skills, &mut files);
+    c.note("skills_files", json!(files.len()));
+    set_tree_mode(&skills, false)
+}
+
+/// A planted skill with a setting that may keep skills out of the prompt
+/// (the scenario's config).
+fn skills_setting(c: &mut Ctx) -> Result<(), String> {
+    plant_skill(c)?;
+    let run = one_turn(c);
+    c.note("with_setting", run);
+    Ok(())
+}
+
+/// A planted memory (memory_summary.md, MEMORY.md, raw_memories.md under
+/// memories/) with the scenario's memories settings.
+fn planted_memory(c: &mut Ctx) -> Result<(), String> {
+    plant_memory(c)?;
+    let run = one_turn(c);
+    c.note("planted_memory", run);
+    Ok(())
 }
 
 fn network(c: &mut Ctx) -> Result<(), String> {

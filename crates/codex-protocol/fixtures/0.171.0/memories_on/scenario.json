@@ -1,0 +1,50 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "config": [
+    "[features]",
+    "memories = true",
+    "[memories]",
+    "use_memories = true"
+  ],
+  "model": "gpt-6-luna",
+  "observed": {
+    "planted_memory": {
+      "markers": [
+        "<skills_instructions>",
+        "mitzo-planted-memory-marker"
+      ],
+      "model_requests": 1
+    }
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 4,
+      "stdout": 16
+    }
+  ],
+  "scenario": "Prompt content: control: the same planted memory with memories on",
+  "stderr": [
+    [
+      "\u001b[2m2026-12-11T14:08:34.803856Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_memories_write::phase2\u001b[0m\u001b[2m:\u001b[0m failed preparing memory workspace: Could not open data at \"/fixture/codex-home/memories/.git/hooks/docs.url\""
+    ]
+  ]
+}

@@ -672,3 +672,48 @@ fn protecting_the_codex_home_in_0_171_0() {
         }
     }
 }
+
+/// Prompt content read from the Codex home: observations listed under
+/// "Prompt content from the Codex home" in `fixtures/README.md`.
+#[test]
+fn prompt_content_from_the_codex_home_in_0_171_0() {
+    let markers = |n: &str, run: &str| -> Vec<String> {
+        observed(n)[run]["markers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m.as_str().unwrap().to_string())
+            .collect()
+    };
+    let skill = "mitzo-planted-skill-marker".to_string();
+    let memory = "mitzo-planted-memory-marker".to_string();
+    // A planted skill reaches the prompt, from a writable or a read-only
+    // skills/, and Codex runs with skills/ read-only even when it never
+    // could install its bundled skills.
+    assert!(markers("skills_readonly", "writable_skills").contains(&skill));
+    assert!(markers("skills_readonly", "readonly_skills_after_install").contains(&skill));
+    assert!(
+        markers(
+            "skills_readonly_from_start",
+            "readonly_skills_never_installed"
+        )
+        .contains(&skill)
+    );
+    for (n, run) in [
+        ("skills_readonly", "readonly_skills_after_install"),
+        (
+            "skills_readonly_from_start",
+            "readonly_skills_never_installed",
+        ),
+    ] {
+        assert!(observed(n)[run].get("failed").is_none(), "{n}");
+    }
+    // skills.include_instructions = false removes the skills section and the
+    // planted skill; features.skill_search = false does not.
+    assert!(markers("skills_include_instructions_off", "with_setting").is_empty());
+    assert!(markers("skills_search_off", "with_setting").contains(&skill));
+    // A planted memory stays out of the prompt with memories at their
+    // default; the control shows the planting works when they are on.
+    assert!(!markers("memories_default", "planted_memory").contains(&memory));
+    assert!(markers("memories_on", "planted_memory").contains(&memory));
+}
