@@ -83,4 +83,35 @@ faults! {
     AskAllowsEdit,
     /// Section 3.11: a named-tool override may name an "always asks" tool.
     OverrideAcceptsAlwaysAsks,
+    /// Row T5: a cancel the instance answers in time still stops the session
+    /// (revision 17's rule, superseded on Claude Code 2.1.322).
+    CancelStopsSession,
+    /// Row T9: a steer still queued when its turn is cancelled leaves later.
+    QueuedSteerLeavesAfterCancel,
+    /// Row T9a: a steer reported completed without having been reported
+    /// queued is recorded taken.
+    SteerTakenWithoutQueued,
+    /// Row T10: a left-over steer never reported queued becomes a turn
+    /// ("relax only on positive evidence").
+    SteerTurnWithoutEvidence,
+    /// Row T10 and the steer table: a cancelled turn's left-over steer
+    /// becomes a turn instead of ending the instance.
+    SteerTurnAfterCancel,
+    /// Row T10a: a turn begun by row T10 has no start deadline.
+    NoSteerStartDeadline,
+    /// Row T10a: a turn or result for an input other than the running
+    /// turn's is accepted.
+    UnmatchedInputAccepted,
+    /// Row S8: a launch goes ahead while the earlier launch's markers are
+    /// not recorded removed.
+    LaunchBesideMarkers,
+    /// Row S9: a close of an `unavailable` session records it closed
+    /// without quiescence.
+    CloseWithoutQuiescence,
+    /// Section 3.5, opening from inside another, rule 3: one approval opens
+    /// a second child.
+    SecondChildForOneApproval,
+    /// Rule 1: the open's configuration is not compared with the approved
+    /// operation's arguments.
+    OpenConfigUnchecked,
 }

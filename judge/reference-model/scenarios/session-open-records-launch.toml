@@ -1,0 +1,18 @@
+format = 1
+id = "session-open-records-launch"
+row = "S1"
+title = "Opening a session records session.opening with its first instance before the launch"
+
+[[step]]
+action = "session.open"
+input = { mode = "ask" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.opening s1 instance=1 mode=ask"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "opening" }

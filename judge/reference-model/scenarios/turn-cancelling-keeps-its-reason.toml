@@ -1,0 +1,24 @@
+format = 1
+id = "turn-cancelling-keeps-its-reason"
+row = "T7"
+title = "A turn already cancelling ends with its cancel's reason when the session stops for another cause"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.fail"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.stopping s1 cause=relay_failed", "turn.ended t1 reason=cancelled"]] }

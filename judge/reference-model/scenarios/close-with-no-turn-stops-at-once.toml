@@ -1,0 +1,23 @@
+format = 1
+id = "close-with-no-turn-stops-at-once"
+row = "S4"
+title = "A close with no turn stops the session at once"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.close_requested s1", "session.stopping s1 cause=close"]] }

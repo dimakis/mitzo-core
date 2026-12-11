@@ -1,0 +1,48 @@
+format = 1
+id = "origin-from-completed-operation"
+row = "ORIGIN"
+title = "An origin may cite an operation that has completed, as a room delivering a post later does"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", args = { child = "s2", purpose = "review" } }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = { sent = ["harness result c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "u1", caller = "provider:mitzo", for_call = "c1" }
+expect = { reply = "ok", sent = ["harness prompt u1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.started u1 origin=agent:s1"]] }
