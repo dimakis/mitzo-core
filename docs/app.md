@@ -257,10 +257,11 @@ stores as well:
   request failed when it can still happen.
 - **Every caller of services is authenticated.** There are two: the
   gateway, on its channel, and the orchestrator, on the interface by which
-  a pipeline hands over, reads, cancels and removes (section 5.1). Each is
-  a named caller with a credential of its own, kept in the operating
-  system's keychain like the others. Services accept from the orchestrator
-  only those four requests, and only for groups that are pipelines; they
+  a pipeline hands over, reads by key, lists its undelivered rows,
+  cancels and removes (section 5.1). Each is a named caller with a
+  credential of its own, kept in the operating system's keychain like the
+  others. Services accept from the orchestrator only those five requests,
+  and only for groups that are pipelines; they
   accept nothing of the gateway's kind from it. How the two credentials
   are made and replaced is not specified here (section 13).
 - **The inbox hands nothing over that the gateway might have stopped.**
@@ -1165,9 +1166,11 @@ The smallest application the owner can use every day beside today's app:
 It leaves out seats, messages between agents, pull requests, a second
 account, outside services and rooms. Each is in the order below.
 
-Items 3 and 4 need no kernel. Items 1 and 2 on a real model wait for the
-gate, or for the owner's answer in section 8.1. Until then they run against
-a stub model, which is enough to build and test them and not to use them.
+Item 4 and the Work tab of item 3 need no kernel. The other half of item 3,
+agents reading and updating work items, needs tool providers in the
+kernel's core. Items 1 and 2 on a real model wait for the gate, or for the
+owner's answer in section 8.1. Until then they run against a stub model,
+which is enough to build and test them and not to use them.
 
 ### 8.3 The order
 
@@ -1277,7 +1280,7 @@ a stub model.**
 | 15 | **Services as a provider**: the tool table with each tool's class and marks; idempotency by operation ID | A handler killed after its effect and called again has one effect. While services are down, a tool call is denied as the kernel specifies and the turn goes on. A tool missing from the table cannot be called. |
 | 16 | **Work-item tools** | A change against a stale revision returns a typed conflict. A write made by today's app in between is never overwritten. A result over the bound is cut, and a ranged read returns the rest. Neither process opens the service's store. |
 | 17 | **Knowledge** | The digest in the launch record equals the digest of the compiled instructions. A new publication reaches the next instance and not a running one. With no verified publication, opening says so. The read tool names the revision it answered from. |
-| 18 | **The session inbox** | A hand-over, read, cancel or removal from a caller that is not authenticated is refused; the orchestrator's credential is refused on the gateway's channel, and the gateway's on the orchestrator's interface. A hand-over repeated with the same key returns the same row, also after a restart of either side. A hand-over the inbox will not take is refused with its reason and stores nothing. A hand-over over its creator's limit for a group and a session is refused with that reason, also when two arrive together. A read by key answers "no such row" for a key never handed over, and the row's state otherwise. A cancel of a key with no row is recorded, and a later hand-over for that key is refused. A cancel answers prevented, already delivered or delivery unknown, and the same again when repeated. Removing a group refuses every later hand-over that names the old generation and lists what became of each row. A cancel and a hand-over for one key, raced, never both succeed. A row with unknown delivery counts against its creator's limit until it settles. A wake for a session whose budget is spent is refused by the kernel and the row shows that reason; the inbox makes no budget test of its own. A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. An attempt paused between being stored and being handed over, while a stop drops its row and restarts a recipient that had no instance, is refused at the hand-over and never sent. One killed after its hand-over was recorded is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until its answer arrives, or the session is seen at another revision and the repeat returns the original receipt or a stale refusal. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A key cancelled with the answer "prevented" is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. Services restart and the inbox is ready before the gateway has reconnected: nothing is handed over until the exchange with the gateway completes, the stop made meanwhile is applied first, and the stored attempt does not leave. With the channel to the gateway down, nothing is handed over, and running turns go on. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
+| 18 | **The session inbox** | A hand-over, read, list, cancel or removal from a caller that is not authenticated is refused, and the orchestrator can make those five requests and no other; the orchestrator's credential is refused on the gateway's channel, and the gateway's on the orchestrator's interface. A hand-over repeated with the same key returns the same row, also after a restart of either side. A hand-over the inbox will not take is refused with its reason and stores nothing. A hand-over over its creator's limit for a group and a session is refused with that reason, also when two arrive together. A read by key answers "no such row" for a key never handed over, and the row's state otherwise. A cancel of a key with no row is recorded, and a later hand-over for that key is refused. A cancel answers prevented, already delivered or delivery unknown, and the same again when repeated. Removing a group refuses every later hand-over that names the old generation and lists what became of each row. A cancel and a hand-over for one key, raced, never both succeed. A row with unknown delivery counts against its creator's limit until it settles. A wake for a session whose budget is spent is refused by the kernel and the row shows that reason; the inbox makes no budget test of its own. A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. An attempt paused between being stored and being handed over, while a stop drops its row and restarts a recipient that had no instance, is refused at the hand-over and never sent. One killed after its hand-over was recorded is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until its answer arrives, or the session is seen at another revision and the repeat returns the original receipt or a stale refusal. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A key cancelled with the answer "prevented" is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. Services restart and the inbox is ready before the gateway has reconnected: nothing is handed over until the exchange with the gateway completes, the stop made meanwhile is applied first, and the stored attempt does not leave. With the channel to the gateway down, nothing is handed over, and running turns go on. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
 | 19 | **Messages between agents** | A recipient with no running instance is started. A running recipient is steered when the row allows it. The recipient's input shows the sender's session as its origin. The sender's result says recorded or written, and nothing more. |
 | 20 | **Questions to the owner** | The tool returns at once. The question is in the second group of Needs you and survives restarts of both processes. The same question asked again replaces the first. The answer is kept in the gateway's store and reaches the session as the owner's input. An answer that cannot be delivered says why and can be sent again. |
 | 21 | **Seats and the seat card** | The card's counts come from kernel events alone. A worker waiting on an approval counts under "needs you". An address resolves to the seat's session. The seat's name appears once. An edit to a seat reaches services only through the gateway's channel. |
@@ -1379,9 +1382,11 @@ What follows from A(a), so that it is chosen knowingly:
   agent did the work.
 - A turn that later fails does not fail the run, and does not count
   towards the pause after three failed runs.
-- Cancelling a run or pausing a pipeline does not take back an accepted
-  message. Only removing the pipeline withdraws messages not yet
-  delivered.
+- Cancelling a run or pausing a pipeline does not take back a message that
+  the run knows was accepted. Removing the pipeline withdraws its messages
+  not yet delivered. There is one other case: a run stopped while the
+  answer to its hand-over is lost cancels that key (section 5.1), which
+  can prevent a message whose acceptance the run never learned of.
 - At most one message from a pipeline can be waiting for a session.
 
 What B(a) is not, so that it is chosen knowingly:
