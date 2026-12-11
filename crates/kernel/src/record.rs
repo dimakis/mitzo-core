@@ -37,8 +37,50 @@ pub struct Step {
     /// The kernel's clock when the step was written, in milliseconds since
     /// the Unix epoch.
     pub at: u64,
+    /// Rule `EV-command-id` (revision 20): the ID of the command that caused
+    /// this step, if a command did. A step has one trigger, so every record
+    /// of it is that command's, and every event it yields carries the ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandId>,
     /// The records, in order.
     pub records: Vec<Record>,
+}
+
+/// The longest command ID admitted (section 3.6, step 2). Bounded so that a
+/// step's framing, which carries the ID, is bounded too (section 3.10).
+/// Interim, see r21 question: the note bounds records, not command IDs.
+pub const COMMAND_ID_BOUND: usize = 256;
+
+/// Step 2: a command ID the kernel accepts: at most [`COMMAND_ID_BOUND`]
+/// bytes of printable ASCII other than `"` and `\`. Such an ID encodes to
+/// exactly its own length, which is what [`Step::framing`] charges for, so
+/// no step a command causes can carry more than the reserve paid for.
+pub fn command_id_valid(id: &str) -> bool {
+    id.len() <= COMMAND_ID_BOUND
+        && id
+            .bytes()
+            .all(|b| (0x20..=0x7e).contains(&b) && b != b'"' && b != b'\\')
+}
+
+/// Step 4: who sent a command, as authenticated, so that one caller's
+/// command IDs never collide with another's (section 3.6).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallerId {
+    /// The owner.
+    #[default]
+    Owner,
+    /// A configured service, by name.
+    Service(ProviderName),
+    /// A configured provider, by name.
+    Provider(ProviderName),
+}
+
+impl CallerId {
+    /// Whether it is the owner (the default, not written out).
+    pub fn is_owner(&self) -> bool {
+        *self == Self::Owner
+    }
 }
 
 impl Step {
@@ -57,6 +99,7 @@ impl Step {
             owner: owner.clone(),
             epoch: Epoch(u64::MAX),
             at: u64::MAX,
+            command: Some(CommandId::new("x".repeat(COMMAND_ID_BOUND))),
             records: Vec::new(),
         };
         empty.encode().len() as u64 + 1
@@ -194,8 +237,9 @@ pub enum StopCause {
     LaunchFailed,
     /// The launch deadline passed.
     LaunchDeadline,
-    /// The instance exited or its channel closed.
-    InstanceLost,
+    /// Row 22: the instance exited or its channel closed (section 3.12:
+    /// `harness_lost`).
+    HarnessLost,
     /// The instance broke the protocol.
     ProtocolViolation,
     /// A steer was left over that no row made into a turn.
@@ -206,14 +250,20 @@ pub enum StopCause {
     RelayFailed,
     /// The owner asked for containment again (row S7).
     Retry,
+    /// Row T4 (revision 20): a cancel with a native operation in flight, on
+    /// a harness whose manifest declares `interrupt_stops_tools` off.
+    InterruptCannotStop,
 }
 
-/// Why a session is unavailable (row S6).
+/// Why a session is unavailable (row S6; section 3.12's closed list,
+/// revision 20). The backend's own text is a diagnostic, never recorded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnavailableReason {
-    /// Containment could not show quiescence; the backend's reason.
-    Containment(String),
+    /// Containment ended what it found and could not show a clean scan.
+    NotQuiesced,
+    /// Containment could not tell which processes belong to the session.
+    MembershipUnknown,
     /// The start-up self-test failed (step R1).
     SelfTest,
     /// A relay of an earlier epoch could not be shown gone (step R1).
@@ -268,6 +318,9 @@ pub enum Record {
     /// step as the command's effect, so a duplicate finds its receipt.
     #[serde(rename = "command.admitted")]
     CommandAdmitted {
+        /// Who sent it (step 4 keys duplicates by it).
+        #[serde(default, skip_serializing_if = "CallerId::is_owner")]
+        caller: CallerId,
         /// Its scope.
         scope: Scope,
         /// What it was, for the reserve's accounting.
@@ -365,6 +418,23 @@ pub enum Record {
     RestartRequested {
         /// The session.
         session: SessionId,
+        /// Rule `START-kind` (revision 20): the whole pending launch
+        /// configuration as it stands after this command's patch, so the
+        /// newest such record since the last `session.opening` is complete.
+        #[serde(default)]
+        pending: PendingLaunch,
+    },
+    /// Rule `START-kind` (revision 20): a seed's text, stored once, as
+    /// content of the step of the command that supplied it. Later patches
+    /// repeat its digest, not its text.
+    #[serde(rename = "content.seed")]
+    ContentSeed {
+        /// The session.
+        session: SessionId,
+        /// The text's digest.
+        digest: Digest,
+        /// The seed.
+        text: String,
     },
     /// A mode change (section 3.9).
     #[serde(rename = "session.mode_changed")]
@@ -409,8 +479,8 @@ pub enum Record {
     BudgetSession {
         /// The session.
         session: SessionId,
-        /// The budget, or none for unlimited.
-        value: Option<u64>,
+        /// The budget. Revision 20: always a number.
+        value: u64,
         /// Its unit.
         unit: Unit,
     },
@@ -518,6 +588,10 @@ pub enum Record {
         session: SessionId,
         /// The result, bounded.
         result: BoundedResult,
+        /// Row 12 (revision 20): the provider said it never applied the
+        /// operation, on the strength of a durable no-apply record.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        not_applied: bool,
     },
     /// Row 16.
     #[serde(rename = "op.interrupted")]
@@ -553,6 +627,9 @@ pub enum Record {
         ok: bool,
         /// The result, bounded.
         result: BoundedResult,
+        /// Row 18 (revision 20): a failure the provider never applied.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        not_applied: bool,
     },
     /// Row 19.
     #[serde(rename = "op.unknown_acknowledged")]
@@ -642,8 +719,13 @@ pub enum Record {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionConfig {
-    /// The launch manifest's digest. Must be an admitted manifest.
-    pub manifest: Digest,
+    /// The harness kind (revision 20, "What an open names"). It selects the
+    /// admitted launch manifest.
+    pub harness: String,
+    /// The account, by its label.
+    pub account: String,
+    /// The model, on the manifest's list for the account's kind.
+    pub model: String,
     /// The session instructions' digest.
     pub instructions: Digest,
     /// The initial mode.
@@ -651,12 +733,69 @@ pub struct SessionConfig {
     /// Named Mitzo tools allowed in every mode (section 3.11).
     #[serde(default)]
     pub overrides: BTreeSet<ToolName>,
-    /// The session's request budget, if any (section 4.3).
-    #[serde(default)]
-    pub budget: Option<u64>,
+    /// The session's request budget (section 4.3). Revision 20: every
+    /// session has one, always a number.
+    pub budget: u64,
     /// The grant's own expiry, in milliseconds since the Unix epoch.
     #[serde(default)]
     pub grant_expiry: Option<u64>,
+}
+
+/// Rule `START-kind`: how the next instance starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartKind {
+    /// Resume the harness's saved state of the newest instance.
+    Resume,
+    /// Start with no saved state, and the seed, if any, before the first
+    /// input.
+    Fresh,
+}
+
+/// Who set part of a pending launch configuration: the owner, or the one
+/// restart a service may send (decision D2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "by")]
+pub enum Setter {
+    /// The owner.
+    Owner,
+    /// A named service.
+    Service {
+        /// Its name.
+        name: ProviderName,
+    },
+}
+
+/// A pending seed: its digest and its supplier as authenticated. Its text is
+/// in the `content.seed` record of the command that supplied it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSeed {
+    /// The text's digest.
+    pub digest: Digest,
+    /// Who supplied it.
+    pub supplier: Setter,
+}
+
+/// Rule `START-kind`: a session's pending launch configuration. Durable,
+/// patched by commands, and emptied by every `session.opening`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingLaunch {
+    /// The start kind, and who set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<(StartKind, Setter)>,
+    /// The seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<PendingSeed>,
+    /// The account, by its label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+impl PendingLaunch {
+    /// Whether nothing is pending.
+    pub fn is_empty(&self) -> bool {
+        self.start.is_none() && self.seed.is_none() && self.account.is_none()
+    }
 }
 
 /// A command method. The reserve's accounting and the role check key on it.
@@ -727,7 +866,8 @@ impl Record {
             | SessionClosed { session }
             | SessionAbandoned { session }
             | CloseRequested { session }
-            | RestartRequested { session }
+            | RestartRequested { session, .. }
+            | ContentSeed { session, .. }
             | ModeChanged { session, .. }
             | OverridesChanged { session, .. }
             | GrantRevoked { session, .. }
@@ -782,7 +922,7 @@ impl Record {
             OpCompleted { .. } | OpFailed { .. } | OpInterrupted { .. } | OpReconciled { .. } => {
                 cfg.result_bound + cfg.record_bound
             }
-            ContentInput { .. } => cfg.content_limit + cfg.record_bound,
+            ContentInput { .. } | ContentSeed { .. } => cfg.content_limit + cfg.record_bound,
             _ => cfg.record_bound,
         }
     }
@@ -807,6 +947,7 @@ mod tests {
             owner: OwnerId::new("owner"),
             epoch: Epoch(3),
             at: 1_000,
+            command: None,
             records: vec![
                 Record::KernelStarted { epoch: Epoch(3) },
                 Record::ModeChanged {
@@ -855,6 +996,7 @@ mod tests {
             owner: owner.clone(),
             epoch: Epoch(u64::MAX),
             at: u64::MAX,
+            command: Some(CommandId::new("x".repeat(COMMAND_ID_BOUND))),
             records: records.clone(),
         };
         let charged: u64 = records

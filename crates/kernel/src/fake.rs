@@ -3,14 +3,14 @@
 //!
 //! No process is started and no network is used.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::ids::{InstanceNo, Position, ProviderName, SessionId, ToolName};
 use crate::op::ConnectionId;
 use crate::ports::{
     Backend, BackendError, ContainOutcome, Decision, Delivery, Dest, Outbound, Policy, PolicyView,
-    SelfTestReport, StepObserver, Transport,
+    RandomSource, RandomUnavailable, SelfTestReport, StepObserver, Transport,
 };
 use crate::record::{LaunchParams, Step};
 
@@ -341,5 +341,61 @@ impl Policy for FakePolicy {
             .get(view.tool)
             .cloned()
             .unwrap_or(Decision::Allow)
+    }
+}
+
+/// A deterministic random source for tests (section 2, "Turn ID"): values
+/// the test queues come first; then a fixed sequence, or a failure if the
+/// test says the source is broken.
+#[derive(Debug, Clone, Default)]
+pub struct FakeRandom(Arc<Mutex<RandomInner>>);
+
+#[derive(Debug, Default)]
+struct RandomInner {
+    queued: VecDeque<u128>,
+    next: u128,
+    broken: bool,
+    draws: u64,
+}
+
+impl FakeRandom {
+    fn inner(&self) -> MutexGuard<'_, RandomInner> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Draw these values next, in order.
+    pub fn queue(&self, values: &[u128]) {
+        self.inner().queued.extend(values.iter().copied());
+    }
+
+    /// Make every draw fail, or succeed again.
+    pub fn set_broken(&self, broken: bool) {
+        self.inner().broken = broken;
+    }
+
+    /// How many draws were made.
+    pub fn draws(&self) -> u64 {
+        self.inner().draws
+    }
+}
+
+impl RandomSource for FakeRandom {
+    /// Queued values are given as the turn ID they become: `TurnId(v)` is
+    /// the big-endian bytes of `v`, as the frame writes them.
+    fn draw(&mut self) -> Result<[u8; 16], RandomUnavailable> {
+        let mut i = self.inner();
+        i.draws += 1;
+        if i.broken {
+            return Err(RandomUnavailable);
+        }
+        if let Some(v) = i.queued.pop_front() {
+            return Ok(v.to_be_bytes());
+        }
+        // A fixed, spread-out sequence: distinct values, never a counter a
+        // test could confuse with a sequence number.
+        i.next = i
+            .next
+            .wrapping_add(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835);
+        Ok(i.next.to_be_bytes())
     }
 }

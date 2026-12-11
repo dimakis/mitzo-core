@@ -145,6 +145,7 @@ version = "0.0.0"
 name = "mitzo-kernel"
 version = "0.0.0"
 dependencies = [
+ "mitzo-harness",
  "mitzo-journal",
  "ring",
  "serde",

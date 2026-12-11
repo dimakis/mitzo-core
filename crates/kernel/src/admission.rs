@@ -23,10 +23,11 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{
-    CommandId, Generation, OwnerId, ProviderName, SessionId, SessionRevision, ToolName, TurnId,
+    CommandId, Generation, InstanceNo, OwnerId, ProviderName, SessionId, SessionRevision, ToolName,
+    TurnId,
 };
 use crate::op::{ApprovalId, OpId};
-use crate::record::{Method, Mode, Receipt, Scope, SessionConfig, Subject};
+use crate::record::{Method, Mode, Receipt, Scope, SessionConfig, StartKind, Subject};
 
 /// Who is calling, as the transport authenticated it (step 1). How each
 /// caller's credential is provisioned is outside the kernel.
@@ -36,6 +37,8 @@ pub enum Caller {
     Unauthenticated,
     /// The owner's client.
     Owner,
+    /// A configured service, proved by its credential (section 2, "Caller").
+    Service(ProviderName),
     /// A configured provider, proved by its credential.
     Provider(ProviderName),
 }
@@ -107,8 +110,23 @@ pub enum Command {
     Restart {
         /// The session.
         session: SessionId,
-        /// The revision the caller expects.
-        expect: SessionRevision,
+        /// The revision the caller expects. Required for a restart that sets
+        /// anything; a restart that only stops names this or `instance`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<SessionRevision>,
+        /// Revision 20: a restart that only stops may name the instance it
+        /// ends, in place of the revision (section 3.6, step 6).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<InstanceNo>,
+        /// Rule `START-kind`: the next launch's start kind.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<StartKind>,
+        /// Rule `START-kind`: a seed for a `fresh` start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<String>,
+        /// Revision 20: another account for the next launch, by its label.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
     },
     /// Retry containment (row S7).
     #[serde(rename = "session.retry_containment")]
@@ -139,18 +157,30 @@ pub enum Command {
         session: SessionId,
         /// The revision the caller expects.
         expect: SessionRevision,
-        /// The budget in requests, or none.
-        value: Option<u64>,
+        /// The budget in requests. Revision 20: always a number.
+        value: u64,
     },
     /// Row T1.
     #[serde(rename = "turn.submit")]
     SubmitTurn {
         /// The session.
         session: SessionId,
-        /// The revision the caller expects.
+        /// The revision the caller expects, whoever sends it (section 3.6,
+        /// step 6, revision 20).
         expect: SessionRevision,
         /// The input.
         prompt: String,
+        /// Rule `START-kind`: a start kind for the launch a submit to a
+        /// quiesced session causes. The owner's only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<StartKind>,
+        /// Rule `START-kind`: a seed for that launch. The owner's only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<String>,
+        /// Rule `ORIGIN`: a provider names the operation it is serving, and
+        /// the input's origin is that operation's session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation: Option<OpId>,
     },
     /// Rows T4 and T8. Names the turn's ID, not a revision (section 2).
     #[serde(rename = "turn.cancel")]
@@ -160,8 +190,9 @@ pub enum Command {
         /// The turn.
         turn: TurnId,
     },
-    /// Rows 6, 7 and 11. Decided by the operation's state alone, so it names
-    /// no session revision (interim, see r20 question Q9).
+    /// Rows 6, 7 and 11 (rule `CMD-approval`). Decided by the operation's
+    /// state alone, so it names the operation and the approval ID and no
+    /// session revision (revision 20, kernel core Q9).
     #[serde(rename = "op.approve")]
     Approve {
         /// The operation's session.
@@ -240,12 +271,65 @@ impl Command {
             | Self::SetOverrides { expect, .. }
             | Self::Close { expect, .. }
             | Self::Revoke { expect, .. }
-            | Self::Restart { expect, .. }
             | Self::RetryContainment { expect, .. }
             | Self::Abandon { expect, .. }
             | Self::SetSessionBudget { expect, .. }
             | Self::SubmitTurn { expect, .. } => Some(*expect),
+            Self::Restart { expect, .. } => *expect,
             _ => None,
+        }
+    }
+
+    /// The instance a restart that only stops names (section 3.6, step 6).
+    pub fn instance(&self) -> Option<InstanceNo> {
+        match self {
+            Self::Restart { instance, .. } => *instance,
+            _ => None,
+        }
+    }
+
+    /// Whether this is a restart that sets nothing for the next launch.
+    pub fn is_stop_only_restart(&self) -> bool {
+        matches!(
+            self,
+            Self::Restart {
+                start: None,
+                seed: None,
+                account: None,
+                ..
+            }
+        )
+    }
+
+    /// Step 2's checks that the schema alone cannot make (revision 20).
+    pub fn validate(&self) -> bool {
+        match self {
+            // A restart that only stops names the revision or the instance,
+            // exactly one; one that sets anything names the revision.
+            Self::Restart {
+                expect,
+                instance,
+                start,
+                seed,
+                account,
+                ..
+            } => {
+                let sets = start.is_some() || seed.is_some() || account.is_some();
+                let fenced = if sets {
+                    expect.is_some() && instance.is_none()
+                } else {
+                    expect.is_some() != instance.is_some()
+                };
+                // Setting the start kind to `resume` clears the seed, so a
+                // command that names both says two contrary things.
+                // Interim, see r21 question.
+                let contrary = *start == Some(StartKind::Resume) && seed.is_some();
+                fenced && !contrary
+            }
+            Self::SubmitTurn { start, seed, .. } => {
+                !(*start == Some(StartKind::Resume) && seed.is_some())
+            }
+            _ => true,
         }
     }
 
@@ -290,41 +374,65 @@ impl Command {
 pub enum Refusal {
     /// Step 1. Carries nothing else.
     Unauthenticated,
-    /// Step 2, or a value out of bounds, or an unknown session.
+    /// Step 2: the message does not fit the schema for this caller, or a
+    /// value is out of bounds, or the session is unknown.
     Invalid,
-    /// Step 3: the caller's role may not use the method, or the request names
-    /// another owner.
-    Unauthorized,
-    /// Step 5: the ID was admitted with a different payload.
+    /// Step 3 (revision 20, `forbidden`): the caller's role may not send
+    /// this, or the request names another owner.
+    Forbidden,
+    /// Step 5.
     Mismatch,
     /// Step 6.
     Stale,
-    /// Step 8: the grant the command relies on is revoked.
-    Revoked,
-    /// Step 9, and row 1a.
-    Capacity,
-    /// Section 3.8: a configured limit for the session is reached, or a
-    /// turn's input is above the content limit.
-    Limit,
-    /// Row T1: an operation of the session is `outcome_unknown`; the owner
-    /// acknowledges it first (row 19; section 5).
-    OutcomeUnknown,
-    /// The command table: the session is busy (opening, or has a turn).
+    /// Step 7: the session is opening or stopping, or already has a turn.
     Busy,
-    /// The command table: the session is closed or abandoned.
-    Closed,
-    /// The command table: the session is unavailable (restart: retry
-    /// instead).
+    /// Step 7: the session is unavailable.
     Unavailable,
-    /// The command table: abandon applies only to an unavailable session.
+    /// Step 7: the session is closed or abandoned, or a close was requested.
+    Closed,
+    /// Step 7: a steer, and the session has no running turn.
+    NoRunningTurn,
+    /// Step 7: a steer, and an earlier steer of the turn is pending.
+    SteerPending,
+    /// Step 7: an abandon, and the session is not unavailable.
     NotUnavailable,
-    /// Row S1: the start-up self-test has not passed in this epoch.
+    /// Step 7: a submit, and an operation of the session is
+    /// `outcome_unknown` (rows T1 and S8).
+    OutcomeUnknown,
+    /// Step 7: the command needs a capability the session's manifest
+    /// declares off; or `resume` with a changed account.
+    Unsupported,
+    /// Step 7: an open or a reopen, and the self-test has not passed in this
+    /// epoch.
     SelfTest,
-    /// Row S1: the launch manifest is not an admitted one.
-    Manifest,
-    /// Row S1: the backend could not make its reservation.
+    /// Step 7: an open, and no admitted manifest exists for its harness kind.
+    HarnessNotAdmitted,
+    /// Step 7: the account's label is not enrolled.
+    AccountMissing,
+    /// Step 7: the account's credential has expired.
+    AccountExpired,
+    /// Step 7: the account's kind is not one the manifest allows.
+    AccountKindNotAllowed,
+    /// Step 7: the model is not on the manifest's list for that kind.
+    ModelNotAllowed,
+    /// Step 7: a reopen, and the earlier launch's markers cannot be removed.
+    Markers,
+    /// Step 7: a provider's open that does not match an approved operation.
+    NotApproved,
+    /// Step 8: the grant the command relies on is revoked or expired.
+    Revoked,
+    /// Step 9: a limit of section 3.8.
+    Limit,
+    /// Step 9: an open or reopen, and the budget or the daily cap has no
+    /// room.
+    Budget,
+    /// Step 9: an open or reopen, and the backend's reservation fails.
     Reservation,
-    /// Section 3.10: a durable write failed. The kernel is fail-stopped.
+    /// Step 9: admitting it would break the storage reserve.
+    Capacity,
+    /// Step 10: no unused identifier could be drawn for the input.
+    IdentifierUnavailable,
+    /// Step 10: the durable write failed. The kernel is stopping.
     StorageFailed,
 }
 

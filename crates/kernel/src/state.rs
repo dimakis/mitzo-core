@@ -1,6 +1,6 @@
 //! The kernel's state: a pure projection of the log.
 //!
-//! [`State::apply`] is the only code that changes state, and it reads nothing
+//! [`State::apply_step`] is the only code that changes state, and it reads nothing
 //! but records. A row decides, writes its step, and then applies the step's
 //! records; a restart replays the same records through the same function. So
 //! recovery follows the valid records that survived and nothing else
@@ -14,7 +14,8 @@ use crate::ids::{
 };
 use crate::op::{ApprovalId, OpId, OpKind, OpState, TurnState};
 use crate::record::{
-    Digest, LaunchParams, Mode, Opener, Receipt, Record, Scope, Step, UnavailableReason,
+    CallerId, Digest, LaunchParams, Mode, Opener, PendingLaunch, Receipt, Record, Scope, Step,
+    UnavailableReason,
 };
 use crate::reserve::{Ledger, ReserveConfig};
 
@@ -63,8 +64,22 @@ pub struct Session {
     pub revoked: bool,
     /// The grant's own expiry.
     pub grant_expiry: Option<u64>,
-    /// The session's request budget.
-    pub budget: Option<u64>,
+    /// The session's request budget. Revision 20: always a number.
+    pub budget: u64,
+    /// The harness kind its open named (revision 20).
+    pub harness: String,
+    /// The account its newest instance runs under (revision 20).
+    pub account: String,
+    /// The model its open named (revision 20).
+    pub model: String,
+    /// Rule `START-kind`: the pending launch configuration, patched by
+    /// commands and emptied by every `session.opening`.
+    pub pending: PendingLaunch,
+    /// Seed texts, by digest, as their `content.seed` records stored them.
+    pub seeds: BTreeMap<Digest, String>,
+    /// Section 2, "Turn ID": every input identifier the session has
+    /// recorded, so a draw is never used twice, across restarts.
+    pub used_ids: BTreeSet<TurnId>,
     /// The current instance.
     pub instance: InstanceNo,
     /// The current launch's parameters.
@@ -124,7 +139,9 @@ pub struct State {
     /// Every session.
     pub sessions: BTreeMap<SessionId, Session>,
     /// Section 3.6: admitted command IDs, never deleted.
-    pub dedup: HashMap<(Scope, CommandId), (Digest, Receipt)>,
+    /// Keyed by the caller as well: one caller's IDs never collide with
+    /// another's.
+    pub dedup: HashMap<(CallerId, Scope, CommandId), (Digest, Receipt)>,
     /// The installation's daily cap (row B5).
     pub daily_cap: Option<u64>,
     /// The reserve's allowances.
@@ -137,8 +154,6 @@ pub struct State {
     pub proposals: HashMap<(SessionId, InstanceNo, String), OpId>,
     /// The next operation number.
     pub next_op: u64,
-    /// The next turn number.
-    pub next_turn: u64,
     /// The next approval number.
     pub next_approval: u64,
     /// Harness instances whose violation is recorded (section 3.7).
@@ -214,7 +229,6 @@ impl State {
             turns: BTreeMap::new(),
             proposals: HashMap::new(),
             next_op: 1,
-            next_turn: 1,
             next_approval: 1,
             instance_violations: BTreeSet::new(),
             provider_violations: BTreeSet::new(),
@@ -317,13 +331,14 @@ impl State {
                 self.self_test = Some((epoch, *passed));
             }
             CommandAdmitted {
+                caller,
                 scope,
                 digest,
                 receipt,
                 ..
             } => {
                 self.dedup.insert(
-                    (*scope, receipt.command.clone()),
+                    (caller.clone(), *scope, receipt.command.clone()),
                     (*digest, receipt.clone()),
                 );
             }
@@ -344,6 +359,9 @@ impl State {
                     s.launch = launch.clone();
                     s.cleaned = false;
                     s.restart_requested = false;
+                    // Rule `START-kind`: every launch empties the pending
+                    // launch configuration.
+                    s.pending = PendingLaunch::default();
                     s.backend = backend.clone();
                     s.manifest = *manifest;
                     s.instructions = *instructions;
@@ -364,6 +382,12 @@ impl State {
                             revoked: false,
                             grant_expiry: cfg.grant_expiry,
                             budget: cfg.budget,
+                            harness: cfg.harness.clone(),
+                            account: cfg.account.clone(),
+                            model: cfg.model.clone(),
+                            pending: PendingLaunch::default(),
+                            seeds: BTreeMap::new(),
+                            used_ids: BTreeSet::new(),
                             instance: *instance,
                             launch: launch.clone(),
                             cleaned: false,
@@ -419,9 +443,24 @@ impl State {
                     s.close_requested = true;
                 }
             }
-            RestartRequested { session } => {
+            ContentSeed {
+                session,
+                digest,
+                text,
+            } => {
                 if let Some(s) = self.sessions.get_mut(session) {
-                    s.restart_requested = true;
+                    s.seeds.insert(*digest, text.clone());
+                }
+            }
+            RestartRequested { session, pending } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.pending = pending.clone();
+                    // A stop is owed only for an open session; a restart
+                    // recorded while stopping or quiesced only patches the
+                    // next launch (the command table, revision 20).
+                    if s.state == SessionState::Open {
+                        s.restart_requested = true;
+                    }
                 }
             }
             ModeChanged {
@@ -570,7 +609,6 @@ impl State {
                 self.provider_violations.insert((provider.clone(), epoch));
             }
             TurnStarted { session, turn, .. } => {
-                self.next_turn = self.next_turn.max(turn.0 + 1);
                 self.turns.insert(
                     *turn,
                     Turn {
@@ -580,6 +618,7 @@ impl State {
                     },
                 );
                 if let Some(s) = self.sessions.get_mut(session) {
+                    s.used_ids.insert(*turn);
                     s.turn = Some(*turn);
                     s.revision.0 += 1;
                 }

@@ -328,9 +328,18 @@ fn row_11_a_late_or_mismatched_answer_is_stale_and_writes_nothing() {
     let wrong =
         rig.send(json!({"method": "op.approve", "session": s, "op": op, "approval": a + 7}));
     assert_eq!(wrong, Err(Refusal::Stale));
+    assert_eq!(rig.events.steps().len(), steps);
+    // Rule `CLOCK-first` (revision 20): an answer after the expiry time meets
+    // row 9's record, written before it is judged, and is stale.
     rig.now += APPROVAL_EXPIRY;
     assert_eq!(rig.approve(s, op), Err(Refusal::Stale));
-    assert_eq!(rig.events.steps().len(), steps);
+    assert_eq!(
+        rig.op_state(op),
+        OpState::Denied {
+            reason: DenyReason::Expired
+        }
+    );
+    assert_eq!(rig.events.steps().len(), steps + 1, "only row 9's record");
     assert_eq!(rig.allows("c1"), 0);
     rig.at(rig.now);
     let late = rig.send(json!({"method": "op.reject", "session": s, "op": op, "approval": a}));
@@ -348,6 +357,7 @@ fn row_12_a_result_is_recorded_and_returned_on_the_in_band_call() {
         op,
         ok: true,
         content: "found".into(),
+        not_applied: false,
     })
     .unwrap();
     assert_eq!(rig.op_state(op), OpState::Completed);
@@ -369,6 +379,7 @@ fn row_12_a_result_is_bounded_and_marked_cut() {
         op,
         ok: true,
         content: big,
+        not_applied: false,
     })
     .unwrap();
     assert!(rig.harness_sent().iter().any(|a| matches!(
@@ -398,6 +409,7 @@ fn row_13_the_deadline_makes_a_sent_invoke_unknown_and_row_18_reconciles_it() {
         op,
         ok: false,
         content: "late".into(),
+        not_applied: false,
     })
     .unwrap();
     assert_eq!(rig.op_state(op), OpState::Failed);
@@ -456,6 +468,7 @@ fn row_14_a_cancel_follows_the_invoke_and_the_operation_stays_dispatching() {
         op,
         ok: true,
         content: "done".into(),
+        not_applied: false,
     })
     .unwrap();
     assert_eq!(rig.op_state(op), OpState::Completed);
@@ -477,6 +490,7 @@ fn row_14_a_withdrawn_in_band_call_is_cancelled_and_its_result_only_recorded() {
         op,
         ok: true,
         content: "done".into(),
+        not_applied: false,
     })
     .unwrap();
     assert_eq!(rig.op_state(op), OpState::Completed);
@@ -538,6 +552,7 @@ fn row_28_after_a_restart_the_provider_is_asked_and_answers_are_bounded() {
         op,
         ok: true,
         content: "it ran".into(),
+        not_applied: false,
     })
     .unwrap();
     assert_eq!(rig.op_state(op), OpState::Completed);
@@ -545,7 +560,7 @@ fn row_28_after_a_restart_the_provider_is_asked_and_answers_are_bounded() {
 }
 
 #[test]
-fn row_28_still_running_is_asked_again_later() {
+fn row_28_still_running_is_asked_again_at_the_next_connection_not_on_a_timer() {
     let (mut rig, s, _) = ready();
     rig.inband(s, "k1", "post");
     let op = rig.op(s, "k1");
@@ -556,7 +571,9 @@ fn row_28_still_running_is_asked_again_later() {
         answer: QueryAnswer::StillRunning,
     })
     .unwrap();
-    rig.at(rig.now + 1_000);
+    rig.at(rig.now + 60_000);
+    assert_eq!(rig.provider_sent(), vec![], "no timer");
+    rig.connect();
     assert_eq!(rig.provider_sent(), vec![ProviderAction::Query { op }]);
 }
 
@@ -657,20 +674,22 @@ fn row_19_an_unknown_outcome_blocks_the_next_turn_until_acknowledged() {
         op,
         ok: true,
         content: "late".into(),
+        not_applied: false,
     })
     .unwrap();
     assert_eq!(rig.op_state(op), OpState::UnknownAcknowledged);
 }
 
 #[test]
-fn row_20_an_identical_repeat_is_nothing_and_a_contradiction_is_recorded_once() {
-    let (mut rig, s, _) = ready();
+fn row_20_an_identical_repeat_is_nothing_and_a_contradiction_stops_the_session() {
+    let (mut rig, s, t) = ready();
     rig.hook(s, "c1", "Bash");
     rig.tool_result(s, "c1", false);
     let steps = rig.events.steps().len();
     rig.tool_result(s, "c1", false);
     assert_eq!(rig.events.steps().len(), steps);
-    rig.tool_result(s, "c1", true);
+    // Revision 20: a harness instance that contradicts its own recorded
+    // result breaks the protocol; the session stops (section 3.7; row S4).
     rig.tool_result(s, "c1", true);
     let n = rig
         .kinds()
@@ -678,7 +697,14 @@ fn row_20_an_identical_repeat_is_nothing_and_a_contradiction_is_recorded_once() 
         .filter(|k| *k == "adapter.protocol_violation")
         .count();
     assert_eq!(n, 1);
-    assert_eq!(rig.session(s).state, SessionState::Open);
+    assert_eq!(rig.session(s).state, SessionState::Stopping);
+    assert_eq!(
+        rig.turn_state(t),
+        TurnState::Ended {
+            reason: TurnEndReason::Failed
+        }
+    );
+    assert_eq!(rig.op_state(rig.op(s, "c1")), OpState::Completed);
 }
 
 #[test]
@@ -931,7 +957,7 @@ fn row_29_a_lost_provider_connection_takes_back_a_queued_invoke() {
     rig.provider_msg(ProviderMsg::Lost).unwrap();
     assert_eq!(
         rig.op_state(rig.op(s, "k1")),
-        cancelled(CancelCause::ProviderLost)
+        cancelled(CancelCause::ProviderDisconnected)
     );
 }
 
@@ -961,7 +987,7 @@ fn row_29_closing_the_gate_takes_back_a_queued_invoke() {
     receipt(rig.send(json!({"method": "session.revoke", "session": s, "expect": rig.rev(s)})));
     assert_eq!(
         rig.op_state(rig.op(s, "k1")),
-        cancelled(CancelCause::SessionStopped)
+        cancelled(CancelCause::GateClosed)
     );
     rig.full(Dest::Provider(provider()), false);
     rig.kernel
@@ -980,6 +1006,7 @@ fn row_29_a_result_before_its_action_was_sent_is_a_violation_by_its_sender() {
         op,
         ok: true,
         content: "?".into(),
+        not_applied: false,
     })
     .unwrap();
     assert_eq!(rig.op_state(op), cancelled(CancelCause::ResultBeforeSend));
@@ -1010,9 +1037,7 @@ fn row_t1_guards() {
         Err(Refusal::Busy),
         "opening"
     );
-    rig.kernel
-        .launch_ready(s, rig.instance(s), rig.now)
-        .unwrap();
+    rig.ready(s, rig.instance(s));
     rig.turn(s, "x");
     let rev = rig.rev(s);
     assert_eq!(
@@ -1128,6 +1153,7 @@ fn section_3_12_with_no_client_the_turn_and_its_operations_go_on() {
         op: mitzo,
         ok: true,
         content: "posted".into(),
+        not_applied: false,
     })
     .unwrap();
     rig.turn_result(s, t, false);
@@ -1228,6 +1254,7 @@ fn review_a_result_full_of_escapes_is_recorded_bounded_by_its_encoded_size() {
         op: mitzo,
         ok: true,
         content: escapes(20_000),
+        not_applied: false,
     })
     .unwrap();
     assert_eq!(rig.op_state(mitzo), OpState::Completed);
@@ -1329,6 +1356,7 @@ fn review_finished_operations_hold_no_memory() {
             op,
             ok: true,
             content: "ok".into(),
+            not_applied: false,
         })
         .unwrap();
     }
@@ -1337,8 +1365,13 @@ fn review_finished_operations_hold_no_memory() {
     // 20 still tells an identical repeat from a contradiction.
     rig.permission(s, "c1", "Bash");
     assert!(rig.denies("c1") >= 1);
-    rig.tool_result(s, "c1", true);
+    // An identical repeat is nothing.
+    rig.tool_result(s, "c1", false);
     assert_eq!(rig.session(s).state, SessionState::Open);
     assert_eq!(rig.kernel.tracked_operations(), 0);
+    // Revision 20: a contradiction of its own recorded result stops the
+    // session, which needs nothing but the recorded digest.
+    rig.tool_result(s, "c1", true);
+    assert_eq!(rig.session(s).state, SessionState::Stopping);
     let _ = t;
 }

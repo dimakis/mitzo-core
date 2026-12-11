@@ -96,7 +96,7 @@ fn restart_evidence_is_not_taken_as_quiescence_while_row_s10_is_reserved() {
         .unwrap();
     assert!(matches!(
         rig.session(s).state,
-        SessionState::Unavailable(UnavailableReason::Containment(_))
+        SessionState::Unavailable(UnavailableReason::NotQuiesced)
     ));
     let other = rig.open_ready();
     let rig = rig
@@ -104,11 +104,11 @@ fn restart_evidence_is_not_taken_as_quiescence_while_row_s10_is_reserved() {
         .expect("starts");
     assert!(matches!(
         rig.session(other).state,
-        SessionState::Unavailable(UnavailableReason::Containment(_))
+        SessionState::Unavailable(UnavailableReason::NotQuiesced)
     ));
     assert!(matches!(
         rig.session(s).state,
-        SessionState::Unavailable(UnavailableReason::Containment(_))
+        SessionState::Unavailable(UnavailableReason::NotQuiesced)
     ));
 }
 
@@ -131,12 +131,15 @@ fn finished_sessions_follow_the_command_table() {
     ] {
         assert_eq!(rig.send(cmd), Err(Refusal::Closed));
     }
-    // A revocation of a finished session that was never revoked is recorded,
-    // paid from free space and not from what the session kept.
-    let held = rig.kernel.held();
-    receipt(rig.send(json!({"method": "session.revoke", "session": closed, "expect": rev})));
-    assert!(rig.session(closed).revoked);
-    assert_eq!(rig.kernel.held(), held);
+    // Revision 20 (kernel core Q14): the grant ended with the session, so a
+    // revocation of a finished session has no effect and writes nothing.
+    let steps = rig.events.steps().len();
+    assert_eq!(
+        rig.send(json!({"method": "session.revoke", "session": closed, "expect": rev})),
+        Ok(Answer::NoEffect)
+    );
+    assert!(!rig.session(closed).revoked);
+    assert_eq!(rig.events.steps().len(), steps);
     assert_eq!(
         rig.send(json!({"method": "session.revoke", "session": closed, "expect": rev})),
         Ok(Answer::NoEffect)
@@ -163,7 +166,10 @@ fn finished_sessions_follow_the_command_table() {
     ));
     let rev = rig.rev(abandoned);
     let held = rig.kernel.held();
-    receipt(rig.send(json!({"method": "session.revoke", "session": abandoned, "expect": rev})));
+    assert_eq!(
+        rig.send(json!({"method": "session.revoke", "session": abandoned, "expect": rev})),
+        Ok(Answer::NoEffect)
+    );
     assert_eq!(rig.kernel.held(), held, "what it kept is untouched");
     assert_eq!(
         rig.send(json!({"method": "session.abandon", "session": abandoned, "expect": rev})),
@@ -221,13 +227,20 @@ fn a_long_backend_reason_is_bounded_and_still_recorded() {
             0,
         )
         .unwrap();
-    match rig.session(s).state {
-        SessionState::Unavailable(UnavailableReason::Containment(why)) => {
-            assert!(why.len() <= mitzo_kernel::REASON_BOUND);
-            assert!(why.ends_with("..."));
-        }
-        other => panic!("{other:?}"),
-    }
+    // Revision 20: the reason is from the closed list, and the backend's
+    // text is a diagnostic, bounded.
+    assert_eq!(
+        rig.session(s).state,
+        SessionState::Unavailable(UnavailableReason::NotQuiesced)
+    );
+    let why = &rig
+        .kernel
+        .diagnostics()
+        .back()
+        .expect("a diagnostic")
+        .detail;
+    assert!(why.len() <= mitzo_kernel::REASON_BOUND);
+    assert!(why.ends_with("..."));
     // The same at start-up, from step R1.
     let other = rig.open_ready();
     let rig = rig
@@ -240,7 +253,7 @@ fn a_long_backend_reason_is_bounded_and_still_recorded() {
 }
 
 #[test]
-fn an_untrusted_log_ends_every_earlier_process_and_admits_nothing() {
+fn step_r0_an_untrusted_log_self_tests_then_ends_every_earlier_process_and_writes_nothing() {
     let mut rig = Rig::new();
     receipt(rig.send(json!({"method": "budget.set_cap", "value": 9})));
     receipt(rig.send(json!({"method": "budget.set_cap", "value": 10})));
@@ -248,11 +261,28 @@ fn an_untrusted_log_ends_every_earlier_process_and_admits_nothing() {
     let disk = storage.disk(&rig.log_name()).expect("disk");
     drop(rig);
     disk.corrupt(64 + 40, 0xff);
+    let before = disk.durable_bytes();
     let (backend, handle) = FakeBackend::new();
+    let err = Rig::start_on(storage.clone(), (backend, handle.clone()), common::ROOMY)
+        .expect_err("refused");
+    assert!(matches!(err, StartError::Untrusted(_)), "{err}");
+    // Revision 20: the self-test, which needs no log, runs first; it passed,
+    // so the processes of every marker pair are ended by membership.
+    assert_eq!(
+        handle.calls(),
+        vec![BackendCall::SelfTest(vec![]), BackendCall::KillAll]
+    );
+    // Nothing was written, not even an epoch.
+    assert_eq!(disk.durable_bytes(), before);
+
+    // A failed self-test ends nothing: a membership check that has not been
+    // shown to work is never used to kill.
+    let (backend, handle) = FakeBackend::new();
+    handle.script(|f| f.self_test_passes = false);
     let err =
         Rig::start_on(storage, (backend, handle.clone()), common::ROOMY).expect_err("refused");
     assert!(matches!(err, StartError::Untrusted(_)), "{err}");
-    assert_eq!(handle.calls(), vec![BackendCall::KillAll]);
+    assert_eq!(handle.calls(), vec![BackendCall::SelfTest(vec![])]);
 }
 
 #[test]
@@ -291,8 +321,7 @@ fn an_open_whose_step_fails_after_the_reservation_gives_it_back_and_launches_not
     let mut rig = Rig::new();
     let disk = rig.storage.disk(&rig.log_name()).expect("disk");
     disk.fail_next_write(mitzo_journal::sim::WriteFault::BeforeWrite);
-    let cfg = json!({"manifest": common::manifest(),
-        "instructions": mitzo_kernel::record::Digest::of(b"i"), "mode": "ask"});
+    let cfg = common::open_config();
     assert_eq!(
         rig.send(json!({"method": "session.open", "config": cfg})),
         Err(Refusal::StorageFailed)
@@ -311,9 +340,8 @@ fn an_open_whose_step_fails_after_the_reservation_gives_it_back_and_launches_not
 fn an_open_with_a_record_over_its_bound_is_refused_before_anything_is_reserved() {
     let mut rig = Rig::new();
     let tools: Vec<String> = (0..200).map(|i| format!("tool-{i:04}")).collect();
-    let cfg = json!({"manifest": common::manifest(),
-        "instructions": mitzo_kernel::record::Digest::of(b"i"), "mode": "ask",
-        "overrides": tools});
+    let mut cfg = common::open_config();
+    cfg["overrides"] = json!(tools);
     assert_eq!(
         rig.send(json!({"method": "session.open", "config": cfg})),
         Err(Refusal::Invalid)
@@ -344,6 +372,7 @@ fn a_long_owner_is_charged_in_every_record_so_f6_still_holds() {
             observer: Box::new(mitzo_kernel::fake::Recorder::default()),
             transport: Box::new(mitzo_kernel::fake::FakeTransport::new().0),
             policy: Box::new(mitzo_kernel::fake::FakePolicy::default()),
+            random: Box::new(mitzo_kernel::fake::FakeRandom::default()),
         },
         0,
     )
@@ -357,15 +386,21 @@ fn a_long_owner_is_charged_in_every_record_so_f6_still_holds() {
         .unwrap();
         kernel.command(&mitzo_kernel::Caller::Owner, &raw, 0)
     };
-    let open = json!({"method": "session.open", "config": {"manifest": common::manifest(),
-        "instructions": mitzo_kernel::record::Digest::of(b"i"), "mode": "ask"}});
+    let open = json!({"method": "session.open", "config": common::open_config()});
     let Ok(Answer::Admitted(r)) = send(&mut kernel, open) else {
         panic!("opened")
     };
     let mitzo_kernel::record::Admitted::Opened { session: s } = r.admitted else {
         panic!()
     };
-    kernel.launch_ready(s, InstanceNo(1), 0).unwrap();
+    kernel
+        .harness(
+            s,
+            InstanceNo(1),
+            mitzo_kernel::ports::HarnessEvent::Ready,
+            0,
+        )
+        .unwrap();
     let mut v = 0u64;
     loop {
         v += 1;
