@@ -418,15 +418,27 @@ launch plan (flags, configuration and features differ entirely).
    write.** A harness keeps saved state and configuration in the
    session's own directory, and the agent can edit both. So an adapter
    sends every gate setting on every start and on every resume, from the
-   launch plan, and checks what the harness reports back; a mismatch is a
-   failed launch step. `SavedState` names what to resume and never how.
+   launch plan. `SavedState` names what to resume and never how. The
+   adapter also compares the settings it sent with what the harness's
+   reply to that same start or resume request reports. This is part of
+   the launch handshake, which is the adapter's to complete: if the reply
+   reports a different setting, the handshake has not completed, so the
+   adapter does not report `Ready` and reports the failed step with what
+   differed. That is a fact about the launch, and what follows from a
+   failed launch is the kernel's decision, as rule 1 says. It applies
+   where the reply carries the settings: Codex's replies to `thread/start`
+   and `thread/resume` do; Claude Code's answer to `initialize` does not,
+   so for Claude Code this comparison has nothing to compare.
    And the part of the harness's directory that the harness reads for
    decisions is prepared by the kernel before every launch and is not
    writable by the session (section 4.2 for Codex). This rule was found
    by capture, not foreseen: section 4.6 has the evidence.
-10. **What an instance announces is an observation, never a source.** The
-    adapter reports the harness's own account of its permission mode,
-    tools and servers (`announced()`), and decides nothing from it. A
+10. **What an instance announces is an observation, never a source.**
+    Everything the harness says about itself outside the reply of rule 9
+    is covered here: Claude Code's init message at the start of each
+    turn, with its permission mode, and anything either harness reports
+    later. The adapter reports it (`announced()`), compares nothing and
+    decides nothing from it. A
     difference between that account and the launch plan is a sign of
     tampering. Section 8 proposes that the kernel stop an instance on it.
 
@@ -479,11 +491,11 @@ route by which code runs or state leaks with no gate.
 | Codex home | `CODEX_HOME` points at a directory private to the session, under its home. It holds the generated configuration and Codex's saved threads, and nothing from the account. | [capture]: a fresh home works |
 | Configuration | One generated `config.toml`, with `--strict-config`. No user or project configuration is loaded from anywhere else. | [help]; that no other layer loads is [NV], experiment X4 |
 | Model provider | A custom provider entry whose base URL is the session's relay and whose key is read from one named environment variable holding the stand-in; wire API `responses`. Never the built-in provider: with it Codex tries a WebSocket first and reaches other hosts. | [capture] |
-| Sandbox | Codex's own sandbox off: `danger-full-access`, set once at `thread/start` (section 4.7) | [capture] |
-| Approval policy | `untrusted`, fixed (section 4.3). It is the only policy under which every command and patch asks. Approvals are routed to the client, never to Codex's automatic reviewer. | [capture] |
+| Sandbox | Codex's own sandbox off: `danger-full-access`, sent with every `thread/start` and every `thread/resume`, and checked in the reply (section 4.7; rule 9 of section 3.5) | [capture] |
+| Approval policy | `untrusted`, fixed (section 4.3), sent with every `thread/start` and every `thread/resume` and checked in the reply. It is the only policy under which every command and patch asks. Approvals are routed to the client, never to Codex's automatic reviewer. | [capture] |
 | Features | An explicit list, off: `plugins`, `apps`, `remote_plugin`, `in_app_updates`, `skill_search`, `tool_suggest`, `image_generation`, `goals`, `multi_agent`, `computer_use`, `browser_use`, `api_key_model_discovery`; and the start-up update check and analytics off. With those off, Codex made no request but the model call. With defaults it tried three other hosts. | [capture]. Which flag owns which host is not yet bisected. |
 | Hooks | None. A hook Codex has not been told to trust is listed and never runs, and the app-server ignores the setting that bypasses trust. But trust is a value in the Codex home's configuration and outlives the session, so the hooks file and the configuration are prepared and write-protected as the next row says. | [capture] |
-| Preparing the Codex home | **Before every launch** the kernel writes `config.toml` from the launch plan, writes an empty `hooks.json`, makes `rules/` empty, empties `skills/`, and deletes the queue and goal databases. The session's profile denies it write access to `config.toml`, `hooks.json` and `rules/`, and to `skills/` and `memories/` as well. Saved threads, Codex's state, history and log databases and its temporary files stay writable. The configuration also sets `skills.include_instructions = false` and leaves memories off. The kernel treats the home as hostile while preparing it: it follows no links and checks what it wrote. | [capture]: Codex runs with those three paths read-only across a first turn, a restart and a resume, and never writes them itself. Section 4.8 has the reason for each. Not yet run under the profile. |
+| Preparing the Codex home | **Before every launch** the kernel writes `config.toml` from the launch plan, writes an empty `hooks.json`, makes `rules/` empty, empties `skills/`, and deletes the queue and goal databases. The session's profile denies it write access to `config.toml`, `hooks.json` and `rules/`, and to `skills/` and `memories/` as well. Saved threads, Codex's state, history and log databases and its temporary files stay writable. The configuration also sets `skills.include_instructions = false` and leaves memories off. The kernel treats the home as hostile while preparing it: it follows no links and checks what it wrote. | [capture]: Codex runs with `config.toml`, `hooks.json` and `rules/` read-only across a first turn, a restart and a resume, and never writes them itself. A read-only `skills/` is tolerated too, whether or not Codex has installed its own bundle there. A read-only `memories/` is [NV]. Section 4.8 has the reason for each. Nothing here has run under the profile. |
 | Working directory | The session's workspace, which is its own Git root. Codex loads instruction files from the working directory upwards to the project root, so a workspace nested in another repository would pull that repository's instructions into the prompt. | [capture] |
 | Session instructions | `developerInstructions` on `thread/start`. The manifest says so and `session.opening` records their digest, as for Claude Code. | [schema] |
 | Environment | Built from nothing: home, temporary directory, path, Codex home, and the stand-in variable | As for Claude Code |
@@ -717,10 +729,13 @@ Two settings turn it off: sandbox mode `danger-full-access`, and a sandbox
 policy of type `externalSandbox`, which declares that something outside
 does the sandboxing [schema]. They behaved the same: under either, with
 `untrusted`, a command and a listing both asked, and an accepted command
-ran [capture]. The plan uses `danger-full-access`, because it is set once
-when the thread starts and a resumed thread keeps it, while
-`externalSandbox` can only be given on a turn, and the adapter sends no
-setting on a turn (section 3.3).
+ran [capture]. The plan uses `danger-full-access`, because it can be
+given on `thread/start` and on `thread/resume` [schema], which is where
+the adapter sends its gate settings, while `externalSandbox` can only be
+given on a turn, and the adapter sends no setting on a turn (section
+3.3). The adapter sends it on every start and every resume and checks it
+in the reply. It does not rely on a resumed thread keeping what it was
+started with: section 4.6 shows why that is unsafe.
 
 The flag `--dangerously-bypass-approvals-and-sandbox` [help] turns
 approvals off as well and is never used.
@@ -819,13 +834,13 @@ gated launch cannot run inside another sandbox.
 | # | Question | Result | Model | Account charged |
 |---|---|---|---|---|
 | X1 | Does any command run with no approval request under `untrusted`? | No: every command asked first, a listing included. `on-request` and `granular` do not ask. Several approvals for one item: not seen, [NV]. | none | none |
-| X2 | Is a `preToolUse` hook a gate? | No: it fires before the effect for every tool, but fails open on a failed or slow handler. A planted exec-policy rule file: not tested, [NV]. | none | none |
+| X2 | Is a `preToolUse` hook a gate? | No: it fires before the effect for every tool, but fails open on a failed or slow handler. A planted exec-policy rules file was not tested here; X13 since showed that one in the Codex home skips the approval request. Only one in the workspace is still [NV]. | none | none |
 | X3 | Does a patch ask before the write? | Yes, inside and outside the workspace | none | none |
 | X4 | `externalSandbox` against `danger-full-access` | The same. Whether any configuration but the generated one loads: not tested, [NV]. | none | none |
 | X5 | Dynamic tools, and the timers | The call's ID is the model's call ID; no approval first; an error answer fails the tool; no answer waits. No time-out in 95 seconds for a call or an approval; longer is [NV]. | none | none |
 | X6 | Steer | Accepted at all three moments; identifier echoed; typed refusals. In the end-of-turn race every refusal came after the turn's result. Started and completed marks: [NV]. | none | none |
 | X7 | Interrupt | The process survives; a pending approval is dropped; **a running command is not stopped** | none | none |
-| X8 | Resume after a kill mid-command | Works, still gated with only the thread ID sent, nothing started unasked. A repeated call after resume: [NV]. | none | none |
+| X8 | Resume after a kill mid-command | Resume works, and nothing started unasked. The thread in this capture had been started under `untrusted`, so it still asked when resumed with only its thread ID; that is not evidence that a bare resume is safe. X12 shows it is not: a resume believes the saved thread unless the gate settings are sent with it (section 4.6). A repeated call after resume: [NV]. | none | none |
 | X9 | Every non-model request | None, with the feature list of section 4.2 off. Three other hosts with defaults. | none | none |
 | X10 | Header forms; a ChatGPT login with a stand-in | Section 4.9 for the API key. Section 5.3 for the ChatGPT login: it can reach the relay, by a third route. | none | none |
 | X11 | What starts a turn unasked | Goals (continuously) and the message queue. Goals off holds. Background terminals and sub-agents: not tested, [NV]. | none | none |
@@ -1364,6 +1379,10 @@ Beyond the experiments of section 4.10:
   not with the kernel's profile.
 - Whether Codex reads an exec-policy rules file from the workspace, as it
   does from its home, is not known.
+- Whether Codex runs with `memories/` read-only is not known. The
+  preparation of section 4.2 write-protects it as defence in depth, with
+  memories off; the three paths it depends on, and `skills/`, were
+  captured read-only.
 - Preparing the Codex home as section 4.2 describes has not been built or
   run. The kernel's handling of a home an agent has rearranged (links,
   renamed directories) is a requirement here, not a tested behaviour.
