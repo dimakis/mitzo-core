@@ -28,6 +28,9 @@ pub struct Upstream {
     port: u16,
     /// Path before each route, from the base URL: empty or `/a[/b...]`.
     prefix: String,
+    /// Where to connect, if not the host's own address. Set only by
+    /// [`Upstream::at_address`], for a stub that answers as a named host.
+    connect_to: Option<std::net::SocketAddr>,
     tls: Arc<rustls::ClientConfig>,
 }
 
@@ -85,8 +88,22 @@ impl Upstream {
             host: host.to_string(),
             port,
             prefix: String::new(),
+            connect_to: None,
             tls: Arc::new(tls),
         })
+    }
+
+    /// `host` on port 443 as far as TLS and the `host` header are
+    /// concerned, reached at `addr`, verified against `roots`. For tests: a
+    /// stub with a certificate for `github.com` answers as `github.com`.
+    pub fn at_address(
+        host: &str,
+        addr: std::net::SocketAddr,
+        roots: rustls::RootCertStore,
+    ) -> Result<Self, rustls::Error> {
+        let mut u = Self::with_roots(host, 443, roots)?;
+        u.connect_to = Some(addr);
+        Ok(u)
     }
 
     pub fn host(&self) -> &str {
@@ -176,6 +193,9 @@ fn build_head(
             out.extend_from_slice(cred.secret().as_bytes());
             out.extend_from_slice(b"\r\n");
         }
+        // No model provider accepts this kind (a model relay refuses to
+        // start with it), so it is never sent to a model provider.
+        CredentialKind::GithubAppToken => {}
     }
     if !betas.is_empty() {
         out.extend_from_slice(format!("anthropic-beta: {}\r\n", betas.join(",")).as_bytes());
@@ -198,6 +218,9 @@ fn is_timeout(e: &io::Error) -> bool {
 }
 
 fn connect(upstream: &Upstream, timeout: Duration) -> io::Result<TcpStream> {
+    if let Some(addr) = upstream.connect_to {
+        return TcpStream::connect_timeout(&addr, timeout);
+    }
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
     for addr in (upstream.host.as_str(), upstream.port).to_socket_addrs()? {
         match TcpStream::connect_timeout(&addr, timeout) {
@@ -224,12 +247,27 @@ fn parse_status(head: &[u8]) -> Option<u16> {
 /// Forward one request and stream the response to the agent.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn forward(
-    agent: &mut TcpStream,
+    agent: &mut dyn Write,
     head: &RequestHead,
     target: &str,
     body: &[u8],
     upstream: &Upstream,
     cred: &Credential,
+    limits: &Limits,
+    started: Instant,
+) -> Forwarded {
+    let request_head = build_head(head, target, upstream, cred, body.len());
+    forward_head(agent, request_head, body, upstream, limits, started)
+}
+
+/// Send a request head the caller built (it may contain the credential, so
+/// it is zeroed when dropped) and its body to `upstream`, and stream the
+/// response to the agent. Redirects are not followed.
+pub(crate) fn forward_head(
+    agent: &mut dyn Write,
+    request_head: Zeroizing<Vec<u8>>,
+    body: &[u8],
+    upstream: &Upstream,
     limits: &Limits,
     started: Instant,
 ) -> Forwarded {
@@ -263,7 +301,6 @@ pub(crate) fn forward(
     }
     let mut tls = rustls::StreamOwned::new(conn, sock);
 
-    let request_head = build_head(head, target, upstream, cred, body.len());
     let sent = tls
         .write_all(&request_head)
         .and_then(|_| tls.write_all(body))

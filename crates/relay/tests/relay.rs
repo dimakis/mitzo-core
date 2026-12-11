@@ -1054,6 +1054,7 @@ fn the_report_says_what_became_of_the_request() {
             ControlOutcome::UpstreamRefused {
                 reason: UpstreamRefusal::CredentialRefused,
                 upstream_status: 401,
+                reset_at: None,
             },
         ),
         (
@@ -1061,6 +1062,7 @@ fn the_report_says_what_became_of_the_request() {
             ControlOutcome::UpstreamRefused {
                 reason: UpstreamRefusal::PermissionRefused,
                 upstream_status: 403,
+                reset_at: None,
             },
         ),
         // A rate limit or a server error is not a refusal of the credential.

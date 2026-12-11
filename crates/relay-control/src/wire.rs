@@ -407,6 +407,12 @@ mod tests {
             Outcome::UpstreamRefused {
                 reason: UpstreamRefusal::PermissionRefused,
                 upstream_status: 403,
+                reset_at: None,
+            },
+            Outcome::UpstreamRefused {
+                reason: UpstreamRefusal::LimitReached,
+                upstream_status: 429,
+                reset_at: Some(1_800_000_000),
             },
             Outcome::UpstreamError {
                 upstream_status: None,

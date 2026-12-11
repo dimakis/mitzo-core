@@ -239,6 +239,7 @@ fn report_outcome(fwd: &upstream::Forwarded) -> control::Outcome {
         return C::UpstreamRefused {
             reason,
             upstream_status: s,
+            reset_at: None,
         };
     }
     match (fwd.outcome, fwd.upstream_status) {
