@@ -1,6 +1,6 @@
 # Rooms: one group chat for the whole cycle
 
-**Status: design, revision 16. Nothing here is built.** It contains no
+**Status: design, revision 17. Nothing here is built.** It contains no
 implementation. The owner decided every question in section 10 on
 2026-12-11. Before that the design was reviewed by an independent reviewer
 of a different model family and by this repository's automated reviewer,
@@ -522,7 +522,7 @@ one step.
 | State | What it means | What can happen to it |
 |---|---|---|
 | **Frozen** | The check passed and the command is stored. It has not been given to the connection to the kernel. | It can be **withdrawn**, and then it is never sent |
-| **Handed over** | Recorded, in a durable step of its own, immediately before the command is written to the connection. That step reads the delivery and the room again: if the delivery has been dropped, or the room is held `stopped` or `interrupted`, the attempt is withdrawn instead and nothing is written. | From here it cannot be withdrawn. It may reach the kernel. |
+| **Handed over** | Recorded, in a durable step of its own, immediately before the command is written to the connection. That step reads the attempt and its delivery again: if the delivery has been dropped, or the attempt was withdrawn by a hold that recalls (below), nothing is written. | From here it cannot be withdrawn. It may reach the kernel. |
 | **Answered** | The kernel admitted it, with the turn it started, or refused it, with its reason | A refusal ends the attempt. A later attempt is a new one. |
 | **Unknown** | Handed over, and no answer | It may have been admitted, or may still be. Section 4.6 says how it is settled. |
 
@@ -533,18 +533,24 @@ whose write may or may not have happened is unknown, never withdrawn.
 **Two kinds of hold, and only one recalls.**
 
 - `stopped` and `interrupted` come from the owner's Stop and from a kernel
-  restart. They **recall**: while the room is held for either, no attempt
-  is handed over, for the first time or again.
+  restart. They **recall**. The durable step that records either hold
+  withdraws every frozen attempt of the room, whoever it is for, in that
+  same step. Withdrawal is final: Continue does not revive a withdrawn
+  attempt. While the hold stands, check 2 fails for new attempts and for
+  recoveries alike, so nothing is handed over, for the first time or
+  again. An attempt that was already handed over is never relabelled
+  withdrawn: it is unknown (section 4.6).
 - `turn_budget`, `no_progress` and `start_implementing` are raised by the
   check, for a delivery that did not pass it. They stop new attempts
   (check 2). They recall nothing: an attempt that passed the check before
   the hold is handed over, and is recovered if its answer is lost. A hold
   raised for one delivery does not cancel another that was already allowed.
 
-**A withdrawn attempt gives its slot back** (section 4.1). If its delivery
-was dropped, that is the end of it. If not, the delivery waits like any
-other in a held room: after the owner's Continue it gets a new attempt,
-through all eight checks, and Drop discards it.
+**A withdrawn attempt is never sent, and gives its slot back**, once, in
+the window it was taken in (section 4.1). If its delivery was dropped, that
+is the end of it. If not, the delivery waits like any other in a held room:
+after the owner's Continue it gets a new attempt, through all eight checks,
+and Drop discards it.
 
 **Two ways of asking the check.**
 
@@ -571,8 +577,9 @@ recipient's mode, and the list of what is blocking, as the application last
 recorded them. A change after the check and before the kernel admits the
 command is not caught. In particular: the owner switches a member from Ask
 to Auto in that instant, and the delivery is admitted to an implementer
-that was never started. The kernel does not refuse it, because a mode
-change does not move the session revision the command names (kernel 2).
+that was never started. The kernel does not refuse it: a mode change
+makes a new policy revision, and is not among the things that move the
+session revision the command names (kernel 2).
 Closing this needs the kernel to refuse a command when the mode it was
 decided under has changed, which this design does not ask for.
 
@@ -659,13 +666,15 @@ forwarded:
 - the room is held, with reason `stopped`;
 - every delivery to a stopped member that has not been delivered is
   dropped;
-- **every frozen attempt of those deliveries is withdrawn** (section 4.5).
+- **every frozen attempt in the room is withdrawn**, whoever it is for
+  (section 4.5). A delivery to a member that was not stopped is not
+  dropped: it waits, and gets a new attempt after Continue.
 
 After it, nothing that had not already been handed to the kernel can be
 sent. A dropped delivery fails check 1 for ever and a held room fails check
-2, so no new attempt is frozen. A frozen attempt cannot be handed over,
-because the hand-over step reads the delivery again and withdraws it
-instead. A delivery not yet given to the inbox is never given, and a
+2, so no new attempt is frozen. No frozen attempt is left to hand over: the
+step withdrew them all, and a withdrawn attempt is never sent, also after
+Continue. A delivery not yet given to the inbox is never given, and a
 hand-over to the inbox that is delayed or repeated creates at most a row
 that can never pass the check. This holds when the recipient is already
 quiesced: no command is left that could reopen it.
@@ -718,12 +727,16 @@ alone:
   you". It blocks every dispatch (section 4.5), and the owner completes it
   from a device.
 
-**An unknown attempt whose delivery now fails the check is never repeated
-to find out.** That is an attempt whose delivery has been dropped, or whose
-room is held `stopped` or `interrupted`. Repeating a command whose first copy never arrived
-would start a turn the room no longer allows. Such an attempt is repeated
+**An unknown attempt that fails its recovery check is never repeated to
+find out.** The recovery check is checks 1 to 7 as section 4.5 gives them
+for a recovery. A dropped delivery and a room held `stopped` or
+`interrupted` fail it. So do a pending approval on any member, a recipient
+that has become an implementer not yet started, and the loop rule.
+Repeating a command whose first copy never arrived would start a turn the
+room does not allow now. While the check fails, the command is repeated
 only after its session's revision has been observed to move, when repeating
-can no longer admit it.
+can no longer admit it. If the check comes to pass again, because what
+failed has cleared, ordinary recovery applies.
 
 **This does not change ordinary recovery.** An attempt with no answer whose
 delivery still passes checks 1 to 7 is recovered as section 4.5 says: the
@@ -774,8 +787,8 @@ because a busy session moved on, is one cause of an incomplete stop; a lost
 device or gateway is another. A Stop of three members of which two are
 observed quiesced shows the third as it is, not the room as stopped.
 
-**The same after a kernel restart.** The room is held `interrupted`. No
-frozen attempt is handed over. An unknown attempt is settled at once: a
+**The same after a kernel restart.** The room is held `interrupted`, and
+the step that records it withdraws every frozen attempt, as a stop does. An unknown attempt is settled at once: a
 command handed to a connection of the earlier kernel can no longer be
 admitted, and whether it was is read from the session's revision. If the
 revision moved, repeating the command returns its receipt or is refused as
@@ -994,8 +1007,9 @@ delivered with its turn, refused with the kernel's reason, or unanswered.
   command (kernel 3.6, steps 4 and 5).
 - **It records the hand-over before the write, in a step that can
   refuse.** That step reads the row and its creator's state again, and
-  withdraws the attempt if the delivery was dropped or the room is held
-  `stopped` or `interrupted` (section 4.5).
+  writes nothing if the delivery was dropped or the attempt has been
+  withdrawn. Rooms withdraws every frozen attempt of a room in the step
+  that holds it `stopped` or `interrupted` (section 4.5).
   Withdrawing a frozen attempt and handing one over are ordered in one
   store. After the hand-over is recorded the attempt is never called
   withdrawn, whether or not the write happened.
@@ -1086,8 +1100,9 @@ turns end with the reason `kernel_restart`.
   blocks dispatch (section 4.5) until the owner retries or abandons it.
 - **Continue lifts the room's hold. It does not mean that every process
   of every member is gone**: that is what each member's state says.
-- While the room is held no frozen attempt is handed over, and an attempt
-  with no answer is settled from the session's revision (section 4.6).
+- Every frozen attempt was withdrawn when the hold was recorded, and an
+  attempt with no answer is settled from the session's revision (section
+  4.6).
   Turns that ended are not submitted again.
 - Room tool calls that were in flight are reconciled as above.
 
@@ -1248,7 +1263,7 @@ its session inbox, and interface 2 of section 5.1 is settled.
 | 4a | **Delivery under restarts.** Frozen attempts; services restart; kernel restart; a steer that becomes a turn; a post whose turn then fails. | Services crash after the kernel admitted a delivery and before its receipt was recorded, and new entries arrive meanwhile: on return the same command is repeated, the original receipt comes back, and the member has had one turn with the original text. A definitive `stale` refusal is followed by a new attempt with a new identifier. Services restart in the middle of several deliveries: none is lost and none repeated. The kernel restarts: nothing is re-run, nothing waiting is sent, and the room is held `interrupted`. A busy member's leftover steer from the owner becomes its next turn before a waiting room message: the message is delivered once, after that turn. A member posts with a mention and its turn then fails: the post and the recipient's turn stand, and a status entry shows the failure. The kernel restarts and cannot show one member's session quiesced: that member shows unavailable, the room dispatches nothing, and Continue alone does not clear it. |
 | 4b | **The owner's post.** One identifier from the device; the gateway's record; the room's record; each member's outcome. | The gateway crashes after the room recorded the owner's post and before the kernel admitted it, and in the other order: in both, the room has the post once and the member has the message once. A post that reached one of two members shows that. An owner's steer that the kernel records as discarded, or as delivery unknown, is shown and is not sent again by itself. |
 | 5a | **Cancel, stop and remove** (section 4.6). | Cancel ends the turn and leaves the session open. Stop a member whose tool left a detached child process: once its restart is admitted and containment reports, the member shows stopped and no process of the session is left. Stop while an attempt for that member is frozen and not yet handed over: the attempt is withdrawn and no turn starts. An attempt that was already handed over is slice 5b's case: it can be admitted after the stop, and this slice does not expect otherwise. A room tool call sent before the stop still gets its result recorded, or is reconciled, and is never shown as settled by the stop. Containment cannot show quiescence: the member shows unavailable and takes no delivery. Continue after Stop: the next mention reopens the member. Remove: the session closes and no later mention reaches it. |
-| 5b | **The stop fence** (sections 4.5 and 4.6): frozen, handed over, answered, unknown. | The inbox is paused after it froze an attempt and before the hand-over, and the recipient is already quiesced: the stop withdraws the attempt, the restart is no effect, nothing is sent, and the session does not reopen. The same with a crash at that point. The hand-over was recorded and the write is uncertain: the attempt is unknown, not withdrawn, and the member shows a message unconfirmed. An attempt is frozen with the last slot and, before its hand-over, another delivery holds the room `turn_budget`: the frozen attempt is handed over and its turn starts; the same when the other delivery holds the room `no_progress` or `start_implementing`. Its answer is then lost while the room is still held `turn_budget`: it is recovered while the hold stands. The room is stopped before the hand-over of an attempt to a member that was not stopped: the attempt is withdrawn, its slot is returned, and the delivery waits and gets a new attempt after Continue. An unknown attempt of a dropped delivery, or in a room held `stopped` or `interrupted`, is repeated only after its session's revision is observed to have moved, and then returns its receipt or is refused as stale. An unknown attempt of a delivery that still passes the check is repeated at once, as in slice 4a. A command handed over before the stop is admitted after it: the member shows running and the stop incomplete. Stop before a delivery was handed to the inbox: it is never delivered. A hand-over to the inbox repeated after the stop causes no delivery. After a kernel restart no frozen attempt is handed over, and an unknown one is settled from the session's revision. Services are down when the owner stops the room: the restarts are forwarded after the wait, the room shows stop incomplete until services record the step, and when services return they hand nothing over until they have fetched and applied what the gateway has outstanding, so the stop is applied first and a frozen attempt is withdrawn and not sent. The same when services restart and the inbox is ready before the gateway has reconnected: nothing is handed over until the exchange completes. While the gateway is unreachable no agent's delivery is handed over, and running turns go on. |
+| 5b | **The stop fence** (sections 4.5 and 4.6): frozen, handed over, answered, unknown. | The inbox is paused after it froze an attempt and before the hand-over, and the recipient is already quiesced: the stop withdraws the attempt, the restart is no effect, nothing is sent, and the session does not reopen. The same with a crash at that point. The hand-over was recorded and the write is uncertain: the attempt is unknown, not withdrawn, and the member shows a message unconfirmed. An attempt is frozen with the last slot and, before its hand-over, another delivery holds the room `turn_budget`: the frozen attempt is handed over and its turn starts; the same when the other delivery holds the room `no_progress` or `start_implementing`. Its answer is then lost while the room is still held `turn_budget`: it is recovered while the hold stands. The room is stopped before the hand-over of an attempt to a member that was not stopped: the attempt is withdrawn, its slot is returned, and the delivery waits and gets a new attempt after Continue. One member is stopped while an attempt for another is frozen, and the owner taps Continue before the inbox reaches that attempt: the old attempt is never sent, and the delivery gets a new attempt that passes all eight checks as they stand then and takes a slot in the new window; the same after a kernel restart. An attempt's answer is lost under a `turn_budget` hold while another member has an approval pending: it is not repeated until the approval is answered, and then it is recovered. An unknown attempt that fails its recovery check, whether by a dropped delivery, a room held `stopped` or `interrupted` or a pending approval, is repeated only after its session's revision is observed to have moved, and then returns its receipt or is refused as stale. An unknown attempt of a delivery that still passes the check is repeated at once, as in slice 4a. A command handed over before the stop is admitted after it: the member shows running and the stop incomplete. Stop before a delivery was handed to the inbox: it is never delivered. A hand-over to the inbox repeated after the stop causes no delivery. After a kernel restart no frozen attempt is handed over, and an unknown one is settled from the session's revision. Services are down when the owner stops the room: the restarts are forwarded after the wait, the room shows stop incomplete until services record the step, and when services return they hand nothing over until they have fetched and applied what the gateway has outstanding, so the stop is applied first and a frozen attempt is withdrawn and not sent. The same when services restart and the inbox is ready before the gateway has reconnected: nothing is handed over until the exchange completes. While the gateway is unreachable no agent's delivery is handed over, and running turns go on. |
 | 5c | **What a stopped member shows** (section 4.6): the request, containment, and an incomplete stop. | A restart is admitted while a turn is cancelling: the member shows stopping until containment reports, then stopped. A restart is answered `no_effect` on a session that is already quiesced: the member shows stopped at once, with no receipt. The same, with a handed-over, unanswered command that names the session's current revision: the member shows "quiesced, stop unconfirmed", not stopped; when that command's receipt arrives as a refusal, or the session is seen at another revision, it shows stopped; when the command is admitted late instead, the member shows running and the stop incomplete. Containment cannot show quiescence: the member shows unavailable, and the room dispatches nothing. The device is lost after the hold and before the restarts: each member not observed quiesced shows stop incomplete, the room dispatches nothing, and services have sent no owner command. A restart is refused as stale: that member shows stop incomplete, and the owner's retry completes it. Two of three members are observed quiesced: the third shows as it is, and the room is not shown as stopped. |
 | 6 | **Pins and verdicts.** `room.pin`, `room.verdict`, superseding, staleness, publishers. | A pin whose hash does not match is refused. A pin that supersedes a pin that is not the latest is refused. A verdict on a superseded pin is refused and names the current one. A verdict goes stale when its pin is superseded. A reviewer's second verdict on a pin replaces its first. A pin with one `approve` and another reviewer's latest `changes` is not approved, and is approved again when that reviewer records `approve`. `incomplete` never counts as an approval. Publishers come from the application's records: a member that only pins another's artifact is not listed; a second session saving the same revision, and the owner saving it again, are added and remove no one. A verdict by a recorded publisher is `no {reviewer_is_publisher}`; by a member with the same model family as a recorded publisher, `no {same_family}`; otherwise `unknown`. No verdict is ever recorded as independent. A refused call leaves no entry in the room. |
 | 7 | **The room view**, after the owner approves its mock. | Every element is drawn from entries and state events alone. The picker yields structured recipients. A reconnecting client shows the same room from its cursor. A member shows working, stopping, unavailable, blocked and a recovery hold from the kernel's state. **Then the owner runs plan, review, revision and approval once on the phone**, with the models and accounts named beforehand, and says whether it is the experience asked for. |
@@ -1355,7 +1370,15 @@ question, what was decided, and what was set aside.
   have not been compared line by line.
 - **A mode change between the dispatch check and the kernel's admission is
   not caught** (section 4.5). An implementer that was never started can
-  receive a delivery that way.
+  receive a delivery that way. This rests on kernel 2, which says what
+  moves a session revision: the session's state, its instance, and a turn
+  starting or ending. A mode change makes a new policy revision and is not
+  in that list. **The application's design says otherwise in one place**:
+  its section 5.1 gives a mode change as an example of a session revision
+  moving. This document follows the kernel design note, and the difference
+  is reported to the application's design. If a mode change did move the
+  revision, this gap would not exist: the frozen command would be refused
+  as stale and the next attempt would meet check 6.
 - **Stop is best effort against a command that was already handed to the
   kernel** (section 4.6). A guarantee that one tap prevents every later
   turn would need a fence in the kernel or the application.
