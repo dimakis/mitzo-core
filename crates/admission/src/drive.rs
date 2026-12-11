@@ -7,6 +7,14 @@ use mitzo_harness::{Command, Event, GateRoute, InputId, SendError};
 
 use crate::fixture::{Ended, Instance};
 
+/// One part from the owner: how the suites' prompts and steers are sent.
+pub fn owner(text: impl Into<String>) -> Vec<mitzo_harness::InputPart> {
+    vec![mitzo_harness::InputPart {
+        origin: mitzo_harness::Origin::Owner,
+        text: text.into(),
+    }]
+}
+
 /// The stub model's requests, for evidence: scene, step, the model and the
 /// start of the conversation's first user text.
 pub fn requests_summary(log: &mitzo_session_harness::ScriptLog) -> String {
@@ -71,7 +79,7 @@ impl Drive {
         let id = InputId::new(input)?;
         self.send(Command::Prompt {
             input: id.clone(),
-            text: text.to_string(),
+            parts: owner(text),
         })
         .map_err(|e| format!("prompt not sent: {e}"))?;
         Ok(id)
@@ -146,7 +154,9 @@ impl Drive {
                     content.chars().take(120).collect::<String>()
                 ),
                 Event::Withdraw { .. } => "withdraw".into(),
+                Event::InBandCancelled { .. } => "in-band-cancelled".into(),
                 Event::Input { state, .. } => format!("input:{state:?}"),
+                Event::Ready => "ready".into(),
                 Event::TurnAnnounced => continue,
                 Event::TurnResult { is_error, .. } => format!("turn-result(error={is_error})"),
                 Event::InterruptLeftQueued { inputs } => format!("left-queued:{}", inputs.len()),

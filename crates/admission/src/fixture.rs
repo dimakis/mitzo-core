@@ -214,6 +214,7 @@ impl Fixture {
             in_band: self.in_band.clone(),
             in_band_timeout: self.in_band_timeout,
             instructions: None,
+            login_mode: mitzo_harness::LoginMode::Key,
         }
     }
 

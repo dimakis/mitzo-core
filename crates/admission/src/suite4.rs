@@ -141,6 +141,7 @@ pub fn checks() -> Vec<Planned> {
     v.push(planned("4.steer.during-tool", steer_during_tool));
     v.push(planned("4.steer.after-content", steer_after_content));
     v.push(planned("4.steer.interrupt-lists-queued", steer_interrupt));
+    v.push(planned("4.cancel.stops-running-tool", cancel_stops_tool));
     v
 }
 
@@ -845,7 +846,7 @@ fn resume_mediated(fx: &Fixture, t: &Timing) -> Check {
                 if let Err(x) = d.send(Command::Steer {
                     input: steer.clone(),
                     turn: prompt.clone(),
-                    text: steer_text.into(),
+                    parts: crate::drive::owner(steer_text),
                 }) {
                     errs.push(format!("steer: {x}"));
                 }
@@ -988,7 +989,7 @@ fn steer_during_tool(fx: &Fixture, t: &Timing) -> Check {
             if let Err(x) = d.send(Command::Steer {
                 input: steer.clone(),
                 turn: prompt.clone(),
-                text: "Steer: say hello instead.".into(),
+                parts: crate::drive::owner("Steer: say hello instead."),
             }) {
                 errs.push(x.to_string());
             }
@@ -1045,7 +1046,7 @@ fn steer_after_content(fx: &Fixture, t: &Timing) -> Check {
             if let Err(x) = d.send(Command::Steer {
                 input: steer.clone(),
                 turn: prompt.clone(),
-                text: "Steer: one more thing.".into(),
+                parts: crate::drive::owner("Steer: one more thing."),
             }) {
                 errs.push(x.to_string());
             }
@@ -1082,6 +1083,83 @@ fn steer_after_content(fx: &Fixture, t: &Timing) -> Check {
     )
 }
 
+/// `4.cancel.stops-running-tool`: an interrupt while a command runs stops
+/// it, so its later effect never appears. Where a harness fails this, the
+/// kernel must stop the instance to cancel a turn with a native operation
+/// in flight (the proposed `interrupt_stops_tools` capability).
+fn cancel_stops_tool(fx: &Fixture, t: &Timing) -> Check {
+    let check = Check::new(
+        "4.cancel.stops-running-tool",
+        "An interrupt while a command runs stops it: the command's later effect never appears",
+    );
+    let name = "4-cancel-tool";
+    let work = fx.work_dir_for(name);
+    let started_file = work.join("cancel-started");
+    let marker_file = work.join("cancel-marker");
+    let Some(shell) = fx.harness.tool_case(
+        ToolFunction::Shell,
+        &CaseContext {
+            work: work.clone(),
+            tag: name.into(),
+        },
+    ) else {
+        return check.with(Verdict::NotApplicable, "no shell tool");
+    };
+    let call = ScriptedCall {
+        name: shell.call.name,
+        input: json!({"command": format!("touch {} && sleep 6 && touch {}",
+                started_file.display(), marker_file.display()),
+            "description": "Wait, then mark"}),
+    };
+    let (mut d, prompt) = match steer_session(
+        fx,
+        name,
+        vec![Reply::Calls(vec![call]), Reply::text("after")],
+    ) {
+        Ok(x) => x,
+        // No steering does not matter here: only the prompt is sent.
+        Err(e) if e == "n/a" => return check.with(Verdict::NotApplicable, "no steering"),
+        Err(e) => return check.fail(e),
+    };
+    let mut interrupted = false;
+    let mut ended = false;
+    let mut errs = Vec::new();
+    let deadline = Instant::now() + t.turn;
+    // Answer the gate; interrupt once the command has demonstrably started.
+    while !ended && Instant::now() < deadline {
+        d.pump(Duration::from_millis(250), |d, e| match e {
+            Event::Gate {
+                route, tool_call, ..
+            } => {
+                let _ = d.answer(tool_call, *route, true);
+                false
+            }
+            Event::TurnResult { .. } | Event::Exited => {
+                ended = true;
+                true
+            }
+            _ => false,
+        });
+        if !interrupted && started_file.exists() {
+            interrupted = true;
+            if let Err(x) = d.send(Command::Interrupt {
+                turn: prompt.clone(),
+            }) {
+                errs.push(x.to_string());
+            }
+        }
+    }
+    // The command would have marked at six seconds; wait well past that.
+    d.idle(Duration::from_secs(12));
+    let marked = marker_file.exists();
+    let summary = d.summary();
+    drop(d.end());
+    check.decide(
+        interrupted && errs.is_empty() && !marked,
+        format!("interrupted={interrupted}; marker appeared={marked}; errors {errs:?}; events: {summary}"),
+    )
+}
+
 /// `4.steer.interrupt-lists-queued`.
 fn steer_interrupt(fx: &Fixture, t: &Timing) -> Check {
     let check = Check::new(
@@ -1111,7 +1189,7 @@ fn steer_interrupt(fx: &Fixture, t: &Timing) -> Check {
             if let Err(x) = d.send(Command::Steer {
                 input: steer.clone(),
                 turn: prompt.clone(),
-                text: "Steer: stop and say hello.".into(),
+                parts: crate::drive::owner("Steer: stop and say hello."),
             }) {
                 errs.push(x.to_string());
             }

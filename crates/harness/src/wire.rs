@@ -11,8 +11,23 @@ use serde_json::Value;
 /// The kernel's identifier for one input: a prompt or a steer. A turn is
 /// named by the input that started it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "String", into = "String")]
 pub struct InputId(String);
+
+impl TryFrom<String> for InputId {
+    type Error = String;
+
+    /// Deserializing applies the same rule as [`InputId::new`].
+    fn try_from(id: String) -> Result<Self, String> {
+        InputId::new(id)
+    }
+}
+
+impl From<InputId> for String {
+    fn from(id: InputId) -> String {
+        id.0
+    }
+}
 
 impl InputId {
     /// An input ID: 1 to 200 printable ASCII characters, no spaces.
@@ -62,17 +77,63 @@ pub enum InputState {
     Refused,
 }
 
+/// Who supplied an input part (kernel-v1 section 3.5, the origin rule). The
+/// kernel sets it from the authenticated caller, never from the payload. It
+/// is information and grants nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// The owner.
+    Owner,
+    /// Another session, by its ID.
+    Agent(String),
+    /// A configured service, by its name.
+    Service(String),
+}
+
+impl Origin {
+    /// `owner`, `agent:<session>` or `service:<name>`. `None` when a name is
+    /// empty or not `[A-Za-z0-9._-]`: such an origin cannot be framed.
+    pub fn label(&self) -> Option<String> {
+        let ok = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 200
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        };
+        match self {
+            Origin::Owner => Some("owner".into()),
+            Origin::Agent(s) if ok(s) => Some(format!("agent:{s}")),
+            Origin::Service(s) if ok(s) => Some(format!("service:{s}")),
+            _ => None,
+        }
+    }
+}
+
+/// One part of an input: a text under its supplier's origin. An input is
+/// one or more parts (a seed and a prompt, say), each from its own supplier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputPart {
+    pub origin: Origin,
+    pub text: String,
+}
+
 /// A command for one harness instance. These are the kernel's harness
 /// actions (kernel-v1 section 3.9), plus [`Command::Steer`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Start a turn with this input (row T1).
-    Prompt { input: InputId, text: String },
-    /// Deliver an input into the running turn `turn` (rows T9a and T10).
+    /// Start a turn with this input (row T1). The adapter writes the frames
+    /// [`crate::frame::render`] makes from `input` and `parts`, in order, as
+    /// one input, and adds nothing between them.
+    Prompt {
+        input: InputId,
+        parts: Vec<InputPart>,
+    },
+    /// Deliver an input into the running turn `turn` (rows T9a and T10),
+    /// written as [`Command::Prompt`]'s parts are.
     Steer {
         input: InputId,
         turn: InputId,
-        text: String,
+        parts: Vec<InputPart>,
     },
     /// Interrupt the running turn `turn` (row T4).
     Interrupt { turn: InputId },
@@ -102,6 +163,10 @@ pub enum Command {
 /// A fact the adapter reports.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// The launch handshake is complete, and the instance can take a
+    /// prompt (row S2). A handshake step that fails is a failed launch,
+    /// reported as [`Event::Invalid`] or [`Event::Exited`], never as ready.
+    Ready,
     /// A tool call reached the gate, before it runs. `tool` is the
     /// harness's native name; the launch plan's tool table maps it to a
     /// [`crate::ToolFunction`].
@@ -125,8 +190,13 @@ pub enum Event {
         uncertain: bool,
         content: String,
     },
-    /// The harness withdrew a gate report, or cancelled its in-band call.
-    Withdraw { tool_call: String },
+    /// The harness withdrew a gate report, named by its tool-call ID and
+    /// route.
+    Withdraw { tool_call: String, route: GateRoute },
+    /// The harness cancelled an in-band call, named by the ID
+    /// [`Event::InBand`] gave it. A separate ID space from gate reports, and
+    /// a separate transition row.
+    InBandCancelled { call: String },
     /// What became of an input.
     Input { input: InputId, state: InputState },
     /// The harness announced a turn (for example Claude Code's per-turn
@@ -163,6 +233,29 @@ mod tests {
             serde_json::to_string(&InputId::new("in-1").unwrap()).unwrap(),
             r#""in-1""#
         );
+    }
+
+    #[test]
+    fn deserializing_an_input_id_applies_its_rule() {
+        assert_eq!(
+            serde_json::from_str::<InputId>(r#""in-1""#).unwrap(),
+            InputId::new("in-1").unwrap()
+        );
+        for bad in [r#""""#, r#""has space""#, r#""tab\tin""#] {
+            assert!(serde_json::from_str::<InputId>(bad).is_err(), "{bad}");
+        }
+        let long = format!("\"{}\"", "x".repeat(201));
+        assert!(serde_json::from_str::<InputId>(&long).is_err());
+    }
+
+    #[test]
+    fn a_withdrawn_gate_report_and_a_cancelled_in_band_call_differ() {
+        let gate = Event::Withdraw {
+            tool_call: "t1".into(),
+            route: GateRoute::Hook,
+        };
+        let in_band = Event::InBandCancelled { call: "t1".into() };
+        assert_ne!(gate, in_band);
     }
 
     #[test]

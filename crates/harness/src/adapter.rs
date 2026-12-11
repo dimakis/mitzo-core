@@ -99,10 +99,17 @@ pub enum SendError {
     NoTurnRunning,
     /// No open gate report or in-band call has this ID, or it was answered.
     UnknownCall(String),
-    /// The harness withdrew it; an answer would be unexpected.
+    /// The harness withdrew this gate report (by tool-call ID); an answer
+    /// would be unexpected.
     Withdrawn(String),
+    /// The harness cancelled this in-band call (by its in-band ID); a
+    /// result would be unexpected.
+    InBandCancelled(String),
     /// This harness has no such capability (for example steering).
     Unsupported(&'static str),
+    /// The input cannot be written: no parts, or a part whose origin cannot
+    /// be framed. Nothing was written.
+    InvalidInput(String),
     /// The instance's input is closed, or it was stopped.
     Closed,
     /// The instance broke the protocol; nothing more is written.

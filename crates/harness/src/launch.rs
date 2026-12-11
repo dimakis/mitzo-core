@@ -67,6 +67,21 @@ pub struct LaunchInputs {
     pub in_band_timeout: Duration,
     /// The session's standing instructions, if any.
     pub instructions: Option<String>,
+    /// How the stand-in reaches the harness. The kernel picks it from the
+    /// manifest and the account's kind, so no launcher ever sees a
+    /// credential kind; a launcher refuses a mode it does not support.
+    pub login_mode: LoginMode,
+}
+
+/// How the relay's stand-in reaches the harness. Neither mode names a
+/// credential kind or an account.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LoginMode {
+    /// The stand-in is given as an API key. Every preferred route.
+    #[default]
+    Key,
+    /// The stand-in is given through the harness's own login interface.
+    ProviderLogin,
 }
 
 /// Which session directory a planned file goes in.
@@ -77,13 +92,53 @@ pub enum FileRoot {
     Work,
 }
 
-/// A file the launch writes before the harness starts.
+/// A file the launch writes before the harness starts. Its path is
+/// relative to `root` and never escapes it: build one with
+/// [`ConfigFile::new`], and check one built field by field with
+/// [`ConfigFile::validate`] before writing it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigFile {
     pub root: FileRoot,
-    /// Relative to `root`; never absolute and never with `..`.
+    /// Relative to `root`: not absolute, no `..`, not empty.
     pub path: PathBuf,
     pub contents: Vec<u8>,
+}
+
+impl ConfigFile {
+    /// A file that passes [`ConfigFile::validate`].
+    pub fn new(root: FileRoot, path: PathBuf, contents: Vec<u8>) -> Result<Self, PlanError> {
+        let f = ConfigFile {
+            root,
+            path,
+            contents,
+        };
+        f.validate()?;
+        Ok(f)
+    }
+
+    /// The path is relative, has at least one normal component, and has no
+    /// `..`, root or prefix component.
+    pub fn validate(&self) -> Result<(), PlanError> {
+        use std::path::Component;
+        let mut normal = false;
+        for c in self.path.components() {
+            match c {
+                Component::Normal(_) => normal = true,
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(PlanError::Invalid(format!(
+                        "config file path {} leaves its root",
+                        self.path.display()
+                    )));
+                }
+            }
+        }
+        if normal {
+            Ok(())
+        } else {
+            Err(PlanError::Invalid("config file path is empty".into()))
+        }
+    }
 }
 
 /// One row of the launch's tool table: a function and the harness's name for
@@ -185,6 +240,28 @@ pub trait HarnessLauncher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_config_file_never_leaves_its_root() {
+        let ok = |p: &str| ConfigFile::new(FileRoot::Config, PathBuf::from(p), vec![]).is_ok();
+        assert!(ok("settings.json"));
+        assert!(ok("a/b.toml"));
+        assert!(ok("./a"));
+        for bad in ["", ".", "..", "../x", "a/../../x", "/etc/passwd"] {
+            assert!(!ok(bad), "{bad:?} accepted");
+        }
+        let built = ConfigFile {
+            root: FileRoot::Home,
+            path: PathBuf::from("x/../../y"),
+            contents: vec![],
+        };
+        assert!(built.validate().is_err());
+    }
+
+    #[test]
+    fn the_login_mode_defaults_to_a_key() {
+        assert_eq!(LoginMode::default(), LoginMode::Key);
+    }
 
     #[test]
     fn the_tool_table_maps_both_ways() {

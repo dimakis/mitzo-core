@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use mitzo_harness::{
     Capabilities, ConfigFile, HarnessAdapter, HarnessDescriptor, HarnessIdentity, HarnessKind,
-    HarnessLauncher, LaunchInputs, LaunchPlan, Limits, ModelApi, PlanError, SavedState,
+    HarnessLauncher, LaunchInputs, LaunchPlan, Limits, LoginMode, ModelApi, PlanError, SavedState,
     SessionDirs, ToolEntry, ToolFunction, Transport,
 };
 use mitzo_relay::{RequestPolicy, policy};
@@ -38,17 +38,38 @@ pub const SERVER: &str = "mitzo";
 /// The hook callback the seam registers for every tool.
 pub const HOOK_ID: &str = "mitzo-gate";
 
-/// What Claude Code 2.1.322 can do, as the kernel relies on it.
+/// What Claude Code 2.1.322 can do, as the kernel relies on it. Each `true`
+/// rests on a check in these suites or on the codec's captures; each
+/// `false` is either known absent or not yet shown.
 pub static DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
     kind: HarnessKind::ClaudeCode,
     version: VERSION,
     model_api: ModelApi::AnthropicMessages,
     capabilities: Capabilities {
+        // 4.steer.*.
         steer: true,
+        // A steer can be queued and never answered until its turn ends.
+        steer_answered: false,
+        // 4.resume.mediated-no-replay.
         native_resume: true,
+        // Not shown.
+        resume_across_accounts: false,
+        // 4.gate.sub-agent.*, 4.sub-agent.inner-call.
+        sub_agents: true,
+        // 4.inband.route.
         in_band_tools: true,
+        // 4.cancel.stops-running-tool shows the command's later effect never
+        // appears; claimed only once that check passes under the profile.
+        interrupt_stops_tools: false,
+        // 4.gate.*.
         gate_hook: true,
+        // Seen on 2.1.322 in permission mode `default` without a profile;
+        // under the profile on CI no permission request followed a hook
+        // allow, so the hook is the route the suites rely on.
         gate_permission: true,
+        // The result message carries usage; compaction is a system message.
+        reports_usage: true,
+        reports_compaction: true,
     },
 };
 
@@ -76,17 +97,18 @@ pub struct ClaudeCode {
 
 impl ClaudeCode {
     /// The launcher for the binary with `digest` (`sha256:<hex>`).
-    pub fn new(digest: String) -> Self {
-        ClaudeCode {
-            identity: HarnessIdentity {
-                kind: HarnessKind::ClaudeCode,
-                version: VERSION.to_string(),
-                digest,
-            },
-        }
+    pub fn new(digest: String) -> Result<Self, String> {
+        Ok(ClaudeCode {
+            identity: HarnessIdentity::new(HarnessKind::ClaudeCode, VERSION.to_string(), digest)?,
+        })
     }
 
     fn check(&self, inputs: &LaunchInputs) -> Result<(), PlanError> {
+        if inputs.login_mode != LoginMode::Key {
+            return Err(PlanError::Invalid(
+                "Claude Code takes the stand-in only as an API key".into(),
+            ));
+        }
         if inputs.identity != self.identity {
             return Err(PlanError::WrongHarness {
                 expected: format!(
@@ -454,6 +476,10 @@ mod tests {
     use mitzo_harness::{InBandTool, RelayEndpoint};
     use std::time::Duration;
 
+    fn digest(byte: &str) -> String {
+        format!("sha256:{}", byte.repeat(32))
+    }
+
     fn inputs(digest: &str) -> LaunchInputs {
         LaunchInputs {
             identity: HarnessIdentity {
@@ -490,13 +516,14 @@ mod tests {
             ],
             in_band_timeout: Duration::from_secs(600),
             instructions: None,
+            login_mode: mitzo_harness::LoginMode::Key,
         }
     }
 
     #[test]
     fn the_plan_is_section_4_1() {
-        let c = ClaudeCode::new("sha256:ab".into());
-        let p = c.plan(&inputs("sha256:ab")).unwrap();
+        let c = ClaudeCode::new(digest("ab")).unwrap();
+        let p = c.plan(&inputs(&digest("ab"))).unwrap();
         let argv = p.argv.join(" ");
         for flag in [
             "--input-format stream-json",
@@ -525,23 +552,27 @@ mod tests {
 
     #[test]
     fn the_plan_refuses_another_build_and_a_missing_in_band_tool() {
-        let c = ClaudeCode::new("sha256:ab".into());
+        let c = ClaudeCode::new(digest("ab")).unwrap();
         assert!(matches!(
-            c.plan(&inputs("sha256:cd")),
+            c.plan(&inputs(&digest("cd"))),
             Err(PlanError::WrongHarness { .. })
         ));
-        let mut i = inputs("sha256:ab");
+        let mut i = inputs(&digest("ab"));
         i.in_band.pop();
         assert!(matches!(c.plan(&i), Err(PlanError::Invalid(_))));
+        let mut login = inputs(&digest("ab"));
+        login.login_mode = LoginMode::ProviderLogin;
+        assert!(matches!(c.plan(&login), Err(PlanError::Invalid(_))));
+        assert!(ClaudeCode::new("sha256:ab".into()).is_err());
     }
 
     #[test]
     fn a_resume_names_a_uuid_session() {
-        let c = ClaudeCode::new("sha256:ab".into());
+        let c = ClaudeCode::new(digest("ab")).unwrap();
         let ok = SavedState {
             harness_session: "0b2c7a1e-4000-8000".into(),
         };
-        let p = c.resume_plan(&inputs("sha256:ab"), &ok).unwrap();
+        let p = c.resume_plan(&inputs(&digest("ab")), &ok).unwrap();
         assert!(
             p.argv
                 .join(" ")
@@ -550,12 +581,12 @@ mod tests {
         let bad = SavedState {
             harness_session: "--settings=/x".into(),
         };
-        assert!(c.resume_plan(&inputs("sha256:ab"), &bad).is_err());
+        assert!(c.resume_plan(&inputs(&digest("ab")), &bad).is_err());
     }
 
     #[test]
     fn every_function_has_a_case_with_a_witness() {
-        let c = ClaudeCode::new("sha256:ab".into());
+        let c = ClaudeCode::new(digest("ab")).unwrap();
         let ctx = CaseContext {
             work: "/s/work".into(),
             tag: "t1".into(),

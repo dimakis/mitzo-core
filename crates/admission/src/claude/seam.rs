@@ -16,6 +16,7 @@
 //! | a tool result | `ToolResult`; "may have run" results are `uncertain` |
 //! | `control_cancel_request` | `Withdraw` |
 //! | `command_lifecycle` | `Input`, by the input ID the seam gave the line's `uuid` |
+//! | the answer to `initialize` | `Ready` |
 //! | `system/init` | `TurnAnnounced` |
 //! | `result` | `TurnResult`, for the prompt that started the turn |
 //! | an interrupt's `still_queued` | `InterruptLeftQueued` |
@@ -28,14 +29,14 @@ use mitzo_claude_adapter::{
     ProcessExit as CExit, RequestId, Stopped as CStopped, ToolOutcome, Transport as CTransport,
     UserContent,
 };
-use mitzo_claude_protocol::content::MessageContent;
+use mitzo_claude_protocol::content::{ContentBlock, MessageContent, TextBlock};
 use mitzo_claude_protocol::control::{
     Allow, Deny, HookOutput, HookPermissionDecision, Initialize, PermissionResult,
 };
 use mitzo_harness::{
     Announced, Command, Containment, Event, GateRoute, HarnessAdapter, InBandTool, InputId,
-    InputState, LaunchPlan, Limits, Process, ProcessExit, SavedState, SendError, Stopped,
-    Transport,
+    InputPart, InputState, LaunchPlan, Limits, Process, ProcessExit, SavedState, SendError,
+    Stopped, Transport,
 };
 use serde_json::{Map, Value, json};
 
@@ -164,7 +165,10 @@ impl ClaudeSeam {
     /// Turn one adapter event into neutral events on the queue.
     fn absorb(&mut self, e: CEvent) {
         match e {
-            CEvent::Ready { .. } => self.ready = true,
+            CEvent::Ready { .. } => {
+                self.ready = true;
+                self.queue.push_back(Event::Ready);
+            }
             CEvent::Answered {
                 kind: HostRequestKind::Initialize,
                 answer: HostAnswer::Refused(err),
@@ -256,10 +260,23 @@ impl ClaudeSeam {
             }
             CEvent::OtherRequest { request_id, body } => self.other(request_id, body),
             CEvent::RequestWithdrawn { request_id, .. } => {
-                if let Some(tool_call) = self.by_request.remove(request_id.as_str()) {
-                    self.gates.retain(|_, g| g.request != request_id);
-                    self.calls.retain(|_, c| c.request != request_id);
-                    self.queue.push_back(Event::Withdraw { tool_call });
+                self.by_request.remove(request_id.as_str());
+                let gate = self
+                    .gates
+                    .iter()
+                    .find(|(_, g)| g.request == request_id)
+                    .map(|(k, _)| k.clone());
+                let call = self
+                    .calls
+                    .iter()
+                    .find(|(_, c)| c.request == request_id)
+                    .map(|(k, _)| k.clone());
+                if let Some((tool_call, route)) = gate {
+                    self.gates.remove(&(tool_call.clone(), route));
+                    self.queue.push_back(Event::Withdraw { tool_call, route });
+                } else if let Some(call) = call {
+                    self.calls.remove(&call);
+                    self.queue.push_back(Event::InBandCancelled { call });
                 }
             }
             CEvent::ToolFinished {
@@ -443,7 +460,13 @@ impl ClaudeSeam {
         );
         self.adapter
             .answer_other(open.request, Ok(Some(map)))
-            .map_err(map_err)
+            .map_err(|e| match e {
+                // The request withdrawn here is an in-band call, not a gate.
+                mitzo_claude_adapter::CommandError::Withdrawn(_) => {
+                    SendError::InBandCancelled(call.to_string())
+                }
+                other => map_err(other),
+            })
     }
 }
 
@@ -459,6 +482,25 @@ fn map_err(e: mitzo_claude_adapter::CommandError) -> SendError {
         E::WriteFailed(s) | E::WriteUncertain(s) => SendError::Uncertain(s),
         other => SendError::Violated(other.to_string()),
     }
+}
+
+/// An input's parts as one user message: one text block for each frame
+/// [`mitzo_harness::frame::render`] makes, delimited by the input's
+/// identifier, in order and with nothing between.
+fn framed(input: &InputId, parts: &[InputPart]) -> Result<MessageContent, SendError> {
+    let frames = mitzo_harness::frame::render(input, parts)
+        .map_err(|e| SendError::InvalidInput(format!("input {input} cannot be framed: {e}")))?;
+    Ok(MessageContent::Blocks(
+        frames
+            .into_iter()
+            .map(|text| {
+                ContentBlock::Text(TextBlock {
+                    text,
+                    extra: Map::new(),
+                })
+            })
+            .collect(),
+    ))
 }
 
 /// A random version 4 UUID.
@@ -488,26 +530,28 @@ impl HarnessAdapter for ClaudeSeam {
 
     fn send(&mut self, command: Command) -> Result<(), SendError> {
         match command {
-            Command::Prompt { input, text } => {
+            Command::Prompt { input, parts } => {
+                let content = framed(&input, &parts)?;
                 self.wait_ready()?;
                 let uuid = self.uuid_for(&input)?;
                 self.adapter
                     .submit(UserContent {
-                        content: MessageContent::Text(text),
+                        content,
                         uuid: Some(uuid),
                     })
                     .map_err(map_err)?;
                 self.prompt = Some(input);
                 Ok(())
             }
-            Command::Steer { input, turn, text } => {
+            Command::Steer { input, turn, parts } => {
                 if self.prompt.as_ref() != Some(&turn) {
                     return Err(SendError::NoTurnRunning);
                 }
+                let content = framed(&input, &parts)?;
                 let uuid = self.uuid_for(&input)?;
                 self.adapter
                     .steer(UserContent {
-                        content: MessageContent::Text(text),
+                        content,
                         uuid: Some(uuid),
                     })
                     .map(drop)

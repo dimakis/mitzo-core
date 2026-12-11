@@ -99,6 +99,13 @@ fn full_session(fx: &Fixture, t: &Timing) -> Check {
     let log = d.inst.log.clone();
     let contained = d.inst.contained;
     let summary = d.summary();
+    // Row S2: the instance reported ready before its first input was taken.
+    let ready = d.seen.iter().position(|(_, e)| matches!(e, Event::Ready));
+    let first_input = d
+        .seen
+        .iter()
+        .position(|(_, e)| matches!(e, Event::Input { .. }));
+    let ready_first = matches!((ready, first_input), (Some(r), Some(i)) if r < i);
     let ended = d.end();
     let shell_ran = shell.witness.observed(&log, false);
     let model_requests = log.model_requests().len() as u64;
@@ -114,6 +121,7 @@ fn full_session(fx: &Fixture, t: &Timing) -> Check {
         && refused.is_empty();
     let conditions = [
         ("under the profile", contained),
+        ("ready before the first input", ready_first),
         ("turn completed", turn_ok == Some(true)),
         ("hook reached", hooks >= 2),
         ("in-band delivered", delivered == 1),

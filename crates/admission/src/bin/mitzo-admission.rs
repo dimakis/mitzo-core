@@ -177,7 +177,10 @@ fn main() -> ExitCode {
         Err(e) => return usage(&e),
     };
     let harness: Arc<dyn HarnessUnderTest> = match args.harness {
-        HarnessKind::ClaudeCode => Arc::new(ClaudeCode::new(digest.clone())),
+        HarnessKind::ClaudeCode => match ClaudeCode::new(digest.clone()) {
+            Ok(c) => Arc::new(c),
+            Err(e) => return usage(&e),
+        },
         HarnessKind::Codex => return usage("codex has no admission implementation yet"),
     };
     let version = match reported_version(&program) {
