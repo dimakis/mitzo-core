@@ -41,5 +41,5 @@ pub mod reserve;
 pub mod state;
 
 pub use admission::{Answer, Caller, Command, CommandEnvelope, Refusal};
-pub use kernel::{Config, Diagnostic, Kernel, LIST_BOUND, REASON_BOUND, StartError, StartReport};
+pub use kernel::{Config, Diagnostic, Kernel, REASON_BOUND, StartError, StartReport};
 pub use record::{Record, Scope, Step};
