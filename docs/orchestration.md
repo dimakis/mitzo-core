@@ -59,8 +59,8 @@ asked to carry out a fixed procedure.
   makes a new numbered revision. A run records the revision and the
   authority digest it ran under.
 - **Trigger.** What starts a run: a **schedule** (cron fields and a time
-  zone), an **event** from a named source (a pull-request watcher, a kernel
-  event), or **manual** (run now).
+  zone), an **event** from a named source (for example a new accepted
+  commit), or **manual** (run now).
 - **Occurrence.** One firing of a trigger. It has a key (the scheduled time,
   the event's ID, or the manual request's ID), so the same firing is never
   acted on twice. Every occurrence gets exactly one recorded outcome:
@@ -189,7 +189,9 @@ in the picker without the domain code changing.
 
 **Agent stage.** A kernel session running the agent harness. Two forms:
 *open a session for this run*, or *deliver one turn to an existing session*
-(this is what timers, check-ins and pull-request wakes are). If that
+(a recurring scheduled prompt is this; a single wake is not a pipeline,
+see section 9). The orchestrator submits that turn to the kernel itself,
+with its own service origin. If that
 session cannot take a turn, the stage keeps trying until its time limit
 and then fails with `target_busy`. The kernel's
 policy, approvals and recovery apply unchanged. An agent stage never
@@ -660,12 +662,21 @@ in the picker, and needs no change to this design.
 | Scheduled agents that only read and write local files (most of the owner's launchd agents) | One or two code stages | Nothing beyond the first adopter |
 | Scheduled agents that call a model | prepare, model, apply | Nothing beyond the first adopter |
 | The pinned knowledge-publication adapter | One code stage, triggered by an event | Event triggers |
-| Timers, scheduled prompts and check-ins | A code stage that checks whether anything changed, then an agent stage delivering one turn | The kernel host |
-| Workers woken by pull-request events | An event trigger and an agent stage | The kernel host; event triggers |
+| Recurring scheduled prompts (for example a brief to one session every weekday morning) | A code stage that checks whether anything changed, then an agent stage delivering one turn | The kernel host |
 | Scheduled agents that read mail, calendars or an issue tracker | Code stages with a named network profile | Network profiles for those services |
 
 **Last:** each old schedule is removed as its pipeline takes over. One
 supervised orchestrator replaces them all.
+
+**A wake is not a pipeline.** A wake is one input for one existing
+session, delivered once: a message from another agent, a pull-request event
+for the session that owns the pull request, or a "wake me at three" that an
+agent set for itself. Wakes belong to the application, which keeps them in
+the session's inbox and delivers each as one turn. A wake has no stages, no
+run, no binding and runs no code. The test is this: **if it targets exactly
+one existing session, delivers exactly one turn and repeats on no schedule,
+it is a wake; otherwise it is a pipeline.** A wake never gains a stage or a
+schedule, and anything recurring is a pipeline, so there is one scheduler.
 
 **Rooms are not pipelines.** A room is a conversation between sessions; a
 pipeline is a fixed sequence that ends. They meet at two points only: a
