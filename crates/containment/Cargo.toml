@@ -26,3 +26,10 @@ path = "src/bin/gate.rs"
 name = "seatbelt"
 path = "tests/seatbelt.rs"
 harness = false
+
+# Admission suite 7: sibling probes, and the probes behind each line of the
+# profile's base (BASE-ALLOWANCES.md). Same rules as `seatbelt`.
+[[test]]
+name = "siblings"
+path = "tests/siblings.rs"
+harness = false

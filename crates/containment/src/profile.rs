@@ -22,11 +22,11 @@
 //!
 //! The base grants only what no session can use to reach another session, an
 //! unsandboxed program or a credential: creating processes, its own process
-//! information and signals, file metadata, preference reads (the preference
-//! daemon itself is not reachable), I/O Kit properties, a fixed list of
+//! information and signals, file metadata, I/O Kit properties, a fixed list of
 //! hardware and kernel-version sysctls, `ioctl` on `/dev/null`, and the Mach
-//! services in [`MACH_SERVICES`] (logging, directory lookups, fonts, the
-//! LaunchServices map and power management).
+//! services in [`MACH_SERVICES`] (logging, directory lookups, the per-user
+//! directory helper and the LaunchServices map). Every line, what it
+//! discloses and the probe that shows it, is in `BASE-ALLOWANCES.md`.
 //!
 //! Manifest version 2 removed these version 1 base allowances. Each is a
 //! channel between sessions, to unsandboxed programs or to credentials, and
@@ -40,9 +40,20 @@
 //! - reading `/opt/homebrew/etc`, `/private/etc` and `/Library/Preferences`;
 //! - the `kern.proc.*` sysctls, which list every process on the machine.
 //!
-//! The sibling probes in `tests/seatbelt.rs` check that a session can use none
-//! of them. CI does not run Claude Code: `scripts/claude-turn-terminal.sh` is
-//! the check that it still completes a turn under this base.
+//! Manifest version 3 removed four more:
+//!
+//! - `user-preference-read`: the preference daemon is not reachable and the
+//!   preference files are not readable, so it granted nothing a session uses;
+//! - `com.apple.PowerManagement.control`: a power assertion carries a name
+//!   that every program of the user can list, a channel between sessions;
+//! - `com.apple.FontObjectsServer` and `com.apple.fonts`: a command-line
+//!   session renders no text, and a font registered for the user is visible
+//!   to every program of the user.
+//!
+//! The sibling probes in `tests/siblings.rs` (admission suite 7) check that a
+//! session can use none of them, and show what each remaining line
+//! discloses. CI does not run Claude Code: `scripts/claude-turn-terminal.sh`
+//! is the check that it still completes a turn under this base.
 //!
 //! Network is a single rule: outbound to the session's relay port on localhost.
 //! `TMPDIR` and `CLAUDE_CODE_TMPDIR` both point at the session's own temporary
@@ -77,9 +88,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 /// Version of the profile manifest this builder produces. A change to the base
-/// rules, the version 1 rules or their order is a new version. Version 2
-/// removed the base allowances listed in the module documentation.
-pub const PROFILE_MANIFEST_VERSION: u32 = 2;
+/// rules, the version 1 rules or their order is a new version. Versions 2
+/// and 3 removed the base allowances listed in the module documentation.
+pub const PROFILE_MANIFEST_VERSION: u32 = 3;
 
 /// Shared temporary directories a session may never write.
 pub const SHARED_TMP: &[&str] = &["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"];
@@ -158,19 +169,25 @@ const SYSCTLS: &[&str] = &[
 
 const SYSCTL_PREFIXES: &[&str] = &["hw.optional.", "hw.perflevel", "machdep.cpu."];
 
-/// Logging, directory, font, LaunchServices map and power services. Keychain,
-/// DNS, launchd job submission, `launchservicesd` (launching applications) and
-/// the notification services (a channel between sessions) are deliberately
-/// absent.
+/// Logging, directory lookups, the per-user directory helper and the
+/// LaunchServices map. Keychain, DNS, preferences, launchd job submission,
+/// `launchservicesd` (launching applications), power management, fonts and
+/// the notification services are deliberately absent. `BASE-ALLOWANCES.md`
+/// justifies each entry.
 pub const MACH_SERVICES: &[&str] = &[
     "com.apple.logd",
     "com.apple.system.logger",
     "com.apple.system.opendirectoryd.libinfo",
     "com.apple.bsd.dirhelper",
     "com.apple.system.opendirectoryd.membership",
+    "com.apple.lsd.mapdb",
+];
+
+/// Mach services removed from the base in manifest version 3. The sibling
+/// probes check that a session cannot look any of them up.
+pub const REMOVED_MACH_SERVICES: &[&str] = &[
     "com.apple.FontObjectsServer",
     "com.apple.fonts",
-    "com.apple.lsd.mapdb",
     "com.apple.PowerManagement.control",
 ];
 
@@ -510,7 +527,6 @@ impl AgentProfile {
             "(allow process-info* (target self))".into(),
             "(allow signal (target self))".into(),
             "(allow file-read-metadata)".into(),
-            "(allow user-preference-read)".into(),
             "(allow iokit-get-properties)".into(),
             "(allow file-ioctl (literal \"/dev/null\"))".into(),
         ];
@@ -792,11 +808,19 @@ mod tests {
             "/opt/homebrew/etc",
             "\"/private/etc\"",
             "/Library/Preferences",
+            "user-preference",
         ] {
             assert!(!text.contains(gone), "{gone} is in the base");
         }
+        for m in REMOVED_MACH_SERVICES {
+            assert!(!text.contains(m), "{m} is in the base");
+            assert!(!MACH_SERVICES.contains(m));
+        }
+        for m in MACH_SERVICES {
+            assert!(text.contains(&format!("(global-name \"{m}\")")), "{m}");
+        }
         assert!(text.contains("(allow file-ioctl (literal \"/dev/null\"))\n"));
-        assert_eq!(PROFILE_MANIFEST_VERSION, 2);
+        assert_eq!(PROFILE_MANIFEST_VERSION, 3);
     }
 
     #[test]
