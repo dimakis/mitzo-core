@@ -154,6 +154,28 @@ pub enum Mode {
     Auto,
 }
 
+/// Section 3.12, `turn.content`: the kinds of a turn's display-only content
+/// that the harness reports outside an operation. Tool calls and tool
+/// results, the other named kinds, are the operation records themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentKind {
+    /// The model's output.
+    #[default]
+    Output,
+    /// Usage: the tokens and context the harness reports.
+    Usage,
+    /// A compaction report.
+    Compaction,
+}
+
+impl ContentKind {
+    /// Whether it is the model's output (the default, not written out).
+    pub fn is_output(&self) -> bool {
+        *self == Self::Output
+    }
+}
+
 /// The unit a budget counts in (section 4.3). Version 1 has one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -760,7 +782,8 @@ pub enum Record {
         /// The steer.
         steer: TurnId,
     },
-    /// Section 3.12: the model's output, as content of its turn, counted
+    /// Section 3.12: content of its turn reported by the harness that is
+    /// not an operation (the model's output, usage, compaction), counted
     /// against the turn's content limit (section 3.10).
     #[serde(rename = "content.output")]
     ContentOutput {
@@ -768,6 +791,14 @@ pub enum Record {
         session: SessionId,
         /// The turn.
         turn: TurnId,
+        /// Which kind of content (`kind` is the record's own tag, so it is
+        /// written as `content`).
+        #[serde(
+            rename = "content",
+            default,
+            skip_serializing_if = "ContentKind::is_output"
+        )]
+        kind: ContentKind,
         /// The text.
         text: String,
     },

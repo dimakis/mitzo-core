@@ -730,15 +730,26 @@ impl<S: Storage> Kernel<S> {
                     )
                 }
             }
-            HarnessEvent::Content { text } => self.content(sid, &text, now),
+            HarnessEvent::Content { kind, text } => self.content(sid, kind, &text, now),
             _ => Ok(()),
         }
     }
 
-    /// Section 3.10: content counts against the turn's content limit. At the
-    /// limit the turn is cancelled (row T4, cause `content_limit`) and ends
-    /// `limit` (rows T5 and T6).
-    fn content(&mut self, sid: SessionId, text: &str, now: u64) -> Result<(), Refusal> {
+    /// Sections 3.10 and 3.12: content counts against the turn's content
+    /// limit. Section 3.12's `turn.content` names the model's output, tool
+    /// calls and their arguments, tool results, usage and compaction, and
+    /// says all of it counts. This is the output, usage and compaction a
+    /// harness reports; tool calls and results are counted from their
+    /// operation records ([`content_check`](Self::content_check)). Content
+    /// that would pass the limit is not recorded: the turn is cancelled (row
+    /// T4, cause `content_limit`) and ends `limit` (rows T5 and T6).
+    fn content(
+        &mut self,
+        sid: SessionId,
+        kind: crate::record::ContentKind,
+        text: &str,
+        now: u64,
+    ) -> Result<(), Refusal> {
         let Some(turn) = self.state.sessions.get(&sid).and_then(|s| s.turn) else {
             self.diagnose(Diagnostic {
                 stage: "adapter",
@@ -761,6 +772,7 @@ impl<S: Storage> Kernel<S> {
                     vec![Record::ContentOutput {
                         session: sid,
                         turn,
+                        kind,
                         text: text.to_owned(),
                     }],
                     now,
@@ -778,6 +790,32 @@ impl<S: Storage> Kernel<S> {
                 Ok(())
             }
         }
+    }
+}
+
+impl<S: Storage> Kernel<S> {
+    /// Sections 3.10 and 3.12: a tool call (its canonical operation) and a
+    /// tool result (the bounded result the kernel records) count against
+    /// their turn's content limit, by the same escaped-size measure as every
+    /// other content ([`State`](crate::state::State) counts them as their
+    /// records are applied). An operation record is always written; if it
+    /// took a running turn past the limit, the turn is then cancelled (row
+    /// T4, cause `content_limit`) and ends `limit`. Returns whether it was.
+    pub(super) fn content_check(
+        &mut self,
+        sid: SessionId,
+        turn: TurnId,
+        now: u64,
+    ) -> Result<bool, Refusal> {
+        let over = self.state.turns.get(&turn).is_some_and(|t| {
+            t.state == TurnState::Running && t.content > self.cfg.reserve.content_limit
+        });
+        let current = self.state.sessions.get(&sid).and_then(|s| s.turn) == Some(turn);
+        if over && current {
+            self.cancel_turn(sid, turn, TurnCancelCause::Limit, Vec::new(), now)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
 

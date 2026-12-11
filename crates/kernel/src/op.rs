@@ -242,6 +242,18 @@ pub fn escaped_len(s: &str) -> u64 {
     s.chars().map(escaped_char_len).sum()
 }
 
+/// A tool call's canonical operation (section 2): its tool and arguments.
+pub fn canonical_call(tool: &crate::ids::ToolName, args: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "tool": tool, "args": args })
+}
+
+/// Sections 3.10 and 3.12: what a tool call adds to its turn's content, by
+/// the same escaped-size measure as every other content: the escaped length
+/// of its canonical operation's encoding.
+pub fn call_size(tool: &crate::ids::ToolName, args: &serde_json::Value) -> u64 {
+    escaped_len(&canonical_call(tool, args).to_string())
+}
+
 /// The longest prefix of `s`, ending at a character boundary, whose escaped
 /// length is at most `bound`.
 pub fn escaped_prefix(s: &str, bound: u64) -> &str {

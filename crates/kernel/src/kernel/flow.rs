@@ -1347,7 +1347,7 @@ impl<S: Storage> Kernel<S> {
             generation: self.log.generation().0,
             n: self.state.next_op,
         };
-        let canonical = serde_json::json!({ "tool": tool, "args": args });
+        let canonical = crate::op::canonical_call(tool, args);
         let digest = Digest::of(canonical.to_string().as_bytes());
         let proposed = Record::OpProposed {
             op,
@@ -1383,6 +1383,13 @@ impl<S: Storage> Kernel<S> {
         self.seen.insert(op, BTreeSet::from([report]));
         if spec.kind() == OpKind::K {
             self.inband_open.insert(op);
+        }
+        // Sections 3.10 and 3.12: the call counts against its turn's content
+        // limit. One that passes it cancels the turn (row T4, cause
+        // `content_limit`), and row 10 cancels the proposal in that step,
+        // before policy decides it.
+        if self.content_check(sid, turn, now)? {
+            return Ok(());
         }
         self.decide(op, now)
     }
@@ -1705,7 +1712,7 @@ impl<S: Storage> Kernel<S> {
         now: u64,
     ) -> Result<(), Refusal> {
         let o = self.state.ops[&op].clone();
-        let canonical = serde_json::json!({ "tool": tool, "args": args });
+        let canonical = crate::op::canonical_call(tool, args);
         if Digest::of(canonical.to_string().as_bytes()) != o.digest {
             // Rows 1b and 26: a report that contradicts the recorded
             // canonical operation is a protocol violation.
@@ -1895,7 +1902,9 @@ impl<S: Storage> Kernel<S> {
                 if let Some(g) = self.gates.get_mut(&sid) {
                     g.finished(op);
                 }
-                Ok(())
+                // Sections 3.10 and 3.12: the result counts against the
+                // turn's content limit.
+                self.content_check(sid, o.turn, now).map(|_| ())
             }
             // Row 20: an identical repeat is nothing; anything else is a
             // violation, recorded once for the instance.
@@ -2414,6 +2423,9 @@ impl<S: Storage> Kernel<S> {
                     );
                     self.pump(sid, None);
                 }
+                // Sections 3.10 and 3.12: the result counts against the
+                // turn's content limit.
+                self.content_check(sid, o.turn, now)?;
             }
             // Row 18: on any connection, in any epoch.
             OpState::OutcomeUnknown { .. } => {
@@ -2427,6 +2439,7 @@ impl<S: Storage> Kernel<S> {
                     }],
                     now,
                 )?;
+                self.content_check(sid, o.turn, now)?;
             }
             // Row 20: an identical repeat is nothing; a contradiction is the
             // provider's violation, and its connection is dropped.

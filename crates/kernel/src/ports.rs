@@ -390,9 +390,14 @@ pub enum HarnessEvent {
         /// The inputs.
         inputs: Vec<TurnId>,
     },
-    /// The model's output, display-only content of the running turn
-    /// (section 3.12), counted against its content limit.
+    /// Display-only content of the running turn that is not an operation:
+    /// the model's output, and usage and compaction reports (section 3.12,
+    /// `turn.content`), each counted against the turn's content limit
+    /// (section 3.10). Tool calls and tool results are counted from their
+    /// operation records.
     Content {
+        /// Which kind of content.
+        kind: crate::record::ContentKind,
         /// The text.
         text: String,
     },
