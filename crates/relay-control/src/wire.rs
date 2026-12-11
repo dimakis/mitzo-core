@@ -186,8 +186,9 @@ pub fn encode_answer(frame: &AnswerFrame) -> String {
 /// Parse one answer frame line, without its newline. A yes carries no
 /// reason and a no must carry one.
 pub fn decode_answer(line: &str) -> Result<AnswerFrame, WireError> {
+    let value = without_version(line)?;
     let HostWire::Answer { id, answer, reason } =
-        serde_json::from_value(without_version(line)?).map_err(|_| WireError::Shape)?;
+        serde_json::from_value(value.clone()).map_err(|_| WireError::Shape)?;
     let answer = match (answer, reason) {
         (YesNo::Yes, None) => Answer::Yes,
         (YesNo::No, Some(r)) => Answer::No(r),
@@ -196,7 +197,13 @@ pub fn decode_answer(line: &str) -> Result<AnswerFrame, WireError> {
     if id == 0 {
         return Err(WireError::Shape);
     }
-    Ok(AnswerFrame { id, answer })
+    let frame = AnswerFrame { id, answer };
+    // Canonical form, as for relay frames: `"reason": null` on a yes, for
+    // one, would decode but is not what the encoder writes.
+    if without_version(encode_answer(&frame).trim_end()).ok() != Some(value) {
+        return Err(WireError::Shape);
+    }
+    Ok(frame)
 }
 
 /// Read one line of at most [`MAX_LINE`] bytes, without its newline.
@@ -266,15 +273,18 @@ impl<W: Write> AnswerSink<W> {
 /// The host's end of one relay's channel.
 ///
 /// It enforces the protocol's order, so the [`RelayHost`] it drives can
-/// rely on it: `ready` first; ask IDs increasing; each ask one request; one
-/// report for each yes and none otherwise; each local refusal reason at most
-/// once; nothing after `final`. A relay that breaks a rule is a defect, and
-/// [`HostEnd::serve`] returns [`WireError::Protocol`] naming the rule. Asks
-/// are answered one at a time, in the order they arrive.
+/// rely on it: `ready` first, and once ([`HostEnd::wait_ready`] reads it,
+/// and [`HostEnd::serve`] refuses to start without it); ask IDs increasing;
+/// each ask one request; one report for each yes and none otherwise; each
+/// local refusal reason at most once; nothing after `final`, which must be
+/// followed by the end of the relay's output. A relay that breaks a rule is
+/// a defect, and the call returns [`WireError::Protocol`] naming the rule.
+/// Asks are answered one at a time, in the order they arrive.
 #[derive(Debug)]
 pub struct HostEnd<R, W> {
     reader: R,
     sink: AnswerSink<W>,
+    ready_seen: bool,
     last_ask: u64,
     outstanding: HashSet<u64>,
     local_seen: HashSet<LocalReason>,
@@ -286,6 +296,7 @@ impl<R: BufRead, W: Write> HostEnd<R, W> {
         HostEnd {
             reader,
             sink,
+            ready_seen: false,
             last_ask: 0,
             outstanding: HashSet::new(),
             local_seen: HashSet::new(),
@@ -301,16 +312,27 @@ impl<R: BufRead, W: Write> HostEnd<R, W> {
 
     /// Wait for the relay's `ready` frame and return its port.
     pub fn wait_ready(&mut self) -> Result<u16, WireError> {
+        if self.ready_seen {
+            return Err(WireError::Protocol("control_ready_repeated"));
+        }
         match self.next()? {
-            Some(RelayFrame::Ready { port }) if port != 0 => Ok(port),
+            Some(RelayFrame::Ready { port }) if port != 0 => {
+                self.ready_seen = true;
+                Ok(port)
+            }
             Some(_) => Err(WireError::Protocol("control_ready_expected")),
             None => Err(WireError::EndedWithoutFinal),
         }
     }
 
-    /// Serve the relay until its final frame, which is returned after
-    /// [`RelayHost::finish`] was called with it.
+    /// Serve the relay until its final frame and the end of its output.
+    /// [`HostEnd::wait_ready`] must have returned first. The final report
+    /// is returned after [`RelayHost::finish`] was called with it; a frame
+    /// after it is a protocol violation.
     pub fn serve(&mut self, host: &dyn RelayHost) -> Result<FinalReport, WireError> {
+        if !self.ready_seen {
+            return Err(WireError::Protocol("control_ready_expected"));
+        }
         loop {
             let Some(frame) = self.next()? else {
                 return Err(WireError::EndedWithoutFinal);
@@ -350,7 +372,12 @@ impl<R: BufRead, W: Write> HostEnd<R, W> {
                 }
                 RelayFrame::Final(last) => {
                     host.finish(&last);
-                    return Ok(last);
+                    // The relay exits after its final frame; anything more
+                    // is a defect.
+                    return match read_line(&mut self.reader)? {
+                        None => Ok(last),
+                        Some(_) => Err(WireError::Protocol("control_frame_after_final")),
+                    };
                 }
             }
         }
@@ -620,6 +647,41 @@ mod tests {
             end.wait_ready(),
             Err(WireError::Protocol("control_ready_expected"))
         );
+    }
+
+    #[test]
+    fn serve_needs_ready_first_and_the_end_of_output_after_final() {
+        let host = LocalBudget::new(1);
+        // Without wait_ready, serve refuses to start.
+        let bytes = frames(&[READY, RelayFrame::Final(FinalReport::default())]);
+        let mut end = HostEnd::new(&bytes[..], AnswerSink::new(Vec::new()));
+        assert_eq!(
+            end.serve(&host),
+            Err(WireError::Protocol("control_ready_expected"))
+        );
+        // ready, then wait_ready again.
+        let mut end = HostEnd::new(&bytes[..], AnswerSink::new(Vec::new()));
+        end.wait_ready().unwrap();
+        assert_eq!(
+            end.wait_ready(),
+            Err(WireError::Protocol("control_ready_repeated"))
+        );
+        // Anything after final.
+        let fin = RelayFrame::Final(FinalReport::default());
+        let (r, _, _) = serve(&[READY, fin.clone(), ask(1)], 1);
+        assert_eq!(r, Err(WireError::Protocol("control_frame_after_final")));
+        let (r, _, _) = serve(&[READY, fin.clone(), fin], 1);
+        assert_eq!(r, Err(WireError::Protocol("control_frame_after_final")));
+    }
+
+    #[test]
+    fn answers_must_be_canonical() {
+        for bad in [
+            r#"{"v":1,"type":"answer","id":1,"answer":"yes","reason":null}"#,
+            r#"{"v":1,"type":"answer","id":1.0,"answer":"yes"}"#,
+        ] {
+            assert_eq!(decode_answer(bad), Err(WireError::Shape), "{bad}");
+        }
     }
 
     #[test]

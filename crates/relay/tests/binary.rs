@@ -349,6 +349,25 @@ fn only_a_named_profile_widens_the_default_deny_policy() {
     assert!(err.contains("usage_profile_unknown"), "{err}");
 }
 
+/// Send a request that passes every local check, on its own thread,
+/// because it waits for the host's answer.
+fn request(port: u16, si: String) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let body = r#"{"model":"test-model-a","messages":[]}"#;
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        write!(
+            s,
+            "POST /v1/messages HTTP/1.1\r\nx-api-key: {si}\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    })
+}
+
 /// A relay started with an enrolment, its port, and its control pipes.
 struct Running {
     child: Child,
@@ -383,21 +402,7 @@ impl Running {
     /// Send a request that passes every local check, on its own thread,
     /// because it waits for the host's answer.
     fn request(&self) -> std::thread::JoinHandle<String> {
-        let (port, si) = (self.port, self.stand_in.clone());
-        std::thread::spawn(move || {
-            let body = r#"{"model":"test-model-a","messages":[]}"#;
-            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-            write!(
-                s,
-                "POST /v1/messages HTTP/1.1\r\nx-api-key: {si}\r\ncontent-length: {}\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-            let mut out = String::new();
-            let _ = s.read_to_string(&mut out);
-            out
-        })
+        request(self.port, self.stand_in.clone())
     }
 
     fn frame(&mut self) -> RelayFrame {
@@ -514,20 +519,23 @@ fn concurrent_asks_reach_the_host_in_order_through_host_end() {
     // The host's driver refuses any ask whose ID is not above the last one,
     // so this fails if two connections' asks are written out of order. The
     // host says no to all, so nothing is forwarded.
-    let r = Running::start(&[]);
-    let requests: Vec<_> = (0..16).map(|_| r.request()).collect();
-    let Running {
-        child,
-        stdin,
-        stdout,
-        ..
-    } = r;
-    let sink = AnswerSink::new(stdin.unwrap());
+    // The host reads the relay's whole output through HostEnd, from `ready`.
+    let si = stand_in();
+    let mut child = spawn(ARGS);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(enrolment("api-key", "none", &si, SECRET).as_bytes())
+        .unwrap();
+    stdin.flush().unwrap();
+    let sink = AnswerSink::new(stdin);
+    let mut end = HostEnd::new(BufReader::new(child.stdout.take().unwrap()), sink.clone());
+    let port = end.wait_ready().unwrap();
     let host = Arc::new(LocalBudget::new(0));
     let serving = {
-        let (sink, host) = (sink.clone(), host.clone());
-        std::thread::spawn(move || HostEnd::new(stdout, sink).serve(&*host))
+        let host = host.clone();
+        std::thread::spawn(move || end.serve(&*host))
     };
+    let requests: Vec<_> = (0..16).map(|_| request(port, si.clone())).collect();
     for t in requests {
         let resp = t.join().unwrap();
         assert!(resp.starts_with("HTTP/1.1 429"), "{resp}");

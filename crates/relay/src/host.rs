@@ -7,8 +7,8 @@ use mitzo_relay_control::{
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 /// What became of an ask, as the relay sees it.
@@ -88,17 +88,32 @@ impl Gate for Embedded {
     }
 }
 
+/// Frames waiting for the writer. A host that lets this many pile up has
+/// stopped reading: the channel closes and every later ask is refused.
+pub const FRAME_QUEUE: usize = 1024;
+
+/// How long stopping waits for the final frame to be written.
+pub const FINAL_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// The relay's end of an out-of-process channel: frames go out as lines on
 /// a writer (standard output), answers come back on a reader (standard
 /// input) that [`PipeHost::read_answers`] consumes.
 ///
-/// An ask waits at most the answer timeout. A yes that comes after it is
-/// reported to the host as [`NotForwarded::AnswerLate`]. An answer to an ask
-/// that was never sent, or answered twice, is a protocol violation: the
-/// channel closes and every later ask is refused.
+/// Frames are queued, in order, and written by one writer thread, so no
+/// caller ever blocks on the pipe. An ask therefore waits at most the answer
+/// timeout even if the host has stopped reading. A queue of
+/// [`FRAME_QUEUE`] unwritten frames, or a failed write, closes the channel.
+///
+/// A yes that comes after the timeout is reported to the host as
+/// [`NotForwarded::AnswerLate`]. An answer to an ask that was never sent, or
+/// answered twice, is a protocol violation: the channel closes and every
+/// later ask is refused.
 pub struct PipeHost {
-    out: Mutex<Box<dyn Write + Send>>,
     state: Mutex<PipeState>,
+    /// The output, until [`PipeHost::ready`] hands it to the writer thread.
+    out: Mutex<Option<Box<dyn Write + Send>>>,
+    /// Ends when the writer thread has stopped.
+    writer_done: Mutex<Option<Receiver<()>>>,
     answer_timeout: Duration,
 }
 
@@ -116,18 +131,62 @@ struct PipeState {
     waiting: HashMap<u64, SyncSender<Answer>>,
     timed_out: HashSet<u64>,
     late_yes: u64,
+    /// The writer thread's queue; `None` before `ready` and once closed.
+    queue: Option<SyncSender<RelayFrame>>,
     closed: bool,
     finished: bool,
+}
+
+impl PipeState {
+    /// Refuse every waiting ask and every later one. The output stays open
+    /// for reports and the final frame: the host may have stopped answering
+    /// (closed its end of our input) and still be reading.
+    fn close(&mut self) {
+        self.closed = true;
+        // Dropping the senders wakes each waiting ask.
+        self.waiting.clear();
+    }
+
+    /// The output has failed or is finished: write nothing more.
+    fn close_output(&mut self) {
+        self.queue = None;
+        self.close();
+    }
+
+    /// Queue one frame for the writer. Never blocks. Nothing is queued once
+    /// the final frame has been; a full or broken queue closes the channel.
+    fn send(&mut self, frame: RelayFrame) -> bool {
+        if self.finished {
+            return false;
+        }
+        let sent = match &self.queue {
+            Some(q) => match q.try_send(frame) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+            },
+            None => false,
+        };
+        if !sent {
+            self.close_output();
+        }
+        sent
+    }
 }
 
 /// The longest a relay waits for its host's answer, unless told otherwise.
 pub const DEFAULT_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
+fn write_frame(out: &mut dyn Write, frame: &RelayFrame) -> std::io::Result<()> {
+    out.write_all(wire::encode_relay(frame).as_bytes())?;
+    out.flush()
+}
+
 impl PipeHost {
     pub fn new(out: Box<dyn Write + Send>, answer_timeout: Duration) -> Arc<Self> {
         Arc::new(PipeHost {
-            out: Mutex::new(out),
             state: Mutex::new(PipeState::default()),
+            out: Mutex::new(Some(out)),
+            writer_done: Mutex::new(None),
             answer_timeout,
         })
     }
@@ -137,56 +196,44 @@ impl PipeHost {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Write one frame. Locks only the output, so it may be called with the
-    /// state locked (the lock order is state, then output).
-    fn write(&self, frame: &RelayFrame) -> bool {
-        let line = wire::encode_relay(frame);
-        let mut out = self.out.lock().unwrap_or_else(|p| p.into_inner());
-        out.write_all(line.as_bytes())
-            .and_then(|_| out.flush())
-            .is_ok()
-    }
-
-    /// Write one frame with the state locked, so it is ordered against the
-    /// final frame. A failed write means the host has gone: the channel
-    /// closes. Nothing is written once the final frame has been.
-    fn send_locked(&self, s: &mut PipeState, frame: &RelayFrame) -> bool {
-        if s.finished {
-            return false;
-        }
-        let ok = self.write(frame);
-        if !ok {
-            s.closed = true;
-            s.waiting.clear();
-        }
-        ok
-    }
-
-    /// Write one frame, closing the channel if that fails.
-    fn send(&self, frame: &RelayFrame) -> bool {
+    /// Tell the host the relay is listening, then start the writer. The
+    /// `ready` frame is written here, so a host that cannot be told stops
+    /// the start. Until this is called every ask is refused.
+    pub fn ready(self: &Arc<Self>, port: u16) -> std::io::Result<()> {
+        let taken = self.out.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let Some(mut out) = taken else {
+            return Err(std::io::Error::other("control_ready_repeated"));
+        };
+        write_frame(&mut *out, &RelayFrame::Ready { port })?;
+        let (tx, rx) = mpsc::sync_channel::<RelayFrame>(FRAME_QUEUE);
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let weak: Weak<PipeHost> = Arc::downgrade(self);
+        std::thread::Builder::new()
+            .name("mitzo-relay-control-out".into())
+            .spawn(move || {
+                let _done = done_tx;
+                for frame in rx {
+                    if write_frame(&mut *out, &frame).is_err() {
+                        // The host has gone: refuse what waits and what comes.
+                        if let Some(host) = weak.upgrade() {
+                            host.state().close_output();
+                        }
+                        return;
+                    }
+                }
+            })?;
+        *self.writer_done.lock().unwrap_or_else(|p| p.into_inner()) = Some(done_rx);
         let mut s = self.state();
-        self.send_locked(&mut s, frame)
-    }
-
-    /// Tell the host the relay is listening.
-    pub fn ready(&self, port: u16) -> std::io::Result<()> {
-        if self.send(&RelayFrame::Ready { port }) {
-            Ok(())
-        } else {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "control_ready_write_failed",
-            ))
+        if !s.finished {
+            s.queue = Some(tx);
         }
+        Ok(())
     }
 
     /// Stop taking answers: every waiting ask, and every later one, is
     /// refused.
     pub fn close(&self) {
-        let mut s = self.state();
-        s.closed = true;
-        // Dropping the senders wakes each waiting ask.
-        s.waiting.clear();
+        self.state().close();
     }
 
     /// Read answers until the input ends (`Ok`) or breaks the protocol
@@ -209,13 +256,12 @@ impl PipeHost {
             } else if s.timed_out.remove(&frame.id) {
                 if frame.answer == Answer::Yes {
                     s.late_yes += 1;
-                    let late = RelayFrame::Report(Report::request(
+                    s.send(RelayFrame::Report(Report::request(
                         frame.id,
                         Outcome::NotForwarded {
                             reason: NotForwarded::AnswerLate,
                         },
-                    ));
-                    self.send_locked(&mut s, &late);
+                    )));
                 }
             } else {
                 return Err(WireError::Protocol("control_answer_unknown_id"));
@@ -229,17 +275,17 @@ impl Gate for PipeHost {
     fn ask(&self, route: Route) -> (u64, Decision) {
         let (tx, rx) = mpsc::sync_channel(1);
         let id = {
-            // The ID is taken and the ask written in one step, so asks reach
-            // the host in the order of their IDs. Waiting for the answer
-            // holds no lock, so asks from several connections overlap.
+            // The ID is taken and the ask queued in one step, so asks reach
+            // the host in the order of their IDs. Queueing never blocks, and
+            // waiting for the answer holds no lock.
             let mut s = self.state();
-            if s.closed || s.finished {
+            if s.closed || s.finished || s.queue.is_none() {
                 return (0, Decision::Closed);
             }
             s.last_id += 1;
             let id = s.last_id;
             s.waiting.insert(id, tx);
-            if !self.send_locked(&mut s, &RelayFrame::Ask(Ask::request(id, route))) {
+            if !s.send(RelayFrame::Ask(Ask::request(id, route))) {
                 return (id, Decision::Closed);
             }
             id
@@ -265,20 +311,144 @@ impl Gate for PipeHost {
     }
 
     fn report(&self, report: &Report) {
-        self.send(&RelayFrame::Report(*report));
+        self.state().send(RelayFrame::Report(*report));
     }
 
     fn refused_locally(&self, refusal: &LocalRefusal) {
-        self.send(&RelayFrame::RefusedLocally(*refusal));
+        self.state().send(RelayFrame::RefusedLocally(*refusal));
     }
 
+    /// Queue the final frame, close the channel, and wait up to
+    /// [`FINAL_FLUSH_TIMEOUT`] for the writer to write it.
     fn finish(&self, last: &FinalReport) {
-        let mut s = self.state();
-        let mut last = *last;
-        last.late_yes = s.late_yes;
-        self.send_locked(&mut s, &RelayFrame::Final(last));
-        s.finished = true;
-        s.closed = true;
-        s.waiting.clear();
+        {
+            let mut s = self.state();
+            if s.finished {
+                return;
+            }
+            let mut last = *last;
+            last.late_yes = s.late_yes;
+            s.send(RelayFrame::Final(last));
+            s.finished = true;
+            // Dropping the queue lets the writer end after the final frame.
+            s.close_output();
+        }
+        let done = self
+            .writer_done
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(done) = done {
+            // Disconnected means the writer has stopped; a timeout means the
+            // host is not reading, and the relay stops anyway.
+            let _ = done.recv_timeout(FINAL_FLUSH_TIMEOUT);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// Takes the first write (the `ready` frame), then blocks for ever, as a
+    /// pipe whose reader has stopped reading.
+    #[derive(Default)]
+    struct Stuck {
+        wrote_ready: bool,
+    }
+
+    impl Write for Stuck {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.wrote_ready {
+                loop {
+                    std::thread::park();
+                }
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.wrote_ready = true;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_host_that_stops_reading_cannot_hold_an_ask_past_its_timeout() {
+        let host = PipeHost::new(Box::new(Stuck::default()), Duration::from_millis(200));
+        host.ready(1).unwrap();
+        for _ in 0..3 {
+            let t = Instant::now();
+            let (_, d) = host.ask(Route::Messages);
+            assert_eq!(d, Decision::Unanswered);
+            assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_full_queue_closes_the_channel_and_stopping_does_not_hang() {
+        let host = PipeHost::new(Box::new(Stuck::default()), Duration::from_millis(100));
+        host.ready(1).unwrap();
+        let report = Report::request(
+            1,
+            Outcome::Completed {
+                upstream_status: 200,
+            },
+        );
+        for _ in 0..FRAME_QUEUE + 2 {
+            host.report(&report);
+        }
+        assert_eq!(host.ask(Route::Messages), (0, Decision::Closed));
+        let t = Instant::now();
+        host.finish(&FinalReport::default());
+        assert!(t.elapsed() <= FINAL_FLUSH_TIMEOUT + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn nothing_is_asked_before_ready() {
+        let host = PipeHost::new(Box::new(Vec::new()), Duration::from_millis(100));
+        assert_eq!(host.ask(Route::Messages), (0, Decision::Closed));
+    }
+
+    /// Records every line written, shared with the test.
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_final_frame_is_written_before_finish_returns_and_is_last() {
+        let out = Shared::default();
+        let host = PipeHost::new(Box::new(out.clone()), Duration::from_millis(100));
+        host.ready(7).unwrap();
+        host.refused_locally(&LocalRefusal {
+            reason: mitzo_relay_control::LocalReason::CredentialExpired,
+        });
+        host.finish(&FinalReport::default());
+        host.report(&Report::request(
+            1,
+            Outcome::Completed {
+                upstream_status: 200,
+            },
+        ));
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        let kinds: Vec<String> = text
+            .lines()
+            .map(|l| match wire::decode_relay(l).unwrap() {
+                RelayFrame::Ready { .. } => "ready".to_string(),
+                RelayFrame::RefusedLocally(_) => "refused_locally".to_string(),
+                RelayFrame::Final(_) => "final".to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds, ["ready", "refused_locally", "final"]);
     }
 }
