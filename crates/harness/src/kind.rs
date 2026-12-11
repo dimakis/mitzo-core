@@ -29,14 +29,74 @@ impl std::fmt::Display for HarnessKind {
 }
 
 /// The manifest's `harness {kind, version, digest}`: one pinned build.
+/// Deserializing applies [`HarnessIdentity::validate`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawIdentity")]
 pub struct HarnessIdentity {
     pub kind: HarnessKind,
     /// The harness's own version string, for example `2.1.322`.
     pub version: String,
-    /// The digest of the binary that runs, as `sha256:<64 hex>`.
+    /// The digest of the binary that runs, as `sha256:<64 lower-case hex>`.
     pub digest: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawIdentity {
+    kind: HarnessKind,
+    version: String,
+    digest: String,
+}
+
+impl TryFrom<RawIdentity> for HarnessIdentity {
+    type Error = String;
+
+    fn try_from(r: RawIdentity) -> Result<Self, String> {
+        HarnessIdentity::new(r.kind, r.version, r.digest)
+    }
+}
+
+impl HarnessIdentity {
+    /// An identity that passes [`HarnessIdentity::validate`].
+    pub fn new(kind: HarnessKind, version: String, digest: String) -> Result<Self, String> {
+        let id = HarnessIdentity {
+            kind,
+            version,
+            digest,
+        };
+        id.validate()?;
+        Ok(id)
+    }
+
+    /// The version is 1 to 64 characters of `[0-9A-Za-z.+-]`, and the
+    /// digest is `sha256:` and 64 lower-case hex digits.
+    pub fn validate(&self) -> Result<(), String> {
+        let v = &self.version;
+        if v.is_empty()
+            || v.len() > 64
+            || !v
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+        {
+            return Err(format!(
+                "harness version {v:?} is not [0-9A-Za-z.+-]{{1,64}}"
+            ));
+        }
+        match self.digest.strip_prefix("sha256:") {
+            Some(hex)
+                if hex.len() == 64
+                    && hex
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)) =>
+            {
+                Ok(())
+            }
+            _ => Err(format!(
+                "harness digest {:?} is not sha256:<64 lower-case hex>",
+                self.digest
+            )),
+        }
+    }
 }
 
 /// The model API a harness speaks to its model provider, through the relay.
@@ -106,19 +166,35 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    /// Every capability by name. The destructuring has no `..`, so a field
+    /// added to the struct fails to compile until it is listed here, and the
+    /// manifest check can never miss one.
     fn named(&self) -> [(&'static str, bool); 11] {
+        let Capabilities {
+            steer,
+            steer_answered,
+            native_resume,
+            resume_across_accounts,
+            sub_agents,
+            in_band_tools,
+            interrupt_stops_tools,
+            gate_hook,
+            gate_permission,
+            reports_usage,
+            reports_compaction,
+        } = *self;
         [
-            ("steer", self.steer),
-            ("steer_answered", self.steer_answered),
-            ("native_resume", self.native_resume),
-            ("resume_across_accounts", self.resume_across_accounts),
-            ("sub_agents", self.sub_agents),
-            ("in_band_tools", self.in_band_tools),
-            ("interrupt_stops_tools", self.interrupt_stops_tools),
-            ("gate_hook", self.gate_hook),
-            ("gate_permission", self.gate_permission),
-            ("reports_usage", self.reports_usage),
-            ("reports_compaction", self.reports_compaction),
+            ("steer", steer),
+            ("steer_answered", steer_answered),
+            ("native_resume", native_resume),
+            ("resume_across_accounts", resume_across_accounts),
+            ("sub_agents", sub_agents),
+            ("in_band_tools", in_band_tools),
+            ("interrupt_stops_tools", interrupt_stops_tools),
+            ("gate_hook", gate_hook),
+            ("gate_permission", gate_permission),
+            ("reports_usage", reports_usage),
+            ("reports_compaction", reports_compaction),
         ]
     }
 
@@ -285,10 +361,27 @@ mod tests {
     }
 
     #[test]
-    fn identity_refuses_unknown_fields() {
-        let ok = r#"{"kind":"claude-code","version":"2.1.322","digest":"sha256:00"}"#;
-        assert!(serde_json::from_str::<HarnessIdentity>(ok).is_ok());
-        let extra = r#"{"kind":"codex","version":"1","digest":"d","path":"/x"}"#;
-        assert!(serde_json::from_str::<HarnessIdentity>(extra).is_err());
+    fn identity_refuses_unknown_fields_and_bad_values() {
+        let digest = format!("sha256:{}", "ab".repeat(32));
+        let ok = format!(r#"{{"kind":"claude-code","version":"2.1.322","digest":"{digest}"}}"#);
+        let id = serde_json::from_str::<HarnessIdentity>(&ok).unwrap();
+        assert_eq!(id.digest, digest);
+        let extra = format!(r#"{{"kind":"codex","version":"1","digest":"{digest}","path":"x"}}"#);
+        assert!(serde_json::from_str::<HarnessIdentity>(&extra).is_err());
+        for (version, digest) in [
+            ("2.1.322", "sha256:00".to_string()),
+            ("2.1.322", format!("sha256:{}", "AB".repeat(32))),
+            ("2.1.322", format!("md5:{}", "ab".repeat(32))),
+            ("", digest.clone()),
+            ("1 2", digest.clone()),
+        ] {
+            let bad =
+                format!(r#"{{"kind":"claude-code","version":"{version}","digest":"{digest}"}}"#);
+            assert!(
+                serde_json::from_str::<HarnessIdentity>(&bad).is_err(),
+                "{bad}"
+            );
+            assert!(HarnessIdentity::new(HarnessKind::ClaudeCode, version.into(), digest).is_err());
+        }
     }
 }
