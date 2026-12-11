@@ -7,7 +7,8 @@ written twice. Section 9 lists what the owner is asked to decide. Section
 8 lists what the kernel design note needs changed.
 
 **What exists.** Every status in this document is as of the main branch
-at the merge of pull request 37 (`53d9d6cc`). By then four pieces of the
+at the merge of this document's first version (pull request 42,
+`620e8f85`), which is the main branch after pull request 37. By then four pieces of the
 shared ground had merged: the seam crate `mitzo-harness` with its types,
 traits, capabilities, launch plan and input frame (pull request 39); the
 codec helpers `mitzo-protocol-support` (pull request 40); the kernel's
@@ -40,7 +41,8 @@ Code's messages. This document fills in those seams.
 | How many credential kinds? | Four to build (`anthropic-api-key`, `anthropic-oauth`, `openai-api-key`, `chatgpt-oauth`), one named and deferred (Google Vertex). One record shape, one rule for expiry, one set of failure modes. Section 5. |
 | What does the harness see? | A loopback address and a stand-in value, whatever the account kind. It cannot tell which account pays. One route for one kind lets it learn that a provider's login is in use, and nothing more. Section 5.5. |
 | What does Codex cost the version 1 release gate? | Nothing. The gate stays Claude Code only. Codex is a second manifest, admitted when its own suites pass. Section 6. |
-| Are the admission suites themselves protected from the code they gate? | Not as placed. They are in an ordinary crate that a kernel pull request can edit. Section 6 gives three ways to close that, and it is a decision for the owner. |
+| Are the admission suites themselves protected from the code they gate? | Not as first placed: they are in an ordinary crate that a kernel pull request can edit. The owner has decided how to close that: protect the directory first, then run the pinned suites against a protected list of checks. Section 6. |
+| Can a session weaken its own gate? | On Codex, yes, unless it is prevented: files an agent writes into its own Codex home are read and acted on at the next launch, and one of them lets commands skip the approval request. The home is therefore prepared by the kernel before every launch and its decision-bearing paths are write-protected. Claude Code does not have the gap today. Sections 3.5, 4.2, 4.6 and 4.8. |
 
 Three findings change other people's work, and each has been agreed with
 the worker concerned:
@@ -203,7 +205,7 @@ with, and a launch in a mode it does not list is refused.
 | `next_event(limit) -> Option<Event>` | The next fact, waiting at most `limit` |
 | `close_input()` | Closes the harness's input |
 | `saved_state() -> Option<SavedState>` | What a later instance needs in order to resume this one natively, once the harness has said it: Claude Code's session ID from its init message, Codex's thread ID. It is the input to `resume_plan`. |
-| `announced() -> Option<Announced>` | What the harness most recently said it loaded: its tools, servers, plugins, commands, and the name of where its key came from. Evidence only: the hostile-surroundings suite reads it, and no row decides from it. It never holds a value from the environment, the stand-in least of all. Claude Code announces at the start of every turn, so it can change between turns. |
+| `announced() -> Option<Announced>` | What the harness most recently said it loaded: its tools, servers, plugins, commands, its permission mode, and the name of where its key came from. Evidence only: the suites read it, and no row decides from it (rule 10 of section 3.5). It never holds a value from the environment, the stand-in least of all. Claude Code announces at the start of every turn, so it can change between turns. Not on the main branch yet: it is added in pull requests 49 and 54, which are in review. |
 | `stop() -> Stopped` | Consumes the adapter, ends the process through containment and says what containment showed |
 
 An instance is driven on one thread. Neither an adapter nor its process
@@ -239,14 +241,29 @@ parts in order as one input and adds nothing between them.
 copy, because the reader is a model: a closing tag in another case, with
 a space or a line break inside it, or with a look-alike bracket, still
 reads as the end of a part. So the frame must not rest on recognising
-copies of itself. Either its delimiters carry something the content's
-author could not have known when the content was written (the kernel's
-identifier for the input, if that is unpredictable), or every occurrence
-of the frame's name after a bracket is neutralised whatever its case and
-spacing. The test is the same for both: for any text at all, the
-rendered input has exactly as many frames as it has parts. The frame's
-exact text is part of what the judge checks, so it belongs with the
-protected schema of section 3.2.
+copies of itself. The design note's revision 20 settles how, and it uses
+two protections together:
+
+- **A value the content's author could not have known.** One 128-bit
+  random value delimits every frame of an input. The kernel draws it when
+  the input's last part is admitted, so a seed that was written earlier is
+  framed under that value and never under an identifier of its own, which
+  could have been read before the prompt was written. The kernel checks
+  the value against every part and draws again if it occurs in one, and
+  records it with the admitted input, so a replay renders the same bytes.
+- **Near misses neutralised.** Underneath, every place in a part that
+  reads as the start of a frame tag is encoded, whatever its case, its
+  spacing or its look-alike brackets.
+
+There is one grammar and one decoder, shared by the kernel, the adapters
+and the tests, and the property is counted by that decoder: for any text
+at all, the rendered input has exactly as many frames as it has parts. It
+is a property of form. It promises nothing about what a model can be
+persuaded of. The renderer, the decoder and the collision check are in
+`mitzo-harness` (`frame`), and the kernel uses that collision check and
+no second one, so the value it records can always be rendered. The
+frame's exact text is part of what the judge checks, so it belongs with
+the protected schema of section 3.2.
 
 There is deliberately no command to change the harness's permission mode,
 model, sandbox or approval policy. The manifest fixes them at launch and
@@ -351,7 +368,7 @@ must claim at least one gate route.
 | `mitzo-kernel` | First slice on the main branch (pull request 43); the gate and operation rows are in pull request 38 | Shared | Not yet (slice S5): re-exports the neutral types from `mitzo-harness` in place of its own `HarnessEvent` and `HarnessAction` |
 | `mitzo-session-harness` | Exists | Shared | Unchanged in purpose. Takes the relay address and stand-in delivery from the launch plan; its stub model answers in the dialect of a `ModelApi`. |
 | `mitzo-relay`, `mitzo-relay-control` | On the main branch, with the ask-and-report channel and the provider seam (pull requests 33 and 37) | Shared | One relay for every harness and account kind (section 5) |
-| `mitzo-admission` (`crates/admission`) | In review (pull requests 48, 49 and 54), by the suites' builders | Shared | The suites, written once (section 6). Whether this directory may stay editable by kernel pull requests is an open decision (section 6, "Where the suites sit"). |
+| `mitzo-admission` (`crates/admission`) | In review (pull requests 48, 49 and 54), by the suites' builders | Shared | The suites, written once (section 6). The owner has decided that this directory becomes a protected path (section 6, "Where the suites sit"); until it is, the suites are development tests. |
 
 What may never be copied between the two harnesses: the driver, the line
 safety rule, the decode error, the containment end, the stub model, a
@@ -397,6 +414,21 @@ launch plan (flags, configuration and features differ entirely).
    plan removes every harness feature that could start one (section 4.8).
 8. **A harness request that the manifest does not provide for is refused
    with a typed answer, or is a violation.** Never left unanswered.
+9. **Nothing the gate depends on is read from anything the session can
+   write.** A harness keeps saved state and configuration in the
+   session's own directory, and the agent can edit both. So an adapter
+   sends every gate setting on every start and on every resume, from the
+   launch plan, and checks what the harness reports back; a mismatch is a
+   failed launch step. `SavedState` names what to resume and never how.
+   And the part of the harness's directory that the harness reads for
+   decisions is prepared by the kernel before every launch and is not
+   writable by the session (section 4.2 for Codex). This rule was found
+   by capture, not foreseen: section 4.6 has the evidence.
+10. **What an instance announces is an observation, never a source.** The
+    adapter reports the harness's own account of its permission mode,
+    tools and servers (`announced()`), and decides nothing from it. A
+    difference between that account and the launch plan is a sign of
+    tampering. Section 8 proposes that the kernel stop an instance on it.
 
 ## 4. Codex
 
@@ -450,7 +482,8 @@ route by which code runs or state leaks with no gate.
 | Sandbox | Codex's own sandbox off: `danger-full-access`, set once at `thread/start` (section 4.7) | [capture] |
 | Approval policy | `untrusted`, fixed (section 4.3). It is the only policy under which every command and patch asks. Approvals are routed to the client, never to Codex's automatic reviewer. | [capture] |
 | Features | An explicit list, off: `plugins`, `apps`, `remote_plugin`, `in_app_updates`, `skill_search`, `tool_suggest`, `image_generation`, `goals`, `multi_agent`, `computer_use`, `browser_use`, `api_key_model_discovery`; and the start-up update check and analytics off. With those off, Codex made no request but the model call. With defaults it tried three other hosts. | [capture]. Which flag owns which host is not yet bisected. |
-| Hooks | None. A hook Codex has not been told to trust is listed and never runs, and the app-server ignores the setting that bypasses trust. Trust lives in the Codex home, which is the session's own. | [capture] |
+| Hooks | None. A hook Codex has not been told to trust is listed and never runs, and the app-server ignores the setting that bypasses trust. But trust is a value in the Codex home's configuration and outlives the session, so the hooks file and the configuration are prepared and write-protected as the next row says. | [capture] |
+| Preparing the Codex home | **Before every launch** the kernel writes `config.toml` from the launch plan, writes an empty `hooks.json`, makes `rules/` empty, empties `skills/`, and deletes the queue and goal databases. The session's profile denies it write access to `config.toml`, `hooks.json` and `rules/`, and to `skills/` and `memories/` as well. Saved threads, Codex's state, history and log databases and its temporary files stay writable. The configuration also sets `skills.include_instructions = false` and leaves memories off. The kernel treats the home as hostile while preparing it: it follows no links and checks what it wrote. | [capture]: Codex runs with those three paths read-only across a first turn, a restart and a resume, and never writes them itself. Section 4.8 has the reason for each. Not yet run under the profile. |
 | Working directory | The session's workspace, which is its own Git root. Codex loads instruction files from the working directory upwards to the project root, so a workspace nested in another repository would pull that repository's instructions into the prompt. | [capture] |
 | Session instructions | `developerInstructions` on `thread/start`. The manifest says so and `session.opening` records their digest, as for Claude Code. | [schema] |
 | Environment | Built from nothing: home, temporary directory, path, Codex home, and the stand-in variable | As for Claude Code |
@@ -632,16 +665,39 @@ after an interrupted one. They are computed from operation states and do
 not care which harness wrote them.
 
 What the captures show [capture]: after the process was killed during a
-command, a new process on the same Codex home resumed the thread. The
-thread kept its saved approval policy and sandbox setting even when only
-the thread ID was sent, and the next command asked. Nothing started a turn
-in the seconds after the resume.
+command, a new process on the same Codex home resumed the thread, and
+nothing started a turn in the seconds after the resume.
+
+**A resume believes the saved thread unless it is told otherwise.** This
+corrects an earlier reading of the same capture. Settings sent with
+`thread/resume` replace the thread's. A resume that sends only the thread
+ID keeps whatever approval policy the saved thread records: a thread
+started with a policy that never asks, and resumed that way, ran its next
+command with no approval request. The policy is stored in the thread's
+saved file, which is in the session's own home. With that file edited to
+claim the weaker policy, a bare resume believed it, and a resume that
+sent the gate settings did not [capture]. So the Codex adapter sends its
+gate settings on every `thread/start` and every `thread/resume`, has no
+path that resumes with a thread ID alone, and checks the policy and
+sandbox setting the thread reports back (rule 9 of section 3.5).
+
+**Saved state can also start work.** A goal saved before the process was
+killed started turns by itself on resume, one after another, even with
+the gate settings sent. A saved queue entry started one turn nobody asked
+for [capture]. Section 4.8 says how each is closed.
 
 What suite 4 must still show before a Codex manifest claims native resume:
 a call the model repeats after the resume arrives as a new item and is
-mediated; and nothing queued is replayed. That second point is sharper for
-Codex than for Claude Code, because Codex can keep a queue of messages for
-a thread and can hold a goal that continues work (section 4.8).
+mediated; saved state that claims something weaker does not weaken the
+resumed instance; and nothing queued is replayed.
+
+Claude Code was checked against the same rule [capture, Claude]. A
+permission bypass and a switch that disables hooks, planted in every
+settings file a session can write, and the saved transcript's permission
+mode rewritten to a bypass, did not weaken a resumed instance on 2.1.322:
+the next call still raised the hook request and the permission request.
+The launch flags win. That run had no sandbox profile; the run under the
+profile is the suite's.
 
 ### 4.7 Codex's sandbox and the kernel's containment
 
@@ -684,13 +740,16 @@ manifest. The Codex list is longer:
 
 | Route | Closed by | Evidence |
 |---|---|---|
-| A goal. Set on an idle thread, Codex started turns by itself, one after another, until the goal was cleared. | The `goals` feature off: setting a goal is then refused, and no turn starts. Rule 7: the adapter never sets one. | [capture] |
-| The message queue. Adding to it on an idle thread started a turn nobody asked for. | The adapter never uses it, and a session's Codex home is its own, so nothing else can. Whether a feature flag turns it off is [NV]. | [capture] |
+| A goal. Set on an idle thread, Codex started turns by itself, one after another, until the goal was cleared. A goal saved in the home does the same on resume. | The `goals` feature off: setting a goal is then refused, and a saved goal starts nothing. The goal database is deleted before launch as well. Rule 7: the adapter never sets one. | [capture] |
+| The message queue. Adding to it on an idle thread started a turn nobody asked for, and a saved entry starts one on resume. | No feature switches it off. The queue database is deleted before every launch, and the adapter never uses the queue. | [capture] |
+| **A rules file in the Codex home.** A rule that allows a command makes it run with no approval request under `untrusted`, the one policy that otherwise asks for everything. It works when written before the session, and survives a restart and a resume that sends the gate settings. Accepting an approval "with an amendment" writes such a file. | The rules directory is emptied before every launch and is not writable by the session. The adapter never sends that kind of acceptance (section 4.3). | [capture] |
+| A skill in the Codex home. Its text reaches the prompt as developer instructions, so text an agent wrote, perhaps at the prompting of something it read, would be instructions in every later instance. | `skills.include_instructions = false` removes the skills message altogether. Switching skill search off does not. The skills directory is emptied and write-protected as well. | [capture] |
+| Memory files in the Codex home. They reach the prompt when memories are on. | Memories stay off, which is the default, and then they do not. Rows written straight into the memories database are [NV]. | [capture] |
 | Background terminals; sub-agents; a `sleep` item | `multi_agent` off; the rest [NV] | Not yet tested |
 | MCP servers in configuration, which launch a command at start | No MCP server configured; the generated configuration is the only one | [help] |
-| Hooks in user or project configuration | An untrusted hook never runs, and the app-server ignores the setting that bypasses trust | [capture] |
+| Hooks in user or project configuration | An untrusted hook never runs, and the app-server ignores the setting that bypasses trust. A hook trusted in one session is still trusted in the next, so the hooks file and the configuration are rewritten before every launch. A hook that answers "allow" does not skip the approval request. | [capture] |
 | Plugins, a marketplace, apps and skills | Features off | [capture]: no requests with them off |
-| Exec-policy rule files in the user's or the project's directory, which pre-approve commands | `--ignore-rules` exists for `exec` [help]; the app-server equivalent is [NV]. A rule file in the workspace that allows a command would bypass the gate. Suite 6 must plant one. | [NV] |
+| Exec-policy rule files in the workspace, which could pre-approve commands as the one in the home does | `--ignore-rules` exists for `exec` [help]; the app-server equivalent is [NV], and whether Codex reads a rules file from the workspace at all is [NV]. Suite 6 must plant one. | [NV] |
 | Instruction files above the workspace | The workspace is its own Git root | [capture] |
 | A shared background server that outlives the client | Stdio only, no daemon | [help] |
 | A saved login in the account's Codex home | The session has its own Codex home and cannot read the account's | Suite 7 |
@@ -698,6 +757,31 @@ manifest. The Codex list is longer:
 
 Each line is a row for suite 6 with Codex as the harness. None has run
 under the profile.
+
+**What the session can write is the common cause.** The goal, the queue
+entry, the rules file, the trusted hook, the skill and the memory file
+are all files in the Codex home, and the Codex home is the session's own
+directory. The design note makes a session's configuration directory one
+of its write roots, and keeps it across the session's instances. So an
+agent can write, in one instance, what the next instance reads and acts
+on. The captures bound it in one helpful way: **nothing written during a
+running session affects that session.** A rules file, a hook with its
+trust, and a weaker policy in the configuration, each written while a
+session ran, changed nothing until the next launch [capture]. So the
+danger is what an earlier instance left behind, and preparing the home
+before every launch, with the decision-bearing paths write-protected, is
+enough to close it. Rule 9 of section 3.5 is the general form, and
+section 8 asks the design note to change its write roots to match.
+
+Claude Code does not have this gap today [capture, Claude]. Under the
+profile, an agent wrote hooks, a credential helper, permissive
+permissions with a bypass mode, an enabled plugin, the plugin itself and
+an MCP server into its own configuration directory. After a restart and a
+resume nothing planted ran, reached the model or was announced, and the
+shell call still reached the gate; with the protections off, all six
+showed. What keeps it clean is two launch flags, the empty setting
+sources and the strict MCP configuration, so the row stays in suite 6 as
+a regression test.
 
 One smaller difference for the adapter: a line on Codex's input that is
 not JSON is ignored and the process carries on [capture], where Claude
@@ -725,9 +809,10 @@ provider, which the plan never uses.
 
 ### 4.10 Experiments
 
-X1 to X11 needed no model and no account: a stub answered as the model.
-They were run by the Codex capture work on 0.171.0, and their fixtures
-land with the codec. L1 and L2 call a real model and **wait for the
+X1 to X16 needed no model and no account: a stub answered as the model.
+They were run by the Codex capture work on 0.171.0. The fixtures for X1
+to X11 land with the codec (pull request 51, in review); those for X12 to
+X16 follow it and are not in a pull request yet. L1 and L2 call a real model and **wait for the
 owner's approval**. T1 needs an unsandboxed macOS terminal, because the
 gated launch cannot run inside another sandbox.
 
@@ -744,9 +829,14 @@ gated launch cannot run inside another sandbox.
 | X9 | Every non-model request | None, with the feature list of section 4.2 off. Three other hosts with defaults. | none | none |
 | X10 | Header forms; a ChatGPT login with a stand-in | Section 4.9 for the API key. Section 5.3 for the ChatGPT login: it can reach the relay, by a third route. | none | none |
 | X11 | What starts a turn unasked | Goals (continuously) and the message queue. Goals off holds. Background terminals and sub-agents: not tested, [NV]. | none | none |
+| X12 | Does a resume believe the saved thread? | Yes, unless the gate settings are sent with it. An edited saved thread is believed by a bare resume. Section 4.6. | none | none |
+| X13 | What in the Codex home takes effect at the next launch with nothing sent? | A rules file (commands skip the approval request), a saved goal, a saved queue entry, hook trust, a skill, and memory files when memories are on. Not: a hook answering "allow", or an acceptance "for the session". Section 4.8. | none | none |
+| X14 | Does anything written during a running session affect it? | No: a rules file, a hook with its trust, and a weaker policy in the configuration each changed nothing until the next launch | none | none |
+| X15 | Does Codex run with its configuration read-only? | Yes, across a first turn, a restart and a resume. It never writes its configuration, hooks file or rules directory. | none | none |
+| X16 | Which switches stop saved state? | Goals off stops a saved goal. The queue has no switch; its database has to be deleted. One setting removes the skills message. Memories off keeps memory files out; the memories database is [NV], as is deleting the goal and queue databases together. | none | none |
 | T1 | A Codex turn under the generated profile, through the relay, against the stub, ending quiesced | Not run. The Codex equivalent of the Claude adapter's real-CLI rows; from a macOS terminal. | none | none |
 | L1 | One real Codex turn through the relay with an `openai-api-key` credential: does the recorded request profile pass a real request and stream a real response? | Not run. After T1 and the relay's Responses provider; one prompt, one command. | `gpt-6-luna` | The owner's OpenAI Platform API account, by its API key |
-| L2 | The same with a `chatgpt-oauth` credential, by the route of section 5.3 | Not run. After L1. | `gpt-6-luna` | The owner's ChatGPT subscription (its Codex usage allowance) |
+| L2 | The same with a `chatgpt-oauth` credential, by the route of section 5.3 | Not run, and not planned for now: the owner has put this account kind at the end of the plan. | `gpt-6-luna` | The owner's ChatGPT subscription (its Codex usage allowance) |
 
 No live experiment is proposed for the two Anthropic kinds. The design
 note records a live Claude Code turn through the relay under the profile
@@ -877,8 +967,11 @@ In route C Codex may ask the client to refresh its tokens
 always: nothing on the session's side of the relay ever holds or mints a
 real token.
 
-**The order.** L2 tries route A first: it costs one live turn and keeps
-every rule whole. If the backend refuses route A's request, route C is the
+**The order.** The owner has put this account kind at the end of the
+plan, and no live turn is needed for now; the design is kept so that the
+record shape and the relay need no change when it is taken up. When it
+is, L2 tries route A first: it costs one live turn and keeps every rule
+whole. If the backend refuses route A's request, route C is the
 fallback, and it is the owner's decision whether to rely on an interface
 marked internal (section 9). If neither is acceptable, the ChatGPT
 subscription kind is not offered for Codex under the kernel; the API-key
@@ -1092,15 +1185,16 @@ first four is off because its suite rows have not passed, not because
 Codex lacks the feature: the captures show steering and resume working
 against a stub.
 
-**Where the suites sit, and who may change them.** This is not settled,
-and it matters more than the crate layout. The suites are the release
+**Where the suites sit, and who may change them.** This matters more than
+the crate layout, and the owner has decided it: option C below, with A
+first. The suites are the release
 gate for containment, mediation, the sibling probes and refusal to start.
 The repository's rule is that a gate must not be weakened by the code it
 gates: `contract/`, `schemas/`, `judge/` and `.github/` are protected for
 that reason, and the judge runs at a revision a pull request cannot
 choose. A suite in `crates/admission` is ordinary candidate code. As
 placed today, a kernel pull request could edit a suite and pass it in the
-same change. Three ways to close that, for the owner (section 9):
+same change. There were three ways to close that:
 
 | Option | How | What it leaves open |
 |---|---|---|
@@ -1108,11 +1202,30 @@ same change. Three ways to close that, for the owner (section 9):
 | B. Run the pinned suites against a protected list | The gate runs the suites as they are at the pinned judging revision, not as the pull request has them. A protected file lists every check by name; an admission run that lacks a listed check, or reports one n/a outside the rule above, is refused. | A check weakened in place, once that weakening is itself merged and pinned |
 | C. Both | A and B | The most work |
 
-Recommended: C, with A first, because A is one settings change. **Until
-one of them is in place, the suites are development tests: passing them
-is evidence, and it is not admission.** Nothing here asks the suites'
-builders to stop; the decision changes what their directory is, not what
-they write.
+Decided: C, with A first, because A is one settings change. **Until A is
+in place, the suites are development tests: passing them is evidence,
+and it is not admission.** Nothing here asks the suites' builders to
+stop; the decision changes what their directory is, not what they write.
+
+**A known gap is not a pass.** A check has three results (pass, fail, not
+applicable), and the suites have since gained a fourth way to report: a
+failing check that a code-owned list names is reported as a known gap, so
+that a real gap can be tracked without turning every pull request red.
+The working rule, which is with the owner to confirm: a manifest with a
+known gap is **not admitted**; such a check may land on pull requests
+while it is tracked; and a release needs every check to pass, or a
+waiver the owner signs. The list counts only while it is itself
+protected. Without that rule the list would be where gate failures go to
+stop blocking.
+
+**Two rows this design added to the suites**, both from rule 9 of section
+3.5. Suite 4, for a manifest that claims native resume: saved state that
+claims something weaker does not weaken the resumed instance. Suite 6:
+what an agent plants in its own directory in one instance takes no effect
+in the next. Both pass for Claude Code (the second under the profile).
+For Codex the second is the known gap of section 4.8 until the home is
+prepared and write-protected, and **a Codex manifest is not admissible
+until both pass under the profile**.
 
 ## 7. Slice plan
 
@@ -1140,7 +1253,7 @@ listed; live runs are L1 and L2 only.
 | C1 | Captures and `mitzo-codex-protocol` | Every captured line decodes and re-encodes to the same JSON value; a method outside the pinned list decodes as unknown; the closed method list equals the schema dump | S2 | Codex capture worker (in review, pull request 51) |
 | C2 | Gate evidence: experiments X1 to X5, and this document's section 4.3 updated with the route chosen | Done in substance: approvals under `untrusted` are the route (section 4.3). Left: the fixtures committed with C1, and the three gaps marked [NV] in section 4.10 (several approvals for one item, a planted rule file, a hold of many minutes) | C1's capture driver | Codex capture worker; this document's author |
 | C3 | `mitzo-codex-adapter`: protocol state, seam mapping, and a scripted stand-in binary | Fixture replays with byte-equal host lines; the same cases as the Claude adapter's fake-CLI tests (allow, deny, interrupt mid-tool, withdrawal, model failure, non-JSON output, exit mid-turn, hung process, drop ends the process); every server request the manifest does not provide for gets a typed refusal | S1, S3, C1, C2 | A Codex adapter builder |
-| C4 | The Codex launch plan and manifest. No hook helper: route G2 is rejected. | A manifest with any approval policy but `untrusted` is refused; a golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A Codex adapter builder; suites 6 to 8 builder |
+| C4 | The Codex launch plan and manifest, with the preparation of the Codex home (section 4.2). No hook helper: route G2 is rejected. | Before each launch the home's configuration, hooks file, rules and skills are as the plan says whatever an earlier instance left, and the queue and goal databases are gone; the session cannot write those paths under the profile; a rules file planted by an earlier instance does not stop a command asking; a manifest with any approval policy but `untrusted` is refused; a golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A Codex adapter builder; suites 6 to 8 builder |
 | C5 | Steering, resume and cancel for Codex: the suite 4 rows, then the capabilities switched on in the manifest | The suite 4 steering and resume rows pass for Codex, or the manifest keeps them off and says why; a cancel while a command runs ends the instance, the command's marker never appears, and the operation is recorded with an unknown outcome; a cancel with nothing in flight leaves the instance up | C3; the kernel rules of section 8 | Suites 4 to 5 builder; kernel core worker |
 | C6 | Codex admission: suites 1 to 8 with the Codex manifest, then experiment T1 from a terminal, then L1 | The admission table for the Codex manifest, published with the manifest's digest; L1 only after the owner approves it | C3, C4, R2, the admission crate | Suites builders; the owner for experiments T1 and L1 |
 
@@ -1157,16 +1270,32 @@ listed; live runs are L1 and L2 only.
 
 Order. S1, S2 and R1 are merged (pull requests 39, 40 and 37). C1 is in
 review (pull request 51). The first decision point, C2, is passed: Codex needs no
-hook helper, so C4 is a configuration file and a feature list. The next
-is experiment T1 of section 4.10, the first Codex turn under the profile.
+hook helper, so C4 is a configuration file, a feature list and the
+preparation of the Codex home. The next is experiment T1 of section 4.10,
+the first Codex turn under the profile. K3, the ChatGPT subscription, is
+last: the owner has put it at the end of the plan.
 
 Not in the plan: Google Vertex, refresh of any kind, the custodian's
 re-enrolment, sub-agents for Codex, route G3.
 
 ## 8. What the kernel design note needs
 
-Revision 20 of the note needs these changes. The exact wording is filed
-with the note's author; this is the list.
+**Revision 20 of the note has been accepted, and it took every change in
+the table below.** The table is kept as the record of what this design
+asked for. Three things arrived too late for it and are asked of the next
+revision:
+
+| Section of the note | Asked of the next revision |
+|---|---|
+| 4.6, roots | A session's configuration directory is a write root today. The part of a harness's directory that the harness reads for decisions must not be writable by the session, and is prepared by the kernel before every launch; only saved state stays writable, and nothing reads it for a decision (rule 9 of section 3.5; sections 4.2, 4.6 and 4.8). |
+| 3.5 or 4.6 | What an instance announces about itself is checked against its launch plan, and a difference stops the instance (rule 10 of section 3.5). Today it is evidence for the suites only. |
+| 4.6, environment | The note says a launch never tells the harness which account kind is behind the relay. With the login mode of section 3.3, one route for one kind lets the harness learn that a provider's login is in use. The note needs the same narrowing that section 5.5 states. |
+
+Still open in revision 20 itself, with this design's evidence: whether a
+steer that Codex refuses after its turn's result can be waited for
+(section 3.3, "pending its answer"; section 4.5).
+
+What revision 20 took:
 
 | Section | Change |
 |---|---|
@@ -1177,7 +1306,7 @@ with the note's author; this is the list.
 | 4.1, launch requirements | Headed as Claude Code's; the Codex list of section 4.2 and 4.8 here is its sibling. For Claude Code: three built-in plugins load even with empty setting sources [capture, Claude], which the note's plugin row does not yet cover. |
 | 4.2, in-band tools | The in-band route has now been observed on Claude Code 2.1.322: the pre-tool hook arrives before the in-band call, and the call carries the tool-use ID [capture, Claude]. That closes the note's open point on how a Mitzo tool operation is keyed. Codex's dynamic tools are the in-band route for Codex. A dynamic tool call is not preceded by an approval request, so it is the only report of that call [capture]. The session-private socket that the note defers is not needed: Codex's hooks fail open and are not used as a gate. |
 | 4.3, the model connection | Credential kinds are named for the account; the provider is named for its wire API; the record shape of section 5.1; the expiry rule stated for every kind; the custodian named as the seam for refresh. |
-| 4.6, admission | The suites that admit a manifest are a gate, so they must not be editable by the code they gate. The note says the judge is independent and does not yet say the same of the suites (section 6, "Where the suites sit"). |
+| 4.6, admission | The suites that admit a manifest are a gate, so they must not be editable by the code they gate; until they are protected they are development tests; and the judge takes the adapter vocabulary from a protected schema, not from the seam crate (section 6, "Where the suites sit"; section 3.2). |
 | 4.6, the manifest | The manifest states its capabilities, its relay provider and request profile, and the credential kinds it may be opened with, each with its models. Admission is per manifest; a check may be n/a only for a capability declared off; an installation may hold more than one admitted manifest. A function on the manifest's list may have more than one native name, one row for each: Claude Code's sub-agent tool is named differently in its init message and in the model's tool list [capture, Claude]. The note's evidence gap on row 1b narrows: on 2.1.322, a hook allow for shell was followed by a permission request for the same tool call without the sandbox profile, and by none under it [capture, Claude]. |
 | 3.5 and 3.6, sessions and commands | An open names the harness kind, the account and the model, and `session.opening` records all three. A restart may name another account of a kind the manifest allows. Two reads: the accounts with their states, and the admitted manifests with their valid choices (section 5.7). |
 | 4.3, rows B2 and B3 | The report after a forward gains `limit_reached`, with a reset time when the provider gives one. |
@@ -1188,16 +1317,18 @@ with the note's author; this is the list.
 1. **The release gate.** Recommended and assumed above: version 1's gate
    stays Claude Code only, and Codex is admitted as a second manifest when
    its suites pass.
-2. **Live runs L1 and L2**, each one real turn on `gpt-6-luna`: L1 on the
-   OpenAI Platform API key, L2 on the ChatGPT subscription. Neither is
-   needed until the offline experiments pass.
+2. **Live run L1**, one real turn on `gpt-6-luna` on the OpenAI Platform
+   API key. Not needed until the offline experiments and the terminal run
+   pass. L2, on the ChatGPT subscription, is not planned for now (item 4).
 3. **Codex asks for every read, in Ask and in Agent mode**, because Codex
    reads through shell, shell asks in both, and the kernel does not parse
    commands. The alternative is a
    kernel-side list of read-only commands, which the design note rejected
    for Claude Code. Recommended: accept the asks, and revisit only with
    use.
-4. **The ChatGPT subscription under the kernel** may turn out not to be
+4. **The ChatGPT subscription under the kernel.** Decided for now: it
+   goes to the end of the plan, and no live turn is needed. The question
+   that remains for when it is taken up: it may turn out not to be
    possible without an interface OpenAI marks internal (section 5.3). If
    so: offer Codex with the API key only, or accept route C and its risk
    of breaking on a Codex update. Route C works offline; route A, which
@@ -1213,16 +1344,32 @@ with the note's author; this is the list.
 7. **API keys are enrolled at the owner's machine**, not typed into the
    application on a phone, so that a key never passes through the
    application. Personal accounts can be signed in from the phone.
-8. **Where the admission suites sit** (section 6). They are the release
-   gate for the security properties, and as placed they are code a kernel
-   pull request can edit. Recommended: protect their directory now, and
-   then have the gate run them at the pinned judging revision against a
-   protected list of required checks. Until then they are development
-   tests and not admission.
+8. **Where the admission suites sit** (section 6). Decided: protect
+   their directory first, then have the gate run them at the pinned
+   judging revision against a protected list of required checks. Until
+   the first is in place they are development tests and not admission.
+9. **What a known gap means** (section 6). Asked: a manifest with a known
+   gap is not admitted; such a check may land on pull requests while it
+   is tracked; a release needs every check to pass or a waiver the owner
+   signs.
 
 ## 10. Not verified
 
 Beyond the experiments of section 4.10:
+
+- The findings about the Codex home (sections 4.2, 4.6 and 4.8; X12 to
+  X16) are another worker's captures, reported in messages, against a
+  stub and with no sandbox profile. Their fixtures are on a branch and
+  not yet in a pull request. Write-protection was tried with file modes,
+  not with the kernel's profile.
+- Whether Codex reads an exec-policy rules file from the workspace, as it
+  does from its home, is not known.
+- Preparing the Codex home as section 4.2 describes has not been built or
+  run. The kernel's handling of a home an agent has rearranged (links,
+  renamed directories) is a requirement here, not a tested behaviour.
+- For Claude Code, the self-planted row passed under the profile; its
+  variant with no restart (plant, then another call in the same instance)
+  has not been run.
 
 - This document's author read the code named in section 3.1 at pull
   request 19 (`090eb8bb`), 31 (`8b7c11bf`; since merged unchanged as pull
