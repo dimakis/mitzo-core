@@ -26,3 +26,9 @@ path = "src/bin/gate.rs"
 name = "seatbelt"
 path = "tests/seatbelt.rs"
 harness = false
+
+# Admission suite 8: refusal to start. Same rules as `seatbelt`.
+[[test]]
+name = "refusal"
+path = "tests/refusal.rs"
+harness = false

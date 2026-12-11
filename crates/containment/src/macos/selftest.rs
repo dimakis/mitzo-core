@@ -55,18 +55,46 @@ pub struct Check {
     pub detail: String,
 }
 
+/// Proof that the self-test passed in this process, for one gate and one
+/// apply mode. Only [`self_test`] makes one, so holding it shows the test ran
+/// and passed; [`Containment::admit`](super::Containment::admit) requires it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelfTestProof {
+    gate: PathBuf,
+    mode: ApplyMode,
+}
+
+impl SelfTestProof {
+    /// The gate executable the self-test ran.
+    pub fn gate(&self) -> &Path {
+        &self.gate
+    }
+
+    /// How the profile was applied.
+    pub fn mode(&self) -> ApplyMode {
+        self.mode
+    }
+}
+
 /// The self-test result.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfTestReport {
     /// Checks in order. A check that could not run because an earlier one failed
     /// is absent.
     pub checks: Vec<Check>,
+    proof: Option<SelfTestProof>,
 }
 
 impl SelfTestReport {
     /// True when every check ran and passed.
     pub fn passed(&self) -> bool {
         self.checks.len() == CHECKS && self.checks.iter().all(|c| c.passed)
+    }
+
+    /// The proof that admits a containment instance, present only when the
+    /// test ran and passed.
+    pub fn proof(&self) -> Option<&SelfTestProof> {
+        self.proof.as_ref().filter(|_| self.passed())
     }
 
     fn push(&mut self, name: &'static str, passed: bool, detail: String) -> bool {
@@ -258,7 +286,7 @@ pub fn self_test(cfg: &SelfTestConfig) -> SelfTestReport {
     let pid = format!("st-pos-{stamp}");
     let p = match request(&root, &pid)
         .map_err(|e| e.to_string())
-        .and_then(|q| c.launch(q).map_err(|e| e.to_string()))
+        .and_then(|q| c.launch_unadmitted(q).map_err(|e| e.to_string()))
     {
         Ok(s) => s,
         Err(e) => return fail(r, "positive control", e),
@@ -284,7 +312,7 @@ pub fn self_test(cfg: &SelfTestConfig) -> SelfTestReport {
     let did = format!("st-decoy-{stamp}");
     let d = match request(&root, &did)
         .map_err(|e| e.to_string())
-        .and_then(|q| c.launch(q).map_err(|e| e.to_string()))
+        .and_then(|q| c.launch_unadmitted(q).map_err(|e| e.to_string()))
     {
         Ok(s) => s,
         Err(e) => {
@@ -368,6 +396,12 @@ pub fn self_test(cfg: &SelfTestConfig) -> SelfTestReport {
             d_end.as_ref().map(|o| o.is_quiesced()).map_err(|e| e.error.clone()),
         ),
     );
+    if r.passed() {
+        r.proof = Some(SelfTestProof {
+            gate: cfg.gate.clone(),
+            mode: cfg.mode,
+        });
+    }
     r
 }
 
