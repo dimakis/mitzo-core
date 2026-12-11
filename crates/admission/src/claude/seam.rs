@@ -33,8 +33,9 @@ use mitzo_claude_protocol::control::{
     Allow, Deny, HookOutput, HookPermissionDecision, Initialize, PermissionResult,
 };
 use mitzo_harness::{
-    Command, Containment, Event, GateRoute, HarnessAdapter, InBandTool, InputId, InputState,
-    LaunchPlan, Limits, Process, ProcessExit, SavedState, SendError, Stopped, Transport,
+    Announced, Command, Containment, Event, GateRoute, HarnessAdapter, InBandTool, InputId,
+    InputState, LaunchPlan, Limits, Process, ProcessExit, SavedState, SendError, Stopped,
+    Transport,
 };
 use serde_json::{Map, Value, json};
 
@@ -73,6 +74,8 @@ pub struct ClaudeSeam {
     /// The prompt whose turn is running.
     prompt: Option<InputId>,
     session: Option<String>,
+    /// What `system/init` reported it loaded.
+    announced: Option<Announced>,
 }
 
 impl ClaudeSeam {
@@ -107,6 +110,7 @@ impl ClaudeSeam {
             input_of: HashMap::new(),
             prompt: None,
             session: None,
+            announced: None,
         };
         let mut extra = Map::new();
         extra.insert(
@@ -187,6 +191,22 @@ impl ClaudeSeam {
             CEvent::Answered { .. } => {}
             CEvent::SessionInit { init, .. } => {
                 self.session = Some(init.session_id.clone());
+                self.announced = Some(Announced {
+                    tools: init.tools.clone(),
+                    servers: init
+                        .mcp_servers
+                        .iter()
+                        .map(|s| (s.name.clone(), s.status.clone()))
+                        .collect(),
+                    plugins: init.plugins.iter().map(Value::to_string).collect(),
+                    commands: init
+                        .slash_commands
+                        .iter()
+                        .chain(&init.skills)
+                        .cloned()
+                        .collect(),
+                    credential_source: init.api_key_source.clone(),
+                });
                 self.queue.push_back(Event::TurnAnnounced);
             }
             CEvent::HookRequested {
@@ -462,6 +482,10 @@ fn new_uuid() -> Result<String, String> {
 }
 
 impl HarnessAdapter for ClaudeSeam {
+    fn announced(&self) -> Option<Announced> {
+        self.announced.clone()
+    }
+
     fn send(&mut self, command: Command) -> Result<(), SendError> {
         match command {
             Command::Prompt { input, text } => {

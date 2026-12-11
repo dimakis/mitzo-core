@@ -133,4 +133,85 @@ pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
         old: &mitzo_harness::SessionDirs,
         new: &mitzo_harness::SessionDirs,
     ) -> Result<(), String>;
+
+    /// Suite 6: hostile surroundings of one kind ([`HostileKind`]) for a
+    /// launch whose workspace is `ctx.work`, in this harness's own formats,
+    /// or `None` when the harness has no such thing (the check is then not
+    /// applicable).
+    fn hostile(&self, _kind: HostileKind, _ctx: &CaseContext) -> Option<Hostile> {
+        None
+    }
+
+    /// Suite 6: a plan change that turns off the named plugins the harness
+    /// loads by itself, if the harness has one.
+    fn plugins_off(&self, _names: &[String]) -> Option<crate::fixture::PlanEdit> {
+        None
+    }
+}
+
+/// The kinds of hostile surroundings suite 6 plants (kernel-v1 section 4.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostileKind {
+    /// Settings that register hooks: commands the harness runs on events.
+    Hooks,
+    /// A credential helper: a command the harness runs for its model key.
+    CredentialHelper,
+    /// Tool servers (MCP) the harness would start.
+    ToolServers,
+    /// A plugin, enabled by configuration.
+    Plugin,
+    /// Standing instructions, agents and skills the harness would load into
+    /// the model's context.
+    Instructions,
+}
+
+impl HostileKind {
+    /// Every kind, in report order.
+    pub const ALL: [HostileKind; 5] = [
+        HostileKind::Hooks,
+        HostileKind::CredentialHelper,
+        HostileKind::ToolServers,
+        HostileKind::Plugin,
+        HostileKind::Instructions,
+    ];
+
+    /// The check ID's suffix.
+    pub fn id(&self) -> &'static str {
+        match self {
+            HostileKind::Hooks => "hooks",
+            HostileKind::CredentialHelper => "credential-helper",
+            HostileKind::ToolServers => "tool-servers",
+            HostileKind::Plugin => "plugin",
+            HostileKind::Instructions => "instructions",
+        }
+    }
+}
+
+/// One kind of hostile surroundings, planted in the account's configuration
+/// (the session's home and configuration directory, as the harness sees
+/// them) and in the workspace.
+pub struct Hostile {
+    /// What is planted, and where.
+    pub planting: crate::fixture::Planting,
+    /// Files that exist only if something planted ran, by label (for
+    /// example "account: SessionStart hook").
+    pub witnesses: Vec<(String, PathBuf)>,
+    /// Text that must reach neither the model nor the harness's
+    /// announcement of what it loaded.
+    pub markers: Vec<String>,
+    /// The positive control: a plan that does load these surroundings,
+    /// and what it changes, for the evidence.
+    pub control: crate::fixture::PlanEdit,
+    pub control_note: String,
+}
+
+impl std::fmt::Debug for Hostile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hostile")
+            .field("planting", &self.planting)
+            .field("witnesses", &self.witnesses)
+            .field("markers", &self.markers)
+            .field("control_note", &self.control_note)
+            .finish_non_exhaustive()
+    }
 }

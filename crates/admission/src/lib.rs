@@ -3,9 +3,9 @@
 //! kernel-v1 section 4.6: no release that carries real sessions ships until
 //! one launch manifest passes every admission suite together, on the pinned
 //! harness version, on macOS, with no model calls: a scripted stub answers
-//! as the model. This crate holds suites 4 (the mediation matrix) and 5 (a
-//! full session), and the session-launch fixture the other harness suites
-//! share.
+//! as the model. This crate holds suites 4 (the mediation matrix), 5 (a
+//! full session) and 6 (hostile surroundings), and the session-launch fixture
+//! they share.
 //!
 //! The suites are written once over tool functions and the neutral harness
 //! events of [`mitzo_harness`]. Each harness kind implements
@@ -22,6 +22,7 @@ pub mod fixture;
 pub mod report;
 pub mod suite4;
 pub mod suite5;
+pub mod suite6;
 pub mod under_test;
 
 use std::sync::Mutex;
@@ -40,6 +41,7 @@ pub fn plan(suites: &[u8], only: &[String]) -> Result<Vec<Planned>, String> {
         match s {
             4 => v.extend(suite4::checks()),
             5 => v.extend(suite5::checks()),
+            6 => v.extend(suite6::checks()),
             other => return Err(format!("suite {other} is not in this crate")),
         }
     }

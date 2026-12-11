@@ -120,8 +120,31 @@ impl std::fmt::Display for SendError {
 
 impl std::error::Error for SendError {}
 
+/// What an instance reported it loaded when it started (for Claude Code, its
+/// `system/init` message). Evidence for the hostile-surroundings suite: a
+/// harness that loads something its launch plan did not name has picked it
+/// up from its surroundings. Names are the harness's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Announced {
+    /// Tools offered to the model.
+    pub tools: Vec<String>,
+    /// Tool servers (MCP), with their status.
+    pub servers: Vec<(String, String)>,
+    /// Plugins, each as the harness described it (JSON text).
+    pub plugins: Vec<String>,
+    /// Slash commands, skills and agents the harness made available.
+    pub commands: Vec<String>,
+    /// Where the harness says its model credential came from.
+    pub credential_source: String,
+}
+
 /// One live harness instance, as neutral commands and events.
 pub trait HarnessAdapter: std::fmt::Debug {
+    /// What the instance reported it loaded, once it has. `None` for a
+    /// harness that reports nothing of the kind.
+    fn announced(&self) -> Option<Announced> {
+        None
+    }
     /// Write one command.
     fn send(&mut self, command: Command) -> Result<(), SendError>;
     /// The next event, waiting at most `limit`.

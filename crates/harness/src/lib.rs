@@ -26,7 +26,8 @@ pub mod launch;
 pub mod wire;
 
 pub use adapter::{
-    Containment, HarnessAdapter, Limits, Process, ProcessExit, SendError, Stopped, Transport,
+    Announced, Containment, HarnessAdapter, Limits, Process, ProcessExit, SendError, Stopped,
+    Transport,
 };
 pub use kind::{
     Capabilities, HarnessDescriptor, HarnessIdentity, HarnessKind, ModelApi, ToolFunction,

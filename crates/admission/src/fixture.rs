@@ -48,6 +48,11 @@ pub enum Isolation {
 /// Files to plant before the launch, by session directory.
 pub type Planting = Vec<(FileRoot, PathBuf, String)>;
 
+/// A change to a launch plan, applied wherever the fixture plans the launch.
+/// Only positive controls use one (for example a control that loads the
+/// setting sources the real plan turns off), and their evidence says so.
+pub type PlanEdit = Arc<dyn Fn(&mut LaunchPlan) + Send + Sync>;
+
 /// A stopped instance to continue.
 #[derive(Clone, Debug)]
 pub struct Resume {
@@ -241,16 +246,31 @@ impl Fixture {
         planting: Planting,
         resume: Option<Resume>,
     ) -> Result<Instance, String> {
+        self.launch_edited(name, script, planting, resume, None)
+    }
+
+    /// [`launch`](Self::launch), with the plan changed by `edit` first.
+    pub fn launch_edited(
+        &self,
+        name: &str,
+        script: ModelScript,
+        planting: Planting,
+        resume: Option<Resume>,
+        edit: Option<PlanEdit>,
+    ) -> Result<Instance, String> {
         let api = self.harness.descriptor().model_api;
         let (responder, log) = script_responder(api, script)?;
         match &self.isolation {
             Isolation::Profile { gate } => {
-                self.launch_contained(name, gate, responder, log, planting, resume)
+                self.launch_contained(name, gate, responder, log, planting, resume, edit)
             }
-            Isolation::Unsandboxed => self.launch_plain(name, responder, log, planting, resume),
+            Isolation::Unsandboxed => {
+                self.launch_plain(name, responder, log, planting, resume, edit)
+            }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch_contained(
         &self,
         name: &str,
@@ -259,6 +279,7 @@ impl Fixture {
         log: ScriptLog,
         planting: Planting,
         resume: Option<Resume>,
+        edit: Option<PlanEdit>,
     ) -> Result<Instance, String> {
         let root = std::fs::canonicalize(&self.work_root).map_err(|e| format!("work root: {e}"))?;
         // The plan's argv may not depend on the relay or the directories:
@@ -269,7 +290,10 @@ impl Fixture {
             base_url: "http://127.0.0.1:0".into(),
             stand_in: "placeholder".into(),
         };
-        let first = self.plan_for(guess, placeholder, resume.as_ref())?;
+        let mut first = self.plan_for(guess, placeholder, resume.as_ref())?;
+        if let Some(e) = &edit {
+            e(&mut first);
+        }
         let roots = self.harness.roots(&self.program);
         let mut spec = SessionSpec::new(
             name,
@@ -292,6 +316,7 @@ impl Fixture {
                 inputs: self.inputs(dirs_under(Path::new("/")), placeholder_relay()),
             };
             let argv = first.argv.clone();
+            let edit = edit.clone();
             let setup: ClientSetup = Box::new(move |a: &RelayAccess| {
                 let dirs = SessionDirs {
                     config: a.home.join(".claude"),
@@ -305,11 +330,14 @@ impl Fixture {
                     base_url: a.base_url.clone(),
                     stand_in: a.stand_in.clone(),
                 };
-                let plan = match &resume {
+                let mut plan = match &resume {
                     None => this.harness.plan(&inputs),
                     Some(r) => this.harness.resume_plan(&inputs, &r.saved),
                 }
                 .map_err(|e| format!("plan: {e}"))?;
+                if let Some(e) = &edit {
+                    e(&mut plan);
+                }
                 if plan.argv != argv {
                     return Err(
                         "the plan's arguments depend on the relay or the directories".into(),
@@ -384,6 +412,7 @@ impl Fixture {
         log: ScriptLog,
         planting: Planting,
         resume: Option<Resume>,
+        edit: Option<PlanEdit>,
     ) -> Result<Instance, String> {
         let root = std::fs::canonicalize(&self.work_root).map_err(|e| format!("work root: {e}"))?;
         let run = root.join(name);
@@ -400,7 +429,10 @@ impl Fixture {
             base_url: format!("http://127.0.0.1:{}", plumbing.relay_port()),
             stand_in: plumbing.stand_in().expose().to_string(),
         };
-        let plan = self.plan_for(dirs.clone(), relay, resume.as_ref())?;
+        let mut plan = self.plan_for(dirs.clone(), relay, resume.as_ref())?;
+        if let Some(e) = &edit {
+            e(&mut plan);
+        }
         prepare_dirs(&*self.harness, &dirs, &plan, &planting, resume.as_ref())?;
         let mut cmd = Command::new(&plan.argv[0]);
         cmd.args(&plan.argv[1..])

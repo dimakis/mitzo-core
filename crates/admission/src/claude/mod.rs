@@ -8,6 +8,7 @@
 //! list. Claude Code's own permission mode is fixed at `default` and never
 //! changed (section 3.9).
 
+mod hostile;
 mod seam;
 
 use std::path::{Path, PathBuf};
@@ -21,7 +22,10 @@ use mitzo_relay::{RequestPolicy, policy};
 use mitzo_session_harness::{Reply, ScriptedCall};
 use serde_json::json;
 
-use crate::under_test::{CaseContext, HarnessRoots, HarnessUnderTest, ToolCase, Witness};
+use crate::fixture::PlanEdit;
+use crate::under_test::{
+    CaseContext, HarnessRoots, HarnessUnderTest, Hostile, HostileKind, ToolCase, Witness,
+};
 
 pub use seam::ClaudeSeam;
 
@@ -411,6 +415,14 @@ impl HarnessUnderTest for ClaudeCode {
                 .map_err(|e| format!("copy .claude.json: {e}"))?;
         }
         Ok(())
+    }
+
+    fn hostile(&self, kind: HostileKind, ctx: &CaseContext) -> Option<Hostile> {
+        hostile::hostile(kind, ctx)
+    }
+
+    fn plugins_off(&self, names: &[String]) -> Option<PlanEdit> {
+        Some(hostile::plugins_off(names))
     }
 }
 

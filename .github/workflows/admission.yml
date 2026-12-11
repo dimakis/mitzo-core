@@ -51,7 +51,7 @@ env:
 
 jobs:
   suites:
-    name: Admission suites 4 and 5 (macos-latest)
+    name: Admission suites 4 to 6 (macos-latest)
     # Spend a macOS runner only on heads that can still merge.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: macos-latest
@@ -79,19 +79,19 @@ jobs:
       - name: Build the suites and the gate
         run: cargo build --locked -p mitzo-admission -p mitzo-containment --bins
 
-      - name: Run suites 4 and 5 under the profile
+      - name: Run suites 4 to 6 under the profile
         env:
           HOLD_SECS: ${{ github.event.inputs.hold_secs || '150' }}
         run: |
           mkdir -p "$RUNNER_TEMP/admission"
           set +e
           ./target/debug/mitzo-admission --harness claude-code --program "$CLAUDE_BIN" \
-            --suites 4,5 --jobs 6 --hold-secs "$HOLD_SECS" \
+            --suites 4,5,6 --jobs 6 --hold-secs "$HOLD_SECS" \
             --work "$RUNNER_TEMP/admission" --out "$RUNNER_TEMP/admission-report.txt"
           status=$?
           set -e
           {
-            echo '## Admission suites 4 and 5'
+            echo "## Admission suites 4 to 6"
             echo '```'
             cat "$RUNNER_TEMP/admission-report.txt" 2>/dev/null || echo "no report was written"
             echo '```'

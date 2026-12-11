@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! mitzo-admission --harness claude-code --program PATH
-//!     [--gate PATH | --unsandboxed] [--suites 4,5] [--only PREFIX]...
+//!     [--gate PATH | --unsandboxed] [--suites 4,5,6] [--only PREFIX]...
 //!     [--work DIR] [--jobs N] [--hold-secs N] [--out FILE]
 //! ```
 //!
@@ -45,7 +45,7 @@ struct Args {
 fn usage(e: &str) -> ExitCode {
     eprintln!("{e}");
     eprintln!(
-        "usage: mitzo-admission --harness claude-code --program PATH [--gate PATH | --unsandboxed] [--suites 4,5] [--only PREFIX]... [--work DIR] [--jobs N] [--hold-secs N] [--out FILE]"
+        "usage: mitzo-admission --harness claude-code --program PATH [--gate PATH | --unsandboxed] [--suites 4,5,6] [--only PREFIX]... [--work DIR] [--jobs N] [--hold-secs N] [--out FILE]"
     );
     ExitCode::from(2)
 }
@@ -56,7 +56,7 @@ fn parse() -> Result<Args, String> {
         program: PathBuf::new(),
         gate: None,
         unsandboxed: false,
-        suites: vec![4, 5],
+        suites: vec![4, 5, 6],
         only: Vec::new(),
         work: None,
         jobs: 4,
