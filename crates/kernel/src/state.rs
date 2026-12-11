@@ -544,6 +544,9 @@ impl State {
                 self.next_op = self.next_op.max(op.n + 1);
                 self.proposals
                     .insert((*session, *instance, tool_call.clone()), *op);
+                // Sections 3.10 and 3.12: a tool call and its arguments count
+                // against its turn's content limit.
+                self.count_content(*turn, crate::op::call_size(tool, args));
                 self.ops.insert(
                     *op,
                     Operation {
@@ -604,6 +607,7 @@ impl State {
             }
             OpCompleted { op, result, .. } | OpFailed { op, result, .. } => {
                 let ok = matches!(record, OpCompleted { .. });
+                self.count_result(op, &result.content);
                 if let Some(o) = self.ops.get_mut(op) {
                     o.state = if ok {
                         OpState::Completed
@@ -614,6 +618,7 @@ impl State {
                 }
             }
             OpInterrupted { op, result, .. } => {
+                self.count_result(op, &result.content);
                 if let Some(o) = self.ops.get_mut(op) {
                     o.state = OpState::Interrupted;
                     o.result = Some(result.digest);
@@ -623,6 +628,7 @@ impl State {
                 self.set_op(op, OpState::OutcomeUnknown { reason: *reason })
             }
             OpReconciled { op, ok, result, .. } => {
+                self.count_result(op, &result.content);
                 if let Some(o) = self.ops.get_mut(op) {
                     o.state = if *ok {
                         OpState::Completed
@@ -805,6 +811,25 @@ impl State {
     fn set_steer(&mut self, steer: &TurnId, state: SteerState) {
         if let Some(st) = self.steers.get_mut(steer) {
             st.state = state;
+        }
+    }
+
+    /// Sections 3.10 and 3.12: add content to a turn that has not ended.
+    fn count_content(&mut self, turn: TurnId, size: u64) {
+        if let Some(t) = self.turns.get_mut(&turn)
+            && !matches!(t.state, TurnState::Ended { .. })
+        {
+            t.content += size;
+        }
+    }
+
+    /// Sections 3.10 and 3.12: a tool result counts against its turn's
+    /// content limit, at the bounded size the kernel records, while the
+    /// turn has not ended. A result reconciled after its turn ended counts
+    /// against no turn.
+    fn count_result(&mut self, op: &OpId, content: &str) {
+        if let Some(turn) = self.ops.get(op).map(|o| o.turn) {
+            self.count_content(turn, crate::op::escaped_len(content));
         }
     }
 
