@@ -55,6 +55,10 @@ crates/
                       envelopes, explicit flush, honest recovery, fail-stop
                       latch, preallocated reserve, byte-level storage seam
                       with a fault-injecting device for the judge
+  client-events/      the kernel's events as clients see them: the closed
+                      event list, cursors, per-role read rules, event.read
+                      and event.subscribe with bounded subscriber buffers,
+                      over an event source the kernel implements
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenario runner, scenarios, reference model,
