@@ -54,8 +54,19 @@ pub enum Containment {
 /// What [`crate::Adapter::stop`] did.
 #[derive(Clone, Debug)]
 pub struct Stopped {
-    /// The process's exit, if it was collected. `None` means the process
-    /// could not be reaped within the bound.
+    /// The process's exit status, if one was collected. `None` says only
+    /// that none was, and why depends on the process:
+    ///
+    /// - A plain child ([`Containment::NotContained`]) could not be reaped
+    ///   within the bound, so it may still be running.
+    /// - A harness session's program was still running when ending began
+    ///   ([`Stopped::was_running`]), and the harness ended it without
+    ///   reporting a status. Whether anything of the session is left is
+    ///   what [`Stopped::containment`] says: [`Containment::Quiesced`] means
+    ///   nothing is.
+    ///
+    /// Read `None` together with `containment`, never alone as "may still
+    /// be alive".
     pub exit: Option<ProcessExit>,
     /// Whether the process was still running when it was stopped.
     pub was_running: bool,
