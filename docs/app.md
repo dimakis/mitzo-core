@@ -484,8 +484,8 @@ a reply, because prose cannot be listed.
   any time), the context in use, and Stop.
 - **One rule for the owner's messages.** The gateway sends his next waiting
   message as soon as the session can take one: as a new turn if the session
-  is idle, and as a steer if a turn is running and no earlier steer is still
-  unread. Otherwise the message waits at the gateway, in order, and says
+  is idle, and as a steer if a turn is running, its harness can be steered
+  and no earlier steer is still unread. Otherwise the message waits at the gateway, in order, and says
   what it is waiting behind. So his first message during a turn is a steer,
   and a second one follows when the first has been read or the turn has
   ended.
@@ -626,21 +626,47 @@ failure still pauses it. What is missing until then is the screen.
 ### 4.9 Accounts and models
 
 One picker, used when opening a chat, configuring a seat and binding a
-pipeline.
+pipeline. It shows what the kernel reports and decides nothing itself.
 
-- It lists every enrolled model account, of every provider, by name.
-- An account that cannot be used where the picker is open is shown,
-  disabled, with the reason. Revision 19 of the kernel design note has a
-  chat run Claude Code only. A second harness, Codex, and four kinds of
-  credential (an API key and a personal account, for each of two providers)
-  are planned for version 1 in the note's next revision. Their interfaces
-  follow that revision, and this document invents none. Revision 19 does
-  not refresh a credential, so a login-style credential that has expired
-  says so.
-- **For a chat, the account and model are chosen when it is opened.**
-  Version 1 of the kernel does not change the model mid-session, and this
-  design does not change the account either. "Continue in a new chat on
-  another account" opens a new session seeded from the old one's handover.
+Revision 19 of the kernel design note has a chat run Claude Code only. A
+second harness, Codex, and four kinds of model account (an API key and a
+personal account, for each of two providers) are planned for version 1 in
+the note's next revision. Their design is the harness and accounts proposal
+(`docs/harnesses.md`, pull request 42), and this document invents none of
+it. What follows is what the application does with that proposal as its
+author reported it; where it changes, this section follows it.
+
+- **One list, for chats and pipelines.** Every enrolled account, by name,
+  with its kind and its state. A session's relay and a pipeline's model
+  stage draw on the same list.
+- **An account that cannot be used where the picker is open is shown,
+  disabled, with the reason.** The valid combinations of harness, account
+  kind and model come from the kernel's admitted manifest, not from a list
+  in the application and not from a live call to a provider. A kind that
+  is planned and not yet available is shown as such.
+- **Nothing renews a model account in version 1.** An expired personal
+  account is its own state with its own reason, and the picker says "sign
+  in again" on that account.
+- **Signing in a personal account works from the phone.** The application
+  shows the steps of the kernel's enrolment (started; the link or code the
+  owner needs; completed; failed, with a reason) and never holds the
+  secret. An API key is entered at the owner's machine and does not pass
+  through the application.
+- **For a chat, the harness, the account and the model are chosen when it
+  is opened.** Version 1 of the kernel does not change the model
+  mid-session.
+- **"Continue on another account" stays in the same chat.** A restart may
+  name another account that the session's manifest allows. The new instance
+  starts with a fresh context, seeded as section 4.6 seeds one, and the
+  launch record names the account. Resuming the harness's saved state under
+  another account is offered only if the manifest says it can be.
+- **What a harness cannot do, the client does not offer.** A session
+  carries its harness's capabilities from a closed list: steering, native
+  resume, sub-agents, in-band tools, reporting usage, reporting compaction.
+  The client disables a control whose capability is absent and says why. A
+  chat on a harness that cannot steer holds the owner's message for the
+  next turn, by the one rule of section 4.5. Changing mode and starting a
+  fresh context are the kernel's own and are never disabled for a harness.
 - **Usage** is shown from the kernel's budget events: requests today for
   each account, each session's budget, and the daily cap, which the owner
   sets, changes or removes here. A spent budget or a refused credential is
@@ -1030,7 +1056,7 @@ a stub model.**
 | # | Slice | Acceptance tests |
 |---|---|---|
 | 12 | **The real kernel**: slices 5 to 11 against it | Their tests pass unchanged. And the kernel design note's two: every client connection is closed in the middle of a turn, and on return the turn is still running or ended as the harness reported, with every event since the cursor present; a login expires in the middle of a turn and nothing but the device is affected. |
-| 13 | **Opening a chat**: the sheet, the picker, the working copy | An unusable account is disabled with its reason. An open that the kernel refuses shows the reason. Two chats on one repository get separate working copies. After a session has opened, no application process runs Git in its working copy: a hook planted there never runs. Names are shown, identifiers only under "Details". |
+| 13 | **Opening a chat**: the sheet, the picker, the working copy | An unusable account is disabled with its reason. The choices offered are exactly the manifest's. A control whose capability the session's harness lacks is disabled and says why. An open that the kernel refuses shows the reason. Two chats on one repository get separate working copies. After a session has opened, no application process runs Git in its working copy: a hook planted there never runs. Names are shown, identifiers only under "Details". |
 | 14 | **Notifications** | An approval that starts waiting produces one notification, and answering it withdraws it. A notification carries the item's type and its chat's name and no content. Tapping it opens the item. |
 
 **Wave 3. When the kernel's core dispatches Mitzo tools to a provider.**
@@ -1052,7 +1078,7 @@ network relay exists.**
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 24 | **Accounts and usage** (needs the model relay reporting to the kernel) | A spent budget and a refused credential each appear in Needs you with their own reason. Setting, changing and removing the daily cap are owner commands with receipts. Usage shown equals the kernel's count. |
+| 24 | **Accounts and usage** (needs the model relay reporting to the kernel) | A spent budget and a refused credential each appear in Needs you with their own reason. An expired personal account says "sign in again", and its sign-in can be completed from the phone without the secret reaching the application. "Continue on another account" restarts the same session with a fresh context and the launch record names the new account. Setting, changing and removing the daily cap are owner commands with receipts. Usage shown equals the kernel's count. |
 | 25 | **Pull-request watch** (useful once the network relay lets a session open a pull request) | One change on GitHub makes one wake for the session that owns the pull request. A repository is watched exactly while the working copy of a session that is not closed names it. The watch reads with its own read-only credential. When GitHub cannot be read, the list shows the last reading with its age and says it could not check. |
 | 26 | **The merge view** | It is a join made when read: deleting the owner's notes leaves every pull request's state intact. Merge is offered only when the gate is green on the exact head, is made on a signed-in device and is sent by the gateway with the owner's own login. The services process cannot reach that login, and no merge is sent without a device's request. |
 
