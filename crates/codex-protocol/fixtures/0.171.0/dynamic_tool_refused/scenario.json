@@ -1,0 +1,39 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "call_id": "call_stub_dyn",
+    "turn_status": "completed"
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 5,
+      "stdout": 22
+    }
+  ],
+  "scenario": "C5: the dynamic tool call answered with a JSON-RPC error",
+  "stderr": [
+    [
+      "\u001b[2m2026-12-11T11:38:19.812680Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_app_server::dynamic_tools\u001b[0m\u001b[2m:\u001b[0m request failed with client error: JSONRPCErrorError { code: -32000, data: None, message: \"the host does not serve this tool now\" }"
+    ]
+  ]
+}

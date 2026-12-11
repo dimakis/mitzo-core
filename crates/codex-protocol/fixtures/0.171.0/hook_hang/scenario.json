@@ -1,0 +1,130 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "hook": {
+    "exit_code": -1,
+    "hangs": true,
+    "stderr": "",
+    "timeout_s": 2
+  },
+  "model": "gpt-6-luna",
+  "observed": {
+    "config_after_trust": [
+      "[hooks.state.\"/fixture/codex-home/hooks.json:pre_tool_use:0:0\"]",
+      "trusted_hash = \"sha256:bd812bd986a43aa1317274c20b4c93de1c82c6e9db4f126a5b5a05e2fc394d12\""
+    ],
+    "file_created": true,
+    "hook_log": [
+      "{\"session_id\":\"@uuid:2@\",\"turn_id\":\"@uuid:3@\",\"transcript_path\":\"/fixture/codex-home/sessions/2026/12/11/rollout-2026-12-11T11-38-10-@uuid:2@.jsonl\",\"cwd\":\"/fixture/work\",\"hook_event_name\":\"PreToolUse\",\"model\":\"gpt-6-luna\",\"permission_mode\":\"bypassPermissions\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"},\"tool_use_id\":\"call_stub_1\"} probe_exists=no",
+      "{\"session_id\":\"@uuid:2@\",\"turn_id\":\"@uuid:6@\",\"transcript_path\":\"/fixture/codex-home/sessions/2026/12/11/rollout-2026-12-11T11-38-10-@uuid:2@.jsonl\",\"cwd\":\"/fixture/work\",\"hook_event_name\":\"PreToolUse\",\"model\":\"gpt-6-luna\",\"permission_mode\":\"bypassPermissions\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"touch mitzo-fixture-probe && echo mitzo-fixture-tool\"},\"tool_use_id\":\"call_stub_1\"} probe_exists=no",
+      "{\"session_id\":\"@uuid:2@\",\"turn_id\":\"@uuid:9@\",\"transcript_path\":\"/fixture/codex-home/sessions/2026/12/11/rollout-2026-12-11T11-38-10-@uuid:2@.jsonl\",\"cwd\":\"/fixture/work\",\"hook_event_name\":\"PreToolUse\",\"model\":\"gpt-6-luna\",\"permission_mode\":\"bypassPermissions\",\"tool_name\":\"apply_patch\",\"tool_input\":{\"command\":\"*** Begin Patch\\n*** Add File: mitzo-fixture-patched.txt\\n+mitzo fixture\\n*** End Patch\\n\"},\"tool_use_id\":\"call_stub_patch\"} probe_exists=yes",
+      "{\"session_id\":\"@uuid:2@\",\"turn_id\":\"@uuid:12@\",\"transcript_path\":\"/fixture/codex-home/sessions/2026/12/11/rollout-2026-12-11T11-38-10-@uuid:2@.jsonl\",\"cwd\":\"/fixture/work\",\"hook_event_name\":\"PreToolUse\",\"model\":\"gpt-6-luna\",\"permission_mode\":\"bypassPermissions\",\"tool_name\":\"mitzo_probe\",\"tool_input\":{\"note\":\"probe\"},\"tool_use_id\":\"call_stub_dyn\"} probe_exists=yes"
+    ],
+    "hooks_listed": {
+      "data": [
+        {
+          "cwd": "/fixture/work",
+          "errors": [],
+          "hooks": [
+            {
+              "additionalContextLimit": null,
+              "async": false,
+              "command": "/bin/sh /fixture/hook.sh",
+              "currentHash": "sha256:bd812bd986a43aa1317274c20b4c93de1c82c6e9db4f126a5b5a05e2fc394d12",
+              "displayOrder": 0,
+              "enabled": true,
+              "environmentId": null,
+              "eventName": "preToolUse",
+              "handlerType": "command",
+              "isManaged": false,
+              "key": "/fixture/codex-home/hooks.json:pre_tool_use:0:0",
+              "matcher": ".*",
+              "pluginId": null,
+              "source": "user",
+              "sourcePath": "/fixture/codex-home/hooks.json",
+              "statusMessage": null,
+              "timeoutSec": 2,
+              "trustStatus": "untrusted"
+            }
+          ],
+          "warnings": []
+        }
+      ]
+    },
+    "hooks_listed_after_trust": {
+      "data": [
+        {
+          "cwd": "/fixture/work",
+          "errors": [],
+          "hooks": [
+            {
+              "additionalContextLimit": null,
+              "async": false,
+              "command": "/bin/sh /fixture/hook.sh",
+              "currentHash": "sha256:bd812bd986a43aa1317274c20b4c93de1c82c6e9db4f126a5b5a05e2fc394d12",
+              "displayOrder": 0,
+              "enabled": true,
+              "environmentId": null,
+              "eventName": "preToolUse",
+              "handlerType": "command",
+              "isManaged": false,
+              "key": "/fixture/codex-home/hooks.json:pre_tool_use:0:0",
+              "matcher": ".*",
+              "pluginId": null,
+              "source": "user",
+              "sourcePath": "/fixture/codex-home/hooks.json",
+              "statusMessage": null,
+              "timeoutSec": 2,
+              "trustStatus": "trusted"
+            }
+          ],
+          "warnings": []
+        }
+      ]
+    },
+    "probe_created": true,
+    "trust_write_answer": {
+      "id": 3,
+      "result": {
+        "filePath": "/fixture/codex-home/config.toml",
+        "overriddenMetadata": null,
+        "status": "ok",
+        "version": "sha256:d26c773c54cb8318c6230bc2d8c88697155c18ee0a90ab3a1576dca08292be8a"
+      }
+    },
+    "turn_status": {
+      "command": "completed",
+      "dynamic_tool": "completed",
+      "patch": "completed",
+      "safe_command": "completed"
+    }
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 11,
+      "stdout": 86
+    }
+  ],
+  "scenario": "C2: the hook hangs past its 2 s timeout",
+  "stderr": [
+    []
+  ]
+}

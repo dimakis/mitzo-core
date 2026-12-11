@@ -1,0 +1,123 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "config": [
+    "#chatgpt"
+  ],
+  "model": "gpt-6-luna",
+  "model_request_headers": [],
+  "observed": {
+    "account_after": {
+      "id": 4,
+      "result": {
+        "account": null,
+        "requiresOpenaiAuth": true,
+        "userId": null,
+        "workspaceRouting": null
+      }
+    },
+    "account_before": {
+      "id": 2,
+      "result": {
+        "account": null,
+        "requiresOpenaiAuth": true,
+        "userId": null,
+        "workspaceRouting": null
+      }
+    },
+    "login_answer": {
+      "error": {
+        "code": -32603,
+        "message": "failed to set external auth: invalid ID token format"
+      },
+      "id": 3
+    },
+    "turn_status": "interrupted"
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.openai.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.openai.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.openai.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.openai.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.openai.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.openai.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.openai.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.openai.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.openai.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.openai.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 8,
+      "stdout": 20
+    }
+  ],
+  "scenario": "C10b: account/login/start chatgptAuthTokens with a token that is not a JWT",
+  "stderr": [
+    [
+      "\u001b[2m2026-12-11T11:40:49.195523Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_api::endpoint::responses_websocket\u001b[0m\u001b[2m:\u001b[0m failed to connect to Responses WebSocket \u001b[3mstage\u001b[0m\u001b[2m=\u001b[0mUnknown",
+      "\u001b[2m2026-12-11T11:40:49.366211Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_api::endpoint::responses_websocket\u001b[0m\u001b[2m:\u001b[0m failed to connect to Responses WebSocket \u001b[3mstage\u001b[0m\u001b[2m=\u001b[0mUnknown",
+      "\u001b[2m2026-12-11T11:40:49.609045Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_api::endpoint::responses_websocket\u001b[0m\u001b[2m:\u001b[0m failed to connect to Responses WebSocket \u001b[3mstage\u001b[0m\u001b[2m=\u001b[0mUnknown",
+      "\u001b[2m2026-12-11T11:40:50.052837Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_api::endpoint::responses_websocket\u001b[0m\u001b[2m:\u001b[0m failed to connect to Responses WebSocket \u001b[3mstage\u001b[0m\u001b[2m=\u001b[0mUnknown",
+      "\u001b[2m2026-12-11T11:40:50.933584Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_api::endpoint::responses_websocket\u001b[0m\u001b[2m:\u001b[0m failed to connect to Responses WebSocket \u001b[3mstage\u001b[0m\u001b[2m=\u001b[0mUnknown",
+      "\u001b[2m2026-12-11T11:40:52.646717Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_api::endpoint::responses_websocket\u001b[0m\u001b[2m:\u001b[0m failed to connect to Responses WebSocket \u001b[3mstage\u001b[0m\u001b[2m=\u001b[0mUnknown",
+      "\u001b[2m2026-12-11T11:40:56.188336Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_api::endpoint::responses_websocket\u001b[0m\u001b[2m:\u001b[0m failed to connect to Responses WebSocket \u001b[3mstage\u001b[0m\u001b[2m=\u001b[0mUnknown"
+    ]
+  ]
+}

@@ -1,0 +1,467 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "config": [
+    "#chatgpt"
+  ],
+  "model": "gpt-6-luna",
+  "model_request_headers": [],
+  "observed": {
+    "account_after": {
+      "error": {
+        "code": -32603,
+        "message": "workspace routing discovery failed"
+      },
+      "id": 4
+    },
+    "account_before": {
+      "id": 2,
+      "result": {
+        "account": null,
+        "requiresOpenaiAuth": true,
+        "userId": null,
+        "workspaceRouting": null
+      }
+    },
+    "login_answer": {
+      "id": 3,
+      "result": {
+        "type": "chatgptAuthTokens"
+      }
+    },
+    "turn_status": "interrupted"
+  },
+  "other_requests": [
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "oai-product-sku": "codex",
+        "originator": "mitzo-capture",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/ps/plugins/tooling-state/turtle"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "oai-product-sku": "codex",
+        "originator": "mitzo-capture",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/ps/plugins/suggested/codex?scope=GLOBAL&includeInstalled=false"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "oai-product-sku": "codex",
+        "originator": "mitzo-capture",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/ps/plugins/tooling-state/turtle"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "oai-product-sku": "codex",
+        "originator": "mitzo-capture",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/ps/plugins/suggested/codex?scope=GLOBAL&includeInstalled=false"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "content-length": "664",
+        "content-type": "application/json",
+        "host": "127.0.0.1:STUB",
+        "originator": "mitzo-capture",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "POST",
+      "target": "/backend-api/codex/analytics-events/events"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "text/event-stream, application/json",
+        "accept-encoding": "zstd,gzip",
+        "content-length": "217",
+        "content-type": "application/json",
+        "host": "127.0.0.1:STUB",
+        "originator": "mitzo-capture",
+        "user-agent": "codex-mcp-client/0.171.0",
+        "x-openai-product-sku": "codex"
+      },
+      "method": "POST",
+      "target": "/backend-api/ps/mcp"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "text/event-stream, application/json",
+        "accept-encoding": "zstd,gzip",
+        "content-length": "217",
+        "content-type": "application/json",
+        "host": "127.0.0.1:STUB",
+        "originator": "mitzo-capture",
+        "user-agent": "codex-mcp-client/0.171.0",
+        "x-openai-product-sku": "codex"
+      },
+      "method": "POST",
+      "target": "/backend-api/ps/mcp"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "text/event-stream, application/json",
+        "accept-encoding": "zstd,gzip",
+        "content-length": "217",
+        "content-type": "application/json",
+        "host": "127.0.0.1:STUB",
+        "originator": "mitzo-capture",
+        "user-agent": "codex-mcp-client/0.171.0",
+        "x-openai-product-sku": "codex"
+      },
+      "method": "POST",
+      "target": "/backend-api/ps/mcp"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "oai-product-sku": "codex",
+        "originator": "mitzo-capture",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/ps/plugins/tooling-state/turtle"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "oai-product-sku": "codex",
+        "originator": "mitzo-capture",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/ps/plugins/suggested/codex?scope=GLOBAL&includeInstalled=false"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "cache-control": "no-cache, no-store",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/settings/user"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "host": "127.0.0.1:STUB",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "GET",
+      "target": "/backend-api/wham/accounts/check"
+    },
+    {
+      "answered": 404,
+      "headers": {
+        "accept": "*/*",
+        "accept-encoding": "zstd,gzip",
+        "authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJlbWFpbCI6InN0dWJAZXhhbXBsZS5pbnZhbGlkIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3R1Yi1hY2NvdW50IiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIiwiY2hhdGdwdF91c2VyX2lkIjoic3R1Yi11c2VyIn19.c3R1Yi1zaWduYXR1cmU",
+        "chatgpt-account-id": "stub-account",
+        "content-length": "2460",
+        "content-type": "application/json",
+        "host": "127.0.0.1:STUB",
+        "originator": "mitzo-capture",
+        "user-agent": "mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)"
+      },
+      "method": "POST",
+      "target": "/backend-api/codex/analytics-events/events"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 8,
+      "stdout": 27
+    }
+  ],
+  "scenario": "C10b: chatgptAuthTokens with an unsigned stand-in JWT; where the model requests go",
+  "stderr": [
+    [
+      "\u001b[2m2026-12-11T11:41:02.441101Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_models_manager::manager\u001b[0m\u001b[2m:\u001b[0m failed to refresh available models: Connection failed: error sending request",
+      "\u001b[2m2026-12-11T11:41:02.625020Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mrmcp::transport::worker\u001b[0m\u001b[2m:\u001b[0m worker quit with fatal: Transport channel closed, when UnexpectedServerResponse(\"HTTP 404: {}\")",
+      "\u001b[2m2026-12-11T11:41:02.629190Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mrmcp::transport::worker\u001b[0m\u001b[2m:\u001b[0m worker quit with fatal: Transport channel closed, when UnexpectedServerResponse(\"HTTP 404: {}\")",
+      "\u001b[2m2026-12-11T11:41:05.755106Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mrmcp::transport::worker\u001b[0m\u001b[2m:\u001b[0m worker quit with fatal: Transport channel closed, when UnexpectedServerResponse(\"HTTP 404: {}\")"
+    ]
+  ]
+}

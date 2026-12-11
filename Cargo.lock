@@ -115,6 +115,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-codex-protocol"
+version = "0.0.0"
+dependencies = [
+ "fastrand",
+ "mitzo-protocol-support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mitzo-containment"
 version = "0.0.0"
 dependencies = [

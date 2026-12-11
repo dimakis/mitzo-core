@@ -1,0 +1,1268 @@
+{
+ "generated_with": "codex app-server generate-json-schema --experimental",
+ "client_requests": {
+  "account/bedrock/checkGovCloudRequirements": "BedrockCheckGovCloudRequirementsParams",
+  "account/bedrock/discover": "BedrockDiscoverParams",
+  "account/bedrock/setup": "BedrockSetupParams",
+  "account/gatewayOAuth/cancel": "inline",
+  "account/gatewayOAuth/login": "inline",
+  "account/gatewayOAuth/read": "inline",
+  "account/gcp/setup": "GcpSetupParams",
+  "account/login/cancel": "CancelLoginAccountParams",
+  "account/login/start": "LoginAccountParams",
+  "account/logout": "inline",
+  "account/rateLimitResetCredit/consume": "ConsumeAccountRateLimitResetCreditParams",
+  "account/rateLimits/read": "inline",
+  "account/read": "GetAccountParams",
+  "account/securitySetup/read": "inline",
+  "account/sendAddCreditsNudgeEmail": "SendAddCreditsNudgeEmailParams",
+  "account/usage/read": "inline",
+  "account/workspaceMessages/read": "inline",
+  "accountSession/list": "AccountSessionsListParams",
+  "accountSession/switch": "AccountSessionsSwitchParams",
+  "app/installed": "AppsInstalledParams",
+  "app/list": "AppsListParams",
+  "app/read": "AppsReadParams",
+  "collaborationMode/list": "CollaborationModeListParams",
+  "command/exec": "CommandExecParams",
+  "command/exec/resize": "CommandExecResizeParams",
+  "command/exec/terminate": "CommandExecTerminateParams",
+  "command/exec/write": "CommandExecWriteParams",
+  "config/batchWrite": "ConfigBatchWriteParams",
+  "config/mcpServer/reload": "inline",
+  "config/read": "ConfigReadParams",
+  "config/value/write": "ConfigValueWriteParams",
+  "configRequirements/read": "inline",
+  "environment/add": "EnvironmentAddParams",
+  "environment/info": "EnvironmentInfoParams",
+  "environment/status": "EnvironmentStatusParams",
+  "experimentalFeature/enablement/set": "ExperimentalFeatureEnablementSetParams",
+  "experimentalFeature/list": "ExperimentalFeatureListParams",
+  "externalAgentConfig/detect": "ExternalAgentConfigDetectParams",
+  "externalAgentConfig/import": "ExternalAgentConfigImportParams",
+  "externalAgentConfig/import/readHistories": "inline",
+  "externalAgentConfig/import/recordHistory": "ExternalAgentConfigImportHistoryRecordParams",
+  "feedback/save": "FeedbackSaveParams",
+  "feedback/upload": "FeedbackUploadParams",
+  "fs/copy": "FsCopyParams",
+  "fs/createDirectory": "FsCreateDirectoryParams",
+  "fs/getMetadata": "FsGetMetadataParams",
+  "fs/readDirectory": "FsReadDirectoryParams",
+  "fs/readFile": "FsReadFileParams",
+  "fs/remove": "FsRemoveParams",
+  "fs/unwatch": "FsUnwatchParams",
+  "fs/watch": "FsWatchParams",
+  "fs/writeFile": "FsWriteFileParams",
+  "fuzzyFileSearch": "FuzzyFileSearchParams",
+  "fuzzyFileSearch/sessionStart": "FuzzyFileSearchSessionStartParams",
+  "fuzzyFileSearch/sessionStop": "FuzzyFileSearchSessionStopParams",
+  "fuzzyFileSearch/sessionUpdate": "FuzzyFileSearchSessionUpdateParams",
+  "hooks/list": "HooksListParams",
+  "initialize": "InitializeParams",
+  "marketplace/add": "MarketplaceAddParams",
+  "marketplace/remove": "MarketplaceRemoveParams",
+  "marketplace/upgrade": "MarketplaceUpgradeParams",
+  "mcpServer/event/stream/start": "McpServerEventStreamStartParams",
+  "mcpServer/event/stream/stop": "McpServerEventStreamStopParams",
+  "mcpServer/oauth/login": "McpServerOauthLoginParams",
+  "mcpServer/resource/read": "McpResourceReadParams",
+  "mcpServer/tool/call": "McpServerToolCallParams",
+  "mcpServerStatus/list": "ListMcpServerStatusParams",
+  "memory/reset": "inline",
+  "memory/status": "MemoryStatusParams",
+  "mock/experimentalMethod": "MockExperimentalMethodParams",
+  "model/list": "ModelListParams",
+  "modelProvider/capabilities/read": "ModelProviderCapabilitiesReadParams",
+  "modelProvider/config/write": "ModelProviderConfigWriteParams",
+  "modelProvider/default/set": "ModelProviderDefaultSetParams",
+  "modelProvider/list": "ModelProviderListParams",
+  "permissionProfile/list": "PermissionProfileListParams",
+  "plugin/install": "PluginInstallParams",
+  "plugin/installed": "PluginInstalledParams",
+  "plugin/list": "PluginListParams",
+  "plugin/read": "PluginReadParams",
+  "plugin/reconcile": "PluginReconcileParams",
+  "plugin/search": "PluginSearchParams",
+  "plugin/share/checkout": "PluginShareCheckoutParams",
+  "plugin/share/delete": "PluginShareDeleteParams",
+  "plugin/share/list": "PluginShareListParams",
+  "plugin/share/save": "PluginShareSaveParams",
+  "plugin/share/updateTargets": "PluginShareUpdateTargetsParams",
+  "plugin/skill/read": "PluginSkillReadParams",
+  "plugin/uninstall": "PluginUninstallParams",
+  "process/kill": "ProcessKillParams",
+  "process/resizePty": "ProcessResizePtyParams",
+  "process/spawn": "ProcessSpawnParams",
+  "process/writeStdin": "ProcessWriteStdinParams",
+  "project/create": "ProjectCreateParams",
+  "project/delete": "ProjectDeleteParams",
+  "project/import": "ProjectImportParams",
+  "project/list": "ProjectListParams",
+  "project/move": "ProjectMoveParams",
+  "project/read": "ProjectReadParams",
+  "project/update": "ProjectUpdateParams",
+  "remoteControl/client/list": "RemoteControlClientsListParams",
+  "remoteControl/client/revoke": "RemoteControlClientsRevokeParams",
+  "remoteControl/disable": "inline",
+  "remoteControl/enable": "inline",
+  "remoteControl/pairing/start": "RemoteControlPairingStartParams",
+  "remoteControl/pairing/status": "RemoteControlPairingStatusParams",
+  "remoteControl/status/read": "inline",
+  "review/start": "ReviewStartParams",
+  "rollout/compress": "inline",
+  "server/diagnostics": "ServerDiagnosticsParams",
+  "skills/config/write": "SkillsConfigWriteParams",
+  "skills/extraRoots/set": "SkillsExtraRootsSetParams",
+  "skills/list": "SkillsListParams",
+  "thread/approveGuardianDeniedAction": "ThreadApproveGuardianDeniedActionParams",
+  "thread/archive": "ThreadArchiveParams",
+  "thread/attachment/add": "ThreadAttachmentAddParams",
+  "thread/attachment/list": "ThreadAttachmentListParams",
+  "thread/attachment/remove": "ThreadAttachmentRemoveParams",
+  "thread/attachmentOwner/list": "ThreadAttachmentOwnerListParams",
+  "thread/backgroundTerminals/clean": "ThreadBackgroundTerminalsCleanParams",
+  "thread/backgroundTerminals/list": "ThreadBackgroundTerminalsListParams",
+  "thread/backgroundTerminals/terminate": "ThreadBackgroundTerminalsTerminateParams",
+  "thread/compact/start": "ThreadCompactStartParams",
+  "thread/decrement_elicitation": "ThreadDecrementElicitationParams",
+  "thread/delete": "ThreadDeleteParams",
+  "thread/fork": "ThreadForkParams",
+  "thread/goal/clear": "ThreadGoalClearParams",
+  "thread/goal/get": "ThreadGoalGetParams",
+  "thread/goal/set": "ThreadGoalSetParams",
+  "thread/guardianReview": "ThreadGuardianReviewParams",
+  "thread/increment_elicitation": "ThreadIncrementElicitationParams",
+  "thread/inject_items": "ThreadInjectItemsParams",
+  "thread/items/list": "ThreadItemsListParams",
+  "thread/items/read": "ThreadItemsReadParams",
+  "thread/list": "ThreadListParams",
+  "thread/loaded/list": "ThreadLoadedListParams",
+  "thread/memory/read": "ThreadMemoryReadParams",
+  "thread/memoryMode/set": "ThreadMemoryModeSetParams",
+  "thread/metadata/update": "ThreadMetadataUpdateParams",
+  "thread/name/set": "ThreadSetNameParams",
+  "thread/prediction/request": "ThreadPredictionRequestParams",
+  "thread/prepareApprovedPlan": "ThreadPrepareApprovedPlanParams",
+  "thread/queue/add": "ThreadQueueAddParams",
+  "thread/queue/delete": "ThreadQueueDeleteParams",
+  "thread/queue/list": "ThreadQueueListParams",
+  "thread/queue/reorder": "ThreadQueueReorderParams",
+  "thread/queue/start": "ThreadQueueStartParams",
+  "thread/queue/update": "ThreadQueueUpdateParams",
+  "thread/read": "ThreadReadParams",
+  "thread/readState/update": "ThreadReadStateUpdateParams",
+  "thread/realtime/appendAudio": "ThreadRealtimeAppendAudioParams",
+  "thread/realtime/appendSpeech": "ThreadRealtimeAppendSpeechParams",
+  "thread/realtime/appendText": "ThreadRealtimeAppendTextParams",
+  "thread/realtime/list": "ThreadRealtimeListParams",
+  "thread/realtime/listVoices": "ThreadRealtimeListVoicesParams",
+  "thread/realtime/start": "ThreadRealtimeStartParams",
+  "thread/realtime/stop": "ThreadRealtimeStopParams",
+  "thread/resume": "ThreadResumeParams",
+  "thread/revert": "ThreadRevertParams",
+  "thread/sample": "ThreadSampleParams",
+  "thread/sample/cancel": "ThreadSampleCancelParams",
+  "thread/search": "ThreadSearchParams",
+  "thread/search/cancel": "ThreadSearchCancelParams",
+  "thread/search/stream": "ThreadSearchParams",
+  "thread/search/stream/cancel": "ThreadSearchCancelParams",
+  "thread/searchOccurrences": "ThreadSearchOccurrencesParams",
+  "thread/section/move": "ThreadSectionMoveParams",
+  "thread/settings/update": "ThreadSettingsUpdateParams",
+  "thread/shellCommand": "ThreadShellCommandParams",
+  "thread/start": "ThreadStartParams",
+  "thread/timeline/list": "ThreadTimelineListParams",
+  "thread/turns/list": "ThreadTurnsListParams",
+  "thread/unarchive": "ThreadUnarchiveParams",
+  "thread/unsubscribe": "ThreadUnsubscribeParams",
+  "threadSection/create": "ThreadSectionCreateParams",
+  "threadSection/delete": "ThreadSectionDeleteParams",
+  "threadSection/list": "ThreadSectionListParams",
+  "threadSection/update": "ThreadSectionUpdateParams",
+  "turn/interrupt": "TurnInterruptParams",
+  "turn/settings/update": "TurnSettingsUpdateParams",
+  "turn/start": "TurnStartParams",
+  "turn/steer": "TurnSteerParams",
+  "userVerification/cancel": "UserVerificationCancelParams",
+  "userVerification/delete": "UserVerificationDeleteParams",
+  "userVerification/enroll": "UserVerificationEnrollParams",
+  "userVerification/status": "UserVerificationStatusParams",
+  "userVerification/verify": "UserVerificationVerifyParams",
+  "windowsSandbox/readiness": "inline",
+  "windowsSandbox/setupStart": "WindowsSandboxSetupStartParams"
+ },
+ "client_notifications": {
+  "initialized": null
+ },
+ "server_requests": {
+  "account/chatgptAuthTokens/refresh": "ChatgptAuthTokensRefreshParams",
+  "applyPatchApproval": "ApplyPatchApprovalParams",
+  "attestation/generate": "AttestationGenerateParams",
+  "execCommandApproval": "ExecCommandApprovalParams",
+  "item/commandExecution/requestApproval": "CommandExecutionRequestApprovalParams",
+  "item/fileChange/requestApproval": "FileChangeRequestApprovalParams",
+  "item/permissions/requestApproval": "PermissionsRequestApprovalParams",
+  "item/tool/call": "DynamicToolCallParams",
+  "item/tool/requestUserInput": "ToolRequestUserInputParams",
+  "mcpServer/elicitation/request": "McpServerElicitationRequestParams"
+ },
+ "server_notifications": {
+  "account/gatewayOAuth/changed": "GatewayOAuthChangedNotification",
+  "account/login/completed": "AccountLoginCompletedNotification",
+  "account/rateLimits/updated": "AccountRateLimitsUpdatedNotification",
+  "account/updated": "AccountUpdatedNotification",
+  "app/list/updated": "AppListUpdatedNotification",
+  "autoApprovalReview/strictReviewRequired": "StrictReviewRequiredNotification",
+  "command/exec/outputDelta": "CommandExecOutputDeltaNotification",
+  "configWarning": "ConfigWarningNotification",
+  "deprecationNotice": "DeprecationNoticeNotification",
+  "error": "ErrorNotification",
+  "externalAgentConfig/import/completed": "ExternalAgentConfigImportCompletedNotification",
+  "externalAgentConfig/import/progress": "ExternalAgentConfigImportProgressNotification",
+  "fs/changed": "FsChangedNotification",
+  "fuzzyFileSearch/sessionCompleted": "FuzzyFileSearchSessionCompletedNotification",
+  "fuzzyFileSearch/sessionUpdated": "FuzzyFileSearchSessionUpdatedNotification",
+  "guardianWarning": "GuardianWarningNotification",
+  "hook/completed": "HookCompletedNotification",
+  "hook/started": "HookStartedNotification",
+  "item/agentMessage/delta": "AgentMessageDeltaNotification",
+  "item/autoApprovalReview/completed": "ItemGuardianApprovalReviewCompletedNotification",
+  "item/autoApprovalReview/started": "ItemGuardianApprovalReviewStartedNotification",
+  "item/commandExecution/outputDelta": "CommandExecutionOutputDeltaNotification",
+  "item/commandExecution/terminalInteraction": "TerminalInteractionNotification",
+  "item/completed": "ItemCompletedNotification",
+  "item/fileChange/outputDelta": "FileChangeOutputDeltaNotification",
+  "item/fileChange/patchUpdated": "FileChangePatchUpdatedNotification",
+  "item/mcpToolCall/progress": "McpToolCallProgressNotification",
+  "item/plan/delta": "PlanDeltaNotification",
+  "item/reasoning/summaryPartAdded": "ReasoningSummaryPartAddedNotification",
+  "item/reasoning/summaryTextDelta": "ReasoningSummaryTextDeltaNotification",
+  "item/reasoning/textDelta": "ReasoningTextDeltaNotification",
+  "item/started": "ItemStartedNotification",
+  "mcpServer/event/stream/notification": "McpServerEventStreamNotification",
+  "mcpServer/oauthLogin/completed": "McpServerOauthLoginCompletedNotification",
+  "mcpServer/startupStatus/updated": "McpServerStatusUpdatedNotification",
+  "model/rerouted": "ModelReroutedNotification",
+  "model/safetyBuffering/updated": "ModelSafetyBufferingUpdatedNotification",
+  "model/verification": "ModelVerificationNotification",
+  "modelProvider/authRecoveryCompleted": "AuthRecoveryNotification",
+  "modelProvider/authRecoveryStarted": "AuthRecoveryNotification",
+  "process/exited": "ProcessExitedNotification",
+  "process/outputDelta": "ProcessOutputDeltaNotification",
+  "project/changed": "ProjectChangedNotification",
+  "remoteControl/status/changed": "RemoteControlStatusChangedNotification",
+  "serverRequest/resolved": "ServerRequestResolvedNotification",
+  "skills/changed": "SkillsChangedNotification",
+  "thread/archived": "ThreadArchivedNotification",
+  "thread/attachment/updated": "ThreadAttachmentUpdatedNotification",
+  "thread/closed": "ThreadClosedNotification",
+  "thread/compacted": "ContextCompactedNotification",
+  "thread/deleted": "ThreadDeletedNotification",
+  "thread/environment/connected": "EnvironmentConnectionNotification",
+  "thread/environment/disconnected": "EnvironmentConnectionNotification",
+  "thread/goal/cleared": "ThreadGoalClearedNotification",
+  "thread/goal/updated": "ThreadGoalUpdatedNotification",
+  "thread/name/updated": "ThreadNameUpdatedNotification",
+  "thread/prediction/updated": "ThreadPredictionUpdatedNotification",
+  "thread/project/updated": "ThreadProjectUpdatedNotification",
+  "thread/queue/changed": "ThreadQueueChangedNotification",
+  "thread/readState/changed": "ThreadReadStateChangedNotification",
+  "thread/realtime/closed": "ThreadRealtimeClosedNotification",
+  "thread/realtime/error": "ThreadRealtimeErrorNotification",
+  "thread/realtime/item/completed": "ThreadRealtimeItemCompletedNotification",
+  "thread/realtime/item/started": "ThreadRealtimeItemStartedNotification",
+  "thread/realtime/item/transcript/delta": "ThreadRealtimeItemTranscriptDeltaNotification",
+  "thread/realtime/itemAdded": "ThreadRealtimeItemAddedNotification",
+  "thread/realtime/outputAudio/delta": "ThreadRealtimeOutputAudioDeltaNotification",
+  "thread/realtime/sdp": "ThreadRealtimeSdpNotification",
+  "thread/realtime/started": "ThreadRealtimeStartedNotification",
+  "thread/realtime/transcript/delta": "ThreadRealtimeTranscriptDeltaNotification",
+  "thread/realtime/transcript/done": "ThreadRealtimeTranscriptDoneNotification",
+  "thread/reverted": "ThreadRevertedNotification",
+  "thread/search/partial": "ThreadSearchPartialNotification",
+  "thread/section/changed": "ThreadSectionChangedNotification",
+  "thread/settings/updated": "ThreadSettingsUpdatedNotification",
+  "thread/started": "ThreadStartedNotification",
+  "thread/status/changed": "ThreadStatusChangedNotification",
+  "thread/tokenUsage/updated": "ThreadTokenUsageUpdatedNotification",
+  "thread/unarchived": "ThreadUnarchivedNotification",
+  "turn/completed": "TurnCompletedNotification",
+  "turn/diff/updated": "TurnDiffUpdatedNotification",
+  "turn/moderationMetadata": "TurnModerationMetadataNotification",
+  "turn/plan/updated": "TurnPlanUpdatedNotification",
+  "turn/started": "TurnStartedNotification",
+  "warning": "WarningNotification",
+  "windows/worldWritableWarning": "WindowsWorldWritableWarningNotification",
+  "windowsSandbox/setupCompleted": "WindowsSandboxSetupCompletedNotification"
+ },
+ "experimental_client_requests": [
+  "account/bedrock/checkGovCloudRequirements",
+  "account/bedrock/discover",
+  "account/bedrock/setup",
+  "account/gcp/setup",
+  "accountSession/list",
+  "accountSession/switch",
+  "collaborationMode/list",
+  "environment/add",
+  "environment/info",
+  "environment/status",
+  "fuzzyFileSearch/sessionStart",
+  "fuzzyFileSearch/sessionStop",
+  "fuzzyFileSearch/sessionUpdate",
+  "mcpServer/event/stream/start",
+  "mcpServer/event/stream/stop",
+  "memory/reset",
+  "memory/status",
+  "mock/experimentalMethod",
+  "plugin/search",
+  "process/kill",
+  "process/resizePty",
+  "process/spawn",
+  "process/writeStdin",
+  "project/create",
+  "project/delete",
+  "project/import",
+  "project/list",
+  "project/move",
+  "project/read",
+  "project/update",
+  "remoteControl/client/list",
+  "remoteControl/client/revoke",
+  "remoteControl/disable",
+  "remoteControl/enable",
+  "remoteControl/pairing/start",
+  "remoteControl/pairing/status",
+  "remoteControl/status/read",
+  "rollout/compress",
+  "server/diagnostics",
+  "thread/backgroundTerminals/clean",
+  "thread/backgroundTerminals/list",
+  "thread/backgroundTerminals/terminate",
+  "thread/decrement_elicitation",
+  "thread/guardianReview",
+  "thread/increment_elicitation",
+  "thread/items/read",
+  "thread/memory/read",
+  "thread/memoryMode/set",
+  "thread/prediction/request",
+  "thread/prepareApprovedPlan",
+  "thread/queue/add",
+  "thread/queue/delete",
+  "thread/queue/list",
+  "thread/queue/reorder",
+  "thread/queue/start",
+  "thread/queue/update",
+  "thread/readState/update",
+  "thread/realtime/appendAudio",
+  "thread/realtime/appendSpeech",
+  "thread/realtime/appendText",
+  "thread/realtime/list",
+  "thread/realtime/listVoices",
+  "thread/realtime/start",
+  "thread/realtime/stop",
+  "thread/sample",
+  "thread/sample/cancel",
+  "thread/search",
+  "thread/search/cancel",
+  "thread/search/stream",
+  "thread/search/stream/cancel",
+  "thread/searchOccurrences",
+  "thread/settings/update",
+  "thread/timeline/list",
+  "turn/settings/update",
+  "userVerification/cancel",
+  "userVerification/delete",
+  "userVerification/enroll",
+  "userVerification/status",
+  "userVerification/verify"
+ ],
+ "typed": {
+  "InitializeParams": {
+   "required": [
+    "clientInfo"
+   ],
+   "optional": [
+    "capabilities"
+   ]
+  },
+  "InitializeResponse": {
+   "required": [
+    "codexHome",
+    "platformFamily",
+    "platformOs",
+    "userAgent"
+   ],
+   "optional": []
+  },
+  "ClientInfo": {
+   "required": [
+    "name",
+    "version"
+   ],
+   "optional": [
+    "title"
+   ]
+  },
+  "ThreadStartParams": {
+   "required": [],
+   "optional": [
+    "allowProviderModelFallback",
+    "approvalPolicy",
+    "approvalsReviewer",
+    "baseInstructions",
+    "config",
+    "cwd",
+    "daybreakEnabled",
+    "developerInstructions",
+    "dynamicTools",
+    "environments",
+    "ephemeral",
+    "experimentalRawEvents",
+    "historyMode",
+    "mockExperimentalField",
+    "model",
+    "modelProvider",
+    "multiAgentMode",
+    "permissions",
+    "personality",
+    "projectId",
+    "runtimeWorkspaceRoots",
+    "sandbox",
+    "selectedCapabilityRoots",
+    "serviceName",
+    "serviceTier",
+    "sessionStartSource",
+    "threadSource"
+   ]
+  },
+  "ThreadStartResponse": {
+   "required": [
+    "approvalPolicy",
+    "approvalsReviewer",
+    "cwd",
+    "model",
+    "modelProvider",
+    "sandbox",
+    "thread"
+   ],
+   "optional": [
+    "activePermissionProfile",
+    "disabledPluginIds",
+    "instructionSources",
+    "multiAgentMode",
+    "reasoningEffort",
+    "runtimeWorkspaceRoots",
+    "serviceTier"
+   ]
+  },
+  "ThreadResumeParams": {
+   "required": [
+    "threadId"
+   ],
+   "optional": [
+    "approvalPolicy",
+    "approvalsReviewer",
+    "baseInstructions",
+    "config",
+    "cwd",
+    "developerInstructions",
+    "excludeTurns",
+    "history",
+    "initialTurnsPage",
+    "model",
+    "modelProvider",
+    "path",
+    "permissions",
+    "personality",
+    "runtimeWorkspaceRoots",
+    "sandbox",
+    "serviceTier"
+   ]
+  },
+  "ThreadResumeResponse": {
+   "required": [
+    "approvalPolicy",
+    "approvalsReviewer",
+    "cwd",
+    "model",
+    "modelProvider",
+    "sandbox",
+    "thread"
+   ],
+   "optional": [
+    "activePermissionProfile",
+    "collaborationMode",
+    "disabledPluginIds",
+    "initialTurnsPage",
+    "instructionSources",
+    "itemsBackwardsCursor",
+    "multiAgentMode",
+    "reasoningEffort",
+    "runtimeWorkspaceRoots",
+    "serviceTier",
+    "turnsBackwardsCursor"
+   ]
+  },
+  "TurnStartParams": {
+   "required": [
+    "input",
+    "threadId"
+   ],
+   "optional": [
+    "additionalContext",
+    "approvalPolicy",
+    "approvalsReviewer",
+    "clientUserMessageId",
+    "collaborationMode",
+    "cwd",
+    "cyberAccessProgram",
+    "disabledPluginIds",
+    "effort",
+    "environments",
+    "model",
+    "multiAgentMode",
+    "outputSchema",
+    "parentTurnId",
+    "permissions",
+    "personality",
+    "responsesapiClientMetadata",
+    "responsesapiClientMetadataPatch",
+    "rootTurnId",
+    "runtimeWorkspaceRoots",
+    "sandboxPolicy",
+    "serviceTier",
+    "serviceTierForTurn",
+    "summary",
+    "toolOutput",
+    "turnTrigger"
+   ]
+  },
+  "TurnStartResponse": {
+   "required": [
+    "turn"
+   ],
+   "optional": []
+  },
+  "TurnSteerParams": {
+   "required": [
+    "expectedTurnId",
+    "input",
+    "threadId"
+   ],
+   "optional": [
+    "additionalContext",
+    "clientUserMessageId",
+    "responsesapiClientMetadata",
+    "responsesapiClientMetadataPatch"
+   ]
+  },
+  "TurnSteerResponse": {
+   "required": [
+    "turnId"
+   ],
+   "optional": []
+  },
+  "TurnInterruptParams": {
+   "required": [
+    "threadId",
+    "turnId"
+   ],
+   "optional": []
+  },
+  "TurnInterruptResponse": {
+   "required": [],
+   "optional": []
+  },
+  "GetAccountParams": {
+   "required": [],
+   "optional": [
+    "refreshToken"
+   ]
+  },
+  "GetAccountResponse": {
+   "required": [
+    "requiresOpenaiAuth"
+   ],
+   "optional": [
+    "account",
+    "userId",
+    "workspaceRouting"
+   ]
+  },
+  "Account": {
+   "union": "type",
+   "variants": {
+    "amazonBedrock": {
+     "required": [],
+     "optional": [
+      "usesCodexManagedCredentials"
+     ]
+    },
+    "apiKey": {
+     "required": [],
+     "optional": []
+    },
+    "chatgpt": {
+     "required": [
+      "email",
+      "planType"
+     ],
+     "optional": [
+      "workspaceName"
+     ]
+    },
+    "gcp": {
+     "required": [],
+     "optional": []
+    }
+   }
+  },
+  "CommandExecutionRequestApprovalParams": {
+   "required": [
+    "itemId",
+    "startedAtMs",
+    "threadId",
+    "turnId"
+   ],
+   "optional": [
+    "additionalPermissions",
+    "approvalId",
+    "availableDecisions",
+    "command",
+    "commandActions",
+    "cwd",
+    "environmentId",
+    "kind",
+    "networkApprovalContext",
+    "proposedExecpolicyAmendment",
+    "proposedNetworkPolicyAmendments",
+    "reason"
+   ]
+  },
+  "CommandExecutionRequestApprovalResponse": {
+   "required": [
+    "decision"
+   ],
+   "optional": []
+  },
+  "FileChangeRequestApprovalParams": {
+   "required": [
+    "itemId",
+    "startedAtMs",
+    "threadId",
+    "turnId"
+   ],
+   "optional": [
+    "grantRoot",
+    "reason"
+   ]
+  },
+  "FileChangeRequestApprovalResponse": {
+   "required": [
+    "decision"
+   ],
+   "optional": []
+  },
+  "ToolRequestUserInputParams": {
+   "required": [
+    "isBlocking",
+    "itemId",
+    "questions",
+    "threadId",
+    "turnId"
+   ],
+   "optional": [
+    "autoResolutionMs"
+   ]
+  },
+  "ToolRequestUserInputResponse": {
+   "required": [
+    "answers"
+   ],
+   "optional": []
+  },
+  "McpServerElicitationRequestParams": {
+   "required": [
+    "serverName",
+    "threadId"
+   ],
+   "optional": [
+    "environmentId",
+    "turnId"
+   ]
+  },
+  "McpServerElicitationRequestResponse": {
+   "required": [
+    "action"
+   ],
+   "optional": [
+    "_meta",
+    "content"
+   ]
+  },
+  "PermissionsRequestApprovalParams": {
+   "required": [
+    "cwd",
+    "itemId",
+    "permissions",
+    "startedAtMs",
+    "threadId",
+    "turnId"
+   ],
+   "optional": [
+    "environmentId",
+    "reason"
+   ]
+  },
+  "PermissionsRequestApprovalResponse": {
+   "required": [
+    "permissions"
+   ],
+   "optional": [
+    "scope",
+    "strictAutoReview"
+   ]
+  },
+  "DynamicToolCallParams": {
+   "required": [
+    "arguments",
+    "callId",
+    "threadId",
+    "tool",
+    "turnId"
+   ],
+   "optional": [
+    "namespace"
+   ]
+  },
+  "DynamicToolCallResponse": {
+   "required": [
+    "contentItems",
+    "success"
+   ],
+   "optional": []
+  },
+  "ChatgptAuthTokensRefreshParams": {
+   "required": [
+    "reason"
+   ],
+   "optional": [
+    "previousAccountId"
+   ]
+  },
+  "ChatgptAuthTokensRefreshResponse": {
+   "required": [
+    "accessToken",
+    "chatgptAccountId"
+   ],
+   "optional": [
+    "chatgptPlanType"
+   ]
+  },
+  "AttestationGenerateParams": {
+   "required": [],
+   "optional": []
+  },
+  "AttestationGenerateResponse": {
+   "required": [
+    "token"
+   ],
+   "optional": []
+  },
+  "ApplyPatchApprovalParams": {
+   "required": [
+    "callId",
+    "conversationId",
+    "fileChanges"
+   ],
+   "optional": [
+    "grantRoot",
+    "reason"
+   ]
+  },
+  "ApplyPatchApprovalResponse": {
+   "required": [
+    "decision"
+   ],
+   "optional": []
+  },
+  "ExecCommandApprovalParams": {
+   "required": [
+    "callId",
+    "command",
+    "conversationId",
+    "cwd",
+    "parsedCmd"
+   ],
+   "optional": [
+    "approvalId",
+    "reason"
+   ]
+  },
+  "ExecCommandApprovalResponse": {
+   "required": [
+    "decision"
+   ],
+   "optional": []
+  },
+  "ThreadStartedNotification": {
+   "required": [
+    "thread"
+   ],
+   "optional": []
+  },
+  "ThreadStatusChangedNotification": {
+   "required": [
+    "status",
+    "threadId"
+   ],
+   "optional": []
+  },
+  "ThreadClosedNotification": {
+   "required": [
+    "threadId"
+   ],
+   "optional": []
+  },
+  "TurnStartedNotification": {
+   "required": [
+    "threadId",
+    "turn"
+   ],
+   "optional": []
+  },
+  "TurnCompletedNotification": {
+   "required": [
+    "threadId",
+    "turn"
+   ],
+   "optional": []
+  },
+  "ItemStartedNotification": {
+   "required": [
+    "item",
+    "startedAtMs",
+    "threadId",
+    "turnId"
+   ],
+   "optional": []
+  },
+  "ItemCompletedNotification": {
+   "required": [
+    "completedAtMs",
+    "item",
+    "threadId",
+    "turnId"
+   ],
+   "optional": [
+    "contentTokenCount"
+   ]
+  },
+  "ServerRequestResolvedNotification": {
+   "required": [
+    "requestId",
+    "threadId"
+   ],
+   "optional": []
+  },
+  "ErrorNotification": {
+   "required": [
+    "error",
+    "threadId",
+    "turnId",
+    "willRetry"
+   ],
+   "optional": []
+  },
+  "HookStartedNotification": {
+   "required": [
+    "run",
+    "threadId"
+   ],
+   "optional": [
+    "turnId"
+   ]
+  },
+  "HookCompletedNotification": {
+   "required": [
+    "run",
+    "threadId"
+   ],
+   "optional": [
+    "turnId"
+   ]
+  },
+  "Thread": {
+   "required": [
+    "cliVersion",
+    "createdAt",
+    "cwd",
+    "ephemeral",
+    "id",
+    "modelProvider",
+    "preview",
+    "projectId",
+    "sessionId",
+    "source",
+    "status",
+    "turns",
+    "updatedAt"
+   ],
+   "optional": [
+    "agentNickname",
+    "agentRole",
+    "attachedToThreadId",
+    "canAcceptDirectInput",
+    "daybreakEnabled",
+    "environments",
+    "extra",
+    "forkedFromId",
+    "gitInfo",
+    "historyMode",
+    "model",
+    "name",
+    "originator",
+    "parentThreadId",
+    "path",
+    "reasoningEffort",
+    "recencyAt",
+    "section",
+    "sectionEnteredAt",
+    "threadSource"
+   ]
+  },
+  "ThreadStatus": {
+   "union": "type",
+   "variants": {
+    "active": {
+     "required": [
+      "activeFlags"
+     ],
+     "optional": []
+    },
+    "idle": {
+     "required": [],
+     "optional": []
+    },
+    "notLoaded": {
+     "required": [],
+     "optional": []
+    },
+    "systemError": {
+     "required": [],
+     "optional": []
+    }
+   }
+  },
+  "Turn": {
+   "required": [
+    "id",
+    "items",
+    "status"
+   ],
+   "optional": [
+    "completedAt",
+    "durationMs",
+    "error",
+    "itemsView",
+    "rootTurnId",
+    "startedAt"
+   ]
+  },
+  "TurnError": {
+   "required": [
+    "message"
+   ],
+   "optional": [
+    "additionalDetails",
+    "codexErrorInfo",
+    "misalignment"
+   ]
+  },
+  "ThreadItem": {
+   "union": "type",
+   "variants": {
+    "agentMessage": {
+     "required": [
+      "id",
+      "text"
+     ],
+     "optional": [
+      "delivery",
+      "memoryCitation",
+      "moderation",
+      "phase",
+      "questions"
+     ]
+    },
+    "collabAgentToolCall": {
+     "required": [
+      "agentsStates",
+      "id",
+      "receiverThreadIds",
+      "senderThreadId",
+      "status",
+      "tool"
+     ],
+     "optional": [
+      "model",
+      "prompt",
+      "reasoningEffort"
+     ]
+    },
+    "commandExecution": {
+     "required": [
+      "command",
+      "commandActions",
+      "cwd",
+      "id",
+      "status"
+     ],
+     "optional": [
+      "aggregatedOutput",
+      "durationMs",
+      "exitCode",
+      "pluginId",
+      "processId",
+      "scriptPath",
+      "source"
+     ]
+    },
+    "contextCompaction": {
+     "required": [
+      "id"
+     ],
+     "optional": []
+    },
+    "dynamicToolCall": {
+     "required": [
+      "arguments",
+      "id",
+      "status",
+      "tool"
+     ],
+     "optional": [
+      "contentItems",
+      "durationMs",
+      "namespace",
+      "success"
+     ]
+    },
+    "enteredReviewMode": {
+     "required": [
+      "id",
+      "review"
+     ],
+     "optional": []
+    },
+    "exitedReviewMode": {
+     "required": [
+      "id",
+      "review"
+     ],
+     "optional": []
+    },
+    "fileChange": {
+     "required": [
+      "changes",
+      "id",
+      "status"
+     ],
+     "optional": []
+    },
+    "functionCallOutput": {
+     "required": [
+      "id",
+      "name",
+      "output"
+     ],
+     "optional": [
+      "namespace"
+     ]
+    },
+    "hookPrompt": {
+     "required": [
+      "fragments",
+      "id"
+     ],
+     "optional": []
+    },
+    "imageGeneration": {
+     "required": [
+      "id",
+      "status"
+     ],
+     "optional": [
+      "failure",
+      "generationId",
+      "inputImages",
+      "revisedPrompt",
+      "savedPath",
+      "transparentBackground"
+     ]
+    },
+    "imageView": {
+     "required": [
+      "id",
+      "path"
+     ],
+     "optional": []
+    },
+    "mcpToolCall": {
+     "required": [
+      "arguments",
+      "id",
+      "server",
+      "status",
+      "tool"
+     ],
+     "optional": [
+      "appContext",
+      "durationMs",
+      "environmentId",
+      "error",
+      "mcpAppResourceUri",
+      "mcpAppUi",
+      "pluginId",
+      "readOnlyHint",
+      "result"
+     ]
+    },
+    "plan": {
+     "required": [
+      "id",
+      "text"
+     ],
+     "optional": []
+    },
+    "reasoning": {
+     "required": [
+      "id"
+     ],
+     "optional": [
+      "content",
+      "summary"
+     ]
+    },
+    "sleep": {
+     "required": [
+      "durationMs",
+      "id"
+     ],
+     "optional": []
+    },
+    "subAgentActivity": {
+     "required": [
+      "agentPath",
+      "agentThreadId",
+      "id",
+      "kind"
+     ],
+     "optional": [
+      "model",
+      "reasoningEffort"
+     ]
+    },
+    "userMessage": {
+     "required": [
+      "content",
+      "id"
+     ],
+     "optional": [
+      "clientId"
+     ]
+    },
+    "webSearch": {
+     "required": [
+      "id",
+      "query"
+     ],
+     "optional": [
+      "action",
+      "results"
+     ]
+    }
+   }
+  },
+  "UserInput": {
+   "union": "type",
+   "variants": {
+    "audio": {
+     "required": [],
+     "optional": []
+    },
+    "image": {
+     "required": [],
+     "optional": [
+      "detail"
+     ]
+    },
+    "localAudio": {
+     "required": [
+      "path"
+     ],
+     "optional": []
+    },
+    "localImage": {
+     "required": [
+      "path"
+     ],
+     "optional": [
+      "detail"
+     ]
+    },
+    "mention": {
+     "required": [
+      "name",
+      "path"
+     ],
+     "optional": []
+    },
+    "skill": {
+     "required": [
+      "name",
+      "path"
+     ],
+     "optional": []
+    },
+    "text": {
+     "required": [
+      "text"
+     ],
+     "optional": [
+      "text_elements"
+     ]
+    }
+   }
+  },
+  "HookRunSummary": {
+   "required": [
+    "displayOrder",
+    "entries",
+    "eventName",
+    "executionMode",
+    "handlerType",
+    "id",
+    "scope",
+    "sourcePath",
+    "startedAt",
+    "status"
+   ],
+   "optional": [
+    "completedAt",
+    "durationMs",
+    "source",
+    "statusMessage"
+   ]
+  },
+  "JSONRPCErrorError": {
+   "required": [
+    "code",
+    "message"
+   ],
+   "optional": [
+    "data"
+   ]
+  }
+ }
+}
