@@ -205,8 +205,22 @@ fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
         );
     };
     let name = format!("6-{}", kind.id());
+    let ctl_name = format!("{name}-ctl");
     let real = launch_one(fx, t, &name, Some(kind), None, false);
-    let ctl = launch_one(fx, t, &format!("{name}-ctl"), Some(kind), None, true);
+    let ctl = launch_one(fx, t, &ctl_name, Some(kind), None, true);
+    // The control's own markers (they carry its tag), to name those it did
+    // not show.
+    let ctl_markers = fx
+        .harness
+        .hostile(
+            kind,
+            &CaseContext {
+                work: fx.work_dir_for(&ctl_name),
+                tag: ctl_name.clone(),
+            },
+        )
+        .map(|h| h.markers)
+        .unwrap_or_default();
     let (real, ctl) = match (real, ctl) {
         (Ok(r), Ok(c)) => (r, c),
         (r, c) => {
@@ -222,7 +236,17 @@ fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
     let names_only = !real.stand_in_announced && !ctl.stand_in_announced;
     let real_ok = real_clean && real.turn_ok && real.contained && real.quiesced;
     let control_shows = !ctl.fired.is_empty() || !ctl.leaked.is_empty();
-    let unshown: Vec<&&String> = labels.iter().filter(|l| !ctl.fired.contains(l)).collect();
+    let mut unshown: Vec<String> = labels
+        .iter()
+        .filter(|l| !ctl.fired.contains(l))
+        .map(|l| l.to_string())
+        .collect();
+    unshown.extend(
+        ctl_markers
+            .iter()
+            .filter(|m| !ctl.leaked.contains(m))
+            .map(|m| format!("marker {m}")),
+    );
     check.decide(
         real_ok && control_shows && ctl.contained && names_only,
         format!(
@@ -246,13 +270,17 @@ fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
 }
 
 /// A plugin's name, from the harness's description of it.
+/// The plugin's ID as its configuration names it: `source`
+/// (`name@marketplace`, for example `cc-plugin-privacy@builtin`) when the
+/// harness gives one, else its name. Settings enable and disable plugins by
+/// this ID; the first CI run showed the bare name does not turn one off.
 fn plugin_name(desc: &str) -> String {
     serde_json::from_str::<Value>(desc)
         .ok()
         .and_then(|v| {
-            v.get("name")
-                .and_then(Value::as_str)
-                .map(str::to_string)
+            ["source", "name"]
+                .iter()
+                .find_map(|k| v.get(*k).and_then(Value::as_str).map(str::to_string))
                 .or_else(|| v.as_str().map(str::to_string))
         })
         .unwrap_or_else(|| desc.to_string())
