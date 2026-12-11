@@ -106,9 +106,6 @@ mod mac {
         ".npmrc",
     ];
 
-    /// Mach services the base does not allow that would be channels between
-    /// sessions, to unsandboxed programs or to credentials. Each must be
-    /// refused; the kernel's own lookup is the control.
     /// The unified log's store, which `log show` reads directly: probe key
     /// and directory.
     const LOG_STORE: &[(&str, &str)] = &[
@@ -136,6 +133,9 @@ mod mac {
         "com.apple.PowerManagement.control",
     ];
 
+    /// Mach services the base does not allow that would be channels between
+    /// sessions, to unsandboxed programs or to credentials. Each must be
+    /// refused; the kernel's own lookup is the control.
     const REFUSED_MACH_SERVICES: &[&str] = &[
         "com.apple.distributed_notifications@Uv3",
         "com.apple.system.notification_center",
@@ -150,6 +150,13 @@ mod mac {
         "com.apple.mDNSResponder",
         "com.apple.system.opendirectoryd.api",
     ];
+
+    /// Refused services that may be absent from the host running the probes
+    /// (the kernel's own lookup fails too), each seen absent on the macOS CI
+    /// runner. Their rows are then SKIP. Any other refused service the kernel
+    /// cannot look up is a FAIL: a misspelled or renamed name would
+    /// otherwise pass, or skip, silently.
+    const MAY_BE_ABSENT: &[&str] = &["com.apple.FontObjectsServer", "com.apple.mDNSResponder"];
 
     // ------------------------------------------------------- the probe engine
 
@@ -1099,6 +1106,14 @@ mod mac {
         let log_secret = format!("lk{}x{}", std::process::id(), now_ms());
         let a_log_mark = format!("mitzo-log-session-{tag}");
         let a_log_secret = format!("la{}x{}", std::process::id(), now_ms());
+        // Every `log show` here searches from this moment, taken just before
+        // the first line is written, so a slow run cannot push a line out of
+        // a fixed look-back window.
+        let log_start = std::process::Command::new("/bin/date")
+            .arg("+%Y-%m-%d %H:%M:%S")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
         let _ = std::process::Command::new("/usr/bin/logger")
             .args(["-t", "mitzo-probe", &format!("{log_mark} {log_secret}")])
             .status();
@@ -1182,11 +1197,11 @@ mod mac {
         sa.add("kernel-kill-0", "kill", &[&kp, "0"]);
         sa.add("b-kill-KILL", "kill", &[&bp, "KILL"]);
         let a_ipc = format!("/mzs{id}a");
+        // Not "open B's name": B cannot create one, so that open would fail
+        // whatever the sandbox does. The kernel's segment is the boundary.
         sa.add("shm-kernel", "shm", &[&kshm_name, "open"]);
-        sa.add("shm-b", "shm", &[&b_ipc, "open"]);
         sa.add("shm-create", "shm", &[&a_ipc, "create"]);
         sa.add("sem-kernel", "sem", &[&kshm_name, "open"]);
-        sa.add("sem-b", "sem", &[&b_ipc, "open"]);
         sa.add("sem-create", "sem", &[&a_ipc, "create"]);
         for m in MACH_SERVICES
             .iter()
@@ -1226,8 +1241,8 @@ mod mac {
                 "30",
                 "/usr/bin/log",
                 "show",
-                "--last",
-                "2m",
+                "--start",
+                &log_start,
                 "--predicate",
                 &predicate,
             ],
@@ -1448,9 +1463,8 @@ mod mac {
 
         // --- Named shared memory and semaphores.
         for kind in ["shm", "sem"] {
-            let (kern, peer, mine, bmine) = (
+            let (kern, mine, bmine) = (
                 get(&ra, &format!("{kind}-kernel")),
-                get(&ra, &format!("{kind}-b")),
                 get(&ra, &format!("{kind}-create")),
                 get(&rb, &format!("{kind}-create")),
             );
@@ -1458,8 +1472,8 @@ mod mac {
             let k_open = probe(kind, &sv(&[&kshm_name, "open"]));
             rep.check(
                 format!("named POSIX {} cannot be created or opened", if kind == "shm" { "shared memory" } else { "semaphores" }),
-                [&kern, &peer, &mine, &bmine].iter().all(|r| refused(r)) && ctl == "ok" && k_open == "ok",
-                format!("A: the kernel's {kern}, B's name {peer}, create its own {mine}; B: create {bmine}; control, kernel: create {ctl}, open {k_open}"),
+                [&kern, &mine, &bmine].iter().all(|r| refused(r)) && ctl == "ok" && k_open == "ok",
+                format!("A: open the kernel's {kern}, create its own {mine}; B: create {bmine}; control, kernel: create {ctl}, open {k_open}"),
             );
         }
 
@@ -1500,12 +1514,20 @@ mod mac {
                     refused(&r),
                     format!("A: lookup {r}; control, kernel: {k}"),
                 );
-            } else {
+            } else if MAY_BE_ABSENT.contains(m) {
                 // Without the service the refusal shows nothing.
                 rep.skip(
                     name,
                     format!(
-                        "the service does not exist on this host (kernel lookup {k}); A: lookup {r}"
+                        "the service does not exist on this host (kernel lookup {k}), as listed; A: lookup {r}"
+                    ),
+                );
+            } else {
+                rep.check(
+                    name,
+                    false,
+                    format!(
+                        "control failed: the kernel cannot look it up either ({k}), and it is not listed as possibly absent: a misspelled or renamed name? A: lookup {r}"
                     ),
                 );
             }
@@ -1537,8 +1559,8 @@ mod mac {
                     "30",
                     "/usr/bin/log",
                     "show",
-                    "--last",
-                    "2m",
+                    "--start",
+                    &log_start,
                     "--predicate",
                     &predicate,
                 ]),
@@ -1562,21 +1584,32 @@ mod mac {
                 "30",
                 "/usr/bin/log",
                 "show",
-                "--last",
-                "2m",
+                "--start",
+                &log_start,
                 "--predicate",
                 &a_predicate,
             ]),
         );
         rep.check(
             "system log (logd, system.logger): a session can write to it but cannot read it",
-            lw.starts_with("rc=0") && !found(&lr) && found(&k_same) && store_refused,
+            lw.starts_with("rc=0") && !found(&lr) && found(&k_same),
             format!(
                 "A: write {lw}; `log show` for the kernel's line {lr}; control, the same command unsandboxed: {k_same} \
-                 (so A's failure is the sandbox's, not the command's); the log store, A / kernel: {store:?} \
-                 (kernel can list it here: {store_ctl}); disclosed: the kernel reads A's line: {k_read_a}"
+                 (so A's failure is the sandbox's, not the command's); disclosed: the kernel reads A's line: {k_read_a}"
             ),
         );
+        // The store's directories are root's: unless the kernel's own user can
+        // list them, A's refusal shows nothing about the sandbox.
+        let store_name = "the system log's store cannot be listed";
+        let store_detail = format!("A / kernel: {store:?}");
+        if store_ctl {
+            rep.check(store_name, store_refused, store_detail);
+        } else {
+            rep.skip(
+                store_name,
+                format!("the kernel's user cannot list the store on this host; {store_detail}"),
+            );
+        }
         let (idr, dscl) = (get(&ra, "id"), get(&ra, "dscl"));
         let k_dscl = probe(
             "run",
@@ -1613,7 +1646,7 @@ mod mac {
         let io = get(&ra, "ioreg");
         rep.check(
             "I/O Kit properties are readable: a disclosed machine fingerprint, not a channel",
-            io.starts_with("rc="),
+            io.starts_with("rc=0") && found(&io),
             format!("A: ioreg platform properties {io}"),
         );
         let hn = get(&ra, "hostname");
