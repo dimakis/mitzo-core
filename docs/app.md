@@ -326,7 +326,7 @@ process definition and one channel.
 | The holds the owner has placed on sessions' inboxes | The application | Owned, gateway's store |
 | Devices and their logins | The application | Owned, gateway's store |
 | Notes on a pull request (merge order, a comment) | The application | Owned, gateway's store |
-| Seats: name, address, charter, scope, current session | The application | Owned, services' store |
+| Seats: name, address, charter, scope, current session, and the seat's own work item | The application | Owned, services' store |
 | Questions agents asked the owner | The application | Owned, services' store |
 | The session inbox | The application | Owned, services' store |
 
@@ -375,10 +375,20 @@ are in PostgreSQL, and this is what lives where:
   app's single-file store. They are cleaned up, then moved with their
   revisions, artifacts and hashes verified, then cut over (section 9,
   slices 28 to 30).
-- **Stopping does not depend on the database.** A command to the kernel
-  needs no store. If the database cannot be reached, the gateway still
-  forwards the owner's commands, a stop included, and says that the hold
-  could not be recorded. Whatever needs a store is shown as unavailable.
+- **Stopping does not depend on the database, and its hold is not lost.**
+  A command to the kernel needs no store. If the database cannot be
+  reached, the gateway still forwards the owner's commands, a stop
+  included. The hold of that stop cannot be recorded in the store, so the
+  gateway writes it to a small file of its own on local disk, keeps it in
+  memory, and sends it to services over the channel as usual. The stop
+  shows "stop incomplete: the hold is not recorded yet". When the database
+  returns, the gateway writes every such hold into its store before it
+  completes its exchange with services, and services hand nothing over
+  until that exchange is complete (section 3.4). So an inbox row that was
+  waiting for the stopped session is not handed over when the database
+  comes back. While the database is down services hand nothing over in any
+  case, because the inbox is in it. Whatever else needs a store is shown
+  as unavailable.
 - **What it costs.** One more service to run, back up and upgrade on the
   owner's machine, where a file needed none.
 
@@ -496,7 +506,7 @@ thing stored for it is which finished items the owner has dismissed.
 | Source | Items |
 |---|---|
 | The kernel's events | An approval waiting; an approval that expired unseen; an unknown outcome; a recovery hold; a session that could not be shown stopped; a session that cannot take a turn, with the reason; a spent budget or a refused credential; the daily cap reached; the store near its bound; a failed self-test. This is the kernel design note's own table of what needs the owner (section 3.12), row for row. |
-| The application | A question an agent asked (section 4.3); a turn that ended in failure and that the owner has not dismissed; an input that could not be delivered |
+| The application | A question an agent asked (section 4.3); a turn that ended in failure and that the owner has not dismissed; an input that could not be delivered; a session ready for a fresh context that the service may not restart (section 4.6) |
 | The orchestrator | Its "needs the owner" items: a pipeline paused after repeated failure, a run that is waiting, a credential problem, a commit that asks for more authority, the orchestrator not running |
 | Pull requests | Ready to merge; the gate red on a pull request one of the owner's sessions owns |
 
@@ -738,8 +748,8 @@ the session writes its handover with a tool, and the session is restarted
 with the kernel's fresh start kind: a new instance with no saved state,
 seeded with the charter, the handover and the open items. The session, its
 address, its inbox, its workers and its pull requests are unchanged, because
-nothing pointed at a context window in the first place. Workers refresh the
-same way.
+nothing pointed at a context window in the first place. A worker's fresh
+context is the same restart.
 
 The owner has decided who may send that restart. Besides his own command,
 the application's service may send one restart, a fresh start with its own
@@ -747,9 +757,23 @@ seed, and nothing else of the kind. It may do so only for a session that
 the kernel's configuration names for that service, and only when the
 session has no turn running, cancelling or waiting, so that a service never
 cancels anyone's turn. It never replaces a start kind or a seed the owner
-has pending: there the kernel refuses it, and the service waits. So a fresh
-context needs no tap. The seed is recorded under the service's origin, and
-the first prompt keeps its own.
+has pending: there the kernel refuses it, and the service waits. The seed
+is recorded under the service's origin, and the first prompt keeps its own.
+
+So there are two ways to a fresh context, and which one a session gets
+depends on one fact: whether the kernel's configuration names it for the
+service.
+
+- **A session that is named: no tap.** The service sends the restart when
+  the handover is written and no turn is running.
+- **A session that is not named: the owner's own restart, one tap.** Its
+  readiness is an item in the second group of Needs you, with the handover
+  to read, and his tap sends his restart with the seed. This is every
+  worker today, because a worker is opened at run time through an approval
+  and nothing yet names it; and it is a seat too, until the way a seat's
+  session comes to be named is specified (section 13).
+
+No session is left without a way to a fresh context.
 
 | Option | For | Against |
 |---|---|---|
@@ -1109,6 +1133,12 @@ today, and all five are here: what needs the owner, the workers and the
 merge queue as views; decisions and incidents as records. What goes is the
 writing of a view's rows by hand.
 
+A seat has one work item of its own, and its record ledgers are updates on
+that item. Today's app already keeps such an item for each seat; the
+migration carries it, and a seat made in the new application gets one when
+it is made. Today's decisions and incidents are not work items: they are
+rows in the seats' own ledgers. Slice 31 converts them.
+
 ### 5.4 Rooms
 
 Rooms are group chats in which mentioning an agent routes work to it, with
@@ -1440,7 +1470,7 @@ a stub model.**
 | 20 | **Questions to the owner** | The tool returns at once. The question is in the second group of Needs you and survives restarts of both processes. The same question asked again replaces the first. The answer is kept in the gateway's store and reaches the session as the owner's input. An answer that cannot be delivered says why and can be sent again. |
 | 21 | **Seats and the seat card** | The card's counts come from kernel events alone. A worker waiting on an approval counts under "needs you". An address resolves to the seat's session. The seat's name appears once. An edit to a seat reaches services only through the gateway's channel. |
 | 22 | **Opening a worker** | One approval opens exactly one worker; a second open, or one whose configuration differs, is refused. The card shows the configuration by name. The worker is nested under its seat with no row written by an agent. |
-| 23 | **Fresh context in place** | After it, the session's ID, address, inbox rows and workers are unchanged, the launch record carries the seed's digest, and the context in use starts again. The service's restart needs no tap; it is not sent while a turn is running, cancelling or waiting; and where the owner has a start kind or a seed pending it is refused and the service waits. |
+| 23 | **Fresh context in place** | After it, the session's ID, address, inbox rows and workers are unchanged, the launch record carries the seed's digest, and the context in use starts again. For a session the kernel's configuration names for the service, the service's restart needs no tap; it is not sent while a turn is running, cancelling or waiting; and where the owner has a start kind or a seed pending it is refused and the service waits. For a session that is not named, a worker included, the service sends nothing, an item appears in Needs you with the handover, and the owner's own restart starts the fresh context. |
 
 **Wave 4. When the model relay reports to the kernel, and then when the
 network relay exists.**
@@ -1456,11 +1486,11 @@ switches to the new application (section 8.4), beyond the slices above.
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 27 | **The database in production**: backup, restore, upgrade, and behaviour when it is down | A restore from backup brings back every owned table, and derived tables rebuild from their logs. A process refuses to start against a schema version it does not know. With the database unreachable, the gateway still forwards a stop to the kernel and says the hold was not recorded. |
+| 27 | **The database in production**: backup, restore, upgrade, and behaviour when it is down | A restore from backup brings back every owned table, and derived tables rebuild from their logs. A process refuses to start against a schema version it does not know. With the database unreachable, the gateway still forwards a stop to the kernel, writes the hold to its local file, and shows "stop incomplete: the hold is not recorded yet". When the database returns, the hold is in the store before the gateway's exchange with services completes, and a row that was pending for the stopped session is not handed over. The same holds if the gateway is restarted while the database is down. |
 | 28 | **Work items: the clean-up.** A pass over the existing items with the owner: archive what is dead, set each item's level, close what is finished, and fix what points nowhere | Every item is at one stated level and one stated state. Nothing references a chat, an artifact or an item that does not exist. The owner has seen the list of what was archived. Nothing is deleted. |
 | 29 | **Work items: the service on its own.** Lifted out of today's app into its own process, on PostgreSQL, with its interface unchanged | Today's app and the new application both use it through the same interface and see the same items. Every change still names the revision it expects, and a conflict is still refused. With today's app stopped, the new application's Work tab and tools still work. |
 | 30 | **Work items: the migration and the cut-over** | Every item, revision, update and artifact is in the new store, with counts equal and every artifact's hash equal. An edit made in the old store during the move is either moved or refused, never lost. After the cut-over the old store is read-only, and can be put back. |
-| 31 | **A seat's ledgers** | A seat shows its five ledgers. What needs the owner, workers and merge queue are computed, and no agent writes a row of them. Decisions and incidents are updates on the seat's work item, each with a revision. Entries from today's ledgers are present after the migration. |
+| 31 | **A seat's ledgers** | A seat shows its five ledgers. What needs the owner, workers and merge queue are computed, and no agent writes a row of them. Decisions and incidents are updates on the seat's own work item, each with a revision. Every seat has such an item: an existing seat's is the one today's app keeps for it, and a new seat gets one when it is made. Today's decisions and incidents entries are converted into updates on that item, in their order and with their dates and authors, with counts equal before and after; today's ledgers are then read-only. |
 
 The rows of section 8.4 marked "to slice", and rooms, are not sliced here.
 
@@ -1632,11 +1662,12 @@ inbox does not need to read it.
 - **The database's details are not chosen**: its version, how it is backed
   up, and when it moves off the owner's machine. Section 3.5 names
   PostgreSQL and the roles, and nothing has been measured.
-- **How a seat's session comes to be named for the application's service in
-  the kernel's configuration** is not specified. The service's one restart
-  (section 4.6) and the kernel's own state events for that session both
-  depend on it, and the note says only that configuration names sessions
-  one by one.
+- **How a session comes to be named for the application's service in the
+  kernel's configuration** is not specified, for a seat or for a worker.
+  The note says only that configuration names sessions one by one. Until
+  it is, the service's one restart reaches no session, and every fresh
+  context is the owner's tap (section 4.6). The kernel's own state events
+  do not depend on it: the gateway forwards them.
 - **Three rules came from independent reviews of the rooms design** and
   were taken here because they are the inbox's and the gateway's to keep:
   a check before every delivery attempt, one identity for the owner's post
