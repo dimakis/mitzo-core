@@ -1,0 +1,15 @@
+[package]
+name = "mitzo-client-events"
+description = "The kernel's events as clients see them: the closed event list, cursors, per-role read rules, and event read and subscribe with bounded subscriber buffers, independent of any transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
