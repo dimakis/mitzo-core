@@ -306,6 +306,7 @@ pub mod credential;
 mod host;
 mod http;
 pub mod log;
+pub mod network;
 pub mod policy;
 pub mod provider;
 mod server;

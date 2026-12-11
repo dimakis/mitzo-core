@@ -30,17 +30,30 @@ pub enum CredentialKind {
     AnthropicOauth,
     /// An OpenAI API key, sent as `authorization: Bearer <key>`.
     OpenAiApiKey,
+    /// A GitHub App installation token, minted by the kernel for one
+    /// session from the App the owner enrolled (the App's key never reaches
+    /// the relay). Accepted only by the network profiles. Its presentation
+    /// depends on the route and nothing else: on git's smart HTTP,
+    /// `authorization: Basic` with user `x-access-token`. Never sent on a
+    /// redirect. An expiry must be declared.
+    GithubAppToken,
 }
 
 impl CredentialKind {
-    pub const ALL: [CredentialKind; 3] = [
+    pub const ALL: [CredentialKind; 4] = [
         CredentialKind::AnthropicApiKey,
         CredentialKind::AnthropicOauth,
         CredentialKind::OpenAiApiKey,
+        CredentialKind::GithubAppToken,
     ];
 
-    /// Parse the enrolment spelling: `anthropic-api-key`, `anthropic-oauth`
-    /// or `openai-api-key`. Nothing else.
+    /// Whether a credential of this kind must declare an expiry.
+    pub fn expiry_required(self) -> bool {
+        self == CredentialKind::GithubAppToken
+    }
+
+    /// Parse the enrolment spelling: `anthropic-api-key`, `anthropic-oauth`,
+    /// `openai-api-key` or `github-app-token`. Nothing else.
     pub fn parse(s: &str) -> Result<Self, EnrolError> {
         Self::ALL
             .into_iter()
@@ -53,6 +66,7 @@ impl CredentialKind {
             Self::AnthropicApiKey => "anthropic-api-key",
             Self::AnthropicOauth => "anthropic-oauth",
             Self::OpenAiApiKey => "openai-api-key",
+            Self::GithubAppToken => "github-app-token",
         }
     }
 }
@@ -66,6 +80,7 @@ pub enum EnrolError {
     TooShort,
     TooLong,
     KindMismatch,
+    ExpiryRequired,
     Expired,
     Read,
 }
@@ -80,6 +95,7 @@ impl EnrolError {
             Self::TooShort => "credential_too_short",
             Self::TooLong => "credential_too_long",
             Self::KindMismatch => "credential_kind_mismatch",
+            Self::ExpiryRequired => "credential_expiry_required",
             Self::Expired => "credential_expired",
             Self::Read => "credential_read_failed",
         }
@@ -97,6 +113,7 @@ impl fmt::Display for EnrolError {
             Self::TooShort => "credential is too short",
             Self::TooLong => "credential is too long",
             Self::KindMismatch => "credential's provider prefix contradicts its declared kind",
+            Self::ExpiryRequired => "credential kind requires a declared expiry",
             Self::Expired => "credential has expired or expires within the safety margin",
             Self::Read => "credential could not be read from its pipe",
         };
@@ -177,9 +194,15 @@ impl Credential {
             CredentialKind::AnthropicApiKey => buf.starts_with(OAUTH_PREFIX.as_bytes()),
             // An Anthropic credential is never sent to another provider.
             CredentialKind::OpenAiApiKey => buf.starts_with(ANTHROPIC_PREFIX.as_bytes()),
+            // A model provider's key is never sent to GitHub. No length is
+            // assumed: installation tokens are moving to a longer format.
+            CredentialKind::GithubAppToken => buf.starts_with(b"sk-"),
         };
         if contradicts {
             return Err(EnrolError::KindMismatch);
+        }
+        if kind.expiry_required() && expires_at.is_none() {
+            return Err(EnrolError::ExpiryRequired);
         }
         let cred = Credential {
             kind,

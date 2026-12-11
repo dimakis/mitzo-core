@@ -15,15 +15,18 @@ name = "mitzo-relay"
 path = "src/bin/mitzo-relay.rs"
 
 [dependencies]
+base64 = "0.22"
 mitzo-relay-control = { path = "../relay-control" }
+# The network proxy's per-session certificate authority (kernel note §4.7).
+rcgen = "0.13"
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = "1"
 serde_json = "1"
 subtle = "2.6"
+time = "0.3"
 webpki-roots = "1"
 zeroize = "1"
 
 [dev-dependencies]
-rcgen = "0.13"
 tempfile = "3"
