@@ -99,6 +99,19 @@ impl Gate {
         self.left_invokes.remove(&op);
     }
 
+    /// How many operations the gate remembers as having left.
+    pub fn tracked(&self) -> usize {
+        self.left.len() + self.left_invokes.len()
+    }
+
+    /// Forget everything about an operation that has reached a terminal
+    /// state. No row asks again whether its action left: rows 1b, 20, 20a
+    /// and 27 decide by the recorded state and result.
+    pub fn forget(&mut self, op: OpId) {
+        self.left.remove(&op);
+        self.left_invokes.remove(&op);
+    }
+
     /// Hand queued actions to the transport, in order, until a destination
     /// cannot take more. Returns the dispatch actions that left.
     pub fn pump(

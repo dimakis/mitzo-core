@@ -201,13 +201,44 @@ pub struct BoundedResult {
     pub truncated: bool,
 }
 
-impl BoundedResult {
-    /// Bound `content` to `bound` bytes.
-    pub fn new(content: &str, is_error: bool, bound: u64) -> Self {
-        let mut cut = content.len().min(bound as usize);
-        while !content.is_char_boundary(cut) {
-            cut -= 1;
+/// The length of `c` once JSON-escaped, as the record's encoding writes it:
+/// `"` and `\\` and the short escapes take two bytes, every other control
+/// character six (`\u00XX`), and anything else its UTF-8 length.
+fn escaped_char_len(c: char) -> u64 {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if (c as u32) < 0x20 => 6,
+        c => c.len_utf8() as u64,
+    }
+}
+
+/// The length of `s` once JSON-escaped, without its quotes (section 3.10:
+/// a record's bound is on its encoded size).
+pub fn escaped_len(s: &str) -> u64 {
+    s.chars().map(escaped_char_len).sum()
+}
+
+/// The longest prefix of `s`, ending at a character boundary, whose escaped
+/// length is at most `bound`.
+pub fn escaped_prefix(s: &str, bound: u64) -> &str {
+    let mut used = 0u64;
+    for (i, c) in s.char_indices() {
+        used += escaped_char_len(c);
+        if used > bound {
+            return &s[..i];
         }
+    }
+    s
+}
+
+impl BoundedResult {
+    /// Bound `content` so that its **encoded** form is at most `bound`
+    /// bytes (section 3.10, "Bounded records"): it is cut at a character
+    /// boundary, keeping the full length, the digest of the full content and
+    /// `truncated`. The record that holds it is then within its bound
+    /// whatever the content escapes to.
+    pub fn new(content: &str, is_error: bool, bound: u64) -> Self {
+        let cut = escaped_prefix(content, bound).len();
         let mut full = Vec::with_capacity(content.len() + 1);
         full.push(u8::from(is_error));
         full.extend_from_slice(content.as_bytes());
@@ -294,6 +325,17 @@ pub enum TurnState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_result_is_bounded_by_its_escaped_size() {
+        let escapes = "\"\\\n\u{1}".repeat(1000);
+        let r = BoundedResult::new(&escapes, false, 100);
+        let encoded = serde_json::to_string(&r.content).unwrap();
+        assert!(encoded.len() as u64 - 2 <= 100);
+        assert_eq!(escaped_len(&r.content), encoded.len() as u64 - 2);
+        assert!(r.truncated);
+        assert_eq!(r.len, escapes.len() as u64);
+    }
 
     #[test]
     fn a_result_is_cut_at_a_character_boundary_and_keeps_its_full_digest() {
