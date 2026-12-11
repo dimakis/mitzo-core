@@ -1043,3 +1043,127 @@ fn a_command_id_that_would_encode_longer_than_it_is_is_invalid() {
         Ok(Answer::Admitted(_))
     ));
 }
+
+// ---- A provider's input for an operation it serves (section 3.5) ------------
+
+/// A kernel whose configuration names session 2 for the provider (and for
+/// a second provider, `other`), with session 1 holding a `post` operation
+/// dispatched to the provider, and session 2 open with no turn.
+fn provider_rig() -> (Rig, SessionId, SessionId, mitzo_kernel::op::OpId) {
+    let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        c.providers.insert(ProviderName::new("other"));
+        for name in [common::PROVIDER, "other"] {
+            c.services.insert(
+                ProviderName::new(name),
+                [SessionId(2)].into_iter().collect(),
+            );
+        }
+    });
+    let a = rig.open_ready();
+    rig.connect();
+    rig.turn(a, "send it");
+    rig.inband(a, "k1", "post");
+    let op = rig.op(a, "k1");
+    assert_eq!(rig.op_state(op), OpState::Dispatching);
+    let b = rig.open_ready();
+    assert_eq!(b, SessionId(2));
+    (rig, a, b, op)
+}
+
+fn provider_submit(
+    rig: &mut Rig,
+    caller: &Caller,
+    target: SessionId,
+    op: mitzo_kernel::op::OpId,
+) -> Result<Answer, Refusal> {
+    let rev = rig.rev(target);
+    rig.send_as(
+        caller,
+        json!({"method": "turn.submit", "session": target, "expect": rev,
+            "prompt": "a message", "operation": op}),
+    )
+}
+
+fn started_origin(rig: &Rig, s: SessionId) -> Option<Origin> {
+    records(rig).iter().rev().find_map(|r| match r {
+        Record::TurnStarted {
+            session, origin, ..
+        } if *session == s => Some(origin.clone()),
+        _ => None,
+    })
+}
+
+/// CEN-96E8F4CD2C14: the accepted case. An operation dispatched to this
+/// provider gives its session's origin, in flight and once completed.
+#[test]
+fn origin_a_providers_submit_for_its_operation_takes_that_sessions_origin() {
+    let (mut rig, a, b, op) = provider_rig();
+    let provider = Caller::Provider(provider());
+    receipt(provider_submit(&mut rig, &provider, b, op));
+    assert_eq!(started_origin(&rig, b), Some(Origin::Agent { session: a }));
+    // Completed: "a completed operation is enough" (section 3.5).
+    rig.provider_msg(ProviderMsg::Result {
+        op,
+        ok: true,
+        content: "posted".into(),
+        not_applied: false,
+    })
+    .unwrap();
+    assert_eq!(rig.op_state(op), OpState::Completed);
+    let t = rig.session(b).turn.expect("a turn");
+    rig.turn_result(b, t, false);
+    receipt(provider_submit(&mut rig, &provider, b, op));
+    assert_eq!(started_origin(&rig, b), Some(Origin::Agent { session: a }));
+}
+
+/// CEN-96E8F4CD2C14: the refusals, each `forbidden` with nothing written.
+#[test]
+fn origin_a_providers_submit_for_an_operation_that_does_not_check_is_forbidden() {
+    let (mut rig, a, b, op) = provider_rig();
+    let provider = Caller::Provider(provider());
+    let other = Caller::Provider(ProviderName::new("other"));
+    let unknown = mitzo_kernel::op::OpId {
+        generation: op.generation,
+        n: op.n + 100,
+    };
+    let older = mitzo_kernel::op::OpId {
+        generation: op.generation + 1,
+        n: op.n,
+    };
+    // A never-dispatched operation: denied by row 5, its provider away.
+    rig.provider_msg(ProviderMsg::Lost).unwrap();
+    rig.inband(a, "k2", "post");
+    let denied = rig.op(a, "k2");
+    assert!(matches!(rig.op_state(denied), OpState::Denied { .. }));
+    let steps = rig.events.steps().len();
+    for (caller, op, what) in [
+        (&other, op, "dispatched to another provider"),
+        (&provider, unknown, "unknown"),
+        (&provider, older, "of another generation"),
+        (&provider, denied, "denied, never dispatched"),
+    ] {
+        assert_eq!(
+            provider_submit(&mut rig, caller, b, op),
+            Err(Refusal::Forbidden),
+            "{what}"
+        );
+    }
+    assert_eq!(rig.events.steps().len(), steps);
+    assert!(rig.session(b).turn.is_none());
+}
+
+/// CEN-023027B309E8: the note does not say which sessions a provider may
+/// put input into; the kernel admits only a session its configuration names
+/// for the provider (see r21 question). A valid operation is not enough.
+#[test]
+fn origin_a_providers_input_goes_only_to_a_session_configured_for_it() {
+    let (mut rig, _, _, op) = provider_rig();
+    let provider = Caller::Provider(provider());
+    let c = rig.open_ready();
+    let steps = rig.events.steps().len();
+    assert_eq!(
+        provider_submit(&mut rig, &provider, c, op),
+        Err(Refusal::Forbidden)
+    );
+    assert_eq!(rig.events.steps().len(), steps);
+}
