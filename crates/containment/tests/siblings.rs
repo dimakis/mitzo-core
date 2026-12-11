@@ -59,7 +59,8 @@ mod mac {
     use mitzo_containment::host::{Host, RunState};
     use mitzo_containment::journal::FileJournal;
     use mitzo_containment::macos::{
-        ApplyMode, Containment, LaunchRequest, MacHost, StdioSpec, self_is_sandboxed,
+        ApplyMode, Containment, LaunchRequest, MacHost, SelfTestConfig, StdioSpec,
+        self_is_sandboxed, self_test,
     };
     use mitzo_containment::markers::MarkerStore;
     use mitzo_containment::profile::{self, AgentProfile};
@@ -951,7 +952,12 @@ mod mac {
         fs::create_dir_all(&klog_dir).unwrap();
         let klog = klog_dir.join("log");
         fs::write(&klog, format!("record-nonce-{tag}\n")).unwrap();
-        let c = {
+        let gate = fs::canonicalize(env!("CARGO_BIN_EXE_mitzo-containment-gate")).unwrap();
+        let policy = EndPolicy {
+            deadline: Duration::from_secs(10),
+            ..EndPolicy::default()
+        };
+        let mut c = {
             let j = FileJournal::open(&journal).unwrap();
             let m = MarkerStore::open(work.join("markers")).unwrap();
             let records = vec![
@@ -961,15 +967,31 @@ mod mac {
             Containment::new(
                 j,
                 m,
-                fs::canonicalize(env!("CARGO_BIN_EXE_mitzo-containment-gate")).unwrap(),
+                gate.clone(),
                 records,
                 ApplyMode::SandboxExec,
-                EndPolicy {
-                    deadline: Duration::from_secs(10),
-                    ..EndPolicy::default()
-                },
+                policy.clone(),
             )
         };
+        // Like any kernel: nothing launches before its self-test passes.
+        let st = self_test(&SelfTestConfig {
+            work_dir: work.join("selftest"),
+            gate,
+            mode: ApplyMode::SandboxExec,
+            policy,
+        });
+        let admitted = match st.proof() {
+            Some(p) => c.admit(p).map_err(|e| e.to_string()),
+            None => Err(format!("the self-test did not pass: {:?}", st.checks)),
+        };
+        rep.check(
+            "admission (the self-test passed and the instance holds its lock)",
+            admitted.is_ok(),
+            admitted.err().unwrap_or_else(|| "admitted".into()),
+        );
+        if !c.is_admitted() {
+            return;
+        }
         let journal = fs::canonicalize(&journal).unwrap();
         let klog = fs::canonicalize(&klog).unwrap();
 

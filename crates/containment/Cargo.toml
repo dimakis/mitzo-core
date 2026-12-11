@@ -33,3 +33,9 @@ harness = false
 name = "siblings"
 path = "tests/siblings.rs"
 harness = false
+
+# Admission suite 8: refusal to start. Same rules as `seatbelt`.
+[[test]]
+name = "refusal"
+path = "tests/refusal.rs"
+harness = false
