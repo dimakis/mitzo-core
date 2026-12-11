@@ -11,8 +11,23 @@ use serde_json::Value;
 /// The kernel's identifier for one input: a prompt or a steer. A turn is
 /// named by the input that started it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "String", into = "String")]
 pub struct InputId(String);
+
+impl TryFrom<String> for InputId {
+    type Error = String;
+
+    /// Deserializing applies the same rule as [`InputId::new`].
+    fn try_from(id: String) -> Result<Self, String> {
+        InputId::new(id)
+    }
+}
+
+impl From<InputId> for String {
+    fn from(id: InputId) -> String {
+        id.0
+    }
+}
 
 impl InputId {
     /// An input ID: 1 to 200 printable ASCII characters, no spaces.
@@ -175,8 +190,13 @@ pub enum Event {
         uncertain: bool,
         content: String,
     },
-    /// The harness withdrew a gate report, or cancelled its in-band call.
-    Withdraw { tool_call: String },
+    /// The harness withdrew a gate report, named by its tool-call ID and
+    /// route.
+    Withdraw { tool_call: String, route: GateRoute },
+    /// The harness cancelled an in-band call, named by the ID
+    /// [`Event::InBand`] gave it. A separate ID space from gate reports, and
+    /// a separate transition row.
+    InBandCancelled { call: String },
     /// What became of an input.
     Input { input: InputId, state: InputState },
     /// The harness announced a turn (for example Claude Code's per-turn
@@ -213,6 +233,29 @@ mod tests {
             serde_json::to_string(&InputId::new("in-1").unwrap()).unwrap(),
             r#""in-1""#
         );
+    }
+
+    #[test]
+    fn deserializing_an_input_id_applies_its_rule() {
+        assert_eq!(
+            serde_json::from_str::<InputId>(r#""in-1""#).unwrap(),
+            InputId::new("in-1").unwrap()
+        );
+        for bad in [r#""""#, r#""has space""#, r#""tab\tin""#] {
+            assert!(serde_json::from_str::<InputId>(bad).is_err(), "{bad}");
+        }
+        let long = format!("\"{}\"", "x".repeat(201));
+        assert!(serde_json::from_str::<InputId>(&long).is_err());
+    }
+
+    #[test]
+    fn a_withdrawn_gate_report_and_a_cancelled_in_band_call_differ() {
+        let gate = Event::Withdraw {
+            tool_call: "t1".into(),
+            route: GateRoute::Hook,
+        };
+        let in_band = Event::InBandCancelled { call: "t1".into() };
+        assert_ne!(gate, in_band);
     }
 
     #[test]
