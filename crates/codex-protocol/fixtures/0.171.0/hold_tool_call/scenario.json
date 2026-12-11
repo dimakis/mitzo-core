@@ -1,0 +1,41 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "during_hold": [],
+    "held_s": 95,
+    "turn_running_after_hold": true,
+    "turn_status": "interrupted"
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 5,
+      "stdout": 17
+    }
+  ],
+  "scenario": "C5: a dynamic tool call left unanswered for 95 s, then the turn interrupted",
+  "stderr": [
+    [
+      "\u001b[2m2026-12-11T11:45:33.811921Z\u001b[0m \u001b[31mERROR\u001b[0m \u001b[2mcodex_core::tools::router\u001b[0m\u001b[2m:\u001b[0m \u001b[3merror\u001b[0m\u001b[2m=\u001b[0mdynamic tool call was cancelled before receiving a response"
+    ]
+  ]
+}

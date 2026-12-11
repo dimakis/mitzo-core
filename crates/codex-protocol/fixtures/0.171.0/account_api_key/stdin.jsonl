@@ -1,0 +1,5 @@
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"account/read","params":{}}
+{"id":3,"method":"account/login/start","params":{"apiKey":"stub-value-not-a-credential","type":"apiKey"}}
+{"id":4,"method":"account/read","params":{}}

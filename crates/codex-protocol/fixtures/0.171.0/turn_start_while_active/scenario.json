@@ -1,0 +1,68 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "model_requests": [
+      {
+        "input": [
+          "message/user: [stub:nap] Go."
+        ],
+        "model": "gpt-6-luna"
+      },
+      {
+        "input": [
+          "message/user: [stub:nap] Go.",
+          "function_call: exec_command",
+          "function_call_output: Chunk ID: 3ef647\nWall time: 4.0056 seconds\nProcess exited wi…",
+          "message/user: Steer: say hello instead."
+        ],
+        "model": "gpt-6-luna"
+      }
+    ],
+    "second_turn_start_answer": {
+      "id": 4,
+      "result": {
+        "turn": {
+          "completedAt": null,
+          "durationMs": null,
+          "error": null,
+          "id": "@uuid:3@",
+          "items": [],
+          "itemsView": "notLoaded",
+          "rootTurnId": "@uuid:3@",
+          "startedAt": null,
+          "status": "inProgress"
+        }
+      }
+    }
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 5,
+      "stdout": 24
+    }
+  ],
+  "scenario": "C6: turn/start while a turn runs",
+  "stderr": [
+    []
+  ]
+}

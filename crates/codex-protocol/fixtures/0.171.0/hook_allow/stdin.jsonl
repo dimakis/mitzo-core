@@ -1,0 +1,11 @@
+{"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":true},"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"hooks/list","params":{"cwds":[]}}
+{"id":3,"method":"config/batchWrite","params":{"edits":[{"keyPath":"hooks.state.\"/fixture/codex-home/hooks.json:pre_tool_use:0:0\".trusted_hash","mergeStrategy":"upsert","value":"sha256:1bb22d56c35a64c36d4077667ace061da188ab5445087dcea7c787b40a933ff9"}],"reloadUserConfig":true}}
+{"id":4,"method":"hooks/list","params":{"cwds":[]}}
+{"id":5,"method":"thread/start","params":{"approvalPolicy":"never","dynamicTools":[{"description":"A probe tool the host serves.","inputSchema":{"properties":{"note":{"type":"string"}},"type":"object"},"name":"mitzo_probe","type":"function"}],"sandbox":"danger-full-access"}}
+{"id":6,"method":"turn/start","params":{"input":[{"text":"[stub:safe] List the files.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":7,"method":"turn/start","params":{"input":[{"text":"[stub:tool] Run the probe.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":8,"method":"turn/start","params":{"input":[{"text":"[stub:patch] Add the file.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":9,"method":"turn/start","params":{"input":[{"text":"[stub:dyn] Call the probe tool.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":0,"result":{"contentItems":[{"text":"mitzo-dynamic-ok","type":"inputText"}],"success":true}}

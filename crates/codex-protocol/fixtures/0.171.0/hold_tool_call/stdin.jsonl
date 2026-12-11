@@ -1,0 +1,5 @@
+{"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":true},"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"thread/start","params":{"approvalPolicy":"untrusted","dynamicTools":[{"description":"A probe tool the host serves.","inputSchema":{"properties":{"note":{"type":"string"}},"type":"object"},"name":"mitzo_probe","type":"function"}],"sandbox":"danger-full-access"}}
+{"id":3,"method":"turn/start","params":{"input":[{"text":"[stub:dyn] Call the probe tool.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":4,"method":"turn/interrupt","params":{"threadId":"@uuid:2@","turnId":"@uuid:3@"}}

@@ -1,0 +1,157 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "races": [
+      {
+        "delay_us": 0,
+        "error": null,
+        "first": "steer_answer",
+        "steer": "accepted"
+      },
+      {
+        "delay_us": 500,
+        "error": null,
+        "first": "steer_answer",
+        "steer": "accepted"
+      },
+      {
+        "delay_us": 1000,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 1500,
+        "error": null,
+        "first": "steer_answer",
+        "steer": "accepted"
+      },
+      {
+        "delay_us": 2000,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 2500,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 3000,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 3500,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 4000,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 4500,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 5000,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 5500,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 6000,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 6500,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 7000,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 7500,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 8000,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 8500,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 9000,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      },
+      {
+        "delay_us": 9500,
+        "error": "no active turn to steer",
+        "first": "turn_completed",
+        "steer": "error"
+      }
+    ]
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 43,
+      "stdout": 285
+    }
+  ],
+  "scenario": "C6: turn/steer written 0 to 9.5 ms after the stub ends its response, 20 times: does the steer's answer or turn/completed come first",
+  "stderr": [
+    []
+  ]
+}
