@@ -3,7 +3,8 @@
 **Status: proposal. Nothing here is built.** This is a design for review. It
 contains no implementation. Section 11 lists the decisions the owner is asked
 to make; until they are made, the recommendations below are only
-recommendations.
+recommendations. An independent cross-family review found an earlier
+revision not ready; section 13 answers each of its findings.
 
 ## 1. What this is
 
@@ -23,13 +24,24 @@ This document specifies one generic mechanism for that kind of work:
 - and is **visible**: every run, stage, failure and unit of model use is
   recorded, and a failure reaches the owner.
 
-It is a layer above the kernel, not a second runtime. It adds no gate, log
-format, relay or budget of its own. Section 6 says what it asks of the
-kernel.
-
 One principle shapes all of it, in the owner's words: **determinism over
 trust.** A pipeline is sequenced by code. A model is never given a shell and
 asked to carry out a fixed procedure.
+
+**How it stands against the kernel.** The kernel design note, at revision
+19, has no way to run a program that is not an agent, and no way to open a
+session without the owner. So this document does three separate things, and
+keeps them separate:
+
+1. It specifies a **first host**: a small, bounded product, built from this
+   repository's crates, that runs program and model stages under its own
+   contract (section 6.1). It is outside the kernel, and it is meant to be
+   retired when the kernel can host such runs.
+2. It specifies the one thing that already fits the kernel as written: a
+   pipeline may **wake a session the owner opened** (section 3).
+3. It lists, and does not design, **what the kernel would have to add** to
+   host runs itself (section 6.2). Those are questions for the kernel
+   note's next revision.
 
 ## 2. Terms and states
 
@@ -38,43 +50,40 @@ asked to carry out a fixed procedure.
 - **Pipeline.** A named, fixed sequence of stages with a trigger. It has two
   parts with two owners.
   - The **definition** is a file in the *domain repository* that owns the
-    work (for example `pipelines/<name>.toml`). It lists the stages, a
-    default trigger, the authority the pipeline asks for (named folders and
-    how each is used), and its limits. It is read at one pinned commit of
+    work (for example `pipelines/<name>.toml`). It lists the stages, the
+    authority the pipeline asks for (named folders and how each is used),
+    its limits, and a suggested trigger. It is read at one pinned commit of
     that repository, the same commit the stage programs are run from.
   - The **binding** is the owner's part, kept by the orchestrator. It holds
-    the pinned commit, enabled or paused, the model account and model, the
-    real path of each named folder, and the budget for one run.
+    the pinned commit, enabled or paused, the trigger, the model account
+    and model, the real path of each named folder, and the budget for one
+    run.
 
   The domain repository says what the pipeline is. The owner says what it
-  may do and which account pays.
+  may do, when it runs and which account pays.
 - **Authority digest.** One digest of everything the owner approves: the
   pipeline's name and repository, the kinds of stage it has, the folders
   with their real paths and modes, the network it asks for, the account,
-  the model and the budget for one run. It does **not** cover the pinned
-  commit. So new code that asks for nothing new has the same digest, and
-  anything that asks for more has a different one. This is the only digest
-  of a binding; section 4.1 and section 5.2 both rest on it.
+  the model, the budget for one run, and the trigger. It does **not** cover
+  the pinned commit. So new code that asks for nothing new has the same
+  digest, and anything that asks for more, or runs more often, has a
+  different one. This is the only digest of a binding.
 - **Revision.** Every change to a binding, including a new pinned commit,
   makes a new numbered revision. A run records the revision and the
   authority digest it ran under.
-- **Trigger.** What starts a run: a **schedule** (cron fields and a time
-  zone), an **event** from a named source (for example a new accepted
-  commit), or **manual** (run now).
-- **Occurrence.** One firing of a trigger. It has a key (the scheduled time,
-  the event's ID, or the manual request's ID), so the same firing is never
-  acted on twice. Every occurrence gets exactly one recorded outcome:
-  `started` or `skipped {overlap}`. A pipeline that is paused or held has
-  no occurrences; the pause or hold is itself a record, so the gap is
-  explained.
+- **Trigger.** What starts a run: a **schedule**, an **event** from a named
+  source, or **manual** (run now). Section 2.5.
+- **Occurrence.** One firing of a trigger, with a key that makes the same
+  firing act once. Every occurrence gets exactly one recorded outcome:
+  `started` or `skipped` with a reason.
 - **Run.** One execution of one pipeline revision.
 - **Stage.** One step of a run. Section 3 gives the three kinds.
 - **Receipt.** The small typed result a stage leaves: a status, a reason
   code, and counts. Never free text from a model, never raw output.
-- **Run ledger.** The orchestrator's durable, append-only record of
-  bindings, occurrences, runs and stages. It is stored with the `journal`
-  crate, so it has the same write, flush and recovery rules as the kernel's
-  log. It is the only source for the owner's view (section 7).
+- **Run ledger.** The orchestrator's durable, append-only record. It is
+  stored with the `journal` crate. That gives it the crate's storage
+  format and nothing more: the rules for using it are this document's own
+  (section 2.3). It is the only source for the owner's view (section 7).
 - **Orchestrator.** One long-lived process that owns the triggers and the
   run ledger and runs stages through a host (section 6). It is separate
   from the application's server.
@@ -84,7 +93,7 @@ asked to carry out a fixed procedure.
 | Thing | States |
 |---|---|
 | Pipeline | `enabled`, `paused` (by the owner, or automatically after repeated failure) |
-| Occurrence | `started {run, missed}` or `skipped {overlap}` |
+| Occurrence | `started {run, missed}` or `skipped {reason}` |
 | Run | `running`; `waiting {reason}`; then one of `succeeded {done}`, `succeeded {nothing_to_do}`, `failed {stage, code}`, `cancelled {by}` |
 | Stage | `pending`, `running`, then `succeeded`, `failed {code}` or `skipped`; each start is a numbered attempt |
 
@@ -101,12 +110,10 @@ Rules, kept few on purpose:
   ends the run as `succeeded {nothing_to_do}` and marks later stages
   `skipped`. This is how a cheap check ("has anything changed?") stops a
   run before any model is called.
-- **`waiting` means a person is needed**, and names why from a closed list
-  of three. Two come only from an agent stage (section 5.3): `approval`
-  and `unknown_outcome`. The third can come from any stage:
-  `host_unavailable`, when the host could not show that a stage's
-  processes had ended. Nothing more of that run starts until the owner
-  has the check retried or abandons the run.
+- **`waiting` means a person is needed.** It has one reason,
+  `host_unavailable`: the host could not show that a stage's processes had
+  ended. Nothing more of that run starts, and no new run of that pipeline
+  starts, until the owner has the check retried or abandons the run.
 - **No retries inside a run.** A failed stage fails the run. The next
   occurrence is the retry, and "run now" is always available.
 - **Repeated failure pauses the pipeline.** After three consecutive failed
@@ -114,56 +121,123 @@ Rules, kept few on purpose:
   successful run resets the count; a cancelled run does not change it. A
   job that fires every fifteen minutes must not fail ninety-six times a
   day.
-- **Pause, cancel and hold are different.** *Pause* stops new scheduled and
-  event runs of one pipeline; a run in progress finishes, and the owner can
-  still use "run now" to try a fix. *Cancel* stops one run now. *Hold*
-  stops new runs of every pipeline, for maintenance.
+- **Pause, hold and cancel are different.**
+  - *Pause* is for one pipeline. Its schedule and events start nothing. A
+    run in progress finishes. **"Run now" still works**, so the owner can
+    try a fix.
+  - *Hold* is for every pipeline, for maintenance. **Nothing new starts,
+    "run now" included.** Runs in progress finish.
+  - *Cancel* stops one run now (section 5.4).
 
-### 2.3 Surviving restarts
+### 2.3 The ledger's durable steps
+
+Using the `journal` crate does not give the ledger the kernel's storage
+rules, so they are stated here. A step is written **and flushed** before
+the action beside it is taken.
+
+| # | When | Written and flushed first | Then |
+|---|---|---|---|
+| L1 | A trigger fires | The occurrence and its outcome. If it starts a run, the run's creation is in the same record, with the event cursor if an event caused it. | Nothing outside the ledger |
+| L2 | A stage is to start | The **intent**: run, stage, attempt, and the name the host will launch it under | Ask the host to launch under that name |
+| L3 | The host has launched it | **Accepted**, with what the host returned | Wait |
+| L4 | The stage ended, or was stopped and shown ended | **Ended**: state, reason, and the digest of its receipt | Only now go on: the next stage's intent, or the run's end |
+| L5 | The run ends | The run's final state | Count it for the failure rule |
+
+Intent, accepted and ended are three different facts and are never
+inferred from one another.
+
+- **One writer.** The orchestrator takes an exclusive lock on the ledger
+  when it starts. If the lock is held, it exits.
+- **A failed write or flush stops everything.** The record may or may not
+  be on disk. The orchestrator starts nothing further and exits; what
+  happened is settled by recovery at the next start (section 2.4).
+- **Nothing is launched while recovering.**
+- **Space for endings is kept back.** Creating a run reserves room for
+  every record needed to end it and each of its stages, so a stop, a
+  cancel and an ending can always be recorded. At the storage bound new
+  runs are refused and the owner is told; nothing is deleted.
+- **Damage is not skipped.** An incomplete final record is discarded and
+  counted. Any other unreadable record means the ledger cannot be
+  trusted: the orchestrator starts nothing and says why.
+
+### 2.4 Surviving restarts, and recovery
 
 On one day in December 2026, a deploy restart and an expired login each
 ended every live agent runtime in the existing application. A run must not
-end that way. Four cases, each with one rule:
+end that way.
 
 | What happens | Effect on a run |
 |---|---|
 | The application's server restarts or is redeployed | None. The orchestrator is a separate process. |
 | The owner's login expires or the owner signs out | None. A run's authority is its binding, not a login (section 5.1). |
-| The orchestrator restarts | It reads the ledger. On the first host (section 6.2) a running stage's processes are ended along with the orchestrator, so the stage is started again as a new attempt. On the kernel host a stage that is still running is picked up again. |
-| The host restarts (the kernel, or the machine) | The stage's processes are gone. The orchestrator starts the stage again as a new attempt. |
+| The orchestrator stops, crashes or the machine restarts | Recovery, below. A crash does not mean a stage's processes are gone. |
+
+At start, before anything is launched, each stage that has an intent and no
+ending is settled from two things: the ledger, and what the host finds
+under that stage's launch name.
+
+| The ledger has | The host finds | Then |
+|---|---|---|
+| Intent only, or an intent the journal cannot confirm | No launch under that name | Launch it. It is the same attempt. |
+| Intent or accepted | A launch whose processes are shown ended, and a complete receipt | Record the ending from the receipt, and go on. Nothing is run again. |
+| Intent or accepted | A launch with no complete receipt | End whatever survives and show it ended. Only then record the attempt as `interrupted` and start a new attempt. |
+| Intent or accepted | A launch that cannot be shown ended | The run is `waiting {host_unavailable}`, with the host's reason. Nothing is replayed. |
+
+A stage is started at most three times; after that it fails with
+`interrupted`.
 
 Starting a stage again is safe only because of a contract: **a code stage
 and a model stage must be safe to run again after being stopped at any
-point.** The domain code already has to behave this way to survive a crash
-(the first adopter does, with leases and content hashes). A model call
-changes nothing outside the run, so repeating it costs only budget, and
-the run's budget covers all its attempts together (section 4). Each
-attempt is given the run's ID, the stage's name and the attempt number, for
-use as an idempotency key. A stage is started at most three times; after
-that it fails with `interrupted`.
-
-An agent stage is different, because an agent's effects cannot be assumed
-repeatable. It follows the kernel's own recovery rules, and if the kernel
-reports an unknown outcome the run goes to `waiting {unknown_outcome}`.
+point, including after their effect happened and before their receipt was
+written.** Each stage is given a stable key for this: the run, the stage,
+and the stage's own name for the item it is working on. The attempt number
+is information only and must not be part of that key, or a repeat would
+look like new work. The domain code already has to behave this way to
+survive a crash (the first adopter does, with leases and content hashes).
 
 | Option | For | Against |
 |---|---|---|
-| **Repeat code and model stages; kernel recovery for agent stages (recommended)** | No new recovery mechanism; matches how domain code already survives crashes | Puts a duty on stage authors, checked by a test (section 10, slice 4) |
+| **Repeat after the old attempt is shown ended (recommended)** | No new recovery mechanism; matches how domain code already survives crashes | Puts a duty on stage authors, checked by a test (section 10, slice 5) |
 | Never repeat; mark the run unknown and ask the owner | Honest about every effect | An unattended job would stop for a person after every restart |
+
+### 2.5 Triggers
+
+- **The trigger is the owner's, and it is approved.** The definition only
+  suggests one. The trigger that runs is in the binding and in the
+  authority digest, so making a pipeline run more often needs the owner's
+  approval like any other increase.
+- **Schedule.** Cron fields in a named time zone. A local time that does
+  not exist on a day is skipped; one that happens twice fires once. The
+  last time fired only moves forward, so a clock set back fires nothing
+  again.
+- **Manual.** The command's ID is the occurrence key, so a repeated command
+  starts one run.
+- **Event.** An event comes from a source the binding names. Three rules:
+  the orchestrator must be able to authenticate the source; the source's
+  cursor is recorded in the same step as the occurrence (L1), so an event
+  is neither lost nor acted on twice across a crash; and **an event only
+  fires the trigger**. It cannot choose a commit, an account, a folder or
+  anything else. Event triggers are not built until a source's
+  authentication is specified (section 10, slice 16).
+- **Keys do not collide.** An occurrence key is the trigger kind, the
+  source's name and the firing's own ID.
+- **Spending.** Schedules are bounded by their own timing. Manual and event
+  runs are not, so the owner can set a cap for a day (section 4.2).
 
 ## 3. Stage kinds
 
-There are three kinds and one mechanism: every stage runs contained, with
-its own folders, an environment built from nothing, a time limit and an
-output limit, and with no credential of any kind.
-
 | | Code stage | Model stage | Agent stage |
 |---|---|---|---|
-| What runs | A program owned by the domain repository, from a clean checkout of the pinned commit | Mitzo's own small client, pinned in this repository | A full agent session under the kernel |
-| Network | None | The run's relay only | Whatever the kernel gives a session |
-| Model use | None | One call for each request file | The agent's own turns |
-| Result | A receipt | A reply file for each request, and a receipt | The turn's end, and a receipt written by the orchestrator |
-| Repeatable | Yes, by contract | Yes | No; kernel recovery |
+| What happens | A program owned by the domain repository runs, from a clean checkout of the pinned commit | Mitzo's own small client, pinned in this repository, sends requests | One message is handed to the application, for one session the owner opened |
+| Where | The host, contained | The host, contained | The application's inbox |
+| Network | None | The run's relay only | None |
+| Model use | None | One call for each request file | None by the run; the session's own |
+| Result | A receipt | A reply file for each request, and a receipt | The inbox's acceptance |
+| Repeatable | Yes, by contract | Yes | Yes: the same key gives the same message |
+
+Code and model stages run contained: their own folders, an environment
+built from nothing, a time limit, an output limit, and no credential of
+any kind.
 
 **Code stage.** The precedent is the pinned knowledge-publication adapter
 that the existing application already runs: a detached checkout of an exact
@@ -187,16 +261,32 @@ request and the reply are files with digests in the ledger. And because the
 request shape is neutral, the owner can move a pipeline between providers
 in the picker without the domain code changing.
 
-**Agent stage.** A kernel session running the agent harness. Two forms:
-*open a session for this run*, or *deliver one turn to an existing session*
-(a recurring scheduled prompt is this; a single wake is not a pipeline,
-see section 9). The orchestrator submits that turn to the kernel itself,
-with its own service origin. If that
-session cannot take a turn, the stage keeps trying until its time limit
-and then fails with `target_busy`. The kernel's
-policy, approvals and recovery apply unchanged. An agent stage never
-decides what the pipeline does next: its output is input to a code stage,
-never an instruction to the orchestrator.
+**Agent stage.** In this version an agent stage does one thing: it **wakes
+a session the owner opened**. It is always a pipeline's last stage.
+
+- The orchestrator hands the application one message for one named
+  session, with the run and stage as its key. The application's inbox is
+  the only thing that delivers turns to sessions, so there is one
+  deliverer, not two. A repeated hand-over with the same key returns the
+  same inbox entry. If the inbox will not accept the message, the stage
+  fails with `inbox_refused`.
+- **The stage succeeds when the inbox has durably accepted the message.**
+  The run then ends. It does not wait for the session, and it owns nothing
+  in that session: it cannot cancel its turn, stop it or answer its
+  approvals.
+- What happens next is the application's and the kernel's business. The
+  inbox delivers when the session can take a turn, keeps the kernel's real
+  refusal reason if there is one, and never submits an accepted turn
+  twice. The turn carries the origin the kernel defines for a service, so
+  the agent can tell it from the owner. Anything the agent then needs from
+  the owner appears on that session, not on the run. The run page shows
+  the message's later state by its key, as information.
+- This fits the kernel design note as written. The session was opened by
+  the owner; the pipeline only adds one turn to it.
+
+An agent session **opened for a run**, whose output feeds a later stage, is
+not specified here. It needs authority the kernel does not have (section
+6.2).
 
 | Option for the model step | For | Against |
 |---|---|---|
@@ -207,13 +297,13 @@ never an instruction to the orchestrator.
 ## 4. Brokered inference
 
 **The key stays where it is.** Model credentials stay in Mitzo's custody
-(today the login keychain, readable only by Mitzo's signed helper). This
-design reuses the kernel's model connection (kernel design note, section
-4.3). It needs two additions, both stated below: a second provider in the
-relay, and a way for the host to get a key from the custodian.
+(today the login keychain, readable only by Mitzo's signed helper). The
+first host uses the same relay the kernel will use for a session
+(`mitzo-relay`; kernel design note, section 4.3). It needs two additions,
+both stated below: a second provider in the relay, and a way for the host
+to get a key from the custodian.
 
-- **One relay for each run that has a model stage.** It is the
-  `mitzo-relay` crate, as the kernel uses it for a session: loopback only,
+- **One relay for each attempt of a model stage.** Loopback only,
   default-deny request policy, one fixed provider address over verified
   TLS.
 - **The key reaches the relay the way the relay already requires:** on its
@@ -224,32 +314,14 @@ relay, and a way for the host to get a key from the custodian.
   custodian's answer names, and with nothing of its own choosing. The
   stand-in is given only to the model stage's client. A code stage has no
   network rule at all, so it could not use the stand-in even if it had it.
-- **A budget for the run, in the kernel's terms.** Each run has a request
-  budget from its binding, and it covers every attempt of the run. The
-  model stage writes each reply to the run's folder before it sends the
-  next request. A later attempt sends only the requests that have no reply
-  yet, and its relay is given the budget less the replies already there.
-  So a run spends at most its budget, plus at most one call for each
-  attempt that was interrupted. Every budget record names its unit; the
-  unit is `requests` at first. Token counts are recorded for each call as
-  the provider reported them, and labelled as such.
-- **What bounds a day.** On the kernel host the relay asks before each
-  forward and reports after it, and the installation's daily cap applies,
-  as the kernel design note specifies. **The first host (section 6.2) has
-  no daily cap.** There, scheduled runs are bounded by the schedule (a
-  catch-up run stands in for missed ones and never adds to them), and each
-  "run now" is the owner's own command. The interface shows what was
-  actually used, and the most that scheduled runs alone could use, labelled
-  as exactly that.
+- **A budget that is a hard maximum** (section 4.2).
 - **No fallback, ever.** A run uses the account and model in its binding
   or it fails. Nothing chooses another account, another model or another
-  route. Each refusal is a reason code (section 8): a missing, expired or
-  refused credential, an unknown model, a spent budget, a provider error,
-  a timeout, a reply from a different model, an invalid reply.
-- **No token refresh.** As in the kernel, the relay does not refresh a
-  credential. A run lasts minutes and gets a newly started relay, so a
-  long-lived key is unaffected, and an expired login-style credential
-  fails the stage with `credential_expired` and reaches the owner.
+  route. Each refusal is a reason code (section 8).
+- **No token refresh.** The relay does not refresh a credential. A run
+  lasts minutes and gets a newly started relay, so a long-lived key is
+  unaffected, and an expired login-style credential fails the stage with
+  `credential_expired` and reaches the owner.
 - **Provider-agnostic, at a stated cost.** The picker lists every model
   account, of any provider, in one list. An account is selectable when the
   relay supports its provider and the model stage's client has an adapter
@@ -261,7 +333,7 @@ relay, and a way for the host to get a key from the custodian.
   contract:** routes, a body policy, a credential kind and a provider
   address for each provider. The first adopter's chosen account is an
   OpenAI-provider account, so this is on its critical path (section 10,
-  slices 5 and 6).
+  slices 6 and 7).
 - **Choosing an account is consent to disclose.** A definition says whether
   its inputs include personal data. Binding it to an account is the owner's
   consent to send those inputs to that provider, and the picker says so.
@@ -275,23 +347,23 @@ relay, and a way for the host to get a key from the custodian.
 
 | Option | For | Against |
 |---|---|---|
-| **Reuse the kernel relay, one for each run (recommended)** | One custody path, one request policy, one budget design | Needs a second provider in the relay and the enrolment interface below |
-| A model-call service inside the application's server | Quick to build in the existing application | A second custody path and a second budget; ends with every deploy; built twice |
+| **Reuse the relay, one for each attempt (recommended)** | One custody path and one request policy, the same as a session's | Needs a second provider in the relay and the enrolment interface below |
+| A model-call service inside the application's server | Quick to build in the existing application | A second custody path; ends with every deploy; built twice |
 | Give the job a key | Works today | The owner has refused it |
 
 ### 4.1 The enrolment interface
 
 The way a credential reaches the relay stays as it is: on its
 standard-input pipe, from the process that started it. The relay never
-fetches anything. The kernel design note says the kernel reads the key and
-hands it over that pipe. What is missing is how the host gets the key,
-when only the application's signed helper can read it.
+fetches anything. What is missing is how the host gets the key, when only
+the application's signed helper can read it.
 
 That is a **new interface** between two repositories: a host in this
 repository asks, and the custodian in the existing application answers.
 The custodian's side needs an owner there: the seat that sequences the
 application's work. The kernel will need the same interface for sessions,
-so it is specified once, here.
+so it is specified once, here. It has not been reviewed on the custodian's
+side.
 
 1. **Approval.** When the owner approves a binding, under a login, the
    application records with the custodian the pipeline, its authority
@@ -299,10 +371,9 @@ so it is specified once, here.
    record. Removing the pipeline withdraws it. Pause and hold are not
    sent: they stop the orchestrator starting runs, and the custodian does
    not know about them.
-2. **Ask.** For a run with a model stage, the host connects to the
-   custodian's local socket, which only the owner's operating-system
-   account can reach, and names the pipeline, the authority digest and
-   the run.
+2. **Ask.** For a model stage, the host connects to the custodian's local
+   socket, which only the owner's operating-system account can reach, and
+   names the pipeline, the authority digest and the run.
 3. **Check and answer.** The custodian looks in its own record. If there is
    a record for that pipeline with that digest, it answers on that
    connection with the credential, its kind, its expiry if it has one, the
@@ -314,10 +385,10 @@ so it is specified once, here.
    the answer into what the relay takes today. The credential, its kind
    and its expiry go on the relay's standard-input pipe, in the relay's
    existing enrolment frame, together with a stand-in that the host makes
-   for this run. The model is passed as the relay's allowed-model
+   for this attempt. The model is passed as the relay's allowed-model
    setting. The provider address is a start setting too; the relay has
    one built-in address today, and choosing it at start arrives with the
-   second provider (section 10, slice 5). The host adds nothing else and
+   second provider (section 10, slice 6). The host adds nothing else and
    changes no value. It keeps the key only for that hand-over and writes
    it nowhere else. It records on the run that the relay was enrolled,
    with the authority digest and the model and without the secret.
@@ -330,14 +401,51 @@ run by the same operating-system account, and it will answer for a paused
 or held pipeline (section 12).
 
 **What this costs.** The key passes through the host's memory on its way
-to the relay, as it will pass through the kernel's. On the first host the
-host is part of the orchestrator's process.
+to the relay. The host is part of the orchestrator's process.
 
 | Option | For | Against |
 |---|---|---|
-| **The host asks the custodian and hands the key to the relay's pipe (recommended)** | The relay's enrolment frame and the kernel design note's hand-over are unchanged; the custodian's side is one socket endpoint | The key passes through the host's memory |
+| **The host asks the custodian and hands the key to the relay's pipe (recommended)** | The relay's enrolment frame is unchanged; the custodian's side is one socket endpoint | The key passes through the host's memory |
 | The relay fetches its key from the custodian | The key has one hop | Reverses the relay's contract, and gives the relay a socket it does not have today |
-| The custodian starts the relay | No socket | The relay is no longer its host's child, which the kernel's stop and restart rules need |
+| The custodian starts the relay | No socket | The relay is no longer its host's child, so the host cannot stop it with the stage |
+
+### 4.2 Accounting on the first host
+
+This is the first host's own contract. It is not the kernel's budget, and
+it claims nothing about the kernel's (section 6.2).
+
+- **The unit is requests.** Every budget record names its unit. Token
+  counts are recorded for each call as the provider reported them, and
+  labelled as such.
+- **A run's budget is a hard maximum.** It is the most requests the run
+  may send, across all its model stages and all their attempts. A crash
+  can waste part of it; it never adds to it.
+- **Each reply is published before the next request is sent.** The model
+  stage's client writes the reply to a temporary file, flushes it, renames
+  it into place and flushes the folder. Only then does it send the next
+  request. A temporary or incomplete file is never a reply. So at most one
+  call can have been sent without a published reply.
+- **The ledger is the account.** When an attempt ends, however it ends,
+  the host counts what that attempt published and writes the run's total
+  charge to the ledger before anything else starts. An attempt that did
+  not end cleanly is charged **one more**, for the call that may have been
+  in flight. Reply files are the evidence that charge is computed from,
+  once; after that the ledger's number is used and the files are not
+  counted again.
+- **An attempt cannot overspend.** Its relay is started with an allowance
+  of the run's budget less the charge so far, and the relay refuses the
+  request after that. A later attempt sends only the requests that have no
+  published reply.
+- **A day cap, if the owner sets one.** It covers all pipelines together.
+  A run starts only if the requests charged so far that day, plus the
+  whole budget of the run about to start, fit under the cap. Otherwise the
+  occurrence is `skipped {day_cap}` and the owner is told once. The day is
+  a calendar day in a configured time zone and only moves forward. This is
+  the orchestrator's own count of pipeline runs. It is not the kernel's
+  installation cap, and it does not count chats.
+- **An agent stage spends nothing from the run's budget.** What the woken
+  session then uses is that session's own, under whatever budget its
+  session has.
 
 ## 5. Authority
 
@@ -360,160 +468,142 @@ A run may do what its binding says and nothing else.
   of login lifetime and runtime authority (dimakis/mitzo#1611) keeps that:
   with no current login a runtime stops, and internal tokens never re-bind
   through a login. That binding is what ended every runtime on the day in
-  section 2.3. Pipelines are deliberately not runtimes of that server, so
+  section 2.4. Pipelines are deliberately not runtimes of that server, so
   the rule cannot reach them. If revoking a lost device should also stop
   pipelines, that is a hold the application chooses to send, not a side
-  effect. The kernel design note states the same rule for sessions: a
-  grant is not a login.
+  effect.
+- **The orchestrator never acts as the owner.** It holds no owner
+  credential for the kernel, and it never opens a session.
 - **Owner commands still need the owner.** Enabling, approving a revision,
-  choosing an account, pausing, cancelling and "run now" are commands from
-  a logged-in owner. Running is not.
+  choosing an account, pausing, holding, cancelling and "run now" are
+  commands from a logged-in owner, sent through the application. Running
+  is not.
 - **Files.** A stage sees its run's own folder, the read folders and write
   folders the binding names, and the read-only checkout. Nothing else: not
   the home folder, not another run, not the ledger.
-- **Network.** None for a code stage. The relay for a model stage. Further
-  network (git, the GitHub API, package registries) arrives only as the
-  named relay profiles of the kernel design note, section 4.7, when that
-  slice exists. A pipeline that needs any other network cannot be migrated
-  until a profile for it is named.
+- **Network.** None for a code stage. The relay for a model stage. A
+  pipeline that needs any other network (mail, a calendar, an issue
+  tracker, git) cannot be migrated yet. The kernel design note's section
+  4.7 sets out how sessions will get such network; nothing here gives it
+  to a pipeline.
 - **Git.** Committing to a branch in a write folder is a file write, and a
   code stage may do it. The commit's author is set to an agents' identity,
   never the owner's.
 - **Pushing and pull requests.** These need the agents' own GitHub
-  principal and the network profile above. Neither exists yet. Until both
-  do, a run ends at "committed locally", says so in its receipt, and the
-  result is handed to a person or a chat to publish. That is what the
-  first adopter's scheduled runs already do. A run never uses the owner's
-  GitHub token.
+  principal and a network path. Neither exists for a pipeline. A run ends
+  at "committed locally", says so in its receipt, and the result is handed
+  to a person or a chat to publish. That is what the first adopter's
+  scheduled runs already do. A run never uses the owner's GitHub token.
 
 ### 5.2 Changing the pinned commit
 
 | Option | For | Against |
 |---|---|---|
-| The owner moves every pin by hand | Simplest to build; nothing changes unseen | Ten pipelines whose code changes weekly means stale pins or constant taps |
-| **Code follows the merge gate; authority follows the owner (recommended)** | A commit that passed the domain repository's review gate is adopted without asking, if the authority it asks for is unchanged; any change to requested authority waits for the owner | Needs a trusted feed of accepted commits, as the knowledge publication has |
+| **The owner moves every pin (recommended now)** | Nothing changes unseen; nothing new to trust | Ten pipelines whose code changes weekly means stale pins or frequent taps |
+| Code follows the merge gate; authority follows the owner | A commit that passed the domain repository's review gate is adopted without asking, if its authority digest is the same | Needs an authenticated source of accepted commits, and a check that a commit really is one. Neither is specified (section 2.5) |
 
 Either way, moving a pin does not change the authority digest, so the
 custodian's record still matches and no new approval is needed for the key.
-A commit that asks for more has a different digest. It is not adopted, and
-if it were run its enrolment would be refused with `authority_changed`,
-until the owner approves it.
-
-The first slices build the manual pin and leave the second as a named
-field, so adopting it later changes no record.
+A commit that asks for more has a different digest and waits for the owner.
+An event can never move a pin (section 2.5). Following the merge gate stays
+a named later option (section 10, slice 17).
 
 ### 5.3 When nobody is watching
 
-The rule: **a pipeline does not ask at run time for anything it could have
+**A pipeline does not ask at run time for anything it could have
 declared.** Everything a code or model stage may do is in the binding. A
 stage that tries anything else is refused by containment; the stage fails
-and so does the run. No approval card is raised at three in the morning to
-expire unseen.
+and so does the run. The first host has no approvals at all, so no approval
+card is ever raised at three in the morning to expire unseen. An agent
+stage raises none either: it ends when its message is accepted, and what
+the woken agent later asks for belongs to that session.
 
-Only an agent stage can ask for an approval, because the kernel decides
-an agent's tool calls one at a time, and some tools always ask.
+### 5.4 Stopping a run
 
-| Option for an agent stage that asks | For | Against |
-|---|---|---|
-| **Park the run in `waiting`, show it, and fail at the approval's own expiry (recommended)** | It is what the kernel already does; nothing new | A pipeline can sit blocked until someone looks |
-| Fail the run at once | Never blocks | Throws away work the owner would have approved on waking |
-| Pre-approve "always asks" tools for pipelines | Fully unattended | It removes the one protection the kernel keeps in every mode |
+The orchestrator stops its own stages; nobody else has to.
 
-### 5.4 Opening sessions without the owner
-
-The kernel lets only the owner open a session, or a provider serving one
-approved operation. An unattended agent stage that opens a session needs
-more than that, and this is the main thing this design asks of the kernel
-(section 6.1): a **standing open**. The owner approves a binding once; the
-orchestrator may then open sessions whose configuration digest equals the
-approved one, each recorded against that approval, until the owner revokes
-it. It is delegation by the narrowest door available: no agent is in the
-chain, the configuration is exact, and the owner can see and end it.
+- **What stops a stage:** the owner cancels the run, the stage reaches its
+  time limit, or the pipeline is removed.
+- **How:** the host ends the stage's processes and its relay, and shows
+  that they have ended. The relay is the host's child, so the key it held
+  is gone with it. Only then is the ending recorded (step L4) and the run
+  ended.
+- **If it cannot be shown ended:** the run is `waiting {host_unavailable}`.
+  Nothing more of it starts, and no new run of that pipeline starts, until
+  the owner has the check retried or abandons the run.
+- **Removing a pipeline** withdraws the custodian's record first, so no
+  new key is released; then stops its run as above; and is complete only
+  when the run has ended or been abandoned.
+- **An agent stage has nothing to stop.** Once its message is accepted the
+  run is over and the message is the application's. A run cancelled before
+  that has handed nothing over.
 
 ## 6. Placement
 
-### 6.1 Against the kernel
+### 6.1 The first host: a bounded product with its own contract
 
-The orchestrator is a client of the kernel with a service role. Turns it
-submits carry the origin the kernel already defines for a service, so an
-agent can always tell a pipeline from the owner.
+The kernel is not built, and the first adopter has been switched off for
+weeks. The first host lets it run without waiting.
 
-**A run is hosted by the kernel, not beside it.** Containment, the relay,
-the budget and the stop-and-prove-stopped ending are the kernel's. What the
-orchestrator adds is triggers, the run ledger and the order of stages.
+**What it is.** A part of the orchestrator that runs code and model stages
+on this repository's crates: `journal` for the ledger, `containment` for
+the gated launch and the proven end, `relay` for the model connection.
+`session-harness` already combines those for tests. Four things it does
+today must change, as slice work (section 10, slices 4 and 8): it always
+puts a relay and a network rule in front of the program; it always gives
+the program the stand-in and the provider's settings; its write folders
+are fixed; and its relay only ever fronts the stub provider.
 
-This needs four things from the kernel. Two sit on seams the kernel
-design note already has. Two are changes and are named as such: the
-standing open, because the note leaves opening a session with no owner in
-the loop to a later version; and a second provider, because the relay's
-contract has one.
+**Its contract** is this document: the durable steps and recovery of
+sections 2.3 and 2.4, the stage rules of section 3, custody and accounting
+of section 4, and stopping in section 5.4. It is not the kernel's contract
+and does not borrow the kernel's guarantees.
 
-| Ask | Why | Seam it uses |
-|---|---|---|
-| A second harness kind, a contained **program** run with no model protocol | Code and model stages | The harness kind in the launch manifest |
-| A **standing open** for an owner-approved configuration digest | Unattended agent stages (section 5.4) | None; it extends the rule that an open names what authorised it |
-| A **second provider** in the relay | Model stages on an OpenAI-provider account | None; it changes the relay's model-connection contract (section 4) |
-| The **enrolment interface** of section 4.1, and a way to **provision the service role's credential** | Custody; the orchestrator must authenticate to the kernel without a login | The note has the key handed over on a pipe and leaves open how a caller's credential is provisioned |
+**Its limits.**
 
-The relay's ask-and-report channel, which the kernel design note already
-lists as not built, is the kernel's own work and is needed only on the
-kernel host.
+- It runs code and model stages only. It has no policy gate, no modes and
+  no approvals, and must never grow them.
+- It runs no start-up self-test of containment, does not quarantine a
+  relay's port across restarts, and is checked by no independent judge.
+- Its budget is section 4.2's, not the kernel's.
+- It is fit for pipelines whose code the owner's review gate has accepted.
+  It should not be read as kernel containment.
 
-| Option | For | Against |
-|---|---|---|
-| **Runs are hosted by the kernel (recommended)** | One gate, one log, one relay, one budget | Four kernel additions |
-| The orchestrator uses the containment and relay crates itself, permanently | No kernel changes | A parallel runtime: a second place where effects and budgets are decided |
-| Every stage is an agent session | No kernel changes | Fails the principle in section 1 |
-
-### 6.2 Before the kernel exists, and beside the existing application
-
-The kernel is not built yet, and the first adopter has been switched off
-for weeks. The owner's direction is to build where the kernel is heading
-and not to build twice.
-
-**The orchestrator talks to its host through one narrow seam.** The seam is
-four verbs: start a run's container, run one stage in it, stop it and
-prove it stopped, and report its state.
-
-- **First host:** built from the crates already in this repository.
-  `journal` stores the ledger. `session-harness` gives the gated launch
-  under the generated profile, read and execute folders named by the
-  caller, bounded output, a time limit and an end that is always proven.
-  It was built for tests, and four things it does today must change, as
-  slice work (section 10, slices 4 and 6): it always puts a relay and a
-  network rule in front of the program; it always gives the program the
-  stand-in and the provider's settings; its write folders are fixed; and
-  its relay only ever fronts the stub provider.
-- **Later host:** the kernel, once it has the program harness kind.
-
-Two limits keep this from being built twice. Both are acceptance criteria
-(section 10, slices 4 and 13).
-
-- **The first host runs code and model stages only.** Agent stages wait
-  for the kernel, because they need its gate, its approvals and its
-  recovery. The first host has no policy gate, no modes and no approvals,
-  and must never grow them.
-- **The seam is made of the kernel's own shapes.** A stage is launched from
-  the same fields the kernel's program harness kind will use. Run-ledger
-  records are journal envelopes of the kind the kernel's log holds. The
-  relay is enrolled the way the kernel will enrol it (section 4.1). So the
-  move to the kernel is a change of host: no data is migrated and nothing
-  above the seam is rewritten.
-
-**What the first host does not give, and the kernel will.** It runs no
-start-up self-test of containment. It does not quarantine a relay's port
-across restarts. Its launch is not checked by the kernel's admission
-suites, and no independent judge checks it. It has no daily cap across the
-installation (section 4). An orchestrator restart ends a running stage.
-Its ledger is not the kernel's log. It is fit for the code and model
-stages of pipelines whose code the owner's review gate has accepted, and
-it should not be read as kernel containment.
+**Its end.** It is retired when the kernel can host program runs. That
+move is then a planned migration with its own specification. **Nothing
+here promises that it will be free**: an earlier revision said the records
+and the launch would carry over unchanged, and that cannot be promised
+before the kernel's contract for program runs exists.
 
 | Option | For | Against |
 |---|---|---|
-| **Build now on the crates, behind the seam (recommended)** | The first adopter runs without waiting for the kernel; the orchestrator, schemas and tests are the final ones | The first host is glue that the kernel later replaces, and it needs the harness changes above |
-| Wait for the kernel | Nothing is ever replaced | Memory maintenance stays off for as long as the kernel takes |
-| Build it in the existing application's server | Fastest | Dies with deploys and logins; thrown away under the decision to build a new application on the kernel |
+| **Build the first host now, bounded, with its own contract and an end (recommended)** | The first adopter runs without waiting for the kernel; the definition format, the ledger, the commands and the interface are kept | The host itself is replaced later, and the move has a cost not yet known |
+| Wait for the kernel's hosting contract | One runtime, nothing replaced | Memory maintenance stays off for as long as that takes; the cross-family reviewer prefers this |
+| Build it in the existing application's server | Fastest | Ends with deploys and logins; thrown away under the decision to build a new application on the kernel |
+
+### 6.2 Against the kernel
+
+**What fits the kernel design note as it stands (revision 19):** waking a
+session the owner opened. The application delivers it as an ordinary turn
+with a service origin. Nothing in the kernel changes.
+
+**What does not fit, and is not designed here.** For the kernel to host
+runs, four things would have to be added to its contract. Each is a
+question for the kernel note's next revision, sent to its owner with the
+detail; none is assumed by anything above.
+
+| Question | Why the kernel as written does not cover it |
+|---|---|
+| **Opening a session with no owner in the loop** (a "standing open") | Only the owner opens a session, or a provider serving one approved operation whose arguments are exactly the child's configuration. That is true for a program session as much as an agent's. A service credential and a binding do not supply it, and a run's own folders differ from run to run, so "exactly equal" needs a rule. |
+| **A contract for running a program that is not an agent** | The kernel's session, turn and operation rules are written for an agent harness. There is no mapping from "run this stage" to a launch, a turn, an authorising operation, a result, a cancel, a proven end and a restart. |
+| **Who may end a run's session** | Cancel, restart and revoke are the owner's. A service has no way to end a session it caused to be opened, and effects in flight can outlive a cancel. |
+| **Who owns a run's budget** | The kernel's budget belongs to a session and counts requests admitted while its gate is open. There is no budget for a run, and no rule for adding up a run's stages. |
+
+Until those are answered, agent sessions opened for a run, and program
+runs on the kernel, are out of scope, and so is any slice that builds them
+(section 10, slice 18).
+
+### 6.3 Beside the existing application, and the new one
 
 **The boundary with the existing application** is three things, and it must
 stay three:
@@ -531,9 +621,9 @@ reserved slices for running and scheduling library tasks should not be
 built for this purpose as well (decision 9).
 
 **The new application** on the kernel uses the same orchestrator. Its
-server becomes the client, and the interface moves with it. Work items and
-the knowledge publication are shared between the two applications already,
-and this design depends on neither.
+server becomes the client, and its inbox is where an agent stage hands its
+message (section 3). Work items and the knowledge publication are shared
+between the two applications already, and this design depends on neither.
 
 One coupling has to be named. The first adopter reads the existing
 application's event store directly, as a read folder. The new application
@@ -556,24 +646,26 @@ from run-ledger events; the interface keeps no state of its own.
   - *Controls:* pause or resume; run now; cancel the current run.
   - *Account and model:* the same picker chats use, listing every account
     of every provider, with unusable ones disabled and explained. Changing
-    it shows the disclosure consent of section 4 and makes a new revision.
-  - *Budget and usage:* the budget for one run; requests and reported
-    tokens for the last run, today and the last seven days.
+    it shows the disclosure consent of section 4 and asks for approval.
+  - *Budget and usage:* the budget for one run and the day cap; requests
+    charged and reported tokens for the last run, today and the last seven
+    days.
   - *What it may do:* the folders and their modes, the network (none, or
-    the relay), the pinned commit, and what changed since the last
-    revision.
+    the relay), the trigger, the pinned commit, and what changed since the
+    last revision.
   - *History:* runs, newest first, each with trigger, result, duration and
     usage; skipped occurrences are listed too, with their reason.
 - **Run page.** The stages in order, each with state, attempt count,
   duration, reason code and counts from its receipt, and for a model stage
   the requests sent and usage. A failed stage shows its code and what the
-  owner can do about it. Raw output is not shown here (section 8).
+  owner can do about it. An agent stage shows the session it woke and that
+  message's current state. Raw output is not shown here (section 8).
 - **Needs the owner.** One item for each of these, with the command that
   resolves it: a pipeline paused after repeated failure; a run in
-  `waiting`; a credential that is missing, expired or refused; a spent
-  budget; a new commit that asks for more authority; the orchestrator not
-  running. One item for each pipeline and cause, replaced in place, never
-  one for each failed run.
+  `waiting`; a credential that is missing, expired or refused; the day cap
+  reached; a new commit that asks for more authority; the ledger refusing
+  to start; the orchestrator not running. One item for each pipeline and
+  cause, replaced in place, never one for each failed run.
 
 ## 8. Observability
 
@@ -593,12 +685,13 @@ cursor.
 
 | Record | Carries |
 |---|---|
-| Binding revision | Pipeline, revision, pinned commit, authority digest, account, model, budget, and who approved it or which rule adopted it |
+| Binding revision | Pipeline, revision, pinned commit, authority digest, trigger, account, model, budget, and who approved it |
 | Pipeline state | Paused or resumed, and by whom: the owner or the failure rule |
-| Occurrence | Pipeline, trigger, key, outcome, and the missed count on a catch-up |
+| Occurrence | Pipeline, trigger, key, outcome and reason, the missed count on a catch-up, and the event cursor if an event caused it |
 | Run | Run ID, pipeline, revision, occurrence, start and end, state and reason |
-| Stage attempt | Run, stage, kind, attempt, start and end, state, reason code, exit status, receipt counts, digests of its inputs and outputs |
-| Model call | Run, stage, request digest, reply digest, account, model asked for, model that answered, unit, requests, reported tokens, the provider's request ID |
+| Stage intent, accepted, ended | Run, stage, kind, attempt, the launch name, times, state, reason code, exit status, receipt counts, digests of its inputs and outputs |
+| Model call | Run, stage, request digest, reply digest, account, model asked for, model that answered, reported tokens, the provider's request ID |
+| Charge | Run, the total charged so far, the unit, and whether an interrupted attempt added to it |
 | Orchestrator | Started, with whether the previous stop was clean; hold set and cleared |
 
 **Reasons are closed lists** in the schemas, one list for each place a
@@ -606,23 +699,20 @@ reason appears, and a value outside its list is a defect.
 
 | List | Values |
 |---|---|
-| Why an occurrence was skipped | `overlap` |
-| Why a run is waiting | `approval`, `unknown_outcome`, `host_unavailable` |
+| Why an occurrence was skipped | `overlap`, `day_cap` |
+| Why a run is waiting | `host_unavailable` |
 | Who cancelled a run | `owner` |
 | Why a stage failed: any kind | `timeout`, `interrupted` |
 | Why a stage failed: code | `exit_nonzero`, `output_limit`, `receipt_invalid` |
 | Why a stage failed: model, at enrolment | `unknown_binding`, `authority_changed`, `account_unavailable`, `credential_missing`, `credential_expired` |
-| Why a stage failed: model, at a call | `credential_refused`, `model_unavailable`, `model_mismatch`, `budget_run`, `budget_day`, `request_refused`, `provider_error`, `provider_timeout`, `reply_invalid` |
-| Why a stage failed: agent | `approval_expired`, `target_busy` |
-
-`budget_day` can occur only on the kernel host.
+| Why a stage failed: model, at a call | `credential_refused`, `model_unavailable`, `model_mismatch`, `budget_run`, `request_refused`, `provider_error`, `provider_timeout`, `reply_invalid` |
+| Why a stage failed: agent | `inbox_refused` |
 
 **Raw output stays local.** A stage's standard output and error are kept,
 bounded, in the run's folder for the owner to read on the machine. They are
 not events and never enter the interface or a notification, because a stage
 may print what it read. Run folders are kept for the last twenty runs of a
-pipeline. Ledger records are not deleted; at its storage bound the
-orchestrator refuses new runs and tells the owner, as the kernel does.
+pipeline. Ledger records are not deleted (section 2.3).
 
 ## 9. Migration
 
@@ -645,15 +735,15 @@ What the adopter changes, in its own repository:
   settings; it no longer calls a model at all;
 - it gains a count of attempts for each batch, so that one batch that
   always fails cannot hold the queue for ever (today it can);
-- it ends at "committed locally" until pushing is available (section 5.1).
+- it ends at "committed locally" (section 5.1).
 
 Cut-over: run the pipeline in shadow beside the existing job, with the
 model stage against the stub, and compare the deterministic stages'
 results. Then enable the model stage with the owner's chosen account and
 model, disable the old job, and remove its schedule. The chosen account
-needs the relay's second provider (slice 5). Whether to start sooner on an
-account of the provider the relay already supports is the owner's choice
-in the picker, and needs no change to this design.
+needs the relay's second provider (slices 6 and 7). Whether to start sooner
+on an account of the provider the relay already supports is the owner's
+choice in the picker, and needs no change to this design.
 
 **Then, in this order:**
 
@@ -661,9 +751,9 @@ in the picker, and needs no change to this design.
 |---|---|---|
 | Scheduled agents that only read and write local files (most of the owner's launchd agents) | One or two code stages | Nothing beyond the first adopter |
 | Scheduled agents that call a model | prepare, model, apply | Nothing beyond the first adopter |
+| Recurring scheduled prompts (for example a brief to one session every weekday morning) | A code stage that checks whether anything changed, then an agent stage that wakes the session | The new application's inbox |
 | The pinned knowledge-publication adapter | One code stage, triggered by an event | Event triggers |
-| Recurring scheduled prompts (for example a brief to one session every weekday morning) | A code stage that checks whether anything changed, then an agent stage delivering one turn | The kernel host |
-| Scheduled agents that read mail, calendars or an issue tracker | Code stages with a named network profile | Network profiles for those services |
+| Scheduled agents that read mail, calendars or an issue tracker | Code stages with network | A network path for pipelines, which nothing here provides |
 
 **Last:** each old schedule is removed as its pipeline takes over. One
 supervised orchestrator replaces them all.
@@ -677,62 +767,66 @@ run, no binding and runs no code. The test is this: **if it targets exactly
 one existing session, delivers exactly one turn and repeats on no schedule,
 it is a wake; otherwise it is a pipeline.** A wake never gains a stage or a
 schedule, and anything recurring is a pipeline, so there is one scheduler.
+A pipeline's agent stage produces a wake and hands it to the same inbox, so
+there is one deliverer too.
 
 **Rooms are not pipelines.** A room is a conversation between sessions; a
-pipeline is a fixed sequence that ends. They meet at two points only: a
-trigger can start a room, and an agent stage can post to one. Neither needs
-anything from the other's design.
+pipeline is a fixed sequence that ends. They meet at one point only: an
+agent stage can wake a session that is in a room.
 
 ## 10. Implementation slices
 
-Each slice fits one working session and ends with tests that pass in CI
-against stubs. No slice makes a live model call in CI.
+Each numbered slice is meant to fit one working session and ends with tests
+that pass in CI against stubs. No slice makes a live model call in CI.
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 1 | **Schemas**: the definition file, the binding, ledger records, receipts, request and reply files, reason lists (a protected path, so its own pull request) | Valid and invalid fixtures for every schema; an unknown reason code is rejected; a definition asking for an undeclared folder is rejected |
-| 2 | **Run state machine and ledger** on the `journal` crate | With the fault-injecting device, stop at every record boundary: after recovery each occurrence has exactly one outcome and each run is terminal, `waiting`, or resumed exactly once |
-| 3 | **Triggers**: schedule and manual; overlap, pause, hold, catch-up | With a fake clock: a daylight-saving change; an overlap is skipped; three missed times make one catch-up run; a paused or held pipeline starts nothing and catches up once afterwards; the same manual request ID starts one run |
-| 4 | **Code stage on the first host**: clean checkout at the pin, contained run, receipt. Includes the harness changes for a program with no relay, no network rule and no provider settings, and with write folders named by the caller | The environment is empty apart from the run's identifiers; a network attempt fails; a write outside the named folders fails; a hung program is stopped and shown stopped; a stage killed at a random point and started again gives the same final state; after an orchestrator restart the stage's processes are gone and it runs as a new attempt; the host refuses an agent stage and has no approval or mode of any kind |
-| 5 | **A second provider in the relay.** A change to the relay's contract, so it has its own review, and it is probably two sessions: first make routes, body policy, credential kind and provider address belong to a provider that is chosen when the relay starts, with Anthropic's behaviour unchanged; then add OpenAI's | Every existing relay test passes unchanged. Against the stub, for the new provider: the allowed request passes; provider-run tools, remote tool servers, URL-fetched sources, unknown fields and duplicate keys are refused; a model not on the list is refused; the credential is sent only in that provider's form |
-| 6 | **Enrolment, host side** (section 4.1), against a stub custodian, and the run budget. Includes the harness change for a relay in front of a real provider | The host starts the relay with exactly the custodian's answer: the credential, kind and expiry in the relay's existing enrolment frame with a stand-in the host made, and the model and provider address as start settings; each refusal reason reaches the run as its own code; the request after the budget is spent is refused with no upstream call; a relay started for a second attempt is given only the unspent budget; every budget record names its unit |
-| 7 | **Model stage**: the neutral request, one adapter for each provider, schema validation, usage | Against the stub, for each provider: a valid reply is written with usage; an invalid reply, a different answering model, a refused credential and a timeout each fail with their own code; a second attempt sends only the requests that have no reply; no second account or model is ever tried |
-| 8 | **Enrolment, custodian side** (in the application's repository): the approval record and the socket | A pipeline with no record, a removed pipeline and a different authority digest are each refused with their own reason; the key appears in no argument, environment, file or log of any process; an expired credential fails before any upstream call |
-| 9 | **Commands and events**: enable, approve, pause, resume, hold, run now, cancel; read events from a cursor | Every command is refused without owner authentication; a repeated command ID has one effect; a client that reconnects reads everything since its cursor |
-| 10 | **Failure policy and attention**: pause after three failures; one item for each cause | Three failures pause the pipeline and raise one item; no fourth run starts; a success before the third resets the count; resuming clears the item |
-| 11 | **First adopter** (in its own repository): the definition, the split, the attempt count; shadow run and cut-over | The shadow run's deterministic results equal the old job's; with the stub model, an accepted batch is committed once across a forced restart |
-| 12 | **Interface** (in the application's repository): the section in 7 | Every element is rendered from recorded events alone; the picker shows an unusable account as disabled with its reason |
-| 13 | **Kernel host**: the same verbs on the kernel's program harness, with ask-before-forward and the daily cap | The tests of slices 2 to 10 pass unchanged on the second host; a ledger written on the first host is read by the second with no migration; nothing above the seam changed |
-| 14 | **Agent stages**: standing open; deliver a turn; `waiting` | An approval left unanswered fails the stage at its expiry; an unknown outcome parks the run; revoking the binding stops the session |
-| 15 | **Event triggers and following the merge gate** | The same event ID starts one run; a new commit with the same authority digest is adopted as a new revision and its model stage enrols with no new approval; a commit with a different digest is not adopted, and waits for the owner |
+| 1 | **Schemas**: the definition file, the binding, ledger records, receipts, request and reply files, reason lists (a protected path, so its own pull request) | Valid and invalid fixtures for every schema; a reason outside its list is rejected; a definition asking for an undeclared folder is rejected |
+| 2 | **Ledger and durable steps** (sections 2.3 and 2.4) on the `journal` crate, with a stub host | With the fault-injecting device: a stop before and after the host accepts; a lost acknowledgement; a torn final record; an unreadable earlier record (the orchestrator starts nothing); a full ledger while a run is stopping (the ending is still recorded); a second orchestrator refuses to start. After each, every occurrence has one outcome and nothing is launched before recovery ends |
+| 3 | **Triggers**: schedule and manual; overlap, pause, hold, catch-up | With a fake clock: a local time that does not exist and one that happens twice; a clock set back fires nothing; an overlap is skipped; three missed times make one catch-up run; **a paused pipeline starts no scheduled run but "run now" starts one; a held installation refuses "run now" too**; the same manual command ID starts one run; a faster trigger changes the authority digest |
+| 4 | **Harness changes for a code stage**: a program with no relay, no network rule and no provider settings; write folders named by the caller | The environment is empty apart from the run's identifiers; a network attempt fails; a write outside the named folders fails; every existing harness test passes unchanged |
+| 5 | **Code stage on the first host**: clean checkout at the pin, launch, receipt, stop, and the recovery table | A hung program is stopped and shown stopped; an orchestrator crash with a surviving child ends the child before a new attempt starts; a launch that cannot be shown ended parks the run and replays nothing; a complete receipt found at recovery is recorded and nothing is run again; a sample stage whose effect happened before its receipt was written gives the same final state when repeated; the host refuses any other stage kind and has no approval or mode |
+| 6 | **Relay: providers chosen at start.** Routes, body policy, credential kind and provider address belong to a provider. A change to the relay's contract, so it has its own review | Every existing relay test passes unchanged, with Anthropic's behaviour byte for byte the same |
+| 7 | **Relay: the OpenAI provider** | Against the stub: the allowed request passes; provider-run tools, remote tool servers, URL-fetched sources, unknown fields and duplicate keys are refused; a model not on the list is refused; the credential is sent only in that provider's form |
+| 8 | **Enrolment, host side** (section 4.1), against a stub custodian. Includes the harness change for a relay in front of a real provider | The host starts the relay with exactly the custodian's answer: the credential, kind and expiry in the relay's existing enrolment frame with a stand-in the host made, and the model and provider address as start settings; each refusal reason reaches the run as its own code; the key appears in no argument, environment, file or log |
+| 9 | **Model stage and accounting** (section 4.2): the neutral request, one adapter for each provider, schema validation, usage | Against the stub, for each provider: a valid reply is published with usage; an invalid reply, a different answering model, a refused credential and a timeout each fail with their own code; no second account or model is ever tried. Accounting: a crash after a reply arrived and before it was published charges one and sends that request again; a torn reply file is not counted; three crashes never send more than the budget; two model stages share one budget; with one request left, one is sent and the next is refused with no upstream call |
+| 10 | **Enrolment, custodian side** (in the application's repository): the approval record and the socket | A pipeline with no record, a removed pipeline and a different authority digest are each refused with their own reason; an expired credential fails before any upstream call |
+| 11 | **Commands and events**: enable, approve, pause, resume, hold, run now, cancel, remove; read events from a cursor | Every command is refused without owner authentication; a repeated command ID has one effect; a client that reconnects reads everything since its cursor; removing a pipeline with a live run ends its stage and relay before the removal is complete |
+| 12 | **Failure rule, day cap and attention** | Three failures pause the pipeline and raise one item; no fourth run starts; a success before the third resets the count; resuming clears the item; a run whose whole budget does not fit under the day cap is skipped with `day_cap` |
+| 13 | **First adopter** (in its own repository): the definition, the split, the attempt count; shadow run and cut-over | The shadow run's deterministic results equal the old job's; with the stub model, an accepted batch is committed once across a forced restart |
+| 14 | **Interface** (in the application's repository): the section in 7 | Every element is rendered from recorded events alone; the picker shows an unusable account as disabled with its reason |
+| 15 | **Agent stage**: hand one message to the new application's inbox | The same run and stage key gives one inbox entry, also across an orchestrator restart; a refusal by the inbox fails the stage with `inbox_refused`; the run ends at acceptance and holds nothing in the session |
+| 16 | **Event triggers**: an authenticated source and its cursor | A duplicate, a reordered and a forged event start nothing extra; a crash between an event and its record neither loses nor repeats it; an event cannot change the pin or anything in the binding |
+| 17 | **Following the merge gate**, if the owner chooses it. Needs slice 16 and a check that a commit is an accepted one | A new commit with the same authority digest is adopted as a new revision and its model stage enrols with no new approval; a commit with a different digest, and one that is not an accepted commit, are not adopted |
+| 18 | **Kernel hosting.** Not a build slice yet. First the kernel note answers the four questions of section 6.2; then a design for moving the first host onto it; only then implementation | None until that design exists |
 
-Slices 1 to 4 have no dependency outside this repository. Slices 5 to 8
-are the brokered-inference path and can run beside them; slice 8 is the
-only one of them outside this repository. One live check of
-slice 7, by hand, follows the rule in section 4.
+Slices 1 to 5 have no dependency outside this repository. Slices 6 to 9
+are the brokered-inference path and can run beside them. Slices 10, 13 and
+14 are in other repositories. One live check of slice 9, by hand, follows
+the rule in section 4.
 
 ## 11. Decisions for the owner
 
 | # | Question | Options | Recommendation |
 |---|---|---|---|
-| 1 | Where does a run execute before the kernel exists? | (a) On this repository's crates behind a seam, moving to the kernel later; (b) wait for the kernel; (c) in the existing application's server | **(a)**. Section 6.2. |
-| 2 | May the orchestrator open agent sessions unattended? | (a) Yes, by a standing open for an exact approved configuration; (b) no: agent stages only deliver turns to sessions the owner opened; (c) the owner approves each open | **(a)**, built with the kernel host. Section 5.4. |
+| 1 | How does the first adopter run before the kernel can host it? | (a) On a bounded first host with its own contract, retired when the kernel can host runs; (b) wait for the kernel's hosting contract; (c) in the existing application's server | **(a)**. The cross-family reviewer prefers (b), and (a) only in this bounded form. Section 6.1. |
+| 2 | May a pipeline open agent sessions of its own? | (a) Not now: an agent stage only wakes a session the owner opened; (b) yes, by a standing approval, once the kernel has a rule for it; (c) the owner approves each open | **(a)**, with (b) put to the kernel note's next revision. Section 6.2. |
 | 3 | Who makes the model call? | (a) Mitzo, from a neutral request file; (b) domain code, through a per-run endpoint | **(a)**. Section 3. |
-| 4 | An agent stage needs an approval and nobody is there. | (a) Wait, show it, fail at the approval's expiry; (b) fail at once; (c) pre-approve | **(a)**. Section 5.3. |
-| 5 | How does a pinned commit move? | (a) The owner moves each one; (b) code follows the merge gate and authority follows the owner | **(b)**, after the first adopter runs on (a). Section 5.2. |
-| 6 | Until agents have their own GitHub principal, how is a run's work published? | (a) The run ends at "committed locally" and hands off; (b) the run pushes with the owner's token | **(a)**. Never (b). Section 5.1. |
-| 7 | Budgets for unattended runs. | (a) A request budget for each run is required, and the daily cap is offered when the first schedule is enabled; (b) budgets optional, as for chats | **(a)**. Section 4. |
+| 4 | When is an agent stage finished? | (a) When the inbox has accepted the message; the run does not wait for the agent; (b) when the agent's turn ends | **(a)**. With (b) a run would need to stop sessions and answer for their effects, which it has no authority to do. Section 3. |
+| 5 | How does a pinned commit move? | (a) The owner moves each one; (b) code follows the merge gate and authority follows the owner | **(a)** now. (b) later, only with an authenticated source of accepted commits. Section 5.2. |
+| 6 | How is a run's work published? | (a) The run ends at "committed locally" and hands off; (b) the run pushes with the owner's token | **(a)**. Never (b). Section 5.1. |
+| 7 | Budgets for unattended runs. | (a) A request budget for each run is required and is a hard maximum, and the owner may set a day cap across pipelines; (b) budgets optional, as for chats | **(a)**. Section 4.2. |
 | 8 | Repeated failure. | (a) Pause after three consecutive failures, one item to act on; (b) keep trying and report each failure; (c) retry inside the run | **(a)**. Section 2.2. |
-| 9 | The existing application's reserved "task run" and "task schedule" slices. | (a) Not built for scheduled work; pipelines replace them, and the library task editor may later become a way to write a definition; (b) build both | **(a)**. Section 6.2. |
-| 10 | How does the key reach a run's relay? | (a) The host asks the custodian, which checks its own record of the approval, and hands the key to the relay's pipe; (b) the relay fetches it from the custodian; (c) the custodian starts the relay | **(a)**. The relay's enrolment frame is unchanged; the custodian's side is a new interface with an owner in the application. Section 4.1. |
+| 9 | The existing application's reserved "task run" and "task schedule" slices. | (a) Not built for scheduled work; pipelines replace them once the first adopter has cut over; (b) build both | **(a)**. Section 6.3. |
+| 10 | How does the key reach a run's relay? | (a) The host asks the custodian, which checks its own record of the approval, and hands the key to the relay's pipe; (b) the relay fetches it from the custodian; (c) the custodian starts the relay | **(a)**, once the custodian's side has been reviewed by its owner. Section 4.1. |
 
 ## 12. Not decided here, and not verified
 
 - **Nothing in this document has been run.** It was written from the
   sources of this repository, the kernel design note, the first adopter's
   code and the existing application's documents.
-- **The four kernel asks** in section 6.1 are requests to the kernel
-  design note's owner. None is agreed.
+- **The four kernel questions** in section 6.2 are open. Nothing above
+  depends on their answers.
 - **The agents' GitHub principal** has an accepted design that this author
   could read only in an early revision. Section 5.1 assumes only its
   headline: agents act as themselves, and the principal's key is held
@@ -745,8 +839,43 @@ slice 7, by hand, follows the rule in section 4.
   today. Section 4.1 limits what such a caller could get to the keys of
   bindings the owner approved and has not removed. Pausing or holding a
   pipeline does not stop the custodian answering; only removing it does.
+- **The custodian's side of the enrolment interface** has not been
+  reviewed by the application's maintainers.
+- **The application's inbox** that an agent stage hands its message to is
+  specified with the new application, not here. This document states only
+  what it needs from it: a key that makes a hand-over act once, and
+  durable acceptance.
 - **The provider's address for an account** may not be the provider's
-  public one. The relay takes one fixed address when it starts; how an
-  account states it is part of slice 5.
-- **Event sources** are named but not specified. Slice 15 does that.
+  public one. How an account states it is part of slice 6.
+- **Event sources** are not specified. Slice 16 does that, and no event
+  trigger is built before it.
 - **Storage bounds** for the ledger are not sized.
+
+## 13. Response to the cross-family review
+
+An independent reviewer from another model family (GPT-6 Astra) read the
+revision at `25c9da08` and found it not ready: five blocking findings and
+three others. Its central point is accepted: program stages, and agent
+sessions opened without the owner, cannot be built on the kernel design
+note as it stands. This revision stops claiming otherwise.
+
+| # | The finding, in plain words | What changed |
+|---|---|---|
+| B1 | A "standing open" is new authority. The kernel lets only the owner open a session, or a provider serving one approved operation. That applies to program sessions as well. | Accepted. Nothing here opens a session. An agent stage only wakes a session the owner opened (section 3; decision 2). The orchestrator never acts as the owner (section 5.1). The standing open, and the rule it would need for folders that differ between runs, are a question for the kernel (section 6.2). The kernel-hosting slice is gated on the answer (slice 18). |
+| B2 | "Program" is not a kernel execution contract, so the promise of an unchanged move to the kernel has no basis. | Accepted, by the second remedy offered: program execution is explicitly outside the kernel. The first host is a bounded product with its own contract and an end (section 6.1). The promise that records and launches carry over unchanged is withdrawn. The adapter contract is a question for the kernel (section 6.2). |
+| B3 | When an agent stage expired, timed out or lost its authority, nothing said who stops what, or when the run is settled. | Accepted, by removing the case. An agent stage ends when its message is accepted and owns nothing in the session, so there is nothing for a run to stop (sections 3 and 5.4; decision 4). Stopping code and model stages has a named actor and an order, including removal with a live relay (section 5.4). A run that owns a session is a question for the kernel. |
+| B4 | "After a restart the processes are gone" is not true, and an attempt number is not an idempotency key. | Accepted. Recovery is a table keyed on the ledger and on what the host finds under the stage's launch name: reattach, replay only after the old attempt is shown ended, or park (section 2.4). The key is run, stage and the stage's own item; the attempt number is information only. |
+| B5 | Counting reply files does not bound spending: files can be lost or torn, and the kernel has no budget for a run. | Accepted. Section 4.2 is the first host's own accounting contract: replies are published atomically before the next request, the ledger is the account, an interrupted attempt is charged one more, and the budget is a hard maximum. No claim is made about the kernel's budget or daily cap; the orchestrator has its own day cap. Who owns a run's budget on the kernel is a question for the kernel. |
+| S6 | Using the journal's envelopes does not bring the kernel's storage rules with it. | Accepted. Section 2.3 states the ledger's own rules: one writer, intent before launch, accepted and ended as separate facts, fail-stop on a failed write, space kept back for endings, no launch during recovery, and damage refused. Slice 2 has the fault tests. The "no migration" promise is withdrawn with B2. |
+| S7 | Delivering to an existing session turned every refusal into "busy" and added a second deliverer. | Accepted, by the first remedy: an agent stage hands its message to the application's inbox, keyed by run and stage. The inbox keeps the real refusal reason and never submits an accepted turn twice (section 3). There is one deliverer (section 9). |
+| S8 | Triggers were outside the approval, events had no identity or cursor, and an event might steer the pin. | Accepted. The trigger is in the binding and in the authority digest. Section 2.5 gives the rules for time changes, a clock set back, source authentication, the cursor, key namespaces, and that an event only fires. Following the merge gate is no longer recommended now (section 5.2; decision 5). Spending by manual and event runs is bounded by the day cap. |
+| a | Pause and hold were not told apart. | Section 2.2: pause still allows "run now"; hold allows nothing new. Slice 3 tests both. |
+| b | "One session per slice" was contradicted by a slice said to need two; kernel design must come before kernel building. | The slices are renumbered so that each is one session (the relay change is slices 6 and 7). Slice 18 puts the kernel's answers and a design before any implementation. |
+
+The reviewer also gave its own view of section 11, against the earlier
+list. On decisions 3 and 5 to 10 it agrees with this revision. Decisions 2
+and 4 were rewritten after the review, in the direction it asked for, and
+the reviewer has not seen them. On decision 1 it prefers to wait for the
+kernel's hosting contract, and accepts a first host only in the bounded
+form described in section 6.1. Every decision in section 11 is the
+owner's.
