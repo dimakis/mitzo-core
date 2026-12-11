@@ -758,7 +758,10 @@ arrives, it is handed over the same way:
 - **After that it is the inbox's.** The creator does not wait for the
   session and owns nothing in it: it cannot cancel a turn, stop the
   session or answer an approval. It can read the row's later state by its
-  key, and withdraw the row before delivery.
+  key, and withdraw the row before delivery. A row also carries a group
+  that its creator chose, such as a pipeline or a room, and a creator can
+  list or withdraw its own undelivered rows by that group. That is how
+  removing a pipeline withdraws what its finished runs left waiting.
 
 - **Delivery is the kernel's.** A row is delivered with `turn.submit`, or
   with `turn.steer` if the session is running, the row allows it and no
