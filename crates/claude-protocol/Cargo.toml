@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 mitzo-protocol-support = { path = "../protocol-support" }
-serde ={ version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
 # float_roundtrip parses every number the protocol sends exactly. Features
 # unify across the workspace, so this crate adds no feature that changes how
 # another crate reads JSON (preserve_order would change the relay's key order).
