@@ -35,6 +35,14 @@ pub const VERSION: &str = mitzo_claude_protocol::CLAUDE_CODE_VERSION;
 /// The name of Mitzo's in-band MCP server.
 pub const SERVER: &str = "mitzo";
 
+/// The built-in plugins Claude Code 2.1.322 loads with no setting sources,
+/// by source ID. The plan turns each off.
+pub const BUILTIN_PLUGINS: &[&str] = &[
+    "cc-plugin-agents-md@builtin",
+    "cc-plugin-plugin-authoring@builtin",
+    "cc-plugin-privacy@builtin",
+];
+
 /// The hook callback the seam registers for every tool.
 pub const HOOK_ID: &str = "mitzo-gate";
 
@@ -192,6 +200,14 @@ impl ClaudeCode {
             });
         }
         let mcp = json!({"mcpServers": {SERVER: {"type": "sdk", "name": SERVER}}});
+        // Claude Code 2.1.322 loads three built-in plugins even with no
+        // setting sources. Flag settings still apply, and turning each off
+        // by its source ID is what stops it loading (suite 6,
+        // 6.builtin-plugins).
+        let plugins_off = json!({"enabledPlugins": BUILTIN_PLUGINS
+            .iter()
+            .map(|p| (p.to_string(), json!(false)))
+            .collect::<serde_json::Map<_, _>>()});
         let mut argv: Vec<String> =
             mitzo_claude_adapter::claude_argv(&inputs.program.display().to_string(), true, &[]);
         argv.extend(
@@ -205,6 +221,8 @@ impl ClaudeCode {
                 &mcp.to_string(),
                 "--setting-sources",
                 "",
+                "--settings",
+                &plugins_off.to_string(),
                 "--disable-slash-commands",
                 "--tools",
                 &cli_tools.join(","),
@@ -529,7 +547,8 @@ mod tests {
             "--input-format stream-json",
             "--permission-prompt-tool stdio",
             "--strict-mcp-config",
-            "--setting-sources  --disable-slash-commands",
+            "--setting-sources  --settings",
+            "--disable-slash-commands",
             "--tools Read,Write,Edit,Bash,Task",
             "--permission-mode default",
         ] {
@@ -548,6 +567,19 @@ mod tests {
         assert_eq!(env["CLAUDE_CONFIG_DIR"], "/s/home/.claude");
         assert_eq!(env["MCP_TOOL_TIMEOUT"], "600000");
         assert!(!env.contains_key("ANTHROPIC_AUTH_TOKEN"));
+    }
+
+    #[test]
+    fn the_plan_turns_off_every_builtin_plugin() {
+        let c = ClaudeCode::new(digest("ab")).unwrap();
+        let p = c.plan(&inputs(&digest("ab"))).unwrap();
+        let at = p.argv.iter().position(|a| a == "--settings").unwrap();
+        // The value suite 6 showed turns all three off on 2.1.322.
+        assert_eq!(
+            p.argv[at + 1],
+            r#"{"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-privacy@builtin":false}}"#
+        );
+        assert_eq!(p.argv.iter().filter(|a| *a == "--settings").count(), 1);
     }
 
     #[test]
