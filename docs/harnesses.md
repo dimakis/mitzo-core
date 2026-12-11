@@ -973,7 +973,7 @@ request 37 while it is open, which is when they are cheapest.
    and provider against kind is only a compatibility check. No aliases for the old spellings: nothing
    is released, and one spelling per kind is the point.
 3. **Later, in slices:** the enrolment record gains declared metadata and
-   a required expiry for kinds that expire (K2); the `openai-responses`
+   a required expiry for kinds that expire (K1); the `openai-responses`
    provider and its `codex-0.171.0` profile (R2); the `chatgpt-oauth` kind
    (K3).
 
@@ -1114,11 +1114,11 @@ listed; live runs are L1 and L2 only.
 
 | # | Slice | Observable tests | Depends on | Touches |
 |---|---|---|---|---|
-| R1 | The two renames of section 5.6 | Each kind produces exactly its header set at the stub upstream; a provider started with a kind it does not accept refuses to start; a value whose prefix contradicts its kind is refused; the old spellings are refused | Pull request 37 | Relay builder |
+| R1 | The renames of section 5.6 | Each kind produces exactly its header set at the stub upstream; a provider started with a kind it does not accept refuses to start; a value whose prefix contradicts its kind is refused; the old spellings are refused | Pull request 37 | Relay builder |
 | R2 | The `openai-responses` provider and the `codex-0.171.0` request profile | A captured Codex request is forwarded with only the relay's credential; each provider-reaching field and tool type is refused with the typed code, and nothing reaches the upstream; refusals are in the provider's error shape; every route asks its host | R1; C1's captures; X9 | Relay builder |
 | K1 | Credential record: label, kind, expiry rule and metadata in the enrolment frame; `session.opening` carries the label and kind | Enrolment refuses an expiring kind with no expiry and a non-expiring kind with one; the label and kind are recorded and the secret is in no record or log | R1; pull request 33 | Relay builder; kernel core worker |
 | K2 | Custody: the custodian's record for each label, an owner command to enrol, list and remove, the hand-over to a relay at launch, and the two reads of section 5.7 (accounts; valid choices) | Against a fake store: enrol, list, remove; the account read shows each state with its reason and never a secret; a session opened with a missing, expired or incompatible account is refused with the typed reason and starts no instance; a restart may name another account of an allowed kind | K1 | The backend's builder; the application's designer for the two reads |
-| K3 | The `chatgpt-oauth` kind, by the route X10 leaves standing | At the stub: the bearer and the account-ID header from metadata, nothing from the agent; expiry enforced; then L2 only after the owner approves it | R2, K1, X10 | Relay builder; the owner for L2 |
+| K3 | The `chatgpt-oauth` kind, by the route section 5.3 settles on | At the stub: the bearer and the account-ID header from metadata, nothing from the agent; expiry enforced; then L2 only after the owner approves it | R2, K1 | Relay builder; the owner for L2 |
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
 
 Order. S1 and S2 are open and block nothing. C1 is running. Slice R1 is
