@@ -152,12 +152,6 @@ string_id!(
     SteerId,
     "steer ID"
 );
-string_id!(
-    /// A command's identifier, chosen by the caller (section 3.6). The
-    /// events a command's step wrote carry it.
-    CommandId,
-    "command ID"
-);
 
 /// A configured caller name: the `<name>` of `service:<name>` and
 /// `provider:<name>`. Services and providers share one namespace, so
