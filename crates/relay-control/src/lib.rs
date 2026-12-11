@@ -132,11 +132,17 @@ pub enum UpstreamRefusal {
     CredentialRefused,
     /// The upstream answered 403.
     PermissionRefused,
+    /// The account has reached its usage limit (kernel note r20, §4.3).
+    /// Which upstream response means this is recorded for each request
+    /// profile from a capture; until a profile records one, nothing is
+    /// reported with it, and a 429 or 5xx is not a refusal.
+    LimitReached,
 }
 
 impl UpstreamRefusal {
-    /// The refusal an upstream status means, if any. Rate limits and server
-    /// errors are not refusals of the credential.
+    /// The refusal an upstream status alone means, if any. Rate limits and
+    /// server errors are not refusals of the credential, and a status alone
+    /// never means [`UpstreamRefusal::LimitReached`].
     pub fn from_status(status: u16) -> Option<Self> {
         match status {
             401 => Some(UpstreamRefusal::CredentialRefused),
@@ -149,6 +155,7 @@ impl UpstreamRefusal {
         match self {
             UpstreamRefusal::CredentialRefused => "credential_refused",
             UpstreamRefusal::PermissionRefused => "permission_refused",
+            UpstreamRefusal::LimitReached => "limit_reached",
         }
     }
 }
@@ -167,10 +174,14 @@ pub enum NotForwarded {
 pub enum Outcome {
     /// The upstream answered and its response reached the caller.
     Completed { upstream_status: u16 },
-    /// The upstream refused the credential.
+    /// The upstream refused the credential, or the account has reached its
+    /// usage limit.
     UpstreamRefused {
         reason: UpstreamRefusal,
         upstream_status: u16,
+        /// For [`UpstreamRefusal::LimitReached`], when the limit resets
+        /// (Unix seconds) if the upstream said; otherwise `null`.
+        reset_at: Option<u64>,
     },
     /// No usable response: no connection, a failed handshake, a malformed
     /// head, a redirect (never followed), or a stream that broke.
