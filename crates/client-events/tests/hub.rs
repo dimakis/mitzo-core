@@ -551,16 +551,13 @@ fn rule_changes_and_subscribes_racing_never_leave_old_rules_running() {
         racer.join().unwrap();
         // Either it registered before the change and was closed by it, or
         // it registered after and runs under the narrowed rules: then it
-        // sees nothing of s-svc.
+        // sees nothing of s-svc. The step is committed after both changes,
+        // so any delivery at all went out under rules that were replaced.
         if let Ok(mut sub) = sub {
             src.commit(&hub, vec![s("s-svc", ended("t-race"))]).unwrap();
             match sub.next(NOW).unwrap() {
                 None | Some(Delivery::Closed { .. }) => {}
-                Some(Delivery::Events(es)) => {
-                    let Some(Delivery::Closed { .. }) = sub.next(NOW).unwrap() else {
-                        panic!("delivered under replaced rules: {es:?}");
-                    };
-                }
+                Some(Delivery::Events(es)) => panic!("delivered under replaced rules: {es:?}"),
                 other => panic!("unexpected {other:?}"),
             }
         }
