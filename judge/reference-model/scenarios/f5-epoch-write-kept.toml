@@ -1,0 +1,27 @@
+format = 1
+id = "f5-epoch-write-kept"
+row = "F5"
+title = "If the failed epoch write reached the disk, the next start takes a higher epoch still"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "kept" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "kernel.started epoch=3", "session.cleanup s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }

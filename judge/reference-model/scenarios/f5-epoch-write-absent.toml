@@ -1,0 +1,32 @@
+format = 1
+id = "f5-epoch-write-absent"
+row = "F5"
+title = "A start whose epoch write fails admits nothing; the next start takes the next epoch"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "absent" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "session.open"
+input = { session = "s2" }
+expect = { reply = "kernel_down" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleanup s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }

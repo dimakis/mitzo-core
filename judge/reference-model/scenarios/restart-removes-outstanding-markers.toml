@@ -1,0 +1,45 @@
+format = 1
+id = "restart-removes-outstanding-markers"
+row = "R1"
+title = "A launch recorded quiesced whose markers were not removed has them removed at the next start"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced", cleanup_fails = 1 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleanup s1"] }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }

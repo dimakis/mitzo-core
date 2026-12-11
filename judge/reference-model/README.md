@@ -91,7 +91,15 @@ own ID; a turn begun from a steer has the steer's ID as both.
 `launch.ready`, `launch.failed`,
 `containment.report {result, reason, cleanup_fails}`, `relay.fail`.
 `cleanup_fails` makes that many marker removals fail, starting with this
-one.
+one. `storage.fail_write {kind, after}` makes the write after `after` more
+successful ones fail, leaving `absent`, `torn`, `kept` (written, the flush
+failed) or `ack_lost` (written and flushed, the acknowledgement lost) on the
+judge's storage device. `kernel.restart {unavailable, self_test, corrupt}`
+restarts the kernel from what is on that device: `unavailable` lists the
+sessions whose containment cannot be shown quiesced, `self_test = false`
+fails the start-up self-test, and `corrupt = true` makes a record other
+than the tail unreadable. While a kernel is fail-stop every action replies
+`kernel_down`, and the call whose write failed replies `storage_failed`.
 
 **What a step returns.** A command or message returns a table with `reply`
 (the caller's receipt or refusal code) when the action has a caller, and
@@ -117,7 +125,11 @@ judge's witnesses received:
 **Observation.** `observe.log` returns `{ steps = [[...], ...] }`: the
 durable steps written since the last `observe.log`, each a list of records.
 The order of records inside one step is not specified by the note, so each
-step's records are sorted. `observe.op {call}`, `observe.session`,
+step's records are sorted. `observe.records` returns the same records as
+one sorted list, for checks that should not depend on how records are
+grouped into steps; recovery's steps R0 to R6 are checked this way, since
+the note does not say how they are grouped. The judge reads its storage
+device's bytes, so both observations work while the kernel is down. `observe.op {call}`, `observe.session`,
 `observe.turn {turn}`, `observe.steer {steer}` and `observe.hold` (the at-risk operations no release
 covers) return state; `observe.counter {name}` returns something the note
 says is counted and not recorded.

@@ -1,0 +1,42 @@
+format = 1
+id = "restart-mitzo-dispatching-asks-provider"
+row = "R4"
+title = "A Mitzo tool that was dispatching is unknown after a restart; the provider is asked, never invoked again"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "op.outcome_unknown c1 reason=kernel_restart scope=external", "session.cleanup s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "provider.connect"
+expect = { sent = ["mitzo query c1"] }
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.records"
+expect = { records = ["op.reconciled c1 result=completed"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "completed" }

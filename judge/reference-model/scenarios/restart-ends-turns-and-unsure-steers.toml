@@ -1,0 +1,39 @@
+format = 1
+id = "restart-ends-turns-and-unsure-steers"
+row = "R5"
+title = "Open turns end kernel_restart; a steer recorded and not recorded written becomes delivery_unknown"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleanup s1", "session.quiesced s1", "steer.delivery_unknown st1", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "observe.steer"
+input = { steer = "st1" }
+expect = { state = "delivery_unknown" }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "ended", reason = "kernel_restart" }

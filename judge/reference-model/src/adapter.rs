@@ -15,7 +15,7 @@ use toml::{Table, Value};
 
 use crate::config::Config;
 use crate::fault::Fault;
-use crate::model::{Caller, Effect, Mode, Model, Via};
+use crate::model::{Caller, Effect, Mode, Model, Via, WriteFault};
 
 /// Drives the reference model, optionally with planted faults.
 #[derive(Debug)]
@@ -299,6 +299,23 @@ impl Adapter for ModelAdapter {
                     .containment(&s, quiesced, &reason, cleanup_fails)
             }
             "relay.fail" => self.model().relay_fail(&s),
+            "storage.fail_write" => {
+                let kind = WriteFault::parse(text(step, "kind", None)?)
+                    .ok_or_else(|| bad(step, "kind is absent, torn, kept or ack_lost"))?;
+                let pass = match step.input.get("after") {
+                    None => 0,
+                    Some(_) => u32::try_from(number(step, "after")?)
+                        .map_err(|_| bad(step, "'after' is too large"))?,
+                };
+                self.model().arm_write_fault(pass, kind)
+            }
+            "kernel.restart" => {
+                let unavailable = list(step, "unavailable")?;
+                let self_test = flag(step, "self_test", true)?;
+                let corrupt = flag(step, "corrupt", false)?;
+                self.model()
+                    .kernel_restart(&unavailable, self_test, corrupt)
+            }
             "clock.advance" => {
                 let ms = number(step, "ms")?;
                 self.model().advance(ms)
@@ -393,6 +410,12 @@ impl Adapter for ModelAdapter {
                 let steps = self.model().take_log();
                 let steps = steps.into_iter().map(strings).collect();
                 return Ok(one("steps", Value::Array(steps)));
+            }
+            "observe.records" => {
+                let mut records: Vec<String> =
+                    self.model().take_log().into_iter().flatten().collect();
+                records.sort();
+                return Ok(one("records", strings(records)));
             }
             "observe.op" => {
                 let call = text(step, "call", None)?;

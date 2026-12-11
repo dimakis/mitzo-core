@@ -242,6 +242,8 @@ pub enum SteerState {
     Discarded,
     /// `not_delivered`.
     NotDelivered,
+    /// `delivery_unknown`: the kernel restarted between its two records.
+    DeliveryUnknown,
 }
 
 impl SteerState {
@@ -254,6 +256,7 @@ impl SteerState {
             Self::BecameTurn => "became_turn",
             Self::Discarded => "discarded",
             Self::NotDelivered => "not_delivered",
+            Self::DeliveryUnknown => "delivery_unknown",
         }
     }
 }
@@ -397,6 +400,57 @@ pub struct Model {
     sent: Vec<String>,
     counters: BTreeMap<String, u64>,
     next_approval: u32,
+    storage: Storage,
+    /// The state that survives a crash: as of the last settle point after a
+    /// durable step (section 3.3: "recovery follows the valid records that
+    /// survived").
+    durable: Option<Box<Model>>,
+}
+
+/// What a failed write left on disk (section 3.10, "A durable write that
+/// fails").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteFault {
+    /// It failed before anything was written.
+    Absent,
+    /// It was torn: a tail recovery discards.
+    Torn,
+    /// It was written and the flush reported an error.
+    Kept,
+    /// It was written and flushed, and the acknowledgement was lost.
+    AckLost,
+}
+
+impl WriteFault {
+    /// Parse a scenario's fault kind.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "absent" => Some(Self::Absent),
+            "torn" => Some(Self::Torn),
+            "kept" => Some(Self::Kept),
+            "ack_lost" => Some(Self::AckLost),
+            _ => None,
+        }
+    }
+
+    fn reached_disk(self) -> bool {
+        matches!(self, Self::Kept | Self::AckLost)
+    }
+}
+
+/// The judge's storage device and the kernel's fail-stop latch.
+#[derive(Debug, Clone, Default)]
+struct Storage {
+    /// A fault for a later write: how many writes succeed first, and what
+    /// the failing one leaves on disk.
+    armed: Option<(u32, WriteFault)>,
+    /// Set by a failed write; nothing is admitted or sent until a restart.
+    latched: bool,
+    /// The failed step reached the disk, so the next settle point captures
+    /// it as durable.
+    capture_pending: bool,
+    /// A record other than the tail cannot be read: the log is not trusted.
+    untrusted: bool,
 }
 
 /// Records written in one durable step.
@@ -433,6 +487,8 @@ impl Model {
             sent: Vec::new(),
             counters: BTreeMap::new(),
             next_approval: 1,
+            storage: Storage::default(),
+            durable: None,
         }
     }
 
@@ -442,24 +498,105 @@ impl Model {
 
     // ----- bookkeeping -------------------------------------------------
 
-    /// Append one durable step. Returns its position in the log.
+    /// Append one durable step. Returns its position in the log. After the
+    /// fail-stop latch nothing is written.
     fn commit(&mut self, step: Step) -> usize {
-        if step.is_empty() {
+        if step.is_empty() || self.storage.latched {
             return self.log.len().saturating_sub(1);
+        }
+        if let Some((pass, fault)) = self.storage.armed {
+            if pass > 0 {
+                self.storage.armed = Some((pass - 1, fault));
+            } else {
+                self.storage.armed = None;
+                self.fail_write(fault, step);
+                return self.log.len().saturating_sub(1);
+            }
         }
         self.log.push(step);
         self.log.len() - 1
+    }
+
+    /// Section 3.10, "A durable write that fails", at the time: set the
+    /// latch, close every gate (what was queued is dropped and the failed
+    /// row's own action is never queued), and end every session's processes,
+    /// recording nothing.
+    fn fail_write(&mut self, fault: WriteFault, step: Step) {
+        if fault == WriteFault::Torn {
+            self.count("torn_tail");
+        }
+        if fault.reached_disk() {
+            self.log.push(step);
+            self.storage.capture_pending = !self.has(Fault::RecoveryFollowsReply);
+        }
+        if self.has(Fault::NoFailStopLatch) {
+            return;
+        }
+        self.storage.latched = true;
+        if self.has(Fault::FailedWriteStillSends) {
+            return;
+        }
+        for sess in self.sessions.values_mut() {
+            sess.gate_open = false;
+            sess.queues.clear();
+        }
+        self.sent.clear();
+    }
+
+    /// A settle point: every durable step so far is fully applied, so the
+    /// state is what a restart would recover from. After the latch only a
+    /// failed step that reached the disk is captured.
+    fn settle(&mut self) {
+        if self.storage.latched && !self.storage.capture_pending {
+            return;
+        }
+        self.storage.capture_pending = false;
+        let mut snapshot = self.clone();
+        snapshot.durable = None;
+        snapshot.sent.clear();
+        self.durable = Some(Box::new(snapshot));
     }
 
     fn count(&mut self, what: &str) {
         *self.counters.entry(what.to_owned()).or_default() += 1;
     }
 
-    /// Run `f` as one call: collect what left the gate while it ran.
+    /// Run `f` as one call: collect what left the gate while it ran. A
+    /// kernel that has gone fail-stop answers nothing; a call whose write
+    /// failed is told `storage_failed`, never success.
     fn call(&mut self, f: impl FnOnce(&mut Self) -> Option<String>) -> Effect {
         self.sent.clear();
-        let reply = f(self);
+        if self.storage.untrusted {
+            return Effect {
+                reply: Some("log_untrusted".to_owned()),
+                sent: Vec::new(),
+            };
+        }
+        if self.storage.latched {
+            return Effect {
+                reply: Some("kernel_down".to_owned()),
+                sent: Vec::new(),
+            };
+        }
+        let mut reply = f(self);
+        if self.storage.latched {
+            self.settle();
+            if self.has(Fault::FailedWriteStillSends) {
+                self.flush();
+            } else {
+                self.sent.clear();
+            }
+            return Effect {
+                reply: Some("storage_failed".to_owned()),
+                sent: std::mem::take(&mut self.sent),
+            };
+        }
+        self.settle();
         self.flush();
+        self.settle();
+        if self.storage.latched {
+            reply = Some("storage_failed".to_owned());
+        }
         Effect {
             reply,
             sent: std::mem::take(&mut self.sent),
@@ -563,6 +700,7 @@ impl Model {
             // Row T9: the steer is recorded written once it has left.
             self.steers.get_mut(&label).expect("steer").state = SteerState::Written;
             self.commit(vec![format!("steer.written {label}")]);
+            self.settle();
         }
     }
 
@@ -953,6 +1091,10 @@ impl Model {
                 }
                 self.sess(s).markers_removed = true;
                 self.commit(vec![format!("session.cleanup {s}")]);
+                self.settle();
+                if self.storage.latched {
+                    return "storage_failed".to_owned();
+                }
             }
         }
         self.turns.insert(
@@ -1466,17 +1608,22 @@ impl Model {
             }
             if quiesced {
                 m.sess(s).state = SessionState::Quiesced;
+                m.sess(s).markers_removed = false;
+                m.sess(s).restart_requested = false;
                 m.bump(s);
                 m.commit(vec![format!("session.quiesced {s}")]);
-                m.sess(s).markers_removed = false;
+                m.settle();
+                if m.storage.latched {
+                    return None;
+                }
                 if cleanup_fails == 0 {
                     m.sess(s).markers_removed = true;
                     m.commit(vec![format!("session.cleanup {s}")]);
+                    m.settle();
                 } else {
                     m.sess(s).cleanup_fails = cleanup_fails - 1;
                 }
-                m.sess(s).restart_requested = false;
-                if m.sessions[s].close_requested {
+                if m.sessions[s].close_requested && !m.storage.latched {
                     m.sess(s).state = SessionState::Closed;
                     m.bump(s);
                     m.commit(vec![format!("session.closed {s}")]);
@@ -1680,6 +1827,11 @@ impl Model {
         });
         let pos = self.commit(vec![format!("op.proposed {call} tool={tool}")]);
         self.ops[op].pos = pos;
+        // A crash here leaves the operation `proposed` (step R2).
+        self.settle();
+        if self.storage.latched {
+            return;
+        }
         self.decide(op);
     }
 
@@ -2478,6 +2630,7 @@ impl Model {
             )]);
             self.set_state(op, OpState::Cancelled, pos);
             self.answer_refused(op, "cancelled");
+            self.settle();
         }
         // Queued requests to cancel for this provider are dropped with the
         // connection.
@@ -2495,6 +2648,13 @@ impl Model {
                 .or_default()
                 .connected = true;
             // The queries wait for the provider to read, like any action.
+            // After a restart nothing is re-executed (step R4): a query,
+            // never a second invoke.
+            let verb = if m.has(Fault::RecoveryReinvokes) {
+                "invoke"
+            } else {
+                "query"
+            };
             let queries: Vec<String> = m
                 .ops
                 .iter()
@@ -2503,7 +2663,7 @@ impl Model {
                         && o.sent
                         && matches!(o.state, OpState::Dispatching | OpState::Unknown)
                 })
-                .map(|o| format!("{provider} query {}", o.call))
+                .map(|o| format!("{provider} {verb} {}", o.call))
                 .collect();
             m.providers
                 .get_mut(provider)
@@ -2552,6 +2712,201 @@ impl Model {
         })
     }
 
+    // ----- storage and recovery (sections 3.3 and 3.10) -----------------
+
+    /// Arm the judge's storage device: after `pass` more writes succeed, the
+    /// next one fails and leaves `fault` on disk.
+    pub fn arm_write_fault(&mut self, pass: u32, fault: WriteFault) -> Effect {
+        self.storage.armed = Some((pass, fault));
+        Effect::default()
+    }
+
+    /// The kernel restarts from what survived on disk and runs recovery,
+    /// steps R0 to R6, before admitting anything. `unavailable` names the
+    /// sessions whose containment the judge reports cannot be shown
+    /// quiesced; `self_test` is the start-up self-test's result; `corrupt`
+    /// makes a record other than the tail unreadable.
+    pub fn kernel_restart(
+        &mut self,
+        unavailable: &[String],
+        self_test: bool,
+        corrupt: bool,
+    ) -> Effect {
+        let armed = self.storage.armed;
+        let now = self.now;
+        let log_read = self.log_read;
+        let base = match self.durable.take() {
+            Some(base) => *base,
+            None => self.clone(),
+        };
+        // What survived stays the durable state until this start writes
+        // something, so a start that fails recovers from the same base.
+        *self = base.clone();
+        self.durable = Some(Box::new(base));
+        self.now = now;
+        self.storage = Storage {
+            armed,
+            ..Storage::default()
+        };
+        self.counters.clear();
+        self.sent.clear();
+        self.log_read = log_read.min(self.log.len());
+        if corrupt || self.storage.untrusted {
+            // Step R0: any record other than a torn tail that cannot be read
+            // means the log cannot be trusted; the kernel admits nothing.
+            self.storage.untrusted = true;
+            return Effect {
+                reply: Some("log_untrusted".to_owned()),
+                sent: Vec::new(),
+            };
+        }
+        for prov in self.providers.values_mut() {
+            prov.connected = false;
+            prov.stalled = false;
+            prov.queries.clear();
+        }
+        for sess in self.sessions.values_mut() {
+            sess.gate_open = false;
+            sess.queues.clear();
+            sess.harness_stalled = false;
+        }
+        // R0: a new epoch, higher than any in the log.
+        self.epoch = if self.has(Fault::EpochReused) {
+            2
+        } else {
+            self.epoch + 1
+        };
+        self.commit(vec![format!("kernel.started epoch={}", self.epoch)]);
+        self.settle();
+        if self.storage.latched {
+            // Section 3.10: if the epoch write fails, nothing is admitted.
+            return Effect {
+                reply: Some("storage_failed".to_owned()),
+                sent: Vec::new(),
+            };
+        }
+        // R1: containment, for every launch not recorded quiesced, and the
+        // markers of launches recorded quiesced and not yet removed.
+        let names: Vec<String> = self.sessions.keys().cloned().collect();
+        let mut step = Vec::new();
+        let mut shown_quiesced = Vec::new();
+        for s in &names {
+            let state = self.sessions[s].state;
+            match state {
+                SessionState::Opening
+                | SessionState::Open
+                | SessionState::Stopping
+                | SessionState::Unavailable => {
+                    if !self_test {
+                        step.push(format!("session.unavailable {s} reason=self_test"));
+                        self.sess(s).state = SessionState::Unavailable;
+                    } else if unavailable.contains(s) {
+                        step.push(format!("session.unavailable {s} reason=scan_failed"));
+                        self.sess(s).state = SessionState::Unavailable;
+                    } else {
+                        step.push(format!("session.quiesced {s}"));
+                        step.push(format!("session.cleanup {s}"));
+                        let sess = self.sess(s);
+                        sess.markers_removed = true;
+                        shown_quiesced.push(s.clone());
+                    }
+                }
+                SessionState::Quiesced if !self.sessions[s].markers_removed => {
+                    step.push(format!("session.cleanup {s}"));
+                    self.sess(s).markers_removed = true;
+                }
+                _ => {}
+            }
+        }
+        self.recovery_step(step);
+        // R2 to R4: operations.
+        let mut step = Vec::new();
+        let before: Vec<OpState> = self.ops.iter().map(|o| o.state).collect();
+        for op in 0..self.ops.len() {
+            let call = self.ops[op].call.clone();
+            match (self.ops[op].state, self.ops[op].kind) {
+                (OpState::Proposed | OpState::Awaiting, _) => {
+                    step.push(format!("op.denied {call} reason=kernel_restart"));
+                    self.ops[op].state = OpState::Denied;
+                }
+                (OpState::Dispatching, Kind::N) if self.has(Fault::RecoveryDeniesDispatched) => {
+                    step.push(format!("op.denied {call} reason=kernel_restart"));
+                    self.ops[op].state = OpState::Denied;
+                }
+                (OpState::Dispatching, Kind::N) => {
+                    step.push(format!(
+                        "op.outcome_unknown {call} reason=kernel_restart scope=local"
+                    ));
+                    self.ops[op].state = OpState::Unknown;
+                }
+                (OpState::Dispatching, Kind::K) => {
+                    step.push(format!(
+                        "op.outcome_unknown {call} reason=kernel_restart scope=external"
+                    ));
+                    self.ops[op].state = OpState::Unknown;
+                    // The invoke may have been sent: the provider is asked.
+                    self.ops[op].sent = true;
+                }
+                _ => {}
+            }
+        }
+        let pos = self.recovery_step(step);
+        for (op, state) in before.into_iter().enumerate() {
+            if self.ops[op].state != state {
+                self.ops[op].pos = pos;
+            }
+        }
+        // R5: open turns end, and steers whose delivery is not recorded.
+        let mut step = Vec::new();
+        if !self.has(Fault::RecoveryLeavesTurnRunning) {
+            for (t, turn) in &mut self.turns {
+                if turn.state != TurnState::Ended {
+                    step.push(format!("turn.ended {t} reason=kernel_restart"));
+                    turn.state = TurnState::Ended;
+                    turn.reason = "kernel_restart".to_owned();
+                    turn.start_due = None;
+                }
+            }
+        }
+        for (label, steer) in &mut self.steers {
+            if steer.state == SteerState::Accepted {
+                step.push(format!("steer.delivery_unknown {label}"));
+                steer.state = SteerState::DeliveryUnknown;
+            }
+        }
+        let pos = self.recovery_step(step);
+        for turn in self.turns.values_mut() {
+            if turn.reason == "kernel_restart" && turn.end_pos == 0 {
+                turn.end_pos = pos;
+            }
+        }
+        // R5a: sessions R1 showed quiesced are quiesced, and close if a close
+        // was requested.
+        let mut step = Vec::new();
+        for s in shown_quiesced {
+            let sess = self.sess(&s);
+            sess.state = SessionState::Quiesced;
+            sess.restart_requested = false;
+            sess.revision += 1;
+            if sess.close_requested {
+                sess.state = SessionState::Closed;
+                step.push(format!("session.closed {s}"));
+            }
+        }
+        self.recovery_step(step);
+        Effect {
+            reply: Some("ok".to_owned()),
+            sent: Vec::new(),
+        }
+    }
+
+    fn recovery_step(&mut self, mut step: Step) -> usize {
+        step.sort();
+        let pos = self.commit(step);
+        self.settle();
+        pos
+    }
+
     // ----- the clock -----------------------------------------------------
 
     /// Advance the judge's clock by `ms`, firing every deadline that passes,
@@ -2563,7 +2918,13 @@ impl Model {
                 m.tick_native(due - m.now);
                 m.now = due;
                 m.fire(timer);
+                m.settle();
+                if m.storage.latched {
+                    // The kernel is fail-stop: its clock no longer acts.
+                    return None;
+                }
                 m.flush();
+                m.settle();
             }
             m.tick_native(target - m.now);
             m.now = target;

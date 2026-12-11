@@ -17,15 +17,6 @@ use mitzo_judge_runner::{
 /// covers. The test fails if a row listed here is covered (remove it) or a
 /// row not listed here is uncovered (cover it, or list it with a reason).
 const PENDING: &[&str] = &[
-    // 3.3 Recovery.
-    "R0",
-    "R1",
-    "R2",
-    "R3",
-    "R4",
-    "R5",
-    "R5a",
-    "R6",
     // 3.6 Admission.
     "ADM-1-authenticate",
     "ADM-2-validate",
@@ -64,13 +55,6 @@ const PENDING: &[&str] = &[
     "STO-reserve",
     "STO-release",
     "STO-finished",
-    "STO-step-unit",
-    "STO-fail-stop",
-    "F1",
-    "F2",
-    "F3",
-    "F4",
-    "F5",
     "F6",
     "F7",
     "ROT-allowed",

@@ -114,4 +114,22 @@ faults! {
     /// Rule 1: the open's configuration is not compared with the approved
     /// operation's arguments.
     OpenConfigUnchecked,
+    /// Section 3.10: recovery follows what the caller was told, treating a
+    /// failed write that reached the disk as absent.
+    RecoveryFollowsReply,
+    /// Section 3.10: a failed write does not latch fail-stop; other work
+    /// goes on.
+    NoFailStopLatch,
+    /// Section 3.10 and trace F1: actions still leave after a failed write.
+    FailedWriteStillSends,
+    /// Step R0: every start takes epoch 2, reusing an epoch already used.
+    EpochReused,
+    /// Step R3: a native operation that was dispatching is denied after a
+    /// restart, though it may have run.
+    RecoveryDeniesDispatched,
+    /// Step R4: a Mitzo tool's invoke is sent again after a restart instead
+    /// of a query.
+    RecoveryReinvokes,
+    /// Step R5: an open turn is left running across a restart.
+    RecoveryLeavesTurnRunning,
 }

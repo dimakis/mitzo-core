@@ -1,0 +1,25 @@
+format = 1
+id = "restart-refuses-untrusted-log"
+row = "R0"
+title = "A record that cannot be read, other than a torn tail, means the log cannot be trusted: nothing is admitted"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+input = { corrupt = true }
+expect = { reply = "log_untrusted" }
+
+[[step]]
+action = "session.open"
+input = { session = "s2" }
+expect = { reply = "log_untrusted" }
+
+[[step]]
+action = "observe.records"
+expect = { records = [] }
