@@ -93,8 +93,8 @@ program does.
 
 | Code | Where | What it is | Neutral or Claude-specific |
 |---|---|---|---|
-| `HarnessEvent`, `HarnessAction`, `Transport`, `Backend` | `crates/kernel/src/ports.rs`, pull requests 31 and 38 [src] | The kernel's ports. `HarnessEvent` is what an adapter reports (hook request, permission request, in-band call, tool result, withdrawal, turn result, exit, invalid message). `HarnessAction` is what the kernel sends (answer, in-band result, prompt, interrupt). | Neutral already, but it lives inside the kernel crate, so an adapter cannot name it without depending on the kernel. It has no steer and no input-lifecycle events yet. |
-| The fake backend and transport | `crates/kernel/src/fake.rs`, pull requests 31 and 38 [src] | Test doubles for the ports | Neutral |
+| `HarnessEvent`, `HarnessAction`, `Transport`, `Backend` | `crates/kernel/src/ports.rs`, pull requests 43 and 38 [src] | The kernel's ports. `HarnessEvent` is what an adapter reports (hook request, permission request, in-band call, tool result, withdrawal, turn result, exit, invalid message). `HarnessAction` is what the kernel sends (answer, in-band result, prompt, interrupt). | Neutral already, but it lives inside the kernel crate, so an adapter cannot name it without depending on the kernel. It has no steer and no input-lifecycle events yet. |
+| The fake backend and transport | `crates/kernel/src/fake.rs`, pull requests 43 and 38 [src] | Test doubles for the ports | Neutral |
 | `Protocol` (`prepare`, `commit`, `on_output`) | `crates/claude-adapter/src/protocol.rs`, pull request 19 [src] | Claude Code's protocol state with no I/O. A command is checked, written, then recorded. | The two-step shape is neutral. The state is Claude-specific. |
 | `Adapter`, `Config` | `crates/claude-adapter/src/adapter.rs` [src] | The protocol state over real pipes: a bounded reader thread, a writer with a deadline, an exit poll, events produced only in `next_event(limit)` | Neutral in everything but the types it names |
 | `Line`, reader and writer | `crates/claude-adapter/src/wire.rs` [src] | A line can only be made from a typed message that decodes back to itself, so no caller text reaches the pipe | Neutral, given a codec |
@@ -190,7 +190,12 @@ never sends those fields.
 **Events** (adapter to kernel). These are the kernel's `HarnessEvent`, with
 the hook and permission requests merged into one event with a route, plus
 the input-lifecycle events that section 3.5 of the design note already
-requires.
+requires. Two conditions from the kernel's builder hold. The three kinds
+of report stay distinct (`hook`, `permission`, and the in-band call):
+the design note accepts one report of each kind for a proposal key and
+denies a second of the same kind, so the kernel keys on the kind. And the
+kernel decides nothing from `uncertain`: it carries the flag into its
+record, and its rows read a result's error flag only.
 
 | Event | Meaning | Claude Code 2.1.322 [src] | Codex 0.171.0 |
 |---|---|---|---|
@@ -235,7 +240,7 @@ components need to know without running anything.
 | `mitzo-claude-adapter` | Pull request 19 | Per harness | Claude Code's protocol state, its typed events, a `seam` module that maps them onto the neutral set, and its launch plan (the flags of section 4.1 of the design note) |
 | `mitzo-codex-protocol` (`crates/codex-protocol`) | New | Per harness | The app-server messages, pinned to 0.171.0, with fixtures |
 | `mitzo-codex-adapter` (`crates/codex-adapter`) | New | Per harness | Codex's protocol state, seam mapping and launch plan, and a scripted stand-in binary for tests |
-| `mitzo-kernel` | Pull requests 31 and 38 | Shared | Re-exports the neutral types from `mitzo-harness` in place of its own `HarnessEvent` and `HarnessAction` |
+| `mitzo-kernel` | Pull requests 43 and 38 | Shared | Re-exports the neutral types from `mitzo-harness` in place of its own `HarnessEvent` and `HarnessAction` |
 | `mitzo-session-harness` | Exists | Shared | Unchanged in purpose. Takes the relay address and stand-in delivery from the launch plan; its stub model answers in the dialect of a `ModelApi`. |
 | `mitzo-relay`, `mitzo-relay-control` | Exist; pull requests 33 and 37 | Shared | One relay for every harness and account kind (section 5) |
 | `mitzo-admission` (`crates/admission`) | New, by the suites' builder | Shared | The suites, written once (section 6) |
@@ -966,8 +971,11 @@ with the note's author; this is the list.
 Beyond the experiments of section 4.10:
 
 - This document's author read the code named in section 3.1 at pull
-  request 19 (`090eb8bb`), 31 (`8b7c11bf`), 38 (`f1ab4936`), 33
-  (`4145ca6e`) and 37 (`41f68a97`). All five are open and can change.
+  request 19 (`090eb8bb`), 31 (`8b7c11bf`; since reopened unchanged as
+  pull request 43), 38 (`f1ab4936`), 33 (`4145ca6e`) and 37 (`41f68a97`).
+  All are open and can change. Pull request 19 no longer builds against
+  the main branch and is being rebased; its design is what section 3.1
+  describes.
 - The [capture] and [capture, Claude] claims are other workers'
   observations, reported in messages. Their fixtures are not yet in the
   repository.
