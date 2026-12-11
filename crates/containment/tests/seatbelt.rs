@@ -38,8 +38,8 @@ mod mac {
     use mitzo_containment::host::Host;
     use mitzo_containment::journal::FileJournal;
     use mitzo_containment::macos::{
-        ApplyMode, Boundary, Containment, LaunchRequest, MacHost, SelfTestConfig, Session,
-        StdioSpec, self_is_sandboxed, self_test,
+        ApplyMode, Boundary, Containment, LaunchRequest, MacHost, SelfTestConfig, SelfTestProof,
+        Session, StdioSpec, self_is_sandboxed, self_test,
     };
     use mitzo_containment::markers::MarkerStore;
     use mitzo_containment::profile::{AgentProfile, find_setid_executables};
@@ -364,6 +364,15 @@ mod mac {
         };
         let work = PathBuf::from(&a[2]);
         let mut c = containment(&work, ApplyMode::SandboxExec);
+        // A kernel launches nothing before its self-test passes.
+        let p = proof(&work, ApplyMode::SandboxExec).unwrap_or_else(|e| {
+            eprintln!("kernel helper: {e}");
+            std::process::exit(4)
+        });
+        if let Err(e) = c.admit(&p) {
+            eprintln!("kernel helper: admission refused: {e}");
+            std::process::exit(4)
+        }
         c.set_failpoint(Box::new(move |b| {
             if b == boundary {
                 // SAFETY: plain syscall: simulate a kernel crash.
@@ -397,6 +406,20 @@ mod mac {
         let markers = MarkerStore::open(work.join("markers")).unwrap();
         let records = vec![fs::canonicalize(work.join("journal")).unwrap()];
         Containment::new(journal, markers, gate(), records, mode, policy())
+    }
+
+    /// Run the self-test in `work` and return its proof, or every check if it
+    /// failed.
+    fn proof(work: &Path, mode: ApplyMode) -> Result<SelfTestProof, String> {
+        let rep = self_test(&SelfTestConfig {
+            work_dir: work.join(format!("selftest-{mode:?}")),
+            gate: gate(),
+            mode,
+            policy: policy(),
+        });
+        rep.proof()
+            .cloned()
+            .ok_or_else(|| format!("self-test failed: {:?}", rep.checks))
     }
 
     /// A session's profile inputs. It names no protected path and no setid
@@ -977,7 +1000,7 @@ mod mac {
         fs::create_dir_all(&root).unwrap();
         let work = fs::canonicalize(&root).unwrap();
         let c = containment(&work.join("main"), ApplyMode::SandboxExec);
-        let ctx = Ctx {
+        let mut ctx = Ctx {
             work: work.join("main"),
             tag: tag.clone(),
             c,
@@ -985,6 +1008,7 @@ mod mac {
         let mut results: Vec<(String, Outcome)> = Vec::new();
         println!("seatbelt tests: run tag {tag}");
 
+        let main_proof = std::cell::RefCell::new(None);
         for mode in [ApplyMode::SandboxExec, ApplyMode::InGate] {
             run_mode(
                 &ctx,
@@ -1008,6 +1032,9 @@ mod mac {
                             )
                         })
                         .collect();
+                    if mode == ApplyMode::SandboxExec {
+                        *main_proof.borrow_mut() = rep.proof().cloned();
+                    }
                     if rep.passed() {
                         Ok(lines.join(" | "))
                     } else {
@@ -1016,6 +1043,16 @@ mod mac {
                 },
                 &mut results,
             );
+        }
+        // Every row below launches through an admitted instance; without a
+        // passed self-test each launch is refused, and the rows fail.
+        match main_proof.into_inner() {
+            Some(p) => {
+                if let Err(e) = ctx.c.admit(&p) {
+                    println!("FAIL admission: {e}");
+                }
+            }
+            None => println!("FAIL admission: the self-test did not pass, so nothing may launch"),
         }
 
         for m in [

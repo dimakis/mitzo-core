@@ -147,9 +147,14 @@
 //! [`self_test`](macos::self_test) (macOS) runs at every kernel start: the
 //! positive control, specificity with a decoy and an unused pair, a missing
 //! marker, a rejected profile, and termination. The kernel must refuse local
-//! sessions unless it passes. This crate does not enforce that:
-//! [`Containment::launch`](macos::Containment::launch) checks neither the
-//! self-test nor any lock; that is the kernel's job.
+//! sessions unless it passes, and this crate enforces it too:
+//! [`Containment::launch`](macos::Containment::launch) refuses, creating
+//! nothing, until the instance is [admitted](macos::Containment::admit) with
+//! the [proof](macos::SelfTestProof) of a self-test that passed for its gate
+//! and apply mode, and holds an exclusive lock on its marker root. Only
+//! [`self_test`](macos::self_test) makes a proof. The kernel's own lock on its
+//! data directory, and its refusal to admit `session.open`, are separate and
+//! still required.
 
 pub mod host;
 pub mod journal;
