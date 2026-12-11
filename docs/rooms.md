@@ -5,6 +5,9 @@ review. It contains no implementation. Revision 4 was reviewed independently
 by a different model family (GPT-6 Astra), which said **ready with fixes**:
 two blocking findings, four that should be fixed and one small one. Revision
 5 answers every one (section 7.2). The reviewer has not read revision 5.
+Two sentences were aligned afterwards with the application's design, with
+no change to this design: who writes the room's store (section 5.1), and
+what that design now says of its session inbox (section 12).
 Section 10 lists the decisions the owner is asked to make; until they are
 made, the recommendations are only recommendations. Section 12 lists what
 has not been verified.
@@ -454,9 +457,12 @@ both:
 | The reconciliation of section 5.3 | |
 
 So the code that handles an agent's input runs in a process that cannot
-make an owner's command. Continue, Go and Drop are the owner's acts on the
-room's own store; what they release is delivered by services, with the
-agent's origin.
+make an owner's command. **The room's store belongs to services and only
+services write it.** The gateway reads it and never writes it. The
+owner's post, and his Continue, Go, Drop and the hold of a Stop, reach
+the room's record through the gateway's one channel to services. What
+they release is delivered by services, with the agent's origin, and
+nothing in a row that services own is ever sent in the owner's name.
 
 | The application owns | Rooms owns |
 |---|---|
@@ -882,9 +888,10 @@ removed before a room has done a cross-engine review on the owner's phone.
   wait on what needs the owner, and the implementer check all need it, from
   one process or the other.
 - **The application's session inbox is a design, not code.** Section 5.2
-  states what rooms requires of it. Its own draft gives each row one
-  identifier for every retry, which is not enough once the kernel has
-  refused an attempt as stale; that has been sent to its designer.
+  states what rooms requires of it. Its draft now states the same rules:
+  each attempt is a whole command stored before it is sent, an event is a
+  reason to try and not proof of idleness, and a row can be withdrawn by
+  its creator before delivery.
 - **The in-band tool route** has never been observed on any version of
   Claude Code. Everything here depends on it.
 - **The relay's policy for requests with an effect is not written.**
