@@ -43,6 +43,8 @@ pub struct FakeScript {
     pub recover: ContainOutcome,
     /// `cleanup` fails.
     pub cleanup_fails: bool,
+    /// What the self-test reports as unbound.
+    pub unbound: Vec<String>,
 }
 
 impl Default for FakeScript {
@@ -52,6 +54,7 @@ impl Default for FakeScript {
             reserve_fails: false,
             recover: ContainOutcome::Quiesced,
             cleanup_fails: false,
+            unbound: Vec::new(),
         }
     }
 }
@@ -112,9 +115,11 @@ impl Backend for FakeBackend {
 
     fn self_test(&mut self, quarantined: &[String]) -> SelfTestReport {
         self.log(BackendCall::SelfTest(quarantined.to_vec()));
+        // One guard: the script's mutex is not reentrant.
+        let inner = self.0.inner();
         SelfTestReport {
-            passed: self.0.inner().script.self_test_passes,
-            unbound: Vec::new(),
+            passed: inner.script.self_test_passes,
+            unbound: inner.script.unbound.clone(),
         }
     }
 

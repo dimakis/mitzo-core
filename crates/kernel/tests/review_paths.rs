@@ -254,3 +254,34 @@ fn an_untrusted_log_ends_every_earlier_process_and_admits_nothing() {
     assert!(matches!(err, StartError::Untrusted(_)), "{err}");
     assert_eq!(handle.calls(), vec![BackendCall::KillAll]);
 }
+
+#[test]
+fn a_long_unbound_list_with_control_characters_is_cut_to_the_record_bound() {
+    let rig = Rig::new();
+    let unbound: Vec<String> = (0..100)
+        .map(|i| format!("{i}:{}", "\u{1}\n\"".repeat(150)))
+        .collect();
+    let rig = rig
+        .restart_with(|h| h.script(|f| f.unbound = unbound.clone()))
+        .expect("the start is not stopped by the list");
+    let bound = common::config(common::ROOMY).reserve.record_bound;
+    let record = rig
+        .events
+        .steps()
+        .iter()
+        .flat_map(|(_, st)| st.records.clone())
+        .find(|r| matches!(r, mitzo_kernel::Record::SelfTest { .. }))
+        .expect("the self-test is recorded");
+    assert!(record.encoded_len() <= bound);
+    let mitzo_kernel::Record::SelfTest { unbound: items, .. } = record else {
+        unreachable!()
+    };
+    let more = items.last().expect("a more entry");
+    let dropped: usize = more
+        .strip_prefix("... and ")
+        .and_then(|m| m.strip_suffix(" more"))
+        .and_then(|n| n.parse().ok())
+        .expect("counts what was dropped");
+    assert_eq!(items.len() - 1 + dropped, 100);
+    assert!(items.iter().all(|i| !i.chars().any(char::is_control)));
+}

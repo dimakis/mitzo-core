@@ -266,13 +266,12 @@ impl<S: Storage> Kernel<S> {
     fn recover_sessions(&mut self, now: u64) -> Result<SelfTestReport, Refusal> {
         let quarantined = self.state.quarantined();
         let report = self.backend.self_test(&quarantined);
-        self.commit(
-            vec![Record::SelfTest {
-                passed: report.passed,
-                unbound: bounded_list(&report.unbound),
-            }],
-            now,
-        )?;
+        let record = self_test_record(
+            report.passed,
+            &report.unbound,
+            self.cfg.reserve.record_bound,
+        );
+        self.commit(vec![record], now)?;
         let ids: Vec<SessionId> = self.state.sessions.keys().copied().collect();
         for id in ids {
             let Some(s) = self.state.sessions.get(&id).cloned() else {
@@ -973,29 +972,48 @@ fn receipt_of(records: &[Record]) -> Receipt {
     }
 }
 
-/// The longest reason text a record carries from another component. Longer
-/// text is cut at a character boundary and marked, so a long error can never
-/// stop its outcome from being recorded.
+/// The longest reason text a record carries from another component, in
+/// bytes. Longer text is cut at a character boundary and marked, so a long
+/// error can never stop its outcome from being recorded. Control characters
+/// are replaced first, so JSON escaping cannot grow the text past six times
+/// this bound.
 pub const REASON_BOUND: usize = 256;
 
-/// The most entries a record carries in a list from another component.
-pub const LIST_BOUND: usize = 16;
-
 fn bounded(text: &str) -> String {
-    if text.len() <= REASON_BOUND {
-        return text.to_owned();
+    let clean: String = text
+        .chars()
+        .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
+        .collect();
+    if clean.len() <= REASON_BOUND {
+        return clean;
     }
     let mut end = REASON_BOUND - 3;
-    while !text.is_char_boundary(end) {
+    while !clean.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}...", &text[..end])
+    format!("{}...", &clean[..end])
 }
 
-fn bounded_list(items: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = items.iter().take(LIST_BOUND).map(|i| bounded(i)).collect();
-    if items.len() > LIST_BOUND {
-        out.push(format!("... and {} more", items.len() - LIST_BOUND));
+/// Step R1's self-test record, with its list of unbound reservations cut
+/// until the record's encoding fits `record_bound`. Dropped entries are
+/// counted in a last "more" entry, so the record always says how many there
+/// were, and the start is never stopped by a long list.
+fn self_test_record(passed: bool, unbound: &[String], record_bound: u64) -> Record {
+    let make = |items: Vec<String>| Record::SelfTest {
+        passed,
+        unbound: items,
+    };
+    let mut kept: Vec<String> = unbound.iter().map(|i| bounded(i)).collect();
+    loop {
+        let dropped = unbound.len() - kept.len();
+        let mut items = kept.clone();
+        if dropped > 0 {
+            items.push(format!("... and {dropped} more"));
+        }
+        let record = make(items);
+        if record.encoded_len() <= record_bound || kept.is_empty() {
+            return record;
+        }
+        kept.pop();
     }
-    out
 }

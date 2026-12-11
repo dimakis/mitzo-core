@@ -230,6 +230,9 @@ impl Ledger {
                         *left = 0;
                         self.charge_session(s, rest);
                     }
+                    // An abandoned session's launch: its one owed record,
+                    // the markers' removal after a reboot, is what it kept.
+                    None if self.kept.contains_key(&s) => self.charge_kept(s, size),
                     None => self.charge_session(s, size),
                 }
             }
@@ -239,6 +242,9 @@ impl Ledger {
                 session, instance, ..
             } => {
                 self.launches.remove(&(*session, *instance));
+                // Written once: nothing more is owed for an abandoned
+                // session (section 3.10), so what it kept is given back.
+                self.kept.remove(session);
             }
             Record::SessionClosed { session } => {
                 self.sessions.remove(session);
@@ -258,6 +264,17 @@ impl Ledger {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn charge_kept(&mut self, s: SessionId, size: u64) {
+        if let Some(left) = self.kept.get_mut(&s) {
+            if *left >= size {
+                *left -= size;
+            } else {
+                self.overdrawn += size - *left;
+                *left = 0;
+            }
         }
     }
 
@@ -339,6 +356,30 @@ mod tests {
             policy: crate::ids::PolicyRevision(2),
         };
         assert_eq!(l.payer(&revoked, None), Payer::Admission);
+    }
+
+    #[test]
+    fn an_abandoned_sessions_marker_removal_draws_on_what_it_kept_and_releases_it() {
+        let cfg = ReserveConfig::default();
+        let mut l = Ledger::default();
+        l.account(&cfg, &opening(1, 1), Some(InstanceNo(1)));
+        l.account(
+            &cfg,
+            &Record::SessionAbandoned {
+                session: SessionId(1),
+            },
+            Some(InstanceNo(1)),
+        );
+        l.account(
+            &cfg,
+            &Record::SessionCleanup {
+                session: SessionId(1),
+                instance: InstanceNo(1),
+            },
+            Some(InstanceNo(1)),
+        );
+        assert_eq!(l.held(&cfg, 0), 2 * cfg.start(0));
+        assert_eq!(l.overdrawn(), 0);
     }
 
     #[test]
