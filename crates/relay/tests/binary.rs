@@ -647,6 +647,7 @@ fn the_provider_and_its_base_url_are_checked_start_settings() {
         (vec!["--provider", "OpenAI"], "usage_provider_unknown"),
         // The provider names its wire API; there is no bare "openai".
         (vec!["--provider", "openai"], "usage_provider_unknown"),
+        (vec!["--provider", "anthropic"], "usage_provider_unknown"),
         (vec!["--provider", "vertex"], "usage_provider_unknown"),
         (
             vec!["--provider", "openai-chat", "--provider", "openai-chat"],
@@ -719,7 +720,7 @@ fn a_kind_the_provider_does_not_take_will_not_start() {
     for (provider, kind, model) in [
         ("openai-chat", "anthropic-api-key", "gpt-test"),
         ("openai-chat", "anthropic-oauth", "gpt-test"),
-        ("anthropic", "openai-api-key", "m"),
+        ("anthropic-messages", "openai-api-key", "m"),
     ] {
         let (exit, out, err) = refused_with(
             &["--name", "x", "--provider", provider, "--model", model],

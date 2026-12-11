@@ -552,7 +552,7 @@ fn refuse_named(
     // In the provider's own error shape, so its clients read the refusal.
     // `code` carries the typed reason for clients that branch on it.
     let body = match p {
-        Provider::Anthropic => serde_json::json!({
+        Provider::AnthropicMessages => serde_json::json!({
             "type": "error",
             "error": {"type": error_type(status), "message": message},
         }),

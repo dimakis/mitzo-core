@@ -161,7 +161,7 @@ pub struct RequestPolicy {
 impl RequestPolicy {
     /// The default-deny Anthropic policy for these models.
     pub fn new(models: &[&str]) -> Self {
-        Self::for_provider(Provider::Anthropic, models)
+        Self::for_provider(Provider::AnthropicMessages, models)
     }
 
     /// The default-deny policy of `provider` for these models.
@@ -565,7 +565,7 @@ impl<'de> serde::de::Visitor<'de> for StrictVisitor {
 /// Check a message or token-count body against the session's policy.
 pub(crate) fn check_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), Refused> {
     match policy.provider {
-        Provider::Anthropic => check_anthropic_body(policy, body),
+        Provider::AnthropicMessages => check_anthropic_body(policy, body),
         Provider::OpenAiChat => crate::provider::check_openai_body(policy, body),
     }
 }

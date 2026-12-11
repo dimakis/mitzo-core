@@ -224,7 +224,9 @@
 //!   Every route is sent after the prefix, so an account's gateway can sit
 //!   at a path. The kernel takes it from the account's custodian and records
 //!   it with the launch.
-//! - **Anthropic** keeps every rule in sections 3 and 3a.
+//! - **Anthropic Messages** (`anthropic-messages`, the default) keeps every
+//!   rule in sections 3 and 3a. A provider is named for its wire API, so the
+//!   launch manifest can check that it equals its harness's model API.
 //! - **OpenAI Chat Completions** (`openai-chat`; the provider names its
 //!   wire API, and the Responses API will be a separate provider): `POST
 //!   /v1/chat/completions`, `GET /v1/models` and `GET /v1/models/{id}`;
@@ -248,8 +250,8 @@
 //!   `error.code`.
 //!
 //! A provider accepts only the credential kinds it lists
-//! ([`Provider::credential_kinds`]): Anthropic takes `anthropic-api-key`
-//! and `anthropic-oauth`, OpenAI Chat takes `openai-api-key`. Any other
+//! ([`Provider::credential_kinds`]): `anthropic-messages` takes `anthropic-api-key`
+//! and `anthropic-oauth`; `openai-chat` takes `openai-api-key`. Any other
 //! pairing refuses to start (`credential_kind_not_supported`).
 //!
 //! ### 4. Ask before each forward, report after it

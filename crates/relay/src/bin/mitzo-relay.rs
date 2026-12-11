@@ -1,12 +1,12 @@
 //! `mitzo-relay`: run one session's relay as a child of the kernel.
 //!
 //! ```text
-//! mitzo-relay --name NAME [--provider anthropic|openai-chat] [--base-url URL]
+//! mitzo-relay --name NAME [--provider anthropic-messages|openai-chat] [--base-url URL]
 //!     --model ID [--model ID ...] [--profile NAME]
 //!     [--answer-timeout SECONDS] [--access-log PATH]
 //! ```
 //!
-//! The provider (default `anthropic`) fixes the routes, body rules and
+//! The provider (default `anthropic-messages`) fixes the routes, body rules and
 //! credential form. The base URL (default the provider's public address) is
 //! `https://host[:port][/prefix]`, with no user information, query or
 //! fragment; the kernel passes it from the account's custodian, never from
@@ -73,7 +73,7 @@ struct Args {
     access_log: Option<String>,
 }
 
-const USAGE: &str = "mitzo-relay --name NAME [--provider anthropic|openai-chat] [--base-url URL] \
+const USAGE: &str = "mitzo-relay --name NAME [--provider anthropic-messages|openai-chat] [--base-url URL] \
 --model ID [--model ID ...] [--profile NAME] [--answer-timeout SECONDS] [--access-log PATH]";
 
 fn usage(code: &str) -> ExitCode {
@@ -132,7 +132,7 @@ fn parse_args() -> Result<Args, &'static str> {
             _ => return Err("usage_unknown_argument"),
         }
     }
-    let provider = provider.unwrap_or(Provider::Anthropic);
+    let provider = provider.unwrap_or(Provider::AnthropicMessages);
     policy.provider = provider;
     if policy.models.is_empty() {
         return Err("usage_model_missing");

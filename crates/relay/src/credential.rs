@@ -189,10 +189,18 @@ impl Credential {
             return Err(EnrolError::TooShort);
         }
         // Consistency check only: refuse a contradiction, never infer a kind.
+        // Both directions: an Anthropic value is never sent to another
+        // provider, and another provider's `sk-` key (`sk-proj-`,
+        // `sk-svcacct-`, `sk-admin-`, …) is never sent to Anthropic.
+        let other_providers_key =
+            buf.starts_with(b"sk-") && !buf.starts_with(ANTHROPIC_PREFIX.as_bytes());
         let contradicts = match kind {
-            CredentialKind::AnthropicOauth => buf.starts_with(API_KEY_PREFIX.as_bytes()),
-            CredentialKind::AnthropicApiKey => buf.starts_with(OAUTH_PREFIX.as_bytes()),
-            // An Anthropic credential is never sent to another provider.
+            CredentialKind::AnthropicOauth => {
+                buf.starts_with(API_KEY_PREFIX.as_bytes()) || other_providers_key
+            }
+            CredentialKind::AnthropicApiKey => {
+                buf.starts_with(OAUTH_PREFIX.as_bytes()) || other_providers_key
+            }
             CredentialKind::OpenAiApiKey => buf.starts_with(ANTHROPIC_PREFIX.as_bytes()),
             // A model provider's key is never sent to GitHub. No length is
             // assumed: installation tokens are moving to a longer format.
@@ -261,6 +269,45 @@ mod tests {
         exp: Option<SystemTime>,
     ) -> Result<Credential, EnrolError> {
         Credential::enrol(kind, v, exp, now())
+    }
+
+    #[test]
+    fn another_providers_key_is_never_enrolled_as_an_anthropic_kind() {
+        let anthropic = [
+            CredentialKind::AnthropicApiKey,
+            CredentialKind::AnthropicOauth,
+        ];
+        for v in [
+            "sk-proj-relay-test-valueghijkl",
+            "sk-svcacct-relay-test-valueghij",
+            "sk-admin-relay-test-valueghijkl",
+            "sk-relay-test-valueghijklmnop",
+        ] {
+            for k in anthropic {
+                assert_eq!(
+                    enrol(k, v.as_bytes(), None).err(),
+                    Some(EnrolError::KindMismatch),
+                    "{v} as {k:?}"
+                );
+            }
+            // Declared as what it is, it is accepted.
+            assert!(enrol(CredentialKind::OpenAiApiKey, v.as_bytes(), None).is_ok());
+        }
+        // And the reverse: an Anthropic value is never an OpenAI key.
+        for v in [
+            "sk-ant-api03-relay-test-value",
+            "sk-ant-oat01-relay-test-value",
+        ] {
+            assert_eq!(
+                enrol(CredentialKind::OpenAiApiKey, v.as_bytes(), None).err(),
+                Some(EnrolError::KindMismatch),
+                "{v}"
+            );
+        }
+        // A value with no recognised prefix is accepted as its declared kind.
+        for k in anthropic {
+            assert!(enrol(k, b"relay-test-unprefixed-value-zz", None).is_ok());
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Provider {
     /// The Anthropic Messages API.
-    Anthropic,
+    AnthropicMessages,
     /// The OpenAI Chat Completions API.
     OpenAiChat,
 }
@@ -77,16 +77,16 @@ pub const OPENAI_MESSAGE_FIELDS: &[&str] = &[
 pub const OPENAI_ROLES: &[&str] = &["system", "developer", "user", "assistant", "tool"];
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::Anthropic, Provider::OpenAiChat];
+    pub const ALL: [Provider; 2] = [Provider::AnthropicMessages, Provider::OpenAiChat];
 
-    /// Parse the start-setting spelling: `anthropic` or `openai`.
+    /// Parse the start-setting spelling: `anthropic-messages` or `openai-chat`.
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|p| p.name() == s)
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Provider::Anthropic => "anthropic",
+            Provider::AnthropicMessages => "anthropic-messages",
             Provider::OpenAiChat => "openai-chat",
         }
     }
@@ -95,7 +95,7 @@ impl Provider {
     /// (for example an account's gateway) as a start setting.
     pub fn public_base_url(self) -> BaseUrl {
         let s = match self {
-            Provider::Anthropic => "https://api.anthropic.com",
+            Provider::AnthropicMessages => "https://api.anthropic.com",
             Provider::OpenAiChat => "https://api.openai.com",
         };
         BaseUrl::parse(s).expect("built-in base URL is valid")
@@ -105,7 +105,7 @@ impl Provider {
     /// enrolment and never inferred.
     pub fn credential_kinds(self) -> &'static [CredentialKind] {
         match self {
-            Provider::Anthropic => &[
+            Provider::AnthropicMessages => &[
                 CredentialKind::AnthropicOauth,
                 CredentialKind::AnthropicApiKey,
             ],
@@ -115,40 +115,40 @@ impl Provider {
 
     /// Whether this provider has beta flags (`anthropic-beta`).
     pub fn has_betas(self) -> bool {
-        self == Provider::Anthropic
+        self == Provider::AnthropicMessages
     }
 
     pub fn default_fields(self) -> &'static [&'static str] {
         match self {
-            Provider::Anthropic => policy::DEFAULT_FIELDS,
+            Provider::AnthropicMessages => policy::DEFAULT_FIELDS,
             Provider::OpenAiChat => OPENAI_FIELDS,
         }
     }
 
     pub fn default_headers(self) -> &'static [&'static str] {
         match self {
-            Provider::Anthropic => policy::DEFAULT_HEADERS,
+            Provider::AnthropicMessages => policy::DEFAULT_HEADERS,
             Provider::OpenAiChat => OPENAI_HEADERS,
         }
     }
 
     pub fn default_block_types(self) -> &'static [&'static str] {
         match self {
-            Provider::Anthropic => policy::DEFAULT_BLOCK_TYPES,
+            Provider::AnthropicMessages => policy::DEFAULT_BLOCK_TYPES,
             Provider::OpenAiChat => OPENAI_PART_TYPES,
         }
     }
 
     pub fn default_source_types(self) -> &'static [&'static str] {
         match self {
-            Provider::Anthropic => policy::DEFAULT_SOURCE_TYPES,
+            Provider::AnthropicMessages => policy::DEFAULT_SOURCE_TYPES,
             Provider::OpenAiChat => OPENAI_SOURCE_TYPES,
         }
     }
 
     pub(crate) fn client_tool_types(self) -> &'static [&'static str] {
         match self {
-            Provider::Anthropic => &[],
+            Provider::AnthropicMessages => &[],
             Provider::OpenAiChat => OPENAI_CLIENT_TOOL_TYPES,
         }
     }
@@ -156,7 +156,7 @@ impl Provider {
     /// Match an origin-form request against this provider's allowlist.
     pub(crate) fn classify(self, method: &str, target: &str) -> Option<Route> {
         match self {
-            Provider::Anthropic => policy::classify_anthropic(method, target),
+            Provider::AnthropicMessages => policy::classify_anthropic(method, target),
             Provider::OpenAiChat => {
                 let path = policy::checked_path(target)?;
                 match (method, path) {
@@ -251,13 +251,23 @@ fn check_part(policy: &RequestPolicy, part: &Value) -> Result<(), Refused> {
     if !policy.block_ok(ty) {
         return Err(Refused::named(BodyRefusal::BlockNotAllowed, Some(ty)));
     }
+    // A part carries its type and one member named for it (`text`,
+    // `image_url`, `file`, …), and nothing else.
+    if let Some(k) = p.keys().find(|k| k.as_str() != "type" && k.as_str() != ty) {
+        return Err(Refused::named(BodyRefusal::FieldNotAllowed, Some(k)));
+    }
     if ty == "image_url" {
         // Even when images are enabled, only inline data: a URL would be
-        // fetched by the provider.
-        let url = p
+        // fetched by the provider. The object's own keys are listed too.
+        let img = p
             .get("image_url")
             .and_then(Value::as_object)
-            .and_then(|i| i.get("url"))
+            .ok_or(BodyRefusal::Malformed)?;
+        if let Some(k) = img.keys().find(|k| !IMAGE_URL_FIELDS.contains(&k.as_str())) {
+            return Err(Refused::named(BodyRefusal::FieldNotAllowed, Some(k)));
+        }
+        let url = img
+            .get("url")
             .and_then(Value::as_str)
             .ok_or(BodyRefusal::Malformed)?;
         let source = if url.starts_with("data:") {
@@ -281,9 +291,20 @@ fn check_part(policy: &RequestPolicy, part: &Value) -> Result<(), Refused> {
                 Some("file_id"),
             ));
         }
+        // Default deny: only inline data and its name, so a provider-side
+        // reference added later is refused until a profile lists it.
+        if let Some(k) = f.keys().find(|k| !FILE_FIELDS.contains(&k.as_str())) {
+            return Err(Refused::named(BodyRefusal::FieldNotAllowed, Some(k)));
+        }
     }
     Ok(())
 }
+
+/// Keys an enabled `image_url` object may carry.
+pub const IMAGE_URL_FIELDS: &[&str] = &["url", "detail"];
+
+/// Keys an enabled `file` object may carry: inline data only.
+pub const FILE_FIELDS: &[&str] = &["filename", "file_data"];
 
 /// Why a base URL was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -508,7 +529,7 @@ mod tests {
 
     #[test]
     fn each_provider_has_its_own_routes() {
-        let a = Provider::Anthropic;
+        let a = Provider::AnthropicMessages;
         let o = Provider::OpenAiChat;
         assert_eq!(a.classify("POST", "/v1/messages"), Some(Route::Messages));
         assert_eq!(a.classify("POST", "/v1/chat/completions"), None);
@@ -685,6 +706,47 @@ mod tests {
             check(
                 &p,
                 r#"{"model":"gpt-test","messages":[{"role":"user","content":[{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,AAAA"}}]}]}"#
+            ),
+            Ok(())
+        );
+        // Every key of an enabled part, and of its image or file object, is
+        // listed: anything else is refused by name, default deny.
+        let part = |p_json: &str| {
+            format!(r#"{{"model":"gpt-test","messages":[{{"role":"user","content":[{p_json}]}}]}}"#)
+        };
+        for (p_json, field) in [
+            (
+                r#"{"type":"file","file":{"filename":"a","file_url":"https://evil.example/a"}}"#,
+                "file_url",
+            ),
+            (
+                r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,AA","fetch":"https://x"}}"#,
+                "fetch",
+            ),
+            (
+                r#"{"type":"text","text":"hi","cache_control":{}}"#,
+                "cache_control",
+            ),
+            (
+                r#"{"type":"image_url","image_url":{"url":"data:,"},"file":{}}"#,
+                "file",
+            ),
+        ] {
+            assert_eq!(
+                check(&p, &part(p_json)),
+                Err(Refused {
+                    kind: BodyRefusal::FieldNotAllowed,
+                    item: Some(field.into())
+                }),
+                "{p_json}"
+            );
+        }
+        assert_eq!(
+            check(
+                &p,
+                &part(
+                    r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,AA","detail":"low"}}"#
+                )
             ),
             Ok(())
         );
