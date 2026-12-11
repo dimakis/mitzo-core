@@ -278,9 +278,15 @@ a session the owner opened**. It is always a pipeline's last stage.
   inbox delivers when the session can take a turn, keeps the kernel's real
   refusal reason if there is one, and never submits an accepted turn
   twice. The turn carries the origin the kernel defines for a service, so
-  the agent can tell it from the owner. Anything the agent then needs from
-  the owner appears on that session, not on the run. The run page shows
-  the message's later state by its key, as information.
+  the agent can tell it from the owner. That origin names the
+  application's delivering service, because that is the kernel's caller;
+  which pipeline and run the message came from is on the inbox entry, and
+  the chat shows it. Anything the agent then needs from the owner appears
+  on that session, not on the run.
+- **A message can wait a long time.** If the owner has stopped the
+  session, its inbox is held until the owner lifts that. The run page
+  shows the message's later state by its key, as information: waiting or
+  held is not a failure of the run, which has already ended.
 - This fits the kernel design note as written. The session was opened by
   the owner; the pipeline only adds one turn to it.
 
@@ -532,11 +538,13 @@ The orchestrator stops its own stages; nobody else has to.
   Nothing more of it starts, and no new run of that pipeline starts, until
   the owner has the check retried or abandons the run.
 - **Removing a pipeline** withdraws the custodian's record first, so no
-  new key is released; then stops its run as above; and is complete only
-  when the run has ended or been abandoned.
+  new key is released; then stops its run as above; then withdraws from
+  the inbox any message of that pipeline's that has not been delivered. It
+  is complete only when the run has ended or been abandoned.
 - **An agent stage has nothing to stop.** Once its message is accepted the
   run is over and the message is the application's. A run cancelled before
-  that has handed nothing over.
+  that has handed nothing over. Pause and hold leave an accepted message
+  alone: it is finished work. Only removing the pipeline withdraws it.
 
 ## 6. Placement
 
@@ -659,7 +667,8 @@ from run-ledger events; the interface keeps no state of its own.
   duration, reason code and counts from its receipt, and for a model stage
   the requests sent and usage. A failed stage shows its code and what the
   owner can do about it. An agent stage shows the session it woke and that
-  message's current state. Raw output is not shown here (section 8).
+  message's current state, including "held by the owner", which is not a
+  failure. Raw output is not shown here (section 8).
 - **Needs the owner.** One item for each of these, with the command that
   resolves it: a pipeline paused after repeated failure; a run in
   `waiting`; a credential that is missing, expired or refused; the day cap
@@ -791,7 +800,7 @@ that pass in CI against stubs. No slice makes a live model call in CI.
 | 8 | **Enrolment, host side** (section 4.1), against a stub custodian. Includes the harness change for a relay in front of a real provider | The host starts the relay with exactly the custodian's answer: the credential, kind and expiry in the relay's existing enrolment frame with a stand-in the host made, and the model and provider address as start settings; each refusal reason reaches the run as its own code; the key appears in no argument, environment, file or log |
 | 9 | **Model stage and accounting** (section 4.2): the neutral request, one adapter for each provider, schema validation, usage | Against the stub, for each provider: a valid reply is published with usage; an invalid reply, a different answering model, a refused credential and a timeout each fail with their own code; no second account or model is ever tried. Accounting: a crash after a reply arrived and before it was published charges one and sends that request again; a torn reply file is not counted; three crashes never send more than the budget; two model stages share one budget; with one request left, one is sent and the next is refused with no upstream call |
 | 10 | **Enrolment, custodian side** (in the application's repository): the approval record and the socket | A pipeline with no record, a removed pipeline and a different authority digest are each refused with their own reason; an expired credential fails before any upstream call |
-| 11 | **Commands and events**: enable, approve, pause, resume, hold, run now, cancel, remove; read events from a cursor | Every command is refused without owner authentication; a repeated command ID has one effect; a client that reconnects reads everything since its cursor; removing a pipeline with a live run ends its stage and relay before the removal is complete |
+| 11 | **Commands and events**: enable, approve, pause, resume, hold, run now, cancel, remove; read events from a cursor | Every command is refused without owner authentication; a repeated command ID has one effect; a client that reconnects reads everything since its cursor; removing a pipeline with a live run ends its stage and relay, and withdraws its undelivered inbox messages, before the removal is complete; pausing it withdraws nothing |
 | 12 | **Failure rule, day cap and attention** | Three failures pause the pipeline and raise one item; no fourth run starts; a success before the third resets the count; resuming clears the item; a run whose whole budget does not fit under the day cap is skipped with `day_cap` |
 | 13 | **First adopter** (in its own repository): the definition, the split, the attempt count; shadow run and cut-over | The shadow run's deterministic results equal the old job's; with the stub model, an accepted batch is committed once across a forced restart |
 | 14 | **Interface** (in the application's repository): the section in 7 | Every element is rendered from recorded events alone; the picker shows an unusable account as disabled with its reason |
@@ -843,8 +852,9 @@ the rule in section 4.
   reviewed by the application's maintainers.
 - **The application's inbox** that an agent stage hands its message to is
   specified with the new application, not here. This document states only
-  what it needs from it: a key that makes a hand-over act once, and
-  durable acceptance.
+  what it needs from it: a key that makes a hand-over act once, durable
+  acceptance or a refusal with a reason, the message's later state
+  readable by that key, and withdrawal of an undelivered message.
 - **The provider's address for an account** may not be the provider's
   public one. How an account states it is part of slice 6.
 - **Event sources** are not specified. Slice 16 does that, and no event
