@@ -154,6 +154,7 @@ impl Drive {
                     content.chars().take(120).collect::<String>()
                 ),
                 Event::Withdraw { .. } => "withdraw".into(),
+                Event::InBandCancelled { .. } => "in-band-cancelled".into(),
                 Event::Input { state, .. } => format!("input:{state:?}"),
                 Event::Ready => "ready".into(),
                 Event::TurnAnnounced => continue,

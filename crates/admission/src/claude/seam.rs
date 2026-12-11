@@ -241,10 +241,23 @@ impl ClaudeSeam {
             }
             CEvent::OtherRequest { request_id, body } => self.other(request_id, body),
             CEvent::RequestWithdrawn { request_id, .. } => {
-                if let Some(tool_call) = self.by_request.remove(request_id.as_str()) {
-                    self.gates.retain(|_, g| g.request != request_id);
-                    self.calls.retain(|_, c| c.request != request_id);
-                    self.queue.push_back(Event::Withdraw { tool_call });
+                self.by_request.remove(request_id.as_str());
+                let gate = self
+                    .gates
+                    .iter()
+                    .find(|(_, g)| g.request == request_id)
+                    .map(|(k, _)| k.clone());
+                let call = self
+                    .calls
+                    .iter()
+                    .find(|(_, c)| c.request == request_id)
+                    .map(|(k, _)| k.clone());
+                if let Some((tool_call, route)) = gate {
+                    self.gates.remove(&(tool_call.clone(), route));
+                    self.queue.push_back(Event::Withdraw { tool_call, route });
+                } else if let Some(call) = call {
+                    self.calls.remove(&call);
+                    self.queue.push_back(Event::InBandCancelled { call });
                 }
             }
             CEvent::ToolFinished {
@@ -428,7 +441,13 @@ impl ClaudeSeam {
         );
         self.adapter
             .answer_other(open.request, Ok(Some(map)))
-            .map_err(map_err)
+            .map_err(|e| match e {
+                // The request withdrawn here is an in-band call, not a gate.
+                mitzo_claude_adapter::CommandError::Withdrawn(_) => {
+                    SendError::InBandCancelled(call.to_string())
+                }
+                other => map_err(other),
+            })
     }
 }
 
