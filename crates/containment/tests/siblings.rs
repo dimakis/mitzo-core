@@ -1116,9 +1116,14 @@ mod mac {
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
-        let _ = std::process::Command::new("/usr/bin/logger")
+        let log_kernel_line = || match std::process::Command::new("/usr/bin/logger")
             .args(["-t", "mitzo-probe", &format!("{log_mark} {log_secret}")])
-            .status();
+            .status()
+        {
+            Ok(s) => format!("rc={}", s.code().map_or("signal".into(), |c| c.to_string())),
+            Err(e) => format!("spawn failed: {e}"),
+        };
+        let mut k_logged = vec![log_kernel_line()];
         let user_tmp = darwin_user_temp_dir().unwrap_or_default();
         let user = String::from_utf8_lossy(
             &std::process::Command::new("/usr/bin/id")
@@ -1323,6 +1328,38 @@ mod mac {
             &[&c.markers().root().display().to_string()],
         );
         sa.add("b-allow-marker", "read", &[&b_allow]);
+        // The log control runs before A does: the very command A will run,
+        // unsandboxed, must find the kernel's line, so A searches for a line
+        // that is in the store. Retried while the line reaches the store; if
+        // it never does, the line is written once more and the wait repeated.
+        let mut k_same = String::new();
+        for attempt in 0..2 {
+            if attempt == 1 {
+                k_logged.push(log_kernel_line());
+            }
+            for _ in 0..10 {
+                k_same = probe(
+                    "run",
+                    &sv(&[
+                        &log_secret,
+                        "30",
+                        "/usr/bin/log",
+                        "show",
+                        "--start",
+                        &log_start,
+                        "--predicate",
+                        &predicate,
+                    ]),
+                );
+                if found(&k_same) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            if found(&k_same) {
+                break;
+            }
+        }
         let (spec_a, res_a) = (la.work.join("spec"), la.work.join("res"));
         fs::write(&spec_a, sa.text()).unwrap();
         let a = c.launch(request(&la, "sib-a", pa, &spec_a, &res_a, tag));
@@ -1550,28 +1587,7 @@ mod mac {
 
         // --- What the remaining base lines allow, each with its control.
         let (lw, lr) = (get(&ra, "log-write"), get(&ra, "log-read"));
-        // The control is the very command A ran, unsandboxed: same
-        // arguments, same needle. Retried while the line reaches the store.
-        let mut k_same = String::new();
-        for _ in 0..6 {
-            k_same = probe(
-                "run",
-                &sv(&[
-                    &log_secret,
-                    "30",
-                    "/usr/bin/log",
-                    "show",
-                    "--start",
-                    &log_start,
-                    "--predicate",
-                    &predicate,
-                ]),
-            );
-            if found(&k_same) {
-                break;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
+        // The control (`k_same`, above) ran before A was launched.
         let store: Vec<(String, String, String)> = LOG_STORE
             .iter()
             .map(|(k, d)| (d.to_string(), get(&ra, k), probe("list", &sv(&[d]))))
@@ -1596,8 +1612,9 @@ mod mac {
             "system log (logd, system.logger): a session can write to it but cannot read it",
             lw.starts_with("rc=0") && !found(&lr) && found(&k_same),
             format!(
-                "A: write {lw}; `log show` for the kernel's line {lr}; control, the same command unsandboxed: {k_same} \
-                 (so A's failure is the sandbox's, not the command's); disclosed: the kernel reads A's line: {k_read_a}"
+                "A: write {lw}; `log show` for the kernel's line {lr}; control, the same command unsandboxed, \
+                 before A ran: {k_same} (so the line was in the store and A's failure is the sandbox's, not the \
+                 command's); the kernel's logger: {k_logged:?}; disclosed: the kernel reads A's line: {k_read_a}"
             ),
         );
         // The store's directories are root's: unless the kernel's own user can
