@@ -523,10 +523,22 @@ Code 2.1.322 an interrupted tool's result says it may have run in part. On
 Codex the turn is reported ended while the command carries on, with
 nothing left that will report its end. So a Codex manifest declares that
 **an interrupt does not stop a running tool**, and for such a manifest a
-cancel while a native operation is in flight stops the instance: the gate
-closes and containment ends the command. The session reopens at the next
-submit, by native resume if the manifest has it. A cancel with nothing in
-flight leaves the instance up. Section 8 asks for the rule.
+cancel while a native operation is in flight stops the instance, in the
+cancel's own durable step: the gate closes and containment ends the
+command. No interrupt is sent, because nothing useful could come back.
+
+What the kernel then records has to be honest, and the kernel's builder
+supplied the wording. The operation is **`outcome_unknown`**, not
+`interrupted`: the design note calls an operation interrupted only when
+its instance reports an error result, and here no report can arrive. All
+that is known is that containment ended the command, not how far it got.
+Operations still queued are cancelled as not sent, pending proposals are
+cancelled, and the turn ends cancelled. The cost follows from the note's
+own rule: an operation with an unknown outcome must be acknowledged by the
+owner before the session's next turn. So cancelling a running Codex
+command costs one acknowledgement, which is the price of not pretending to
+know. A cancel with nothing in flight sends the interrupt and leaves the
+instance up. Section 8 asks for the rule.
 
 ### 4.6 Resume
 
@@ -1009,7 +1021,7 @@ listed; live runs are L1 and L2 only.
 | C2 | Gate evidence: experiments X1 to X5, and this document's section 4.3 updated with the route chosen | Done in substance: approvals under `untrusted` are the route (section 4.3). Left: the fixtures committed with C1, and the three gaps marked [NV] in section 4.10 (several approvals for one item, a planted rule file, a hold of many minutes) | C1's capture driver | Codex capture worker; this document's author |
 | C3 | `mitzo-codex-adapter`: protocol state, seam mapping, and a scripted stand-in binary | Fixture replays with byte-equal host lines; the same cases as the Claude adapter's fake-CLI tests (allow, deny, interrupt mid-tool, withdrawal, model failure, non-JSON output, exit mid-turn, hung process, drop ends the process); every server request the manifest does not provide for gets a typed refusal | S1, S3, C1, C2 | A Codex adapter builder |
 | C4 | The Codex launch plan and manifest. No hook helper: route G2 is rejected. | A manifest with any approval policy but `untrusted` is refused; a golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A Codex adapter builder; suites 6 to 8 builder |
-| C5 | Steering, resume and cancel for Codex: the suite 4 rows, then the capabilities switched on in the manifest | The suite 4 steering and resume rows pass for Codex, or the manifest keeps them off and says why; a cancel while a command runs ends the instance and the command's marker never appears; a cancel with nothing in flight leaves the instance up | C3; the kernel rules of section 8 | Suites 4 to 5 builder; kernel core worker |
+| C5 | Steering, resume and cancel for Codex: the suite 4 rows, then the capabilities switched on in the manifest | The suite 4 steering and resume rows pass for Codex, or the manifest keeps them off and says why; a cancel while a command runs ends the instance, the command's marker never appears, and the operation is recorded with an unknown outcome; a cancel with nothing in flight leaves the instance up | C3; the kernel rules of section 8 | Suites 4 to 5 builder; kernel core worker |
 | C6 | Codex admission: suites 1 to 8 with the Codex manifest, then R1 from a terminal, then L1 | The admission table for the Codex manifest, published with the manifest's digest; L1 only after the owner approves it | C3, C4, R2, the admission crate | Suites builders; the owner for R1 and L1 |
 
 **Relay and credentials.**
@@ -1041,7 +1053,7 @@ with the note's author; this is the list.
 | 1, scope | "Claude Code only" becomes: Claude Code is the harness of the version 1 release gate; a second harness kind, Codex, is admitted as its own manifest when its suites pass. The existing application's Codex chats still stay where they are. |
 | 2, terms | The harness term names the shared seam. The proposal term is worded for any harness: the reports a harness may make of one tool call, with Claude Code's three as the example. `refused` is added to the input states. |
 | 3.5, steering | The adapter-event table gains a Codex column. A steer the harness refused is recorded discarded and does not end the instance. For a harness that answers every steer, a written steer with no report at its turn's end is pending its answer until the steer deadline, and no turn is admitted meanwhile; the captures show that is the order Codex produces. A session whose manifest has steering off refuses a steer. |
-| 3.5, cancel | For a manifest that declares that an interrupt does not stop a running tool, a cancel while a native operation is in flight stops the instance. Codex leaves an interrupted command running [capture]. |
+| 3.5, cancel | For a manifest that declares that an interrupt does not stop a running tool, a cancel while a native operation is in flight stops the instance in the cancel's own step and sends no interrupt. Such an operation is recorded `outcome_unknown`, because no report of it can arrive; queued operations and pending proposals are cancelled; the turn ends cancelled. Codex leaves an interrupted command running [capture]. |
 | 4.1, launch requirements | Headed as Claude Code's; the Codex list of section 4.2 and 4.8 here is its sibling. For Claude Code: three built-in plugins load even with empty setting sources [capture, Claude], which the note's plugin row does not yet cover. |
 | 4.2, in-band tools | The in-band route has now been observed on Claude Code 2.1.322: the pre-tool hook arrives before the in-band call, and the call carries the tool-use ID [capture, Claude]. That closes the note's open point on how a Mitzo tool operation is keyed. Codex's dynamic tools are the in-band route for Codex. A dynamic tool call is not preceded by an approval request, so it is the only report of that call [capture]. The session-private socket that the note defers is not needed: Codex's hooks fail open and are not used as a gate. |
 | 4.3, the model connection | Credential kinds are named for the account; the provider is named for its wire API; the record shape of section 5.1; the expiry rule stated for every kind; the custodian named as the seam for refresh. |
