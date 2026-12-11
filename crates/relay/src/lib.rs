@@ -204,12 +204,34 @@
 //! when it is a short plain identifier, so a failing turn can be diagnosed.
 //! The item is never written to the access log.
 //!
-//! ### 4. A per-session request budget
+//! ### 4. Ask before each forward, report after it
 //!
-//! - The relay forwards at most [`RelayConfig::budget`] requests upstream.
-//!   A request past the cap is refused with 429 and is not forwarded. Only
-//!   requests that pass every other check consume budget; each forwarded
-//!   request consumes one unit whatever the upstream answers.
+//! The relay keeps no budget. Its host (the kernel) does, and the relay
+//! asks it before every forward over the channel in `mitzo-relay-control`
+//! ([`control`]), re-exported here. See that crate for the protocol.
+//!
+//! - Only a request that passed every other check, including the
+//!   credential's expiry, is asked about, so a refused request spends
+//!   nothing. Every route asks for one request: token counts and model
+//!   reads are requests run.
+//! - The relay forwards only on a yes, and then reports exactly once what
+//!   became of the request: completed with the upstream's status, the
+//!   credential refused by the upstream (401 `credential_refused` or 403
+//!   `permission_refused`), an upstream error or timeout, the caller gone,
+//!   or the response cut at the size cap.
+//! - A no is refused with its reason: 429 for `session_budget` and
+//!   `daily_cap`, 503 for `gate_closed` and `capacity`.
+//! - A host that does not answer in time ([`DEFAULT_ANSWER_TIMEOUT`], for a
+//!   host over pipes) gets the request refused with 503 `host_unanswered`;
+//!   a yes that comes later is reported as not forwarded, so the host's
+//!   count runs ahead of what ran, never behind. A host that has gone gets
+//!   503 `host_unavailable`.
+//! - The first time in a launch that the credential is found expired, the
+//!   host is told, without an ask.
+//! - When the relay stops it sends one final report with its own totals,
+//!   and asks and reports nothing after it.
+//! - The relay writes no durable record and decides nothing about how often
+//!   a refusal is recorded: both are the host's.
 //! - Every refusal carries `x-should-retry: false`, so provider SDKs that honour
 //!   it do not retry a policy refusal.
 //!
@@ -233,6 +255,7 @@
 //! over the pipe).
 
 pub mod credential;
+mod host;
 mod http;
 pub mod log;
 pub mod policy;
@@ -241,7 +264,9 @@ pub mod standin;
 mod upstream;
 
 pub use credential::{Clock, Credential, CredentialKind, EnrolError, SystemClock};
+pub use host::{DEFAULT_ANSWER_TIMEOUT, HostLink, PipeHost};
 pub use log::{AccessLog, AccessRecord, JsonLinesLog, MemoryLog, Outcome};
+pub use mitzo_relay_control as control;
 pub use policy::{BodyRefusal, Profile, Refused, RequestPolicy, Route, Widening};
 pub use server::{Limits, Relay, RelayConfig, RelayHandle};
 pub use standin::StandIn;
