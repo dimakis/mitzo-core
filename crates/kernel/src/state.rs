@@ -1,6 +1,6 @@
 //! The kernel's state: a pure projection of the log.
 //!
-//! [`State::apply`] is the only code that changes state, and it reads nothing
+//! [`State::apply_step`] is the only code that changes state, and it reads nothing
 //! but records. A row decides, writes its step, and then applies the step's
 //! records; a restart replays the same records through the same function. So
 //! recovery follows the valid records that survived and nothing else
