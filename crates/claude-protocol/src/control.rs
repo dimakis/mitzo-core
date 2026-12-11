@@ -22,8 +22,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::tagged::{from_fields, serde_via_value, tag_of, to_tagged};
 use crate::{Extra, PermissionMode};
+use mitzo_protocol_support::serde_via_value;
+use mitzo_protocol_support::tagged::{from_fields, tag_of, to_tagged};
 
 /// `{"type":"control_request"}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,14 +97,14 @@ pub struct CanUseTool {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub permission_suggestions: Option<Vec<Value>>,
     /// The path that made the call need approval, when there is one.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub blocked_path: Option<String>,
     /// Human-readable reason the call needs approval. Untrusted text that
@@ -111,7 +112,7 @@ pub struct CanUseTool {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub decision_reason: Option<String>,
     /// Other members.
@@ -132,7 +133,7 @@ pub struct HookCallback {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub tool_use_id: Option<String>,
     /// Other members, such as `deadline_ms`.
@@ -230,7 +231,7 @@ pub struct ControlSuccess {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub response: Option<Map<String, Value>>,
     /// Other members, such as `pending_permission_requests` on an
@@ -377,7 +378,7 @@ pub struct Allow {
         rename = "updatedInput",
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub updated_input: Option<Map<String, Value>>,
     /// Permission rule updates to apply with the call.
@@ -385,7 +386,7 @@ pub struct Allow {
         rename = "updatedPermissions",
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub updated_permissions: Option<Vec<Value>>,
     /// Other members, such as `toolUseID` and `decisionClassification`.
@@ -402,7 +403,7 @@ pub struct Deny {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub interrupt: Option<bool>,
     /// Other members.
@@ -449,7 +450,7 @@ pub struct HookOutput {
         rename = "hookSpecificOutput",
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub hook_specific_output: Option<HookSpecificOutput>,
     /// Other members (`continue`, `decision`, `reason`, `systemMessage`, ...).
@@ -475,21 +476,21 @@ pub struct PreToolUseOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub permission_decision: Option<HookPermissionDecision>,
     /// Why; for a deny, shown to the model.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub permission_decision_reason: Option<String>,
     /// Replaces the tool's input when present.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub updated_input: Option<Map<String, Value>>,
     /// Other members, such as `additionalContext`.
@@ -560,7 +561,7 @@ pub struct InitializeResponse {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub pid: Option<u32>,
     /// Other members.
@@ -576,7 +577,7 @@ pub struct InterruptReceipt {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub still_queued: Option<Vec<String>>,
     /// Other members.
@@ -591,7 +592,7 @@ pub struct SetPermissionModeAck {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub mode: Option<PermissionMode>,
     /// Other members.
