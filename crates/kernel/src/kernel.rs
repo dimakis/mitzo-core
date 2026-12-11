@@ -140,11 +140,13 @@ impl<S: Storage + Clone> Kernel<S> {
         storage: S,
         lock: DataDirLock,
         latch: FailStop,
-        cfg: Config,
+        mut cfg: Config,
         mut backend: Box<dyn Backend>,
         observer: Box<dyn StepObserver>,
         now: u64,
     ) -> Result<(Self, StartReport), StartError> {
+        // Section 3.10: every charge includes a step's framing for this owner.
+        cfg.reserve.step_framing = Step::framing(&cfg.owner);
         // Step R0: the lock is held (the caller took it); read the log.
         let (log, replayed) = match KernelLog::open(storage, latch, cfg.capacity) {
             Ok(x) => x,
@@ -178,7 +180,7 @@ impl<S: Storage + Clone> Kernel<S> {
             backend,
             observer,
             failed: None,
-            diagnostics: Vec::new(),
+            diagnostics: start_diagnostics(&replayed),
             _lock: lock,
         };
         // Section 3.10: a start that cannot pay for its own recovery pass
@@ -445,6 +447,14 @@ impl<S: Storage> Kernel<S> {
                 config: Some(Box::new(config.clone())),
             },
         ];
+        // A record over its bound (a long command ID, a large overrides
+        // list) is refused before anything is reserved.
+        if probe
+            .iter()
+            .any(|r| r.encoded_len() > self.cfg.reserve.record_bound)
+        {
+            return Err(Refusal::Invalid);
+        }
         if !self.fits(&probe, self.cfg.reserve.record_bound) {
             return Err(Refusal::Capacity);
         }
@@ -1016,4 +1026,34 @@ fn self_test_record(passed: bool, unbound: &[String], record_bound: u64) -> Reco
         }
         kept.pop();
     }
+}
+
+/// Step R0's store clean-up, counted rather than recorded.
+fn start_diagnostics(replayed: &crate::log::Replayed) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    if replayed.torn_tail {
+        out.push(Diagnostic {
+            stage: "start",
+            code: "torn_tail_discarded",
+            session: None,
+            detail: String::new(),
+        });
+    }
+    for g in &replayed.removed_uncommitted {
+        out.push(Diagnostic {
+            stage: "start",
+            code: "uncommitted_generation_removed",
+            session: None,
+            detail: format!("generation {g}"),
+        });
+    }
+    for (name, why) in &replayed.cleanup_failures {
+        out.push(Diagnostic {
+            stage: "start",
+            code: "store_cleanup_failed",
+            session: None,
+            detail: bounded(&format!("{name}: {why}")),
+        });
+    }
+    out
 }

@@ -18,9 +18,11 @@
 //! keeps it while running ([`Ledger::account`]), so the formula is an oracle:
 //! the judge can compute the same answer.
 //!
-//! **Charging.** A record is charged `record_size(its encoded length)`, as if
-//! it were alone in a journal record. A step holds several records under one
-//! header, so the sum of the charges is never less than the step's size.
+//! **Charging.** A record is charged `record_size(its encoded length plus
+//! the step framing)`, as if it were alone in a step of its own: each record
+//! pays for a journal header and for a step's header fields and separator.
+//! A step holds several records under one of each, so the sum of the charges
+//! is never less than the step's size.
 
 use std::collections::BTreeMap;
 
@@ -54,6 +56,10 @@ pub struct ReserveConfig {
     pub providers: u64,
     /// Records of one recovery pass, for one live session (steps R1 to R5a).
     pub recovery_pass: u64,
+    /// What a step adds around its records, at most
+    /// ([`Step::framing`](crate::record::Step::framing)). Set by the kernel
+    /// from the owner at start; it is part of every charge.
+    pub step_framing: u64,
 }
 
 impl Default for ReserveConfig {
@@ -69,6 +75,7 @@ impl Default for ReserveConfig {
             further_starts: 2,
             providers: 1,
             recovery_pass: 4,
+            step_framing: 0,
         }
     }
 }
@@ -76,7 +83,7 @@ impl Default for ReserveConfig {
 impl ReserveConfig {
     /// One control record at its maximum size.
     pub fn record(&self) -> u64 {
-        record_size(self.record_bound)
+        record_size(self.record_bound + self.step_framing)
     }
 
     /// A launch (rows S1 and S8): opening and open; stopping; quiesced or
@@ -217,7 +224,7 @@ impl Ledger {
             }
             self.launches.insert((*session, *instance), cfg.launch());
         }
-        let size = record_size(record.encoded_len());
+        let size = record_size(record.encoded_len() + cfg.step_framing);
         match self.payer(record, instance) {
             Payer::Admission | Payer::Start => {}
             Payer::Session(s) => self.charge_session(s, size),

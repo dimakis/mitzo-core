@@ -285,3 +285,136 @@ fn a_long_unbound_list_with_control_characters_is_cut_to_the_record_bound() {
     assert_eq!(items.len() - 1 + dropped, 100);
     assert!(items.iter().all(|i| !i.chars().any(char::is_control)));
 }
+
+#[test]
+fn an_open_whose_step_fails_after_the_reservation_gives_it_back_and_launches_nothing() {
+    let mut rig = Rig::new();
+    let disk = rig.storage.disk(&rig.log_name()).expect("disk");
+    disk.fail_next_write(mitzo_journal::sim::WriteFault::BeforeWrite);
+    let cfg = json!({"manifest": common::manifest(),
+        "instructions": mitzo_kernel::record::Digest::of(b"i"), "mode": "ask"});
+    assert_eq!(
+        rig.send(json!({"method": "session.open", "config": cfg})),
+        Err(Refusal::StorageFailed)
+    );
+    let calls = rig.backend.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, BackendCall::Reserve(_, _, Some(_))))
+    );
+    assert!(calls.contains(&BackendCall::Unreserve(Some("40000".into()))));
+    assert!(!calls.iter().any(|c| matches!(c, BackendCall::Launch(..))));
+}
+
+#[test]
+fn an_open_with_a_record_over_its_bound_is_refused_before_anything_is_reserved() {
+    let mut rig = Rig::new();
+    let tools: Vec<String> = (0..200).map(|i| format!("tool-{i:04}")).collect();
+    let cfg = json!({"manifest": common::manifest(),
+        "instructions": mitzo_kernel::record::Digest::of(b"i"), "mode": "ask",
+        "overrides": tools});
+    assert_eq!(
+        rig.send(json!({"method": "session.open", "config": cfg})),
+        Err(Refusal::Invalid)
+    );
+    assert!(
+        !rig.backend
+            .calls()
+            .iter()
+            .any(|c| matches!(c, BackendCall::Reserve(..)))
+    );
+}
+
+#[test]
+fn a_long_owner_is_charged_in_every_record_so_f6_still_holds() {
+    use mitzo_kernel::ids::OwnerId;
+    let storage = mitzo_journal::sim::SimStorage::new();
+    let owner = "o".repeat(400);
+    let mut cfg = common::config(160 * 1024);
+    cfg.owner = OwnerId::new(owner.clone());
+    let (backend, handle) = FakeBackend::new();
+    let (mut kernel, _) = mitzo_kernel::Kernel::start(
+        storage,
+        mitzo_kernel::log::DataDirLock::simulated(),
+        mitzo_journal::FailStop::isolated(),
+        cfg,
+        Box::new(backend),
+        Box::new(mitzo_kernel::fake::Recorder::default()),
+        0,
+    )
+    .expect("starts");
+    let mut n = 0u64;
+    let mut send = |kernel: &mut mitzo_kernel::Kernel<mitzo_journal::sim::SimStorage>,
+                    cmd: serde_json::Value| {
+        n += 1;
+        let raw = serde_json::to_vec(&json!({"id": format!("c{n}"), "owner": owner,
+            "generation": kernel.generation(), "command": cmd}))
+        .unwrap();
+        kernel.command(&mitzo_kernel::Caller::Owner, &raw, 0)
+    };
+    let open = json!({"method": "session.open", "config": {"manifest": common::manifest(),
+        "instructions": mitzo_kernel::record::Digest::of(b"i"), "mode": "ask"}});
+    let Ok(Answer::Admitted(r)) = send(&mut kernel, open) else {
+        panic!("opened")
+    };
+    let mitzo_kernel::record::Admitted::Opened { session: s } = r.admitted else {
+        panic!()
+    };
+    kernel.launch_ready(s, InstanceNo(1), 0).unwrap();
+    let mut v = 0u64;
+    loop {
+        v += 1;
+        match send(&mut kernel, json!({"method": "budget.set_cap", "value": v})) {
+            Ok(Answer::Admitted(_)) => {}
+            Err(Refusal::Capacity) => break,
+            other => panic!("{other:?}"),
+        }
+        assert!(v < 10_000);
+    }
+    let rev = |k: &mitzo_kernel::Kernel<_>| k.state().sessions[&s].revision;
+    let r = rev(&kernel);
+    assert!(matches!(
+        send(
+            &mut kernel,
+            json!({"method": "session.revoke", "session": s, "expect": r})
+        ),
+        Ok(Answer::Admitted(_))
+    ));
+    let r = rev(&kernel);
+    assert!(matches!(
+        send(
+            &mut kernel,
+            json!({"method": "session.close", "session": s, "expect": r})
+        ),
+        Ok(Answer::Admitted(_))
+    ));
+    kernel
+        .containment_returned(s, InstanceNo(1), ContainOutcome::Quiesced, 0)
+        .unwrap();
+    assert_eq!(kernel.state().sessions[&s].state, SessionState::Closed);
+    assert_eq!(kernel.state().ledger.overdrawn(), 0);
+    drop(handle);
+}
+
+#[test]
+fn step_r0_counts_what_it_discarded() {
+    let mut rig = Rig::new();
+    let disk = rig.storage.disk(&rig.log_name()).expect("disk");
+    disk.fail_next_write(mitzo_journal::sim::WriteFault::Partial(40));
+    assert_eq!(
+        rig.send(json!({"method": "budget.set_cap", "value": 9})),
+        Err(Refusal::StorageFailed)
+    );
+    disk.power_cut(mitzo_journal::sim::PowerCut {
+        keep_writes: 1,
+        tear_bytes: 0,
+    });
+    let rig = rig.restart().expect("restarts");
+    assert!(
+        rig.kernel
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "torn_tail_discarded")
+    );
+}
