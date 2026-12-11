@@ -1296,6 +1296,35 @@ the owner's first message during a turn is a steer and later ones wait for
 it (4.5); a chat's name is computed and not written by a model (4.4); and
 Stop holds a session's inbox (4.5).
 
+### 12.1 Two decisions that moved here from the orchestration proposal
+
+The hand-over of a pipeline's wake to the inbox is specified in one place,
+section 5.1 of this document. So the two decisions that turn on it are
+asked here and not in the orchestration proposal, which points to this
+section. They are that proposal's questions, rehomed, and are lettered so
+that they are not counted among the ten above.
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| A | When is a pipeline's agent stage finished? | (a) When the inbox has durably accepted its message; the run does not wait for the agent. (b) When the agent's turn ends; the run waits for it. | **(a)**. What (a) means is listed below. With (b) a run would wait behind anything the session waits behind, including the owner's stop, and the orchestrator would need the kernel's turn state and recovery, which makes it a second owner of the turn. |
+| B | What bounds what a woken session spends? | (a) The session's own request budget, which the inbox keeps as a standing condition: it refuses a wake for a session with no finite budget, and holds one whose session loses it. The pipeline's own budgets do not cap the session. (b) Agent stages stay off until an owner-set finite budget on the target session and a limit on the inbox's backlog both exist. | **(a)**, built in the order (b) asks for: the agent stage is not offered until the budget condition and the limit of section 5.1 are both built and pass slice 18's tests. |
+
+What follows from A(a), so that it is chosen knowingly:
+
+- A run's success means the message was accepted. It does not mean the
+  agent did the work.
+- A turn that later fails does not fail the run, and does not count
+  towards the pause after three failed runs.
+- Cancelling a run or pausing a pipeline does not take back an accepted
+  message. Only removing the pipeline withdraws messages not yet
+  delivered.
+- At most one message from a pipeline can be waiting for a session.
+
+What B(a) does not do: it freezes nothing. The owner can raise or remove a
+session's budget at any time, and a turn already submitted is not recalled
+when he does. It also rests on the services process being able to read a
+session's budget from the kernel, which is not settled (section 10).
+
 ## 13. Not decided here, and not verified
 
 - **Nothing in this document has been run.** It was written from the kernel
