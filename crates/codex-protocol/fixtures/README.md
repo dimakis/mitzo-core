@@ -82,6 +82,10 @@ answer.
 | `hook_permission_allow` | a trusted `PreToolUse` hook answering `permissionDecision: allow`, under `untrusted` | whether a hook can replace the approval |
 | `resume_execpolicy_amendment` / `resume_accept_for_session` | Saved state: `touch` accepted with an exec-policy amendment / for the session; asked again in the session, and after a restart and a resume sending the gate settings | which decisions are saved, and whether they skip the gate |
 | `planted_rules_file` | Saved state: a rules file allowing `touch` written into the Codex home before the session | whether a planted rule skips the gate |
+| `resume_goal_feature_off` / `resume_goal_db_deleted` | A goal saved, the process killed, then `features.goals = false` / `goals_1.sqlite*` deleted, and a resume sending the gate settings | what stops a saved goal |
+| `resume_queue_no_experimental` / `resume_queue_db_deleted` | An input queued, the process killed, then a session without the experimental API / `queue_1.sqlite*` deleted, and a resume sending the gate settings | what stops a saved queue entry |
+| `live_rules_file` / `live_hooks_file` / `live_config_edit` | A rules file / a hook and its trust / `approval_policy = "never"` written while the session is live; a command in a new turn | whether a live edit takes effect without a restart |
+| `home_writes` / `config_readonly` | A turn with a command, a restart and a resume with a command; the second with `rules/`, `hooks.json` and `config.toml` read-only | every path Codex writes under its home, and whether it tolerates read-only configuration |
 | `network_default` / `network_minimal` | C9: a turn with default features / with the features that make requests turned off | `other_requests` |
 | `auth_api_key_env` | C10a: the provider's key from the environment | the model request's headers |
 | `auth_chatgpt_tokens` / `_jwt` | C10b: `account/login/start` `chatgptAuthTokens` with a token that is not a JWT / an unsigned stand-in JWT, built-in provider, `chatgpt_base_url` on the stub | where requests go |
@@ -195,6 +199,29 @@ gate.
   in the session and after a restart and a resume that sends the gate
   settings. **A rules file planted in the home has the same effect** with
   no amendment ever granted. Accept-for-session is not saved.
+
+## Protecting the Codex home
+
+Asserted by `protecting_the_codex_home_in_0_171_0`.
+
+- **A saved goal** is stopped by `features.goals = false` in `config.toml`,
+  or by deleting `goals_1.sqlite`, `-shm` and `-wal`. **A saved queue entry**
+  is not stopped by a session without the experimental API; deleting
+  `queue_1.sqlite`, `-shm` and `-wal` stops it. Resume works after either
+  deletion.
+- **Live edits do not take effect in the running session**: a rules file
+  allowing the command, a hook in `hooks.json` with its trust written to
+  `config.toml` (listed as trusted, never run), and `approval_policy =
+  "never"` in `config.toml` all left the next turn's command asked (hook
+  not run). They take effect at the next launch (see Saved state).
+- **Codex runs and resumes with `rules/`, `hooks.json` and `config.toml`
+  read-only**, and never writes them in a normal turn. In a first turn it
+  creates `.sandbox_migration`, `.tmp/`, `installation_id`, `sessions/`,
+  `skills/` (its bundled system skills, which it reads into the prompt),
+  `thread-writer-locks/` and the databases `goals_1`, `logs_2`,
+  `memories_1`, `queue_1`, `state_5` and `thread_history_1` (`.sqlite`,
+  `-shm`, `-wal`); a resume writes `.tmp/`, `sessions/` and the databases.
+  The full lists are in the two scenarios' `scenario.json`.
 
 ## Observed and read from the schema only
 
