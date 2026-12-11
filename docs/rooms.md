@@ -1,9 +1,9 @@
 # Rooms: one group chat for the whole cycle
 
-**Status: proposal, revision 7. Nothing here is built.** This is a design for
-review. It contains no implementation. It has been reviewed twice by an
-independent reviewer of a different model family, and by this repository's
-automated reviewer. Section 7 says what each found and where it is
+**Status: proposal, revision 8. Nothing here is built.** This is a design for
+review. It contains no implementation. It has been reviewed in three
+passes by an independent reviewer of a different model family, and by this
+repository's automated reviewer. Section 7 says what each found and where it is
 answered. **The answers to the latest review have not been read by any
 reviewer.** Section 10 lists the decisions the owner is asked to make;
 until they are made, the recommendations are only recommendations. Section
@@ -33,8 +33,9 @@ cannot be checked from here until it is. "The application's design" is
 6. **Agents hand work to each other inside a turn budget** the owner sets
    for each room. When it is used, the room waits for the owner. Every room
    rule is decided when a message is dispatched, not when it is posted.
-7. **Three stops.** Starting an implementer is the room's own stop and can be
-   pre-authorised for a room. Opening a pull request is to ask the owner in
+7. **Three stops.** Starting an implementer is the room's own stop. Only
+   the owner opens it: by his tap, or by a switch he sets for that room. No
+   agent's approval does. Opening a pull request is to ask the owner in
    every mode: that is a required property of the kernel's relay slice,
    which is not written, and nothing enforces it today. Merging is the
    owner's own act. On the kernel as designed, the last two cannot be
@@ -45,9 +46,11 @@ cannot be checked from here until it is. "The application's design" is
 9. **It is small**: a module of the application and one view in its
    client. Three tables, four tools, 2,500 lines of server code and 1,500 of
    view code, each checked in CI.
-10. **Its main value waits for a second engine.** Until the kernel has a
-    Codex adapter, every member is Claude Code and no verdict in a room is
-    independent.
+10. **Review by another engine waits for a second engine, and independence
+    is not claimed at all.** Until the kernel has a Codex adapter, every
+    member is Claude Code. Even then, version 1 shows which engine reviewed
+    what and who published it. It has no record of who made an object, so
+    it never calls a review independent.
 
 ## 1. What the owner asked for
 
@@ -82,7 +85,9 @@ decision 7 asks the owner whether to accept it.
 | **A cap on members working at once** | **Nothing equivalent.** Several members can work at once, up to the turn budget (section 4.7; decision 7) |
 | Two more loop rules (not converging, duplicate post) | The turn budget ends both, later than the rules would have |
 | Fan-out by an agent (two recipients for each post) | One mention for each agent post; an agent that wants two reviews posts twice and spends two turns |
-| An end time on a pre-authorisation | The setting belongs to one room and shows in its header. It stays on until the owner turns it off. |
+| Starting an implementer without asking when an agent's approval is independent | The owner's tap, or his switch for that room (section 4.3). Version 1 cannot establish that an approval is independent (section 3.5). |
+| A computed claim that a review is independent | A verdict shows the reviewer's engine and the publishers' engines as facts, and is never recorded as independent (section 3.5) |
+| An end time on the owner's switch for starting implementers | The switch belongs to one room and shows in its header. It stays on until the owner turns it off. |
 | A pause after a member's turn failed twice | The room never retries a turn. What a turn posted before it failed stays posted (section 3.2). |
 | Finding identifiers and dispositions on a verdict | A verdict may reference a pinned review document |
 | A room argument on the tools | A session is a member of one room |
@@ -96,17 +101,17 @@ decision 7 asks the owner whether to accept it.
 
 | Noun | What it is |
 |---|---|
-| **Room** | One conversation: members, an ordered log of entries, and settings (the turn budget; the pre-authorisation of section 4.3). It may be linked to a work item. |
+| **Room** | One conversation: members, an ordered log of entries, and settings (the turn budget; the owner's switch of section 4.3). It may be linked to a work item. |
 | **Member** | The owner, or an agent. An agent member has a handle (`@planner`), the profile revision it was added from, and one kernel session opened for this room. Its account, engine, model, model family and mode are the session's. |
 | **Entry** | One line of the room's log, with a sequence number. Kinds: `message`, `pin`, `verdict`, `delivery`, `stop`, `status`. Each records its author, the entry that caused it, and the session and operation it came from. |
-| **Object** | A shared reference: `artifact` (identifier, revision, SHA-256), `commit` (repository, SHA) or `pr` (repository, number, head SHA). It is pinned by a `pin` entry. Each pin also records the object's **publishers** and, where the application has a record of them, its **producers** (section 3.5). |
+| **Object** | A shared reference: `artifact` (identifier, revision, SHA-256), `commit` (repository, SHA) or `pr` (repository, number, head SHA). It is pinned by a `pin` entry. Each pin also records the object's **publishers** (section 3.5). |
 
 The log only grows. Objects, verdicts, what is waiting and the budget used
 are all computed from it. There is no second copy to disagree with it.
 
 **A member's model family comes from the catalogue entry of its enrolled
-credential, which the owner maintains.** No agent states the fact that makes
-its own review independent.
+credential, which the owner maintains.** No agent states its own engine or
+model family.
 
 **A session is a member of exactly one room, and is opened for it.** An
 existing chat cannot be added to a room. So a tool call's room is the
@@ -226,7 +231,7 @@ Four in-band tools, served by one provider.
 | Tool | Class (kernel 3.11) | What it does |
 |---|---|---|
 | `room.post` | Effectful | Appends the caller's message. With `mention`, creates one delivery. With `cites`, names one pin of this room by its entry number; the room checks that the pin exists and records the citation with the message. Returns that the message was recorded, or a refusal. It does not say whether the delivery will be dispatched (section 4.5). |
-| `room.pin` | Effectful | Pins an object by exact reference, optionally superseding an earlier pin. Refused if the reference does not resolve to those bytes. The room records the object's publishers and producers from the application's records; the caller cannot state either. |
+| `room.pin` | Effectful | Pins an object by exact reference, optionally superseding an earlier pin. Refused if the reference does not resolve to those bytes. The room records the object's publishers from the application's records; the caller cannot state them. |
 | `room.verdict` | Effectful | Records `approve`, `changes`, `reject` or `incomplete` on one pinned revision, optionally naming a pinned review document. |
 | `room.read` | Read-only | Returns section 3.3's four parts; pages the transcript; lists verdicts and the budget. It writes nothing: "since its previous delivery" is computed from the log. |
 
@@ -254,7 +259,7 @@ exists for any of them, so no agent can do them.
 **Preparing a workspace is not a room tool.** It is the member using `git`
 in its own session. The room only guarantees that the reference is exact.
 
-### 3.5 Objects, verdicts and independence
+### 3.5 Objects, verdicts and who reviewed what
 
 - **A pin either starts a line or supersedes the latest pin of a line.**
   Plan revision 2 supersedes plan revision 1; a fix commit supersedes the
@@ -262,6 +267,12 @@ in its own session. The room only guarantees that the reference is exact.
   line never forks.
 - **A verdict names one pin.** A verdict on a superseded pin is refused,
   with the current one named in the refusal.
+- **A reviewer's latest verdict on a pin is the one that counts.** A
+  reviewer can record another verdict on the same pin, and it replaces the
+  earlier one, which stays in the log and is shown as replaced. A pin is
+  **approved** when at least one reviewer's latest verdict on it is
+  `approve` and no reviewer's latest verdict on it is `reject`, `changes`
+  or `incomplete`.
 - **Stale.** When a pin is superseded, its verdicts are shown struck
   through. They say nothing about the new revision. This is the merge gate's
   exact-head rule, applied to documents.
@@ -269,48 +280,41 @@ in its own session. The room only guarantees that the reference is exact.
   too large or unreadable, or its budget ran out. It never counts as an
   approval.
 
-**Who published an object, and who made it, are two different records.**
-Neither comes from a member, and pinning says nothing about either: any
-member may pin any reference that resolves.
+**What the room records about an object is who published it.** For each
+revision, its **publishers**: every session, and the owner, that the
+application has recorded saving that artifact revision or pushing that
+commit. The record comes from the application and never from a member, and
+pinning adds nothing to it: any member may pin any reference that resolves.
+The set only grows. A second session pushing the same commit, or the owner
+publishing it again, adds a publisher and removes none.
 
-- **Publishers.** For each revision, every session, and the owner, that
-  the application has recorded saving that artifact revision or pushing
-  that commit. The set only grows. A second session pushing the same
-  commit, or the owner publishing it again, adds a publisher and removes
-  none. A publisher is not thereby a producer: a session can push a commit
-  it fetched, and can save text it did not write.
-- **Producers.** Known only where the application has a **production
-  record**:
-  - for an artifact revision: the artifact provider recorded that the
-    revision was created by one session's own save, and its bytes are not
-    those of an earlier revision of any artifact. A copy has the producers
-    of what it copies;
-  - for a commit or a pull-request head: for **every** commit the object
-    adds over the repository's default branch, the kernel's record of a
-    push shows that commit entering the repository for the first time
-    through that push. The producers are the sessions of those pushes.
-- **Everything else is unknown**: an object from outside the installation;
-  a commit the repository already had before any recorded push; a commit
-  with no recorded push; anything the owner published, because the
-  application has no record of what produced it.
-- **A line's producers are those of all its revisions together.** If any
-  revision's producers are unknown, the line's are unknown.
+**A publisher is not a producer, and version 1 has no record of who
+produced anything.**
 
-**Independent** is `yes` when the line's producers are known, the reviewer
-is not one of them, and the reviewer's model family differs from the family
-of every one of them. Otherwise `no`, with one of `same_family`, `author`,
-`producer_unknown` or `family_unknown`. It is computed when the verdict is
-recorded, stored with it, shown on the badge with the publishers, and never
-editable. **It fails closed:** what cannot be shown to be independent is
-not.
+- A push proves which session pushed. A session can push a commit that
+  another session made and it imported, and it is then that commit's first
+  publisher.
+- A save proves which session saved. A session can save text that another
+  member wrote.
+- Being first proves nothing more. A record that an object first entered
+  through one session is still a record of publication.
 
-- **A same-family review is allowed** and is shown as "not independent".
-  It never satisfies a condition that asks for an independent approval.
-- **What this does not show.** It shows which sessions brought the bytes
-  into being inside the installation. It does not show who wrote the words:
-  a member can save or commit text that another member wrote in a post, and
-  no record sees that (section 4.8). The badge is not a claim about
-  meaning.
+Only a trusted record made when an object is created could name its
+producer, and nothing in version 1 makes one.
+
+**So no verdict is recorded as independent in version 1.** A verdict
+stores, and its badge shows, two facts and one conclusion:
+
+- the reviewer's model family, and the publishers of that line with
+  theirs;
+- `independent`: `no {author}` when the reviewer is a publisher of that
+  line, `no {same_family}` when it shares a family with one, and otherwise
+  **`unknown`**. Never `yes`. A different family from every publisher is
+  shown as exactly that, and is not called independence.
+
+Nothing in the room decides anything from this field (section 4.3). It is
+there so that the owner can see which engine reviewed what, which is the
+part of "a different account and a different engine" that can be shown.
 
 ### 3.6 The owner's cycle, walked through
 
@@ -323,8 +327,8 @@ Ask; `@builder` in Agent or Auto; `@codereview` (another engine) in Ask.
 | 2 | The owner | Adds `@reviewer`. Posts "`@reviewer` review the plan". | 0 |
 | 3 | `@reviewer` | Reads the plan. Pins its review. Records `changes`. Posts to `@planner`. | 1 |
 | 4 | `@planner` | Revises. Pins revision 2, superseding revision 1. Posts to `@reviewer`. | 2 |
-| 5 | `@reviewer` | Records `approve` on revision 2, independent. Posts to `@builder`, citing the plan's pin. | **Stop: start implementing** |
-| 6 | The owner | Sees "Plan revision 2 is approved by `@reviewer`, independent. Start `@builder`?" Taps Go. | 0 |
+| 5 | `@reviewer` | Records `approve` on revision 2. Posts to `@builder`, citing the plan's pin. | **Stop: start implementing** |
+| 6 | The owner | Sees "Plan revision 2 is approved by `@reviewer`, another engine than its publisher. Start `@builder`?" Taps Go. | 0 |
 | 7 | `@builder` | Clones, implements, pushes a branch, pins the commit. Posts to `@codereview`. | 1 |
 | 8 | `@codereview` | Clones at that commit. Records `changes`. Posts to `@builder`, citing the commit's pin. | 2 |
 | 9 | `@builder` | Fixes. Pins the new commit, superseding the old. Posts to `@codereview`. | 3 |
@@ -334,14 +338,13 @@ Ask; `@builder` in Agent or Auto; `@codereview` (another engine) in Ask.
 | 13 | The owner | Merges, when the merge gate is clean. | **The owner's own act** |
 
 By default the owner acts four times once the plan exists: starting the
-review, Go, approving the pull request, and merging. With the start of
-implementation pre-authorised, three.
+review, Go, approving the pull request, and merging. With the room's
+switch for starting implementers on, three.
 
 ### 3.7 Stage is shown, not stored
 
 Each line of pins shows a chip: `draft`, `in review`, `changes requested`,
-`approved` or `approved, not independent`, and for code `PR open` and
-`merged`. The chips of documents are computed from the room's log.
+`approved`, and for code `PR open` and `merged`. The chips of documents are computed from the room's log.
 
 **The state of a pull request and its current head come from the
 application's pull-request status, not from the log.** Merging is the
@@ -360,26 +363,34 @@ Every limit is enforced from recorded facts. None is a sentence in a prompt.
 
 **The budget is the number of agents' deliveries dispatched since the
 owner's last act in the room.** The owner's acts are: a post with a
-mention, Continue, and Go on a stop. Each starts the count again at zero,
-when the room records it.
+mention, Continue, and Go on a stop. Each starts a new **window** with a
+count of zero, when the room records it.
 
-**A slot is taken at dispatch, not when the post is made.** The dispatch
-check (section 4.5) takes one slot in the same durable step that freezes
-the attempt's command. So two deliveries that wait for one remaining slot
-cannot both be sent.
+**A slot is taken at dispatch, not when the post is made**, and it belongs
+to the window it was taken in. The dispatch check (section 4.5) takes one
+slot in the same durable step that freezes a new attempt's command. So two
+deliveries that wait for one remaining slot cannot both be sent.
 
-- A slot is **released**, once, in the step that records a definitive
-  refusal of that attempt by the kernel: no turn started. A later attempt
-  for the same delivery goes through the check again and takes a slot
-  again.
-- An attempt whose answer is **unknown** keeps its slot until it is
-  resolved.
-- **The owner's act** starts a new count. An attempt dispatched before it
-  stays dispatched and is not counted after it.
+- **One attempt, one slot, however often it is recovered.** Recovering an
+  attempt whose answer was lost repeats the same frozen command and reuses
+  the slot it already holds. It takes no second slot and cannot be blocked
+  by its own.
+- **A new attempt takes a slot.** After the kernel refuses an attempt
+  definitively, no turn started. Its slot is released, once, and the next
+  attempt for that delivery takes one again.
+- **A release counts only in the window the slot was taken in.** If the
+  owner has acted since, the release changes nothing in the new window.
+- **An attempt that was handed to the kernel and has no answer, or that was
+  admitted, keeps its slot**, also when its delivery is dropped afterwards.
+  It may have started a turn. Only an attempt that was withdrawn before it
+  was handed over gives its slot back.
+- **The owner's act does not recall anything.** Work dispatched in an
+  earlier window may still start, or still be running, after it. It is not
+  counted in the new window.
 
 | Limit | Set where | Default | When reached |
 |---|---|---|---|
-| **Agents' deliveries dispatched since the owner's last act** | For each room, by the owner, when it is created or later | 6 | The next delivery is not dispatched and the room is **held**. The room shows "Turn budget used. Continue?" |
+| **Agents' deliveries dispatched in the current window** | For each room, by the owner, when it is created or later | 6 | The next delivery is not dispatched and the room is **held**. The room shows "Turn budget used. Continue?" |
 | Mentions in one agent post | Fixed | 1 | The post is refused |
 | Deliveries waiting for one member | Fixed | 3 | The post is refused |
 | Model requests for one member session | The session's budget, changed by an owner command (kernel 4.3, row B5) | The profile's | The relay refuses; the turn ends as the harness reports it |
@@ -390,8 +401,9 @@ of the owner. Six leaves room for one more round.
 
 **The room shows the daily cap only when one is set.** With no cap, many
 rooms that are each inside their own budgets are unbounded together. The
-application should offer to set a cap the first time a room is given a
-pre-authorisation or a budget above the default (decision 10).
+application should offer to set a cap the first time a room's switch for
+starting implementers is turned on, or its budget is raised above the
+default (decision 10).
 
 ### 4.2 One loop rule
 
@@ -403,22 +415,23 @@ them is held, with reason `no_progress`. The owner continues or drops it.
 
 | Stop | What triggers it | Who enforces it | Can it be pre-authorised for a room? |
 |---|---|---|---|
-| **Start implementing** | An agent's delivery is about to be dispatched to an **implementer**: a member whose mode is not Ask at that moment, and which the owner has not yet started in this room | The room, in the dispatch check. The room is held and a `stop` entry is written. | **Yes.** |
+| **Start implementing** | An agent's delivery is about to be dispatched to an **implementer**: a member whose mode is not Ask at that moment, and which has not yet been started in this room | The room, in the dispatch check. The room is held and a `stop` entry is written. | **Yes**, by the owner's own switch for that room. Not by anything an agent does. |
 | **Open a pull request** | A member's session opens a pull request | **Not enforced by anything that exists today.** It is a required property of the kernel's relay slice, which is not written: the kernel's policy table has no row for relay requests yet (kernel 3.11). When it has, the room shows that approval inline. | **No**, on the kernel as designed (decision 1). |
 | **Merge** | — | Nobody but the owner can merge: the kernel's design refuses merge routes for agent sessions (kernel 4.7). The room shows the pull request's gate state; the merge is the owner's action in the application. | **No.** |
 
 **Starting an implementer.** A member whose mode is Agent or Auto can make
 changes without asking. Handing it work is the transition the owner wants to
 see. An implementer is started when the owner mentions it, when he taps Go,
-or when a pre-authorised start passes the dispatch check. Once started it
-stays started, and agents can route to it within the budget: the fix rounds
-of section 3.6 do not stop again. The owner can reset it. If a member's
-mode later changes away from Ask, it counts as not started.
+or when the room's switch below is on. Once started it stays started, and
+agents can route to it within the budget: the fix rounds of section 3.6 do
+not stop again. The owner can reset it. If a member's mode later changes
+away from Ask, it counts as not started.
 
 **The mode that counts is the mode at dispatch.** A member that was in Ask
 when it was mentioned, and that the owner switches to Auto while the
 message waits, is an implementer that has not been started when the message
-comes to be dispatched. The stop applies then.
+comes to be dispatched. The stop applies then. Section 4.5 says what this
+does not cover.
 
 **An agent's delivery to an implementer must cite a pin.** `room.post` with
 a `mention` of a member that is an implementer at that moment, and no
@@ -426,22 +439,24 @@ a `mention` of a member that is an implementer at that moment, and no
 recipient has become an implementer by the time it is dispatched is
 dropped with the same reason. So every hand-off to a session that acts
 without asking names one exact object, as structured data, and the stop
-card shows it. A citation is never read from a message's text.
+card shows it with its state: approved or not by section 3.5's rule, who
+reviewed it and with which engine, who published it, and whether the pin
+has been superseded or its pull-request head has moved. A citation is never
+read from a message's text.
 
-**Pre-authorising the start.** One room setting: "start implementers
-without asking when the cited pin is current and has an independent
-approval". The condition is evaluated in the dispatch check, against the
-`cites` field and the state at that moment:
+**Pre-authorising the start is the owner's switch, and has no condition.**
+One room setting, off by default: "agents may start implementers in this
+room". It is the owner's standing approval for that room, it shows in the
+room's header, and he can turn it off at any time.
 
-- the cited pin is the latest of its line: an approval of a superseded
-  pin does not count;
-- for a pull-request pin, its head is the pull request's live head as the
-  application reports it: an approval of a head that has moved does not
-  count;
-- that pin has an `approve` verdict recorded as independent (section 3.5).
-
-When the condition does not hold, the stop asks as usual. The setting
-shows in the room's header.
+**No approval by an agent opens this stop.** An earlier draft started an
+implementer without asking when the cited object had an independent
+approval. Version 1 cannot establish that an approval is independent
+(section 3.5): the records it has show who published an object, not who
+made it. A gate that rests on them could be opened by one agent importing
+another's work. So for documents and for code alike, the only things that
+start an implementer are the owner's tap and the owner's switch. Whether to
+keep the switch is decision 1.
 
 **Opening a pull request.** The member does it with `gh` in its own session.
 That request reaches the session's relay and is to become an operation of
@@ -455,19 +470,19 @@ branch can be pushed without a tap. The pull request is the stop.
 ### 4.4 What an agent cannot do
 
 Add or remove a member. Change the budget, a setting or the
-pre-authorisation. Change any member's mode or grant. Continue a held room.
+owner's switch for starting implementers. Change any member's mode or grant.
+Continue a held room.
 Answer a stop. Start an implementer. Mention two members in one post. Route
 by writing text. Schedule anything: a room never wakes itself.
 
 ### 4.5 The dispatch check, holds and waits
 
 **Every room rule is decided when a delivery is dispatched, not when the
-post is made.** Between the two, a member's mode can change, an approval
-can go stale, the budget can be used and the owner can stop the room. So
-the check is made for every attempt, retries included, **in the same
-durable step in which the session inbox freezes that attempt's command**.
-Both are in the services' store. If the check does not pass, no command is
-frozen and none is sent.
+post is made.** Between the two, a member's mode can change, the budget can
+be used and the owner can stop the room. So the check is made for every
+attempt, **in the same durable step in which the session inbox freezes that
+attempt's command**. Both are in the services' store. If the check does not
+pass, no command is frozen and none is sent.
 
 The check, in order, against the state at that moment:
 
@@ -477,12 +492,36 @@ The check, in order, against the state at that moment:
 | 2 | The room is not held | The delivery waits for the owner's tap |
 | 3 | Nothing in the room is blocking on the owner (below) | It waits, `needs_owner` |
 | 4 | If the recipient is an implementer now, the delivery cites a pin | Dropped, `cite_required` |
-| 5 | If the recipient is an implementer that has not been started, the pre-authorisation is on and its condition holds now (section 4.3) | The room is held, `start_implementing`, and a `stop` entry is written |
-| 6 | The loop rule (section 4.2) | The room is held, `no_progress` |
-| 7 | A budget slot is free (section 4.1) | The room is held, `turn_budget` |
+| 5 | If the recipient is an implementer now and its engine's mediation is weaker than complete, the owner has allowed that for this room (section 5.5) | Dropped, `weak_mediation` |
+| 6 | If the recipient is an implementer that has not been started, the room's switch is on (section 4.3) | The room is held, `start_implementing`, and a `stop` entry is written |
+| 7 | The loop rule (section 4.2) | The room is held, `no_progress` |
+| 8 | A budget slot is free in the current window (section 4.1) | The room is held, `turn_budget` |
 
-When all seven pass, the slot is taken and the attempt is frozen, in that
+When all eight pass, the slot is taken and the attempt is frozen, in that
 one step.
+
+**An attempt goes through four states, and they are kept apart.**
+
+| State | What it means | What can happen to it |
+|---|---|---|
+| **Frozen** | The check passed and the command is stored. It has not been given to the connection to the kernel. | It can be **withdrawn**, and then it is never sent |
+| **Handed over** | Recorded, in a durable step of its own, immediately before the command is written to the connection. That step reads the delivery and the room again: if the delivery has been dropped or the room is held, the attempt is withdrawn instead and nothing is written. | From here it cannot be withdrawn. It may reach the kernel. |
+| **Answered** | The kernel admitted it, with the turn it started, or refused it, with its reason | A refusal ends the attempt. A later attempt is a new one. |
+| **Unknown** | Handed over, and no answer | It may have been admitted, or may still be. Section 4.6 says how it is settled. |
+
+Withdrawing a frozen attempt and handing one over are steps in the same
+store, so one comes first. An attempt whose hand-over was recorded and
+whose write may or may not have happened is unknown, never withdrawn.
+
+**Two ways of asking the check.**
+
+- **A new attempt**: the first for a delivery, or the next after a
+  definitive refusal. All eight checks. It takes a slot.
+- **Recovering an attempt** that was handed over and has no answer. Checks
+  1 to 7 run again, against the state now. Check 8 does not: the attempt
+  keeps the slot it holds. If they pass, the same frozen command is handed
+  over again, exactly. If they do not, nothing is sent and the attempt
+  stays unknown.
 
 **What `room.post` checks at once, and what that is worth.** That the
 caller is a member; that there is at most one mention and it names a
@@ -491,19 +530,21 @@ than three messages waiting; and that a mention of a member who is an
 implementer at that moment has a citation. These are snapshots, made so
 that the caller learns of a mistake at once. None of them decides delivery.
 
-**What the dispatch check itself cannot close.** It reads the recipient's
-mode, a pull request's live head and the list of what is blocking as the
-application last recorded them. A change between the check and the kernel
-admitting the command is not caught: the owner changing a mode in that
-instant, or a head that has moved and has not been reported yet. A mode
-change does not move the session revision that the command names (kernel
-2), so the kernel does not refuse the command as stale.
+**The dispatch check narrows a window; it does not close it.** It reads the
+recipient's mode, and the list of what is blocking, as the application last
+recorded them. A change after the check and before the kernel admits the
+command is not caught. In particular: the owner switches a member from Ask
+to Auto in that instant, and the delivery is admitted to an implementer
+that was never started. The kernel does not refuse it, because a mode
+change does not move the session revision the command names (kernel 2).
+Closing this needs the kernel to refuse a command when the mode it was
+decided under has changed, which this design does not ask for.
 
 Two kinds of wait, and one closed list of reasons for each.
 
 | Kind | Reasons | How it ends |
 |---|---|---|
-| **Held**: the whole room, until the owner's tap in the room | `turn_budget`, `no_progress`, `start_implementing`, `interrupted` (the kernel restarted), `stopped` (the owner stopped a member or the room) | Continue or Go lifts the hold and starts the count again; waiting deliveries then go through the check in order. Drop discards them. |
+| **Held**: the whole room, until the owner's tap in the room | `turn_budget`, `no_progress`, `start_implementing`, `interrupted` (the kernel restarted), `stopped` (the owner stopped a member or the room) | Continue or Go lifts the hold and starts a new window; waiting deliveries then go through the check in order. Drop discards them. |
 | **Waiting**: clears without a tap in the room | `recipient_busy`; `held_by_owner`: the owner stopped that member in its own chat, which holds its inbox until he lifts it; `needs_owner` | The turn ends, the owner lifts the hold, or the owner resolves what is blocking where it is shown. The room does not route around any of them. |
 
 **What blocks on the owner**, exactly four things:
@@ -525,8 +566,10 @@ Two kinds of wait, and one closed list of reasons for each.
   spent budget. That delivery is refused with the kernel's reason, and the
   others go on.
 
-While any of the four is active, no agent's delivery is dispatched. Members
-already working finish their turns. The owner's own mention always routes.
+While any of the four is active, no agent's delivery is dispatched. **A
+message that was already waiting stays waiting**: it is dispatched, once,
+when nothing blocks any longer and its recipient is free. Members already
+working finish their turns. The owner's own mention always routes.
 
 ### 4.6 Cancel, stop and remove
 
@@ -535,50 +578,85 @@ Three different acts of the owner, which must not be confused.
 | Act | What the room does | What it is on the kernel | Afterwards |
 |---|---|---|---|
 | **Cancel a turn** | Nothing else changes in the room | `turn.cancel` (rows T4, T5). In the member's own chat the application's Stop does this and also holds that member's inbox until the owner lifts it. | The session stays open. **Processes the interrupted tool started may still be running** (kernel 3.5). This is "stop talking", not "stop working". |
-| **Stop a member, or the room** | In one durable step the room is held with reason `stopped`, and every delivery to a stopped member that has not been delivered is dropped. Then each stopped member's instance is restarted, by the owner's command. | The restart command: the turn is cancelled, the session stops, and containment ends every process of it (rows T4, S4, S5). | The member shows **stopping** until containment reports, then stopped. If containment cannot show that nothing is left, the member shows **unavailable**, and retrying or abandoning is the owner's act in that member's own view (rows S6, S7, S11). Continue lifts the hold; a stopped member reopens at its next delivery (row S8). |
+| **Stop a member, or the room** | The room's step below, then a restart of each stopped member's instance, by the owner's command | The restart command: the turn is cancelled, the session stops, and containment ends every process of it (rows T4, S4, S5) | Each member shows what has been observed of it, below. Continue lifts the hold; a stopped member reopens at its next delivery (row S8). |
 | **Remove a member**, or close the room | As stop, and the member leaves the room | `session.close` (row S9). Final. | The member cannot be started again. Its entries stay. |
 
-**The fence is the dispatch check.** A dropped delivery fails check 1 for
-ever, and a held room fails check 2. Every attempt has to pass the check in
-the step that freezes its command, so nothing that was waiting before the
-stop can be sent after it, whatever happens to its row:
+**The room's step.** One durable step, taken before any restart is
+forwarded:
 
-- a delivery that had not yet been handed to the inbox is never handed
-  over;
-- a hand-over that was delayed, or is repeated after the stop, creates at
-  most a row that can never pass the check, and the inbox cancels it;
-- nothing depends on the room withdrawing rows in time.
+- the room is held, with reason `stopped`;
+- every delivery to a stopped member that has not been delivered is
+  dropped;
+- **every frozen attempt of those deliveries is withdrawn** (section 4.5).
 
-**An attempt that had been sent and has no answer is not "withdrawn".** It
-may have started a turn. The room marks its delivery dropped and the
-attempt unknown, and shows the member as "may have started". **It is not
-repeated while it could still start a turn**: repeating a command whose
-first copy never arrived would start one after the stop. It is settled in
-one of two ways. The kernel's events show a turn that started for it. Or
-the member's restart is recorded: the session has then moved past the
-revision the command names, so repeating the frozen command can only return
-its original receipt or be refused as stale (kernel 3.6, steps 4 and 6),
-and any turn it had started has ended.
+After it, nothing that had not already been handed to the kernel can be
+sent. A dropped delivery fails check 1 for ever and a held room fails check
+2, so no new attempt is frozen. A frozen attempt cannot be handed over,
+because the hand-over step reads the delivery again and withdraws it
+instead. A delivery not yet given to the inbox is never given, and a
+hand-over to the inbox that is delayed or repeated creates at most a row
+that can never pass the check. This holds when the recipient is already
+quiesced: no command is left that could reopen it.
+
+**What the room cannot recall.** An attempt that was handed over before
+the step may still reach the kernel and be admitted after it. Then that
+member starts a turn after the stop. The room cannot prevent this. It sees
+it in the session's state, shows it, and does not show that member as
+stopped.
+
+**Three things are tracked for each stopped member, and they are not the
+same thing.**
+
+| What | How it is known | What it does not tell |
+|---|---|---|
+| **The restart request** | The kernel's answer to the command: admitted; `no_effect`, when the session was already stopping or quiesced; refused, for example as stale; or no answer | An admitted request is recorded at once and can wait on a turn that is still cancelling (kernel 3.5). It is not the session having stopped. `no_effect` stores no receipt and is not a failure. |
+| **Each attempt with no answer** | Settled when its receipt arrives, or when the session's revision is **observed** to differ from the one that attempt names: repeating its frozen command can then only return the original receipt or be refused as stale (kernel 3.6, steps 4 and 6) | A restart having been requested settles nothing. Restarting a quiesced session is no effect and moves no revision. |
+| **Containment** | The session is observed `quiesced` (row S5, or S10 after a reboot), or `unavailable` (row S6) | — |
+
+**What a stopped member shows** is read from those, never from the request
+alone:
+
+- **stopping**: the request was admitted, or its turn is cancelling, and
+  containment has not reported;
+- **stopped**: the session is observed quiesced after the room's step.
+  A restart answered `no_effect` on a session that was already quiesced
+  shows stopped at once: the state says so, and no receipt is needed;
+- **unavailable**: containment could not show that nothing is left.
+  Retrying or abandoning is the owner's act in that member's own view (rows
+  S7, S11);
+- **stop incomplete**: the request was refused or has no answer and the
+  session is not observed quiesced; or a turn was observed to start on the
+  member after the room's step. Shown by name, in the room and in "Needs
+  you". It blocks every dispatch (section 4.5), and the owner completes it
+  from a device;
+- beside any of these, **"a message sent before the stop is unconfirmed"**
+  while an attempt for that member is unknown. If it is admitted later, the
+  member starts and the stop becomes incomplete.
+
+**An unknown attempt is never repeated to find out.** Repeating a command
+whose first copy never arrived would start the turn. It is repeated only
+after its session's revision has been observed to move, when repeating can
+no longer admit it. The kernel's events cannot settle it sooner: a turn's
+start names the session that sent it, not the command. The application's
+design has asked the kernel for the command's identifier on turn events, or
+for a read of a receipt that never admits. Until one exists, an attempt of
+a dropped delivery whose session never moves stays unconfirmed.
 
 **The owner's Stop is one request, and it is the owner's.** The device
 makes it: the hold, and one restart command for each stopped member. The
 gateway records the request, passes the hold to the room first, then
-forwards each restart and records each receipt. Services send no part of
-it and have no authority to. So:
+forwards each restart at once and records each answer. Services send no
+part of it and have no authority to. A restart the kernel refuses as stale,
+because a busy session moved on, is one cause of an incomplete stop; a lost
+device or gateway is another. A Stop of three members of which two are
+observed quiesced shows the third as it is, not the room as stopped.
 
-- **`stop incomplete`.** A member whose restart has no admitted receipt
-  is shown so, by name, in the room and in "Needs you": the device or the
-  gateway was lost after the hold, or the kernel refused that restart. The
-  room stays held, an incomplete Stop blocks every dispatch (section 4.5),
-  and the owner completes it from a device. Until then that member may
-  still be finishing a turn; what it posts is recorded and routes nothing.
-- A Stop of three members of which two restarted shows the third as
-  incomplete, not the room as stopped.
-
-**The same fence after a kernel restart.** The room is held `interrupted`.
-Nothing is withdrawn and nothing needs to be: the check holds every
-delivery, and an attempt with no answer is settled from the events and not
-repeated until the owner continues.
+**The same after a kernel restart.** The room is held `interrupted`. No
+frozen attempt is handed over. An unknown attempt is settled at once: a
+command handed to a connection of the earlier kernel can no longer be
+admitted, and whether it was is read from the session's revision. If the
+revision moved, repeating the command returns its receipt or is refused as
+stale. If it did not, the command was never admitted.
 
 **Stopping does not settle a room tool call that had already been sent.**
 It stays visible on the member until it has a result, is found unknown and
@@ -600,8 +678,8 @@ remain do not do the same job. These are limits the design does not have:
   spending one turn of the budget. So up to the whole budget can be working
   at once, plus whatever the owner started directly.
 - **The owner's act restarts the count while work continues.** A mention by
-  the owner sets the count to zero even if members are still working from
-  before.
+  the owner starts a new window even if members are still working from
+  before, and a delivery dispatched before it can still start after it.
 - **Processor and process use are not rationed.** The kernel can end a
   session; it cannot ration one (kernel 3.8).
 - **No bound on spend unless the owner sets one.** The daily cap is off by
@@ -643,10 +721,11 @@ What the room adds, and what that is worth:
 
 - **An agent's mention of an implementer must cite a pinned object**
   (section 4.3). Every hand-off then names an exact object on the record,
-  and the stop card and the pre-authorisation rest on that field and not on
-  prose. It does not make the accompanying text safe.
-- **The pre-authorisation needs an independent approval of the cited
-  object**, computed against who made it (section 3.5).
+  and the stop card rests on that field and not on prose. It does not make
+  the accompanying text safe.
+- **No agent's approval starts an implementer** (section 4.3). Only the
+  owner's tap or his switch for that room does, so injected text cannot
+  talk its way past that stop by producing an approval.
 - **An origin on every input** (kernel 3.5): the implementer is told, in a
   frame the content cannot imitate, that the message is from another
   agent's session and not from the owner. That is information for the
@@ -700,8 +779,10 @@ What rooms needs from the application:
      recipient's session, the post's text, the `room.post` operation it
      came from (so the kernel records `agent:<session>`), and "do not
      steer". **Before the inbox freezes any attempt for the row, it asks
-     rooms, and the answer and the frozen command are one durable step**
-     (section 4.5). The answer is go, wait or drop. Rooms can ask the inbox
+     rooms, and the answer and the frozen command are one durable step.
+     It records the hand-over to the kernel in a second step, which reads
+     the row again and can refuse** (section 4.5). The answer is go, wait
+     or drop. Rooms can ask the inbox
      to try a row again when the room's state changes. Rooms is told what
      became of each attempt: delivered with its turn, refused with the
      kernel's reason, or unanswered.
@@ -724,11 +805,10 @@ What rooms needs from the application:
 4. A place for the room's own stop in "Needs you", and the kernel's approval
    cards for a member shown inline in the room. **The owner's Stop as one
    recorded request**: the hold and one restart command for each member,
-   forwarded by the gateway, with a receipt for each (section 4.6).
+   forwarded by the gateway, with each answer recorded (section 4.6).
 5. Artifact, commit and pull-request references that can be resolved to
-   exact bytes, so a pin can be verified, **and to their publication and
-   production records**, so that independence rests neither on a member's
-   word nor on who happened to publish (section 3.5).
+   exact bytes, so a pin can be verified, **and to who published them**,
+   from the application's records and never from a member (section 3.5).
 
 The module depends only on the kernel's published client and these five
 interfaces. It has its own line budget, checked in CI.
@@ -774,14 +854,21 @@ delivered with its turn, refused with the kernel's reason, or unanswered.
 **What rooms requires of the inbox:**
 
 - **It asks before every attempt**, and the answer and the frozen command
-  are one durable step in the services' store. Without that, a rule checked
-  earlier can be out of date by the time the command is sent.
+  are one durable step in the services' store. It says whether it asks
+  about a new attempt or about recovering one, because only a new attempt
+  takes a budget slot.
 - **It stores each attempt's exact command before sending it**, with the
   turn it produced once the receipt is known. A row's identifier alone
   does not make a retry safe, because the kernel compares the whole
   command (kernel 3.6, steps 4 and 5).
-- **It does not repeat an unanswered attempt by itself.** It asks again
-  first (section 4.6).
+- **It records the hand-over before the write, in a step that can
+  refuse.** That step reads the row and its creator's state again, and
+  withdraws the attempt if the delivery was dropped or the room is held.
+  Withdrawing a frozen attempt and handing one over are ordered in one
+  store. After the hand-over is recorded the attempt is never called
+  withdrawn, whether or not the write happened.
+- **It does not repeat an unanswered attempt to find out what happened.**
+  It asks again first, and repeats only when that passes (section 4.6).
 
 ### 5.3 Recovery: holds, unknown outcomes and restarts
 
@@ -842,9 +929,11 @@ call already sent waits for the provider to reconnect, up to its deadline;
 past that it is reconciled as above. A room tool called while the provider
 is away is denied `provider_unavailable`, and the model can try again.
 Hand-overs to the inbox that were not confirmed are repeated. An inbox
-attempt whose answer was lost is settled from the kernel's events, or
-repeated with its frozen command if the dispatch check still passes
-(sections 4.5 and 4.6). Events are read again from the cursor.
+attempt whose answer was lost is repeated with its frozen command if the
+dispatch check still passes; otherwise it stays unknown until it can be
+settled (sections 4.5 and 4.6). An attempt that was frozen and never handed
+over is still frozen, and goes through the hand-over step, which can
+refuse. Events are read again from the cursor.
 
 **A member's instance restarts**, by the owner's command or because the
 instance exited (rows S4, S5, S8). Its running turn ends, and a status
@@ -854,9 +943,9 @@ session cannot reopen, the inbox reports the kernel's reason and the member
 is shown blocked.
 
 **The kernel restarts.** Every session's processes and running turns end,
-and nothing is re-run. The room holds, with reason `interrupted`. Nothing
-is withdrawn from the inbox: the hold is enforced by the dispatch check,
-which every attempt has to pass (section 4.6). Turns that ended are not
+and nothing is re-run. The room holds, with reason `interrupted`. While it
+is held no frozen attempt is handed over, and an attempt with no answer is
+settled from the session's revision (section 4.6). Turns that ended are not
 submitted again. Room
 tool calls that were in flight are reconciled as above. The owner
 continues, and mentions again whatever should be redone.
@@ -875,11 +964,11 @@ note are used as written.
 | The relay slice | A separate GitHub identity for agent sessions (kernel 4.7) | Slice 10 |
 | A Codex adapter | Section 5.5, already admitted by the kernel before the slice starts | Slice 9 |
 | The application | The five interfaces of section 5.1. Interface 2 is open. | Slice 1 for delivery, state and opening; slices 7 and 8 for the rest |
-| The application's session inbox | It asks rooms before every attempt, in the same durable step that freezes the attempt's command; it stores each attempt's exact command before sending it, with the turn it produced; it does not repeat an unanswered attempt without asking again (sections 4.5 and 5.2) | Slices 2, 4, 5 and 8 |
-| The application's gateway | The owner's room post has one identifier made on the device, is stored before anything is sent, and reports each member's outcome. The owner's Stop is one recorded request with a receipt for each member (sections 3.2 and 4.6). | Slices 4 and 5 |
+| The application's session inbox | It asks rooms before every attempt, in the same durable step that freezes the attempt's command, and says whether the attempt is new or a recovery; it stores each attempt's exact command; it records the hand-over to the kernel in a step that reads the row again and can refuse; it does not repeat an unanswered attempt without asking again (sections 4.5 and 5.2) | Slices 2, 4, 5 and 8 |
+| The application's gateway | The owner's room post has one identifier made on the device, is stored before anything is sent, and reports each member's outcome. The owner's Stop is one recorded request; the gateway records the kernel's answer to each restart, including `no_effect` (sections 3.2 and 4.6). | Slices 4 and 5 |
 | The kernel | A late result for an unknown outcome is accepted from the provider's identity without a query having been sent (row 18, as written) | Slice 3 |
-| The artifact provider | For each revision it records every session, and the owner, that saved it, and whether the revision was created by one session's own save with bytes that no earlier revision had | Slice 6 |
-| The relay slice | The kernel's record of a push names the session and each ref's new head, and says which commits entered the repository for the first time through that push. Until then every commit's producers are unknown, and no approval of code is independent. | Slice 10 |
+| The artifact provider | For each revision it records every session, and the owner, that saved it | Slice 6 |
+| The relay slice | The kernel's record of a push names the session and each ref's new head, so that the room can list who published a commit | Slice 10 |
 
 ### 5.5 Any engine: what the room needs of an adapter
 
@@ -903,8 +992,11 @@ needs a second provider in the relay. The orchestration proposal asks for
 the same second provider, so it is one piece of work serving both.
 
 **A member's mediation level is shown on its chip** when it is weaker than
-complete. An implementer on such an engine is refused unless the owner
-overrides that for the room.
+complete. **An agent's delivery to an implementer on such an engine is
+dropped in the dispatch check, with reason `weak_mediation`, unless the
+owner has allowed it for that room** (section 4.5). As with every check
+there, the member's mode at dispatch is what counts. The owner's own
+mention is his act and is not checked.
 
 ## 6. The phone
 
@@ -912,7 +1004,7 @@ overrides that for the room.
 ┌──────────────────────────────────────────┐
 │ ‹  Kernel network design        ⋯  Stop  │
 │ ● planner  ◐ reviewer  ○ builder  + Add  │  ● idle  ◐ working  ○ not started
-│ plan r2 · approved (independent)         │  ! needs you   ⏸ hold on next act
+│ plan r2 · approved · reviewed by GPT     │  ! needs you   ⏸ hold on next act
 │ PR 31 · changes requested                │
 ├──────────────────────────────────────────┤
 │ reviewer · GPT                           │
@@ -920,9 +1012,9 @@ overrides that for the room.
 │   @builder implement plan r2             │
 │ ┌──────────────────────────────────────┐ │
 │ │ Start @builder on plan r2?           │ │  the room's own stop
-│ │ Approved by reviewer, independent    │ │
+│ │ Approved by reviewer (GPT)           │ │
 │ │ [Go]   [Not yet]   [Always here]     │ │  "Always here" turns on the
-│ └──────────────────────────────────────┘ │  pre-authorisation for this room
+│ └──────────────────────────────────────┘ │  room's switch (section 4.3)
 │ planner finished without posting  ›      │  opens the planner's own chat
 ├──────────────────────────────────────────┤
 │ 2 of 6 agent turns                       │  the daily cap too, if one is set
@@ -937,18 +1029,19 @@ overrides that for the room.
 - **Any member's approval card** appears inline, with the member's name,
   and in "Needs you".
 - **A member's chip** shows working, needs you, a recovery hold, blocked
-  with its reason, stopping, unavailable, "may have started", or stop
-  incomplete.
+  with its reason, stopping, stopped, unavailable, stop incomplete, and "a
+  message sent before the stop is unconfirmed".
 - **The owner's own message** shows what became of it for each member it
   mentions, in the kernel's words.
 - **The budget line** holds Continue when the room is held.
-- **Room settings**: the turn budget and the pre-authorisation.
+- **Room settings**: the turn budget, and the switch that lets agents start
+  implementers.
 - The owner approves a mock of this view before slice 7 is built.
 
 ## 7. Review
 
-This design has been reviewed three times. Every finding is answered in
-the text, and nothing here has been run.
+This design has been reviewed by two reviewers, several times each. Every
+finding is answered in the text, and nothing here has been run.
 
 **An independent design review**, by a different model family from the
 author (GPT-6 Astra), of an earlier draft. Verdict: ready with fixes. Every
@@ -971,13 +1064,15 @@ are on the pull request itself.
 | The problem | Where it is answered |
 |---|---|
 | The pre-authorisation depended on a post "citing" an object, and `room.post` had no field for that | `room.post` takes a structured `cites` (sections 3.4 and 4.3). Slice 8. |
-| Independence compared the reviewer with whoever pinned an object, not with whoever made it, so a third member could pin another's work and make a same-family approval look independent | Independence is computed against the object's producer, taken from the application's records and never from a member (section 3.5). Slices 6 and 10. |
+| Independence compared the reviewer with whoever pinned an object, not with whoever made it, so a third member could pin another's work and make a same-family approval look independent | First answered by computing independence against who made an object. The later reviews showed that the records cannot show that either. Section 3.5 now records publishers only and never calls a review independent. |
 | "Every refusal has a reason in the transcript" contradicted refusals that write nothing | A refusal's reason is in the tool result, in the caller's own chat. Holds and waits are in the transcript (R11). |
 | Text passed between members is a prompt-injection route into an implementer that acts without asking | Section 4.8 states the risk, what bounds it and what does not. An agent's mention of an implementer must cite a pinned object. Section 11. |
-| "No agent-caused turn starts while something waits on the owner" claimed more than section 4.5 gives | R10 says what section 4.5 does. Slice 8 tests both halves. |
+| "No agent-caused turn starts while something waits on the owner" claimed more than section 4.5 gives | Section 4.5 and R10 now say the same thing: while one of four named things blocks on the owner, nothing is dispatched, including a message that was already waiting. Slice 8 tests that it waits and is then delivered once. |
 | The design relied on kernel sections it said had not been read | They have now been read, and section 12 says so. |
 | A `stopped` hold released deliveries that Stop had dropped | Section 4.6: Stop drops what is waiting; the hold catches later mentions. |
 | A pull-request chip was "computed from the log", but merging writes no room entry, and a pinned head goes out of date when the branch moves | Section 3.7: pull-request state and the live head come from the application, and a pin whose head has moved shows its verdicts as stale. Slice 10. |
+| The pre-authorisation looked only for one independent approval and ignored other verdicts on the same pin | The start of an implementer no longer depends on any verdict (section 4.3). Section 3.5's rule, each reviewer's latest verdict with none of `reject`, `changes` or `incomplete`, decides what the stop card and the chip call approved. Slices 6 and 8. |
+| The refusal of an implementer on an engine with weaker mediation was not in the dispatch check | Check 5 of section 4.5, with the reason `weak_mediation`; section 5.5 points to it. Slice 9. |
 | The document cited unpublished design notes and narrated private working sessions | The narration and the revision history are removed. The citations of the kernel design note remain, and section 12 says it is not yet published here. Whether that is acceptable in this repository is the owner's to decide. |
 
 **A second independent design review**, by the same different model family,
@@ -986,17 +1081,30 @@ blocking findings. Every finding was taken.
 
 | The problem | Where it is answered |
 |---|---|
-| A push or a save records who published an object, not who made it. A second session pushing the same commit, the owner publishing it again, or a member saving another's text could make a same-family approval look independent. | Section 3.5 separates publishers from producers. Independence needs a production record for every revision of the line and is otherwise unknown; a later publisher never replaces an earlier one; anything the owner published is unknown. Slices 6 and 10. |
+| A push or a save records who published an object, not who made it. A second session pushing the same commit, the owner publishing it again, or a member saving another's text could make a same-family approval look independent. | Section 3.5 separates publishing from producing. The next pass showed that a record of first publication is still not a record of production, so section 3.5 now records publishers only. |
 | Room rules were decided when the post was made. A member mentioned while in Ask, then switched to Auto while the message waited, was delivered to with no stop. An approval that had gone stale still counted. | Section 4.5: every rule is decided in a dispatch check, for every attempt, in the step that freezes its command. Section 4.3: the mode at dispatch counts, and a superseded pin or a moved head does not. Section 4.5 says which checks are snapshots. Slice 8. |
-| Stop did not fence what was not yet delivered: a late hand-over could recreate a row, an attempt with no answer was called withdrawn, and a device lost between the hold and the restarts left a "stopped" room with running members. | Section 4.6: the dispatch check is the fence; an unanswered attempt is shown as possibly started and not repeated while it could start a turn; the owner's Stop is one recorded request with a receipt for each member and a visible `stop incomplete`; services send none of it. The same after a kernel restart. Slice 5. |
+| Stop did not fence what was not yet delivered: a late hand-over could recreate a row, an attempt with no answer was called withdrawn, and a device lost between the hold and the restarts left a "stopped" room with running members. | Section 4.6: the dispatch check is the fence; an unanswered attempt is shown as possibly started and not repeated while it could start a turn; the owner's Stop is one recorded request with a receipt for each member and a visible `stop incomplete`; services send none of it. The same after a kernel restart. Slice 5. The next pass showed two gaps in this answer, and the table below gives the form that stands. |
 | The owner's room post is two effects in two stores, with nothing tying them together; the outcomes of a steer were not shown; "one delivery, one turn" is false for a steer. | Section 3.2: one identity made on the device, stored by the gateway first, two repeatable effects; each member's outcome shown, including discarded and unknown steers, which are never sent again automatically. Slice 4. |
 | "Anything waiting on the owner" was not defined, and could have frozen a member whose recovery hold needs a turn before an approval can exist. | Section 4.5 names the four things that block and the three that do not. Slice 8. |
 | The budget was counted when a post was made, so two waiting deliveries could both be sent on one remaining slot, and the owner's reset was undefined for what was waiting. | Section 4.1: a slot is taken at dispatch and released once on a definitive refusal; the owner's act starts a new count. Slice 2. |
 | A repeat of the same approved open of a member must return the same member, not be refused. | Section 5.2 and slice 11. |
 | Opening a pull request was described as a stop the kernel enforces. Nothing enforces it today. | Sections 0, 4.3 and 8.1 and decision 1 call it a required property of the relay slice, which is not written. |
 
-**Not yet reviewed by anyone:** the answers to the second independent
-review. They change sections 3.2, 3.5, 4.1, 4.3, 4.5 and 4.6.
+**The same reviewer's check of those answers.** Verdict: not ready, with
+three blocking findings. Every finding was taken.
+
+| The problem | Where it is answered |
+|---|---|
+| A "production record" still proved first publication, not production. A session that imports another's commit and makes the first recorded push of it would be its producer, and a first save proves the saver, not the author. | Section 3.5: the room records publishers only. Version 1 has no record of who made anything and never records a verdict as independent. Section 4.3: no agent's approval opens the stop before an implementer, for documents or for code; only the owner's tap or his switch. Decision 1. Slices 6 and 10 test the import. |
+| A command frozen before a Stop could be sent after it, and reopen a recipient that was already quiesced | Section 4.5: frozen and handed-over are separate recorded states; the hand-over step can refuse; withdrawal and hand-over are ordered in one store; an ambiguous hand-over is unknown. Section 4.6. Slice 5b. |
+| "The restart was recorded" settles nothing: the request is recorded when admitted and can wait on a cancelling turn, and a restart of a quiesced session is no effect with no receipt | Section 4.6 tracks the request, each unanswered attempt and containment separately. An unknown attempt is repeated only after its session's revision is observed to have moved. A member shows stopped only when its session is observed quiesced. Slice 5c. |
+| Recovering an attempt re-ran a check that takes a budget slot the attempt already held | Sections 4.1 and 4.5: a recovery reuses its slot; a release counts only in its own window; an attempt that was handed over keeps its slot when its delivery is dropped. Section 4.7 says that work dispatched before the owner's act can start after it. Slice 2. |
+| A slice still delivered a waiting message while an approval was pending | Section 4.5 and slice 8: it waits until nothing blocks and its recipient is free, and is then dispatched once. |
+| The dispatch check was described as closing the race with a mode change | Section 4.5: it narrows the window and does not close it. The trace is stated there and in section 12. |
+
+**Not yet reviewed by anyone:** the answers to that last check, and to the
+automated review of the same text. They change sections 3.5, 4.1, 4.3, 4.5
+and 4.6.
 
 ## 8. Guardrails
 
@@ -1007,15 +1115,15 @@ review. They change sections 3.2, 3.5, 4.1, 4.3, 4.5 and 4.6.
 | R1 | A turn budget for each room, counted in slots taken at dispatch since the owner's last act. Only the owner's act restarts it. |
 | R2 | One loop rule: no progress between two members. |
 | R3 | The daily cap, when the owner sets one, under every room. |
-| R4 | The stop before an implementer starts, decided at dispatch against the member's mode at that moment. Merging is not available to an agent session. The pull-request approval is a requirement on the relay slice and does not exist yet. |
+| R4 | The stop before an implementer starts, decided at dispatch against the member's mode at that moment, and opened only by the owner's tap or his switch for that room. Merging is not available to an agent session. The pull-request approval is a requirement on the relay slice and does not exist yet. |
 | R5 | No tool lets an agent add a member, change a setting, continue or answer a stop. |
 | R6 | An agent's mention and its citation are structured fields. Quoted text never routes and never satisfies a condition. |
 | R7 | Every turn the room causes has one causing entry, and its origin is in the kernel's log. |
-| R8 | A verdict names a revision and is stale on the next. `incomplete` is a verdict. Independence is computed from the application's production records, never from who pinned or who only published, and fails closed. |
+| R8 | A verdict names a revision and is stale on the next. `incomplete` is a verdict. Each reviewer's latest verdict counts. No verdict is recorded as independent: the room shows who reviewed and who published, with their engines, and decides nothing from it. |
 | R9 | The room has no authority of its own and no credential. |
 | R10 | While one of the four things that block on the owner is active, no agent's delivery is dispatched (section 4.5). A recovery hold with no approval pending is not one of them. |
 | R11 | Every hold and wait has a reason from a closed list, in the transcript. Every refusal has a reason from a closed list, in the tool's result; a refusal writes nothing to the room. |
-| R12 | One action stops a member or the room: nothing waiting can be sent afterwards, and every process of each stopped session is ended once its restart is recorded. A stop that did not reach every member says so. Cancelling a turn is a different, weaker act and is named as such. |
+| R12 | One action stops a member or the room: nothing that had not already been handed to the kernel can be sent afterwards, and a member is shown as stopped only when its session is observed quiesced. A stop that did not reach every member says so. Cancelling a turn is a different, weaker act and is named as such. |
 
 ### 8.2 On building it
 
@@ -1038,7 +1146,7 @@ These rules answer that.
 ## 9. Implementation slices
 
 Each slice fits one working session and ends with tests that pass in CI.
-Slices 4 and 5 are two sessions each, a and b.
+Slice 4 is two sessions and slice 5 is three, lettered.
 No slice makes a live model call in CI. Slices 1 to 6 and 8 run on the real
 kernel and the application's real deliverers, with scripted harnesses.
 
@@ -1052,17 +1160,18 @@ its session inbox, and interface 2 of section 5.1 is settled.
 | # | Slice | Acceptance tests |
 |---|---|---|
 | 1 | **Walking skeleton.** The store; `room.post` and `room.read`; the owner's mention through the gateway; reading entries from a cursor. | The owner's mention gives the member exactly one input, with origin `owner` and exactly his text. The member's post appears once, attributed by the calling session's identifier. A message with no mention causes no turn. A call from a session that is not a member is refused. A member in Ask posts with no approval, and another effectful tool call by it asks. `room.read` returns the mention, the members and the entries since the caller's previous delivery, and writes nothing. A turn that completes without a post leaves one status entry. |
-| 2 | **Agent routing and the turn budget.** `mention`; hand-over to the session inbox; the dispatch check; the budget; the loop rule; Continue and Drop. | An agent's mention causes one turn with origin `agent:<sender>` and exactly the post's text, also when the recipient was busy and the post had completed. A busy recipient gets it once, after its turn ends, and never as a steer. A fourth waiting message is refused. With the budget at 2, the third agent mention is held and Continue releases it. Two exchanges with no pin or verdict hold the next. `@name` in quoted or pasted text routes nothing. The module exposes no tool that changes a member, a setting or a hold. Two deliveries wait with one slot left: one is dispatched and the other holds the room `turn_budget`. The owner mentions someone while deliveries wait: the count restarts, and an attempt dispatched before that is not counted after it. An attempt the kernel refuses releases its slot once, and its retry takes one again; a cancelled delivery holds no slot. |
+| 2 | **Agent routing and the turn budget.** `mention`; hand-over to the session inbox; the dispatch check; the budget; the loop rule; Continue and Drop. | An agent's mention causes one turn with origin `agent:<sender>` and exactly the post's text, also when the recipient was busy and the post had completed. A busy recipient gets it once, after its turn ends, and never as a steer. A fourth waiting message is refused. With the budget at 2, the third agent mention is held and Continue releases it. Two exchanges with no pin or verdict hold the next. `@name` in quoted or pasted text routes nothing. The module exposes no tool that changes a member, a setting or a hold. Two deliveries wait with one slot left: one is dispatched and the other holds the room `turn_budget`. The owner mentions someone while deliveries wait: the count restarts, and an attempt dispatched before that is not counted after it. An attempt the kernel refuses releases its slot once, and its retry takes one again; a delivery dropped before its attempt was handed over gives its slot back, and one whose attempt was handed over with no answer, or was admitted, keeps it. With a budget of one and a lost answer, recovering the attempt reuses its slot: it is neither blocked by it nor charged twice. A slot released after the owner's act changes nothing in the new window. |
 | 3 | **Tool durability and reconciliation.** One durable step for each tool; the durable "not applied"; reconciliation that rooms starts itself; the recovery hold shown. | **With the kernel alive throughout**, the provider is killed after an invoke left and before any write, and returns after the deadline with no record of the invoke: the operation reconciles `failed` with no query from the kernel and no owner action, a late invoke for it is refused, and the member takes its next turn. Killed after the write: it reconciles `completed`, with one entry and one delivery. A slow invoke and the reconciliation run at once: exactly one of applied and not applied is recorded. With the store unreadable, nothing is sent, the member shows blocked, and an acknowledgement unblocks it. A turn is cancelled with an effectful tool running, and the member then proposes `room.pin` and `room.post` together: each raises its own approval, each shows the operation at risk, and the room shows both and the hold. After a release, an earlier operation fails late: the hold is shown again and the next room act asks. |
 | 4a | **Delivery under restarts.** Frozen attempts; services restart; kernel restart; a steer that becomes a turn; a post whose turn then fails. | Services crash after the kernel admitted a delivery and before its receipt was recorded, and new entries arrive meanwhile: on return the same command is repeated, the original receipt comes back, and the member has had one turn with the original text. A definitive `stale` refusal is followed by a new attempt with a new identifier. Services restart in the middle of several deliveries: none is lost and none repeated. The kernel restarts: nothing is re-run, nothing waiting is sent, and the room is held `interrupted`. A busy member's leftover steer from the owner becomes its next turn before a waiting room message: the message is delivered once, after that turn. A member posts with a mention and its turn then fails: the post and the recipient's turn stand, and a status entry shows the failure. |
 | 4b | **The owner's post.** One identifier from the device; the gateway's record; the room's record; each member's outcome. | The gateway crashes after the room recorded the owner's post and before the kernel admitted it, and in the other order: in both, the room has the post once and the member has the message once. A post that reached one of two members shows that. An owner's steer that the kernel records as discarded, or as delivery unknown, is shown and is not sent again by itself. |
 | 5a | **Cancel, stop and remove** (section 4.6). | Cancel ends the turn and leaves the session open. Stop a member whose tool left a detached child process: the member shows stopping, then stopped, and no process of the session is left. Stop while a delivery is being submitted: no turn of that member is running after the stop, whichever won. A room tool call sent before the stop still gets its result recorded, or is reconciled, and is never shown as settled by the stop. Containment cannot show quiescence: the member shows unavailable and takes no delivery. Continue after Stop: the next mention reopens the member. Remove: the session closes and no later mention reaches it. |
-| 5b | **The stop fence, and a stop that is incomplete** (section 4.6). | Stop before a delivery was handed to the inbox: it is never delivered. A hand-over repeated after the stop causes no delivery. An attempt that had no answer at the stop is shown as possibly started and is not repeated until the member's restart is recorded. The device is lost after the hold and before the restarts: the room shows stop incomplete for each member with no restart receipt, dispatches nothing, and services have sent no owner command. Two of three members restarted: the third shows stop incomplete, and the owner's retry completes it. After a kernel restart nothing waiting is sent until the owner continues. |
-| 6 | **Pins and verdicts.** `room.pin`, `room.verdict`, superseding, staleness, independence. | A pin whose hash does not match is refused. A pin that supersedes a pin that is not the latest is refused. A verdict on a superseded pin is refused and names the current one. A verdict goes stale when its pin is superseded. Independence is `no {same_family}` for two members of one family, `no {author}` for the author, and `yes` for two scripted members whose credentials state different families. `incomplete` satisfies no approval condition. A Claude member's artifact that a member of another family pinned, approved by a Claude member, is `no {same_family}`: the pinner is ignored. An artifact that only the owner saved is `no {producer_unknown}`. One that a Claude member made and the owner then saved again, approved by a Claude member, is still `no {same_family}`: the owner's publishing never makes an approval independent. A second member saving the same bytes adds a publisher and changes no producer. A copy has the producers of what it copies. An object whose producer the application cannot name is `no {producer_unknown}`. A refused call leaves no entry in the room. |
+| 5b | **The stop fence** (sections 4.5 and 4.6): frozen, handed over, answered, unknown. | The inbox is paused after it froze an attempt and before the hand-over, and the recipient is already quiesced: the stop withdraws the attempt, the restart is no effect, nothing is sent, and the session does not reopen. The same with a crash at that point. The hand-over was recorded and the write is uncertain: the attempt is unknown, not withdrawn, and the member shows a message unconfirmed. An unknown attempt is repeated only after its session's revision is observed to have moved, and then returns its receipt or is refused as stale. A command handed over before the stop is admitted after it: the member shows running and the stop incomplete. Stop before a delivery was handed to the inbox: it is never delivered. A hand-over to the inbox repeated after the stop causes no delivery. After a kernel restart no frozen attempt is handed over, and an unknown one is settled from the session's revision. |
+| 5c | **What a stopped member shows** (section 4.6): the request, containment, and an incomplete stop. | A restart is admitted while a turn is cancelling: the member shows stopping until containment reports, then stopped. A restart is answered `no_effect` on a session that is already quiesced: the member shows stopped at once, with no receipt. Containment cannot show quiescence: the member shows unavailable, and the room dispatches nothing. The device is lost after the hold and before the restarts: each member not observed quiesced shows stop incomplete, the room dispatches nothing, and services have sent no owner command. A restart is refused as stale: that member shows stop incomplete, and the owner's retry completes it. Two of three members are observed quiesced: the third shows as it is, and the room is not shown as stopped. |
+| 6 | **Pins and verdicts.** `room.pin`, `room.verdict`, superseding, staleness, publishers. | A pin whose hash does not match is refused. A pin that supersedes a pin that is not the latest is refused. A verdict on a superseded pin is refused and names the current one. A verdict goes stale when its pin is superseded. A reviewer's second verdict on a pin replaces its first. A pin with one `approve` and another reviewer's latest `changes` is not approved, and is approved again when that reviewer records `approve`. `incomplete` never counts as an approval. Publishers come from the application's records: a member that only pins another's artifact is not listed; a second session saving the same revision, and the owner saving it again, are added and remove no one. A verdict by a publisher is `no {author}`; by a member that shares an engine family with a publisher, `no {same_family}`; otherwise `unknown`. No verdict is ever recorded as independent. A refused call leaves no entry in the room. |
 | 7 | **The room view**, after the owner approves its mock. | Every element is drawn from entries and state events alone. The picker yields structured recipients. A reconnecting client shows the same room from its cursor. A member shows working, stopping, unavailable, blocked and a recovery hold from the kernel's state. **Then the owner runs plan, review, revision and approval once on the phone**, with the models and accounts named beforehand, and says whether it is the experience asked for. |
-| 8 | **Stops and "Needs you".** The stop before an implementer; Go, Not yet, the pre-authorisation; the wait on anything of a member's that needs the owner. | An agent's mention of an implementer not yet started is held and writes a stop; Go delivers it once. After Go, a further agent mention of that implementer routes. With the pre-authorisation on, the stop is skipped only when the cited object's current revision has an independent approval. While a member's approval is waiting, no agent's mention is handed over, and the owner's mention still routes. A member the owner stopped in its own chat shows `held_by_owner` and gets nothing until he lifts it. A member's mode changing away from Ask makes it not started. An agent's mention of an implementer with no `cites` is refused `cite_required`. A citation written in the message's text satisfies nothing. A message that was already waiting for a busy member when the approval was raised is still delivered once that member is free. A member in Ask is mentioned without `cites` while busy, and the owner switches it to Auto before delivery: nothing is delivered and the delivery is dropped `cite_required`. The same with `cites`: the room is held `start_implementing`. A pre-authorised start whose cited pin is superseded before dispatch, or whose pull-request head has moved, asks. A member with a recovery hold and no approval pending receives its delivery, and its post raises the approval. An approval that expired earlier does not hold the room. |
-| 9 | **A second engine.** A Codex member, through an adapter the kernel has already admitted. Depends on that adapter and on a second provider in the relay; this slice builds neither. | The adapter's admission evidence covers A1 to A7. The tests of slices 1 to 6 and 8 pass unchanged with a scripted Codex harness. A verdict by a member of the other family on a Claude member's pin is independent. An engine with no admitted adapter is not in the picker. |
-| 10 | **The build cycle.** Commit and pull-request objects; the pull-request chip; the kernel's approval for opening a pull request shown inline. Depends on the relay slice and a GitHub identity for agents. | A commit pin is refused when the commit does not exist. Against the relay's stub, once the relay slice has the policy: opening a pull request raises an approval in Ask, Agent and Auto, and nothing is sent before it is approved. A pull-request pin shows the gate state the application reports. No route by which a member session can merge exists. A commit's producers are the sessions whose recorded pushes first brought each commit it adds into the repository; if any of those commits has no such record the object is `producer_unknown`. When the pull request's live head moves past the pinned head, the pin's verdicts show as stale. A member of another family pushes a commit that a Claude member's push first brought into the repository: the Claude member is still its producer, and a Claude approval is `no {same_family}`. The owner pushing it again changes nothing. Two sessions publishing one commit are both listed as publishers. A commit the repository already had before any recorded push is `producer_unknown`. |
+| 8 | **Stops and "Needs you".** The stop before an implementer; Go, Not yet, the owner's switch; what blocks on the owner. | An agent's delivery to an implementer that has not been started holds the room and writes a stop; Go delivers it once. After Go, a further agent mention of that implementer routes. With the room's switch on, the first delivery is dispatched with no stop and the member is started. No verdict changes either outcome. An agent's mention of an implementer with no `cites` is refused `cite_required`, and a citation written in the message's text satisfies nothing. A member in Ask is mentioned without `cites` while busy, and the owner switches it to Auto before delivery: the delivery is dropped `cite_required`. The same with `cites`: the room is held `start_implementing`. The stop card shows the cited pin as approved only by each reviewer's latest verdict, and shows a superseded pin or a moved pull-request head as such. While a member's approval is pending, no agent's delivery is dispatched and the owner's mention still routes; a message that was already waiting stays waiting after its recipient is free, and is dispatched exactly once when the approval has been answered. A member with a recovery hold and no approval pending receives its delivery, and its post raises the approval. An approval that expired earlier does not hold the room. A member the owner stopped in its own chat shows `held_by_owner` and gets nothing until he lifts it. A member's mode changing away from Ask makes it not started. |
+| 9 | **A second engine.** A Codex member, through an adapter the kernel has already admitted. Depends on that adapter and on a second provider in the relay; this slice builds neither. | The adapter's admission evidence covers A1 to A7. The tests of slices 1 to 6 and 8 pass unchanged with a scripted Codex harness. A verdict by a member of the other family on an object a Claude member published is recorded with both engines and as `unknown`, never as independent. An engine with no admitted adapter is not in the picker. An agent's delivery to an implementer on an engine whose mediation is weaker than complete is dropped `weak_mediation`; after the owner allows it for the room, the next one is delivered; a member on that engine in Ask is delivered to without the setting. |
+| 10 | **The build cycle.** Commit and pull-request objects; the pull-request chip; the kernel's approval for opening a pull request shown inline. Depends on the relay slice and a GitHub identity for agents. | A commit pin is refused when the commit does not exist. Against the relay's stub, once the relay slice has the policy: opening a pull request raises an approval in Ask, Agent and Auto, and nothing is sent before it is approved. A pull-request pin shows the gate state the application reports. No route by which a member session can merge exists. When the pull request's live head moves past the pinned head, the pin's verdicts show as stale. A commit's publishers are the sessions whose recorded pushes carried it. A member of another family imports a commit that a Claude member made and makes the first recorded push of it: it is listed as a publisher, and no verdict on that commit is recorded as independent. A Claude member's approval of a commit that a Claude member pushed is `no {same_family}`. The owner pushing it again adds the owner and removes no one. |
 | 11 | **Optional: agents propose members** (decision 8). A fifth tool that opens a session, with `opened_for`. | The proposal asks the owner in every mode. One approval opens exactly one member, with the configuration that was approved. A repeat of the same open with the same configuration returns the same member, whatever its command identifier. The provider loses the receipt of its open and restarts: it repeats the open and gets the same member, and the room has one member. A second, distinct member for the same approval, or a different configuration, is refused. An override that names the tool is refused. |
 
 Slices 1 to 6 and 8 depend on the kernel and on the application's gateway
@@ -1078,22 +1187,22 @@ removed before a room has done a cross-engine review on the owner's phone.
 
 | # | Question | Options | Recommendation |
 |---|---|---|---|
-| 1 | The pull-request and merge stops. The room was to stop at both unless pre-authorised for the room. As the kernel is designed, an agent session cannot merge, and opening a pull request is to ask in every mode once the relay slice is written; nothing enforces the second today. | (a) Accept: opening a pull request always asks, merging is the owner's own act, and only the start of implementation can be pre-authorised; (b) reopen the kernel's ban on overriding an "always asks" tool, for a named pull-request tool; (c) also allow agent sessions to merge | **(a)**. It is what the kernel enforces with no new mechanism. Revisit after several rooms have run clean. |
+| 1 | Pre-authorising the stops. The owner decided that each of the three stops can be pre-authorised for a room. Two cannot be, as the kernel is designed: an agent session cannot merge, and opening a pull request is to ask in every mode once the relay slice is written, which nothing enforces today. The third, starting an implementer, was to open by itself when an agent's approval was independent. Version 1 cannot establish that, for documents or for code: its records show who published an object, not who made it. | (a) Keep one switch for each room, off by default and with no condition, that lets agents start implementers; pull requests and merges always need the owner; (b) no pre-authorisation at all in version 1: the start always asks, which is one tap for each implementer in each room; (c) open the start on an approval from a different engine than every publisher, accepting that a publisher need not be the producer; (d) reopen the kernel's ban on overriding an "always asks" tool for a named pull-request tool, or allow agent sessions to merge | **(a)**. It is the decision the owner made, in the only form that claims nothing the system cannot show. (b) is the simplest and costs one tap. Not (c): two reviews showed that gate can be opened by importing another's work. |
 | 2 | How a member's words reach the room. | (a) Only through `room.post`; a turn that ends without a post shows a status line linking to the member's own chat; (b) the member's final message is copied into the room, which needs a kernel addition and lets the room read session content | **(a)**. Section 3.2. |
 | 3 | The room's three effectful tools and the "always asks" mark. The standing rule marks tools that send a message to an outside system. | (a) Not marked: they write only inside the installation, bounded by the room's budget; (b) marked: every agent post then needs a tap, and the room cannot work | **(a)**. Section 3.4. |
-| 4 | When the Codex adapter is built. | (a) Its design starts now and it is built as soon as the Claude adapter has passed admission, ahead of a second backend; (b) later | **(a)**. Without it no verdict in a room is independent. |
+| 4 | When the Codex adapter is built. | (a) Its design starts now and it is built as soon as the Claude adapter has passed admission, ahead of a second backend; (b) later | **(a)**. Without it every review in a room is by the same engine as the work. |
 | 5 | When building rooms starts. | (a) When the kernel can run the list at the head of section 9, so slice 1 is a real journey on the real kernel; (b) earlier, against a stand-in for the kernel | **(a)**. The earlier attempts passed on stand-ins and failed in composition. The design costs nothing to hold. |
 | 6 | The earlier implementation in the existing application. An earlier plan was to delete nearly all of it, cluster by cluster. | (a) Leave it, stop all repair work on it, remove only the login pickers that lead nowhere, and retire it with that application; (b) delete it cluster by cluster now | **(a)**. The new application replaces the old one whole, so deleting inside it buys little and risks an application still in daily use. |
 | 7 | The bounds on a room. The defaults are 6 agent-caused turns since the owner's last act, one mention for each agent post, and 3 messages waiting for a member. **The design has no bound on elapsed time and none on members working at once** (section 4.7); an earlier draft had both. | (a) Accept those limits, with the defaults; (b) restore a time check: hold agents' mentions once a set time has passed since the owner's last act; (c) restore a cap on members working at once; (d) both (b) and (c) | **(a)**, as a recommendation only. Neither (b) nor (c) ends a turn that is already running, and the turn budget already bounds how many start. Each is one check with no timer, so restoring either is cheap if the owner wants the margin. |
 | 8 | Who adds members. | (a) Only the owner; an agent asks in the room and the owner taps Add; (b) an agent may propose a member, which the owner approves each time (slice 11) | **(a)** for now. (b) adds a tool and a slice for one tap saved. |
 | 9 | What a new member can read of the room. | (a) The objects, and entries from when it joined, with a tick box to include the conversation before that; (b) always the whole conversation | **(a)**. It keeps a first review independent. |
-| 10 | The daily cap and rooms. | (a) The application offers to set a cap the first time a room is given a pre-authorisation or a budget above the default; (b) no prompt | **(a)**. The cap is the only limit under every room, and it is off until set. |
+| 10 | The daily cap and rooms. | (a) The application offers to set a cap the first time a room's switch for starting implementers is turned on or its budget is raised above the default; (b) no prompt | **(a)**. The cap is the only limit under every room, and it is off until set. |
 
 ## 11. Risks in the direction itself
 
-1. **The room is behind the kernel, and its main value behind a second
-   adapter.** Until then it is a better way to run same-family work, and
-   every verdict reads "not independent".
+1. **The room is behind the kernel, and review by another engine behind a
+   second adapter.** Until then it is a better way to run same-engine work,
+   and every verdict reads "same family".
 2. **Agent-to-agent routing is how work runs away.** It is bounded by
    counts, not by judgment. The budget is also the setting most likely to be
    raised late at night. The daily cap is the backstop, and it is off by
@@ -1121,11 +1230,10 @@ removed before a room has done a cross-engine review on the owner's phone.
 9. **Rooms is the third design on one application.** Its delivery now
    rests on the application's session inbox and its gateway. A defect
    there is a defect in every room.
-10. **Independence will read "unknown" for a long time.** It needs a
-    production record for every revision of a line, and for code that
-    waits on the relay slice. Until then no approval of code is
-    independent, and the start of an implementer cannot be pre-authorised
-    on one.
+10. **The room never says that a review is independent.** It shows which
+    engine reviewed and which published. That is less than was hoped for,
+    and it is what the records support. A review by another engine is
+    still worth having; the room does not certify it.
 11. **One member's words steer another** (section 4.8). An implementer
     acts without asking on text that other members wrote, and they may be
     repeating what they read elsewhere. The room names the object of
@@ -1146,18 +1254,22 @@ removed before a room has done a cross-engine review on the owner's phone.
   contract.
 - **Not all of this text has been reviewed independently.** Section 7
   says what the independent reviewer has not seen.
-- **Who made a commit** rests on the kernel recording, for each push, the
-  session, each ref's new head, and which commits entered the repository
-  for the first time through that push. The relay slice is not written,
-  and whether it can tell cheaply that a commit is new to a repository is
-  not known. Until it does, every commit's producers are unknown.
-- **Who made an artifact** rests on the artifact provider recording every
-  saver and whether a revision's bytes are new.
-- **The dispatch check needs the session inbox to ask before every
-  attempt, in one durable step with freezing the command.** The
-  application's design does not have that yet. The same is true of one
-  identifier for the owner's room post and of a recorded Stop with a
-  receipt for each member. All three have been put to its designer.
+- **Who made an object is recorded nowhere in version 1.** A trusted
+  record would have to be made when the object is created, by something
+  other than the session that creates it. Neither the kernel nor the
+  application does that, and this design does not ask them to.
+- **The dispatch check, the hand-over step, one identifier for the owner's
+  room post and a recorded Stop are requirements on the application's
+  design.** A follow-up to that design carries them in a separate pull
+  request. It was written from a summary of the review that asked for
+  them, and has not been checked against this text.
+- **A mode change between the dispatch check and the kernel's admission is
+  not caught** (section 4.5). An implementer that was never started can
+  receive a delivery that way.
+- **An attempt with no answer can stay unconfirmed indefinitely** when its
+  delivery was dropped and its session never moves (section 4.6). Ending
+  that needs the kernel to name the command on a turn's start, or to offer
+  a read of a receipt that never admits.
 - **The dispatch check reads the member's mode and what blocks on the
   owner from the state of member sessions**, which is interface 2, and that
   is still open.
