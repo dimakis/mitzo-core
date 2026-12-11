@@ -1,0 +1,60 @@
+{
+  "claude_code_version": "2.1.322",
+  "exit_code": 0,
+  "model_requests": [
+    {
+      "messages": [
+        {
+          "content": [
+            "text: <system-reminder>\nAttribution for git commits and pull reque…",
+            "text: [stub:nap] Use the Bash tool to run exactly this command and…"
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            "text: # Environment\nYou have been invoked in the following environ…"
+          ],
+          "role": "system"
+        }
+      ]
+    },
+    {
+      "messages": [
+        {
+          "content": [
+            "text: <system-reminder>\nAttribution for git commits and pull reque…",
+            "text: [stub:nap] Use the Bash tool to run exactly this command and…"
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            "text: # Environment\nYou have been invoked in the following environ…"
+          ],
+          "role": "system"
+        },
+        {
+          "content": [
+            "tool_use"
+          ],
+          "role": "assistant"
+        },
+        {
+          "content": [
+            "tool_result"
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            "text: The user sent a new message while you were working:\nSteer: s…"
+          ],
+          "role": "system"
+        }
+      ]
+    }
+  ],
+  "scenario": "a second user message written while an allowed Bash command runs",
+  "stderr": []
+}

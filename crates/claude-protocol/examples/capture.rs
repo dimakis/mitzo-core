@@ -15,7 +15,14 @@
 //! stream open until the client goes away, `[stub:fail]` answers 400,
 //! `[stub:overloaded]` answers 529 once per scenario and then succeeds, and
 //! `[stub:think]` streams a thinking block before the text; any other request
-//! gets a short text reply.
+//! gets a short text reply. For the steer scenarios: `[stub:nap]` and
+//! `[stub:wait]` ask for a Bash call that sleeps 4 or 20 seconds, `[stub:hold]` starts a reply and
+//! holds it for a fixed time before finishing it, and `[stub:tail]` sends
+//! the whole reply and holds only the end of the stream.
+//!
+//! With `--real-model` the steer scenarios run against the real model in
+//! place of the stub, on whatever login the calling shell's `claude` has.
+//! Use `scripts/steer-real-model.sh`; nothing else should pass that flag.
 //!
 //! Each scenario starts `claude -p --input-format stream-json
 //! --output-format stream-json --verbose`, drives it as a host would, and
@@ -31,15 +38,17 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use mitzo_claude_protocol::content::ContentBlock;
+use mitzo_claude_protocol::content::{ContentBlock, MessageContent};
 use mitzo_claude_protocol::control::{
     Allow, ControlCancelRequest, ControlRequestBody, ControlResponse, Deny, HookOutput,
     HookPermissionDecision, Initialize, Interrupt, PermissionResult, SetPermissionMode,
 };
+use mitzo_claude_protocol::input::UserInput;
+use mitzo_claude_protocol::output::SystemMessage;
 use mitzo_claude_protocol::{
     CLAUDE_CODE_VERSION, Extra, InputMessage, OutputMessage, PermissionMode, decode_output,
 };
@@ -50,7 +59,36 @@ const REPLY: &str = "stub-reply-ok";
 const TOOL_DONE: &str = "stub-tool-done";
 const TOOL_COMMAND: &str = "touch mitzo-fixture-probe && echo mitzo-fixture-tool";
 const SLEEP_COMMAND: &str = "sleep 20 && echo mitzo-fixture-slept";
+// The steer scenarios' commands are single plain commands, so that each can
+// be allowed by one exact rule and nothing else needs allowing.
+const NAP_COMMAND: &str = "sleep 4";
+const WAIT_COMMAND: &str = "sleep 20";
+/// The message a steer scenario writes while a turn is running.
+const STEER: &str = "Steer: say hello instead.";
+/// How long `[stub:hold]` and `[stub:tail]` hold a reply.
+const HOLD: Duration = Duration::from_secs(3);
+// The steer scenarios' prompts. Each starts with the marker the stub acts
+// on and goes on with an instruction a real model can follow, so that one
+// scenario runs against either.
+const NAP_PROMPT: &str = "[stub:nap] Use the Bash tool to run exactly this command and nothing else: \
+    sleep 4 \nThen reply with the single word done.";
+const WAIT_PROMPT: &str = "[stub:wait] Use the Bash tool to run exactly this command and nothing else: \
+    sleep 20 \nThen reply with the single word done.";
+const HOLD_PROMPT: &str =
+    "[stub:hold] Count from 1 to 150, one number on each line, with no other text.";
+const TAIL_PROMPT: &str = "[stub:tail] Reply with the single word ready.";
+/// Environment variables that would send a real-model run somewhere other
+/// than the shell's own login. Their names only are ever printed.
+const REDIRECTS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+];
 const LIMIT: Duration = Duration::from_secs(40);
+/// A scenario's time limit against the real model.
+const REAL_LIMIT: Duration = Duration::from_secs(120);
 
 // ---------------------------------------------------------------- stub model
 
@@ -62,15 +100,26 @@ struct Flags {
     /// While set, the next `[stub:overloaded]` request is answered 529 and
     /// the flag cleared.
     overload_next: AtomicBool,
+    /// Set when a `[stub:tail]` reply has sent all its content and is
+    /// holding the end of the stream.
+    tail_started: AtomicBool,
+    /// One summary for each model request, in arrival order: what the
+    /// conversation looked like when Claude Code asked. The steer scenarios
+    /// record it, because which request first carries a steer is the
+    /// evidence of when it was taken.
+    requests: Mutex<Vec<Value>>,
 }
 
 struct Stub {
     port: u16,
     flags: Arc<Flags>,
+    /// The run is against the real model: the stub is not consulted and
+    /// its flags never change.
+    real: bool,
 }
 
 impl Stub {
-    fn start() -> Stub {
+    fn start(real: bool) -> Stub {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the stub model");
         let port = listener.local_addr().expect("stub address").port();
         let flags = Arc::new(Flags::default());
@@ -85,13 +134,17 @@ impl Stub {
                 });
             }
         });
-        Stub { port, flags }
+        Stub { port, flags, real }
     }
 
     /// Resets the state a scenario may have changed.
     fn reset(&self) {
         self.flags.slow_started.store(false, Ordering::SeqCst);
         self.flags.overload_next.store(true, Ordering::SeqCst);
+        self.flags.tail_started.store(false, Ordering::SeqCst);
+        if let Ok(mut r) = self.flags.requests.lock() {
+            r.clear();
+        }
     }
 }
 
@@ -132,6 +185,9 @@ fn serve(mut c: TcpStream, flags: &Flags) -> std::io::Result<()> {
         return respond(&mut c, "404 Not Found", "application/json", "{}");
     }
     let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+    if let Ok(mut r) = flags.requests.lock() {
+        r.push(summarise(&req));
+    }
     let (last_text, has_result) = last_user(&req);
     let offers_bash = req["tools"]
         .as_array()
@@ -150,6 +206,16 @@ fn serve(mut c: TcpStream, flags: &Flags) -> std::io::Result<()> {
             json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
             "input": {"command": TOOL_COMMAND, "description": "Print a marker"}}),
         ]
+    } else if last_text.contains("[stub:nap]") && offers_bash && !has_result {
+        vec![
+            json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
+            "input": {"command": NAP_COMMAND, "description": "Wait briefly"}}),
+        ]
+    } else if last_text.contains("[stub:wait]") && offers_bash && !has_result {
+        vec![
+            json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
+            "input": {"command": WAIT_COMMAND, "description": "Wait"}}),
+        ]
     } else if last_text.contains("[stub:sleep]") && offers_bash && !has_result {
         vec![
             json!({"type": "tool_use", "id": "toolu_stub_1", "name": "Bash",
@@ -166,6 +232,8 @@ fn serve(mut c: TcpStream, flags: &Flags) -> std::io::Result<()> {
         vec![json!({"type": "text", "text": REPLY})]
     };
     let slow = last_text.contains("[stub:slow]");
+    let hold = last_text.contains("[stub:hold]");
+    let tail = last_text.contains("[stub:tail]");
     let stop = if blocks.iter().any(|b| b["type"] == "tool_use") {
         "tool_use"
     } else {
@@ -230,10 +298,26 @@ fn serve(mut c: TcpStream, flags: &Flags) -> std::io::Result<()> {
                 return Ok(());
             }
         }
+        if hold && i == 0 {
+            // The reply has started; finish it after a fixed time.
+            c.write_all(out.as_bytes())?;
+            c.flush()?;
+            out.clear();
+            flags.slow_started.store(true, Ordering::SeqCst);
+            std::thread::sleep(HOLD);
+        }
         out += &event(
             "content_block_stop",
             json!({"type": "content_block_stop", "index": i}),
         );
+    }
+    if tail {
+        // Every content block is complete; hold only the end of the stream.
+        c.write_all(out.as_bytes())?;
+        c.flush()?;
+        out.clear();
+        flags.tail_started.store(true, Ordering::SeqCst);
+        std::thread::sleep(HOLD);
     }
     out += &event(
         "message_delta",
@@ -265,6 +349,38 @@ fn hold_until_closed(c: &mut TcpStream, flags: &Flags) -> std::io::Result<bool> 
         }
     }
     Ok(true)
+}
+
+/// What a model request's conversation looked like: for each message its
+/// role and, for each content block, its type and the start of any text.
+/// The system prompt and the tool list are left out. Every request to the
+/// messages endpoint is recorded: a scenario that offers no tools still
+/// makes its conversation requests, so nothing marks a request as one to
+/// leave out.
+fn summarise(req: &Value) -> Value {
+    let part = |b: &Value| -> Value {
+        let ty = b["type"].as_str().unwrap_or("text");
+        match b["text"].as_str() {
+            Some(t) => json!(format!("{ty}: {}", truncate(t, 60))),
+            None => json!(ty),
+        }
+    };
+    let messages: Vec<Value> = req["messages"]
+        .as_array()
+        .map(|m| {
+            m.iter()
+                .map(|m| {
+                    let parts: Vec<Value> = match &m["content"] {
+                        Value::String(s) => vec![json!(format!("text: {}", truncate(s, 60)))],
+                        Value::Array(blocks) => blocks.iter().map(part).collect(),
+                        _ => Vec::new(),
+                    };
+                    json!({"role": m["role"], "content": parts})
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({"messages": messages})
 }
 
 /// The text of the last user message, and whether it carries a tool result.
@@ -300,10 +416,12 @@ struct Session {
     stdout_lines: Vec<String>,
     stderr: Arc<std::sync::Mutex<String>>,
     deadline: Instant,
+    /// Against the real model: every line is checked by `guard`.
+    real: bool,
 }
 
 impl Session {
-    fn start(claude: &Path, dir: &Path, port: u16, extra_args: &[&str]) -> Session {
+    fn start(claude: &Path, dir: &Path, stub: &Stub, extra_args: &[&str]) -> Session {
         for d in ["home", "cfg", "tmp", "work"] {
             fs::create_dir_all(dir.join(d)).expect("session directories");
         }
@@ -318,16 +436,30 @@ impl Session {
             MODEL,
         ];
         args.extend_from_slice(extra_args);
-        let mut child = Command::new(claude)
-            .args(&args)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", dir.join("home"))
-            .env("CLAUDE_CONFIG_DIR", dir.join("cfg"))
-            .env("CLAUDE_CODE_TMPDIR", dir.join("tmp"))
-            .env("TMPDIR", dir.join("tmp"))
-            .env("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{port}"))
-            .env("ANTHROPIC_API_KEY", "stub-value-not-a-credential")
+        let mut command = Command::new(claude);
+        command.args(&args);
+        if stub.real {
+            // The shell's own login is what this run is for, so its home
+            // and configuration stay. `run` has already refused a shell
+            // that redirects the model.
+            command
+                .env("CLAUDE_CODE_TMPDIR", dir.join("tmp"))
+                .env("TMPDIR", dir.join("tmp"));
+        } else {
+            command
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", dir.join("home"))
+                .env("CLAUDE_CONFIG_DIR", dir.join("cfg"))
+                .env("CLAUDE_CODE_TMPDIR", dir.join("tmp"))
+                .env("TMPDIR", dir.join("tmp"))
+                .env(
+                    "ANTHROPIC_BASE_URL",
+                    format!("http://127.0.0.1:{}", stub.port),
+                )
+                .env("ANTHROPIC_API_KEY", "stub-value-not-a-credential");
+        }
+        let mut child = command
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             .env("DISABLE_AUTOUPDATER", "1")
             .env("DISABLE_TELEMETRY", "1")
@@ -364,7 +496,8 @@ impl Session {
             stdin_lines: Vec::new(),
             stdout_lines: Vec::new(),
             stderr,
-            deadline: Instant::now() + LIMIT,
+            deadline: Instant::now() + if stub.real { REAL_LIMIT } else { LIMIT },
+            real: stub.real,
         }
     }
 
@@ -388,6 +521,7 @@ impl Session {
         match self.rx.recv_timeout(left) {
             Ok(line) => {
                 self.stdout_lines.push(line.clone());
+                self.guard(&line)?;
                 decode_output(&line)
                     .map(Some)
                     .map_err(|e| format!("output does not decode: {e}"))
@@ -395,6 +529,67 @@ impl Session {
             Err(mpsc::RecvTimeoutError::Disconnected) => Ok(None),
             Err(mpsc::RecvTimeoutError::Timeout) => Err("timed out waiting for output".into()),
         }
+    }
+
+    /// Against the real model, refuses to go on if a turn or a reply names
+    /// a model other than the pinned one, or if the turn is not on a
+    /// login. The error starts with `refusing:`, which stops the whole run.
+    fn guard(&self, line: &str) -> Result<(), String> {
+        if !self.real {
+            return Ok(());
+        }
+        let v: Value = serde_json::from_str(line).unwrap_or_default();
+        let model = if v["type"] == "system" && v["subtype"] == "init" {
+            // Both must be stated and right. A turn that says nothing about
+            // its key or its model is refused like one that says the wrong
+            // thing.
+            if v["apiKeySource"] != "none" {
+                return Err(
+                    "refusing: this turn does not say it is on a login (apiKeySource is not \"none\")"
+                        .into(),
+                );
+            }
+            let Some(m) = v["model"].as_str() else {
+                return Err("refusing: this turn names no model".into());
+            };
+            Some(m)
+        } else if v["type"] == "assistant" {
+            v["message"]["model"]
+                .as_str()
+                .filter(|m| *m != "<synthetic>")
+        } else {
+            None
+        };
+        match model {
+            Some(m) if !m.starts_with(MODEL) => {
+                Err(format!("refusing: the model is {m:?}, not {MODEL}"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The next output line if one arrives within `wait`; `None` if the
+    /// output stays quiet that long or has ended.
+    fn within(&mut self, wait: Duration) -> Result<Option<OutputMessage>, String> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        match self.rx.recv_timeout(wait.min(left)) {
+            Ok(line) => {
+                self.stdout_lines.push(line.clone());
+                self.guard(&line)?;
+                decode_output(&line)
+                    .map(Some)
+                    .map_err(|e| format!("output does not decode: {e}"))
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// After a turn's result: records whatever Claude Code does next on its
+    /// own, a further turn included. Returns once the output has been quiet
+    /// for `quiet`, which must be longer than any pause the stub makes.
+    fn settle(&mut self, quiet: Duration) -> Result<(), String> {
+        while self.within(quiet)?.is_some() {}
+        Ok(())
     }
 
     /// Reads until `pred` matches, returning the match.
@@ -439,7 +634,14 @@ impl Session {
                 }
             }
         }
-        let exit = wait_or_kill(&mut self.child, Duration::from_secs(15));
+        let exit = if error.as_ref().is_some_and(|e| e.starts_with("refusing:")) {
+            // Not another line is wanted from it.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            None
+        } else {
+            wait_or_kill(&mut self.child, Duration::from_secs(15))
+        };
         let stderr = self.stderr.lock().map(|s| s.clone()).unwrap_or_default();
         Finished {
             stdin: self.stdin_lines,
@@ -447,6 +649,22 @@ impl Session {
             stderr,
             exit,
             error,
+        }
+    }
+
+    /// Ends Claude Code at once, without closing its input first and without
+    /// reading what it would go on to write. For a refusal: whatever is
+    /// still queued must not reach the model.
+    fn abort(mut self) -> Finished {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let stderr = self.stderr.lock().map(|s| s.clone()).unwrap_or_default();
+        Finished {
+            stdin: self.stdin_lines,
+            stdout: self.stdout_lines,
+            stderr,
+            exit: None,
+            error: None,
         }
     }
 }
@@ -696,6 +914,75 @@ fn scenarios() -> Vec<Scenario> {
             },
         },
         Scenario {
+            name: "steer_during_tool",
+            about: "a second user message written while an allowed Bash command runs",
+            args: STEER_NAP_ARGS,
+            drive: |s, _| steer_during_tool(s),
+        },
+        Scenario {
+            name: "steer_during_tool_no_replay",
+            about: "the same without --replay-user-messages",
+            args: STEER_NAP_NO_REPLAY_ARGS,
+            drive: |s, _| steer_during_tool(s),
+        },
+        Scenario {
+            name: "steer_during_model_request",
+            about: "a second user message written while the model reply is streaming",
+            args: STEER_ARGS,
+            drive: |s, stub| {
+                s.initialize()?;
+                s.send(&user_with_uuid(HOLD_PROMPT))?;
+                s.until("the turn's start", is_init)?;
+                if stub.real {
+                    // The request is in flight or its reply is streaming.
+                    std::thread::sleep(Duration::from_millis(700));
+                } else {
+                    wait_for(&stub.flags.slow_started, "the held reply")?;
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                s.send(&user_with_uuid(STEER))?;
+                s.result()?;
+                s.settle(Duration::from_secs(6))
+            },
+        },
+        Scenario {
+            name: "steer_before_result",
+            about: "a second user message written after the reply's content is complete and before the turn's result",
+            args: STEER_ARGS,
+            drive: |s, stub| {
+                s.initialize()?;
+                s.send(&user_with_uuid(TAIL_PROMPT))?;
+                // The reply's content is out. The stub then holds the end
+                // of the stream; a real model gives no such pause, so
+                // there the steer is written at once and may lose the race.
+                s.until("the reply", is_text_reply)?;
+                if !stub.real {
+                    wait_for(&stub.flags.tail_started, "the reply's tail")?;
+                }
+                s.send(&user_with_uuid(STEER))?;
+                s.result()?;
+                s.settle(Duration::from_secs(6))
+            },
+        },
+        Scenario {
+            name: "steer_then_interrupt",
+            about: "a second user message written while a Bash command runs, then an interrupt",
+            args: STEER_WAIT_ARGS,
+            drive: |s, _| {
+                s.initialize()?;
+                s.send(&user_with_uuid(WAIT_PROMPT))?;
+                s.until("the tool call", is_tool_use)?;
+                // Give the shell time to start.
+                std::thread::sleep(Duration::from_millis(1500));
+                s.send(&user_with_uuid(STEER))?;
+                std::thread::sleep(Duration::from_secs(1));
+                interrupt(s)?;
+                // Whether the steer then starts a turn nobody submitted is
+                // what this records.
+                s.settle(Duration::from_secs(8))
+            },
+        },
+        Scenario {
             name: "malformed_input",
             about: "a line that is not JSON, then a valid prompt",
             args: &[],
@@ -713,6 +1000,116 @@ fn scenarios() -> Vec<Scenario> {
             },
         },
     ]
+}
+
+// The steer scenarios can also run against a real model, on the owner's own
+// machine and login. So they give the model as little as possible, and the
+// stub captures use the same arguments, which tests the restriction itself:
+// no user settings and no MCP server; no tool at all, or only Bash with the
+// one exact command the scenario asks for allowed; and anything not allowed
+// is denied without asking.
+const STEER_ARGS: &[&str] = &[
+    "--replay-user-messages",
+    "--setting-sources",
+    "project,local",
+    "--strict-mcp-config",
+    "--permission-mode",
+    "dontAsk",
+    "--tools",
+    "",
+];
+const STEER_NAP_ARGS: &[&str] = &[
+    "--replay-user-messages",
+    "--setting-sources",
+    "project,local",
+    "--strict-mcp-config",
+    "--permission-mode",
+    "dontAsk",
+    "--tools",
+    "Bash",
+    "--allowedTools=Bash(sleep 4)",
+];
+const STEER_NAP_NO_REPLAY_ARGS: &[&str] = &[
+    "--setting-sources",
+    "project,local",
+    "--strict-mcp-config",
+    "--permission-mode",
+    "dontAsk",
+    "--tools",
+    "Bash",
+    "--allowedTools=Bash(sleep 4)",
+];
+const STEER_WAIT_ARGS: &[&str] = &[
+    "--replay-user-messages",
+    "--setting-sources",
+    "project,local",
+    "--strict-mcp-config",
+    "--permission-mode",
+    "dontAsk",
+    "--tools",
+    "Bash",
+    "--allowedTools=Bash(sleep 20)",
+];
+
+/// A prompt carrying a host-chosen `uuid`, so that an echo of it and an
+/// interrupt receipt's `still_queued` can be matched to it.
+fn user_with_uuid(text: &str) -> InputMessage {
+    static COUNT: AtomicU64 = AtomicU64::new(1);
+    let n = COUNT.fetch_add(1, Ordering::SeqCst);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut u = UserInput::new(MessageContent::Text(text.into()));
+    u.uuid = Some(format!(
+        "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
+        (t >> 32) as u32,
+        (t >> 16) as u16,
+        t & 0xfff,
+        n & 0xfff,
+        t & 0xffff_ffff_ffff
+    ));
+    InputMessage::User(u)
+}
+
+fn is_init(m: &OutputMessage) -> bool {
+    matches!(m, OutputMessage::System(SystemMessage::Init(_)))
+}
+
+fn is_text_reply(m: &OutputMessage) -> bool {
+    matches!(m, OutputMessage::Assistant(a)
+        if a.message.content.iter().any(|b| matches!(b, ContentBlock::Text(_))))
+}
+
+fn is_tool_use(m: &OutputMessage) -> bool {
+    matches!(m, OutputMessage::Assistant(a)
+        if a.message.content.iter().any(|b| matches!(b, ContentBlock::ToolUse(_))))
+}
+
+/// Waits for a stub flag, for at most 30 seconds.
+fn wait_for(flag: &AtomicBool, what: &str) -> Result<(), String> {
+    let start = Instant::now();
+    while !flag.load(Ordering::SeqCst) {
+        if start.elapsed() > Duration::from_secs(30) {
+            return Err(format!("{what} never started"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// A prompt that starts a short Bash command, and a steer written while it
+/// runs. Whether the steer joins the running turn or starts one of its own
+/// is what this records.
+fn steer_during_tool(s: &mut Session) -> Result<(), String> {
+    s.initialize()?;
+    s.send(&user_with_uuid(NAP_PROMPT))?;
+    s.until("the tool call", is_tool_use)?;
+    // Give the shell time to start.
+    std::thread::sleep(Duration::from_millis(1500));
+    s.send(&user_with_uuid(STEER))?;
+    s.result()?;
+    s.settle(Duration::from_secs(6))
 }
 
 /// Sends a slow prompt and interrupts it once the reply is streaming.
@@ -941,15 +1338,33 @@ fn run() -> i32 {
         arg(&args, "--work"),
         arg(&args, "--out"),
     ) else {
-        eprintln!("usage: capture --claude PATH --work DIR --out DIR [SCENARIO...]");
+        eprintln!("usage: capture --claude PATH --work DIR --out DIR [--real-model] [SCENARIO...]");
         return 2;
     };
     let only: Vec<&String> = args
         .iter()
         .enumerate()
-        .filter(|(i, a)| !a.starts_with("--") && (*i == 0 || !args[i - 1].starts_with("--")))
+        .filter(|(i, a)| {
+            !a.starts_with("--")
+                && (*i == 0 || !args[i - 1].starts_with("--") || args[i - 1] == "--real-model")
+        })
         .map(|(_, a)| a)
         .collect();
+    let real = args.iter().any(|a| a == "--real-model");
+    if real {
+        // Only the steer scenarios make sense against a real model: the
+        // others rely on what the stub does.
+        if only.is_empty() || only.iter().any(|o| !o.starts_with("steer_")) {
+            eprintln!("refusing: --real-model needs steer scenarios, named one by one");
+            return 2;
+        }
+        if let Some(v) = REDIRECTS.iter().find(|v| std::env::var_os(v).is_some()) {
+            eprintln!(
+                "refusing: {v} is set, so the model would not be reached on this shell's login"
+            );
+            return 2;
+        }
+    }
     let known: Vec<&str> = scenarios().iter().map(|s| s.name).collect();
     if let Some(bad) = only.iter().find(|o| !known.contains(&o.as_str())) {
         eprintln!("unknown scenario {bad:?}; known: {}", known.join(", "));
@@ -977,7 +1392,7 @@ fn run() -> i32 {
     }
     let work = fs::canonicalize(&work).expect("canonical work directory");
     let out = PathBuf::from(out);
-    let stub = Stub::start();
+    let stub = Stub::start(real);
     let mut failed = 0;
     for sc in scenarios() {
         if !only.is_empty() && !only.iter().any(|o| o.as_str() == sc.name) {
@@ -986,9 +1401,10 @@ fn run() -> i32 {
         stub.reset();
         let dir = work.join(sc.name);
         let _ = fs::remove_dir_all(&dir);
-        let mut s = Session::start(&claude, &dir, stub.port, sc.args);
+        let mut s = Session::start(&claude, &dir, &stub, sc.args);
         let driven = (sc.drive)(&mut s, &stub);
-        let f = s.finish();
+        let refused = driven.as_ref().is_err_and(|e| e.starts_with("refusing:"));
+        let f = if refused { s.abort() } else { s.finish() };
         let problem = driven.err().or(f.error.clone());
         println!(
             "{:<30} exit {:?}, {} in, {} out{}",
@@ -1001,18 +1417,6 @@ fn run() -> i32 {
                 .map(|p| format!(" FAILED: {p}"))
                 .unwrap_or_default()
         );
-        if problem.is_some() {
-            failed += 1;
-            if !f.stderr.is_empty() {
-                eprintln!("--- {} stderr ---\n{}", sc.name, f.stderr);
-            }
-            // The session's own lines, to see where it stopped. Not written
-            // as a fixture, so not redacted.
-            for l in &f.stdout {
-                eprintln!("--- {} stdout: {}", sc.name, truncate(l, 600));
-            }
-            continue;
-        }
         let mut red = Redactor::default();
         let dir_text = dir.display().to_string();
         // Claude Code names a project's transcript folder after its path with
@@ -1029,9 +1433,52 @@ fn run() -> i32 {
         if let Some(b) = bin {
             roots.push((b, "/claude-bin"));
         }
+        if stub.real {
+            // A real run keeps the owner's home and configuration, so their
+            // paths are in the output. The configuration directory first:
+            // it is usually inside the home directory.
+            for (var, with, mangled_with) in [
+                ("CLAUDE_CONFIG_DIR", "/owner-config", "-owner-config"),
+                ("HOME", "/owner-home", "-owner-home"),
+            ] {
+                let Some(v) = std::env::var(var).ok().filter(|v| v.len() > 1) else {
+                    continue;
+                };
+                let m: String = v
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect();
+                roots.push((v, with));
+                roots.push((m, mangled_with));
+            }
+        }
         red.roots = roots;
+        if problem.as_ref().is_some_and(|p| p.starts_with("refusing:")) {
+            println!("STOP: no further scenario is run");
+            return 3;
+        }
+        if problem.is_some() {
+            failed += 1;
+            // The session's own lines, to see where it stopped. They are
+            // redacted like a fixture's, because a real run's lines name
+            // the owner's directories.
+            for l in f.stderr.lines() {
+                eprintln!("--- {} stderr: {}", sc.name, red.line(l));
+            }
+            for l in &f.stdout {
+                eprintln!("--- {} stdout: {}", sc.name, truncate(&red.line(l), 600));
+            }
+            continue;
+        }
+        let requests = (sc.name.starts_with("steer_") && !stub.real).then(|| {
+            stub.flags
+                .requests
+                .lock()
+                .map(|r| r.clone())
+                .unwrap_or_default()
+        });
         let target = out.join(sc.name);
-        if let Err(e) = write_fixture(&target, &f, &mut red, sc.about) {
+        if let Err(e) = write_fixture(&target, &f, &mut red, sc.about, requests) {
             eprintln!("{}: {e}", target.display());
             failed += 1;
         }
@@ -1045,7 +1492,13 @@ fn run() -> i32 {
     }
 }
 
-fn write_fixture(dir: &Path, f: &Finished, red: &mut Redactor, about: &str) -> std::io::Result<()> {
+fn write_fixture(
+    dir: &Path,
+    f: &Finished,
+    red: &mut Redactor,
+    about: &str,
+    requests: Option<Vec<Value>>,
+) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let mut lines =
         |v: &[String]| -> String { v.iter().map(|l| red.line(l) + "\n").collect::<String>() };
@@ -1056,12 +1509,20 @@ fn write_fixture(dir: &Path, f: &Finished, red: &mut Redactor, about: &str) -> s
     fs::write(dir.join("stdout.jsonl"), stdout)?;
     fs::write(dir.join("stdin.jsonl"), stdin)?;
     let stderr: Vec<String> = f.stderr.lines().map(|l| red.line(l)).collect();
-    let meta = json!({
+    let mut meta = json!({
         "claude_code_version": CLAUDE_CODE_VERSION,
         "scenario": about,
         "exit_code": f.exit,
         "stderr": stderr,
     });
+    if let Some(requests) = requests {
+        // Redacted like every other line of the fixture.
+        let lines: Vec<Value> = requests
+            .iter()
+            .map(|r| serde_json::from_str(&red.line(&r.to_string())).unwrap_or(Value::Null))
+            .collect();
+        meta["model_requests"] = json!(lines);
+    }
     fs::write(
         dir.join("scenario.json"),
         serde_json::to_string_pretty(&meta).expect("json") + "\n",

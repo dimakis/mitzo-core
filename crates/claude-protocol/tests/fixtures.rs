@@ -408,3 +408,142 @@ fn observed_behaviour_of_2_1_322() {
         "{first_stream:?} {first_assistant:?}"
     );
 }
+
+/// Every output line of a scenario, as JSON.
+fn output_values(name: &str) -> Vec<Value> {
+    common::load(name)
+        .stdout
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// The uuids of the prompts the host wrote, in order.
+fn prompt_uuids(name: &str) -> Vec<String> {
+    common::load(name)
+        .stdin
+        .iter()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|v| v["type"] == "user")
+        .map(|v| v["uuid"].as_str().expect("a prompt uuid").to_string())
+        .collect()
+}
+
+/// Where `command_lifecycle` reports `state` for the input `id`.
+fn lifecycle(out: &[Value], id: &str, state: &str) -> Option<usize> {
+    out.iter().position(|v| {
+        v["type"] == "command_lifecycle" && v["command_uuid"] == id && v["state"] == state
+    })
+}
+
+/// Each result's position and the input its turn belongs to.
+fn turn_results(out: &[Value]) -> Vec<(usize, String)> {
+    out.iter()
+        .enumerate()
+        .filter(|(_, v)| v["type"] == "result")
+        .map(|(i, v)| (i, v["user_message_uuid"].as_str().unwrap_or("").to_string()))
+        .collect()
+}
+
+/// What 2.1.322 did with a user message written while a turn was running (a
+/// steer), asserted so that a re-capture that changes it fails.
+#[test]
+fn steer_behaviour_of_2_1_322() {
+    // An input with no uuid gets no lifecycle messages at all.
+    assert!(
+        output_values("plain")
+            .iter()
+            .all(|v| v["type"] != "command_lifecycle")
+    );
+
+    // Written while a tool runs, a steer joins the running turn: it is
+    // reported started after the tool's result and completed before the
+    // turn's one result, which still names the first prompt. The lifecycle
+    // messages do not depend on --replay-user-messages; the echo does.
+    for (name, replay) in [
+        ("steer_during_tool", true),
+        ("steer_during_tool_no_replay", false),
+    ] {
+        let (prompts, out) = (prompt_uuids(name), output_values(name));
+        let (first, steer) = (&prompts[0], &prompts[1]);
+        let results = turn_results(&out);
+        assert_eq!(results.len(), 1, "{name}");
+        assert_eq!(&results[0].1, first, "{name}");
+        let queued = lifecycle(&out, steer, "queued").expect("queued");
+        let started = lifecycle(&out, steer, "started").expect("started");
+        let completed = lifecycle(&out, steer, "completed").expect("completed");
+        assert!(
+            queued < started && started < completed && completed < results[0].0,
+            "{name}"
+        );
+        let tool_result = out
+            .iter()
+            .position(|v| {
+                v["type"] == "user" && v["message"]["content"][0]["type"] == "tool_result"
+            })
+            .expect("a tool result");
+        assert!(tool_result < started, "{name}");
+        let echoed = out
+            .iter()
+            .any(|v| v["type"] == "user" && v["isReplay"] == true && v["uuid"] == **steer);
+        assert_eq!(echoed, replay, "{name}");
+    }
+
+    // Written while the reply streams, or after its content and before the
+    // result, a steer is not taken into the turn. The turn ends first; then
+    // Claude Code starts a turn of its own for the steer, announced by the
+    // steer's `started` and a system/init, and that turn's result names it.
+    for name in ["steer_during_model_request", "steer_before_result"] {
+        let (prompts, out) = (prompt_uuids(name), output_values(name));
+        let (first, steer) = (&prompts[0], &prompts[1]);
+        let results = turn_results(&out);
+        assert_eq!(results.len(), 2, "{name}");
+        assert_eq!(&results[0].1, first, "{name}");
+        assert_eq!(&results[1].1, steer, "{name}");
+        let queued = lifecycle(&out, steer, "queued").expect("queued");
+        let started = lifecycle(&out, steer, "started").expect("started");
+        assert!(queued < results[0].0 && results[0].0 < started, "{name}");
+        let init_after = out[started..results[1].0]
+            .iter()
+            .any(|v| v["type"] == "system" && v["subtype"] == "init");
+        assert!(init_after, "{name}");
+        let completed = lifecycle(&out, steer, "completed").expect("completed");
+        assert!(completed > results[1].0, "{name}");
+    }
+
+    // An interrupt does not drop a queued steer. Its receipt lists the steer
+    // as still queued, the interrupted prompt is reported cancelled, and the
+    // steer then runs as a turn of its own.
+    let name = "steer_then_interrupt";
+    let (prompts, out) = (prompt_uuids(name), output_values(name));
+    let (first, steer) = (&prompts[0], &prompts[1]);
+    let receipt = out
+        .iter()
+        .find(|v| v["type"] == "control_response" && v["response"]["request_id"] == "interrupt-1")
+        .expect("the interrupt's answer");
+    assert_eq!(
+        receipt["response"]["response"]["still_queued"],
+        serde_json::json!([steer])
+    );
+    let results = turn_results(&out);
+    assert_eq!(results.len(), 2);
+    assert_eq!(out[results[0].0]["subtype"], "error_during_execution");
+    assert_eq!(&results[0].1, first);
+    assert_eq!(&results[1].1, steer);
+    let cancelled = lifecycle(&out, first, "cancelled").expect("cancelled");
+    let started = lifecycle(&out, steer, "started").expect("started");
+    assert!(results[0].0 < cancelled && cancelled < started);
+
+    // queued_turn_count on a result is not a signal: it was 0 on every
+    // result, including the ones written while a steer was queued.
+    for name in [
+        "steer_during_model_request",
+        "steer_before_result",
+        "steer_then_interrupt",
+    ] {
+        let out = output_values(name);
+        for (i, _) in turn_results(&out) {
+            assert_eq!(out[i]["queued_turn_count"], 0, "{name}");
+        }
+    }
+}
