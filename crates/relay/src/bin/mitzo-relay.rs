@@ -1,7 +1,7 @@
 //! `mitzo-relay`: run one session's relay as a child of the kernel.
 //!
 //! ```text
-//! mitzo-relay --name NAME [--provider anthropic|openai] [--base-url URL]
+//! mitzo-relay --name NAME [--provider anthropic|openai-chat] [--base-url URL]
 //!     --model ID [--model ID ...] [--profile NAME]
 //!     [--answer-timeout SECONDS] [--access-log PATH]
 //! ```
@@ -10,7 +10,7 @@
 //! credential form. The base URL (default the provider's public address) is
 //! `https://host[:port][/prefix]`, with no user information, query or
 //! fragment; the kernel passes it from the account's custodian, never from
-//! the session. An `openai` relay takes exactly one `--model` and no
+//! the session. An `openai-chat` relay takes exactly one `--model` and no
 //! profile.
 //!
 //! The relay keeps no budget: it asks its host before every forward, over
@@ -28,7 +28,7 @@
 //!
 //! ```text
 //! mitzo-relay-enrolment 1
-//! kind oauth-bearer|api-key
+//! kind anthropic-api-key|anthropic-oauth|openai-api-key
 //! expires-at UNIX-SECONDS|none
 //! stand-in 64-LOWER-HEX
 //! credential VALUE
@@ -73,7 +73,7 @@ struct Args {
     access_log: Option<String>,
 }
 
-const USAGE: &str = "mitzo-relay --name NAME [--provider anthropic|openai] [--base-url URL] \
+const USAGE: &str = "mitzo-relay --name NAME [--provider anthropic|openai-chat] [--base-url URL] \
 --model ID [--model ID ...] [--profile NAME] [--answer-timeout SECONDS] [--access-log PATH]";
 
 fn usage(code: &str) -> ExitCode {
@@ -137,7 +137,7 @@ fn parse_args() -> Result<Args, &'static str> {
     if policy.models.is_empty() {
         return Err("usage_model_missing");
     }
-    if provider == Provider::OpenAi {
+    if provider == Provider::OpenAiChat {
         // The compiled profiles record what a harness sends to Anthropic.
         if profile_set {
             return Err("usage_profile_provider_mismatch");

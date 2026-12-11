@@ -15,31 +15,44 @@ pub const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 
 const OAUTH_PREFIX: &str = "sk-ant-oat";
 const API_KEY_PREFIX: &str = "sk-ant-api";
+const ANTHROPIC_PREFIX: &str = "sk-ant-";
 
-/// How the credential is presented upstream. Always declared at enrolment;
-/// never inferred from the value.
+/// The kind of account a credential belongs to. Always declared at
+/// enrolment, never inferred from the value. The kind alone fixes how the
+/// credential is sent; which providers accept it is a separate check
+/// ([`crate::Provider::credential_kinds`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CredentialKind {
-    /// `authorization: Bearer <token>`, plus the provider's OAuth beta flag.
-    OAuthBearer,
-    /// `x-api-key: <key>`.
-    ApiKey,
+    /// An Anthropic API key, sent as `x-api-key: <key>`.
+    AnthropicApiKey,
+    /// A Claude subscription's long-lived token, sent as `authorization:
+    /// Bearer <token>` with the provider's OAuth beta flag. No refresh.
+    AnthropicOauth,
+    /// An OpenAI API key, sent as `authorization: Bearer <key>`.
+    OpenAiApiKey,
 }
 
 impl CredentialKind {
-    /// Parse the enrolment spelling: `oauth-bearer` or `api-key`. Nothing else.
+    pub const ALL: [CredentialKind; 3] = [
+        CredentialKind::AnthropicApiKey,
+        CredentialKind::AnthropicOauth,
+        CredentialKind::OpenAiApiKey,
+    ];
+
+    /// Parse the enrolment spelling: `anthropic-api-key`, `anthropic-oauth`
+    /// or `openai-api-key`. Nothing else.
     pub fn parse(s: &str) -> Result<Self, EnrolError> {
-        match s {
-            "oauth-bearer" => Ok(Self::OAuthBearer),
-            "api-key" => Ok(Self::ApiKey),
-            _ => Err(EnrolError::UnknownKind),
-        }
+        Self::ALL
+            .into_iter()
+            .find(|k| k.as_str() == s)
+            .ok_or(EnrolError::UnknownKind)
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::OAuthBearer => "oauth-bearer",
-            Self::ApiKey => "api-key",
+            Self::AnthropicApiKey => "anthropic-api-key",
+            Self::AnthropicOauth => "anthropic-oauth",
+            Self::OpenAiApiKey => "openai-api-key",
         }
     }
 }
@@ -76,7 +89,9 @@ impl EnrolError {
 impl fmt::Display for EnrolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let why = match self {
-            Self::UnknownKind => "credential kind must be declared as oauth-bearer or api-key",
+            Self::UnknownKind => {
+                "credential kind must be declared as anthropic-api-key, anthropic-oauth or openai-api-key"
+            }
             Self::Empty => "credential is empty",
             Self::Malformed => "credential contains whitespace, control or non-ASCII bytes",
             Self::TooShort => "credential is too short",
@@ -158,8 +173,10 @@ impl Credential {
         }
         // Consistency check only: refuse a contradiction, never infer a kind.
         let contradicts = match kind {
-            CredentialKind::OAuthBearer => buf.starts_with(API_KEY_PREFIX.as_bytes()),
-            CredentialKind::ApiKey => buf.starts_with(OAUTH_PREFIX.as_bytes()),
+            CredentialKind::AnthropicOauth => buf.starts_with(API_KEY_PREFIX.as_bytes()),
+            CredentialKind::AnthropicApiKey => buf.starts_with(OAUTH_PREFIX.as_bytes()),
+            // An Anthropic credential is never sent to another provider.
+            CredentialKind::OpenAiApiKey => buf.starts_with(ANTHROPIC_PREFIX.as_bytes()),
         };
         if contradicts {
             return Err(EnrolError::KindMismatch);
@@ -226,10 +243,13 @@ mod tests {
     #[test]
     fn kind_spelling_is_exact() {
         assert_eq!(
-            CredentialKind::parse("oauth-bearer"),
-            Ok(CredentialKind::OAuthBearer)
+            CredentialKind::parse("anthropic-oauth"),
+            Ok(CredentialKind::AnthropicOauth)
         );
-        assert_eq!(CredentialKind::parse("api-key"), Ok(CredentialKind::ApiKey));
+        assert_eq!(
+            CredentialKind::parse("anthropic-api-key"),
+            Ok(CredentialKind::AnthropicApiKey)
+        );
         for bad in [
             "",
             "oauth",
@@ -249,7 +269,7 @@ mod tests {
 
     #[test]
     fn refuses_empty_and_blank() {
-        let k = CredentialKind::ApiKey;
+        let k = CredentialKind::AnthropicApiKey;
         assert_eq!(enrol(k, b"", None).unwrap_err(), EnrolError::Empty);
         assert_eq!(enrol(k, b"\n", None).unwrap_err(), EnrolError::Empty);
         assert_eq!(enrol(k, b"\r\n", None).unwrap_err(), EnrolError::Empty);
@@ -258,7 +278,7 @@ mod tests {
 
     #[test]
     fn refuses_malformed_and_out_of_range_lengths() {
-        let k = CredentialKind::OAuthBearer;
+        let k = CredentialKind::AnthropicOauth;
         assert_eq!(
             enrol(k, b"abcdefghij klmnopqrstu", None).unwrap_err(),
             EnrolError::Malformed
@@ -289,7 +309,7 @@ mod tests {
     #[test]
     fn strips_exactly_one_trailing_newline() {
         let c = enrol(
-            CredentialKind::ApiKey,
+            CredentialKind::AnthropicApiKey,
             b"abcdefghijklmnopqrstuvwxyz\r\n",
             None,
         )
@@ -302,34 +322,38 @@ mod tests {
         // No recognised prefix: accepted as whichever kind was declared.
         let v = b"plain-value-with-no-provider-prefix";
         assert_eq!(
-            enrol(CredentialKind::ApiKey, v, None).unwrap().kind(),
-            CredentialKind::ApiKey
+            enrol(CredentialKind::AnthropicApiKey, v, None)
+                .unwrap()
+                .kind(),
+            CredentialKind::AnthropicApiKey
         );
         assert_eq!(
-            enrol(CredentialKind::OAuthBearer, v, None).unwrap().kind(),
-            CredentialKind::OAuthBearer
+            enrol(CredentialKind::AnthropicOauth, v, None)
+                .unwrap()
+                .kind(),
+            CredentialKind::AnthropicOauth
         );
         // An OAuth-looking value declared as OAuth stays OAuth, and an
         // API-key-looking value declared as an API key stays an API key.
         assert_eq!(
             enrol(
-                CredentialKind::OAuthBearer,
+                CredentialKind::AnthropicOauth,
                 b"sk-ant-oat01-xxxxxxxxxxxxxxxx",
                 None
             )
             .unwrap()
             .kind(),
-            CredentialKind::OAuthBearer
+            CredentialKind::AnthropicOauth
         );
         assert_eq!(
             enrol(
-                CredentialKind::ApiKey,
+                CredentialKind::AnthropicApiKey,
                 b"sk-ant-api03-xxxxxxxxxxxxxxxx",
                 None
             )
             .unwrap()
             .kind(),
-            CredentialKind::ApiKey
+            CredentialKind::AnthropicApiKey
         );
     }
 
@@ -337,7 +361,7 @@ mod tests {
     fn refuses_a_prefix_that_contradicts_the_declared_kind() {
         assert_eq!(
             enrol(
-                CredentialKind::ApiKey,
+                CredentialKind::AnthropicApiKey,
                 b"sk-ant-oat01-xxxxxxxxxxxxxxxx",
                 None
             )
@@ -346,7 +370,7 @@ mod tests {
         );
         assert_eq!(
             enrol(
-                CredentialKind::OAuthBearer,
+                CredentialKind::AnthropicOauth,
                 b"sk-ant-api03-xxxxxxxxxxxxxxxx",
                 None
             )
@@ -357,7 +381,7 @@ mod tests {
 
     #[test]
     fn refuses_expired_and_nearly_expired() {
-        let k = CredentialKind::OAuthBearer;
+        let k = CredentialKind::AnthropicOauth;
         let v = b"abcdefghijklmnopqrstuvwxyz";
         assert_eq!(
             enrol(k, v, Some(now() - Duration::from_secs(1))).unwrap_err(),
@@ -375,9 +399,9 @@ mod tests {
     #[test]
     fn debug_and_errors_never_show_the_value() {
         let secret = "sk-ant-oat01-SECRETSECRETSECRET";
-        let c = enrol(CredentialKind::OAuthBearer, secret.as_bytes(), None).unwrap();
+        let c = enrol(CredentialKind::AnthropicOauth, secret.as_bytes(), None).unwrap();
         assert!(!format!("{c:?}").contains("SECRET"));
-        let e = enrol(CredentialKind::ApiKey, secret.as_bytes(), None).unwrap_err();
+        let e = enrol(CredentialKind::AnthropicApiKey, secret.as_bytes(), None).unwrap_err();
         assert!(!format!("{e} {e:?}").contains("SECRET"));
     }
 }

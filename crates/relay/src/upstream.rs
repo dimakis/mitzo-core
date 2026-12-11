@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-/// The provider's OAuth beta flag, added for [`CredentialKind::OAuthBearer`].
+/// The provider's OAuth beta flag, added for [`CredentialKind::AnthropicOauth`].
 pub const OAUTH_BETA: &str = "oauth-2025-04-20";
 
 /// Whether an agent header is dropped here: the relay consumes it, or (for
@@ -112,7 +112,6 @@ pub(crate) struct Forwarded {
 /// Build the upstream request head. It contains the credential, so it is
 /// zeroed on drop and never formatted into any message.
 fn build_head(
-    provider: Provider,
     head: &RequestHead,
     target: &str,
     upstream: &Upstream,
@@ -155,15 +154,15 @@ fn build_head(
         out.extend_from_slice(v.as_bytes());
         out.extend_from_slice(b"\r\n");
     }
-    match (provider, cred.kind()) {
-        // OpenAI takes an API key as a bearer token. The relay refuses to
-        // start an OpenAI relay with any other kind.
-        (Provider::OpenAi, _) => {
+    // The kind alone fixes how the credential is sent. Whether the
+    // provider accepts the kind was checked when the relay started.
+    match cred.kind() {
+        CredentialKind::OpenAiApiKey => {
             out.extend_from_slice(b"authorization: Bearer ");
             out.extend_from_slice(cred.secret().as_bytes());
             out.extend_from_slice(b"\r\n");
         }
-        (Provider::Anthropic, CredentialKind::OAuthBearer) => {
+        CredentialKind::AnthropicOauth => {
             out.extend_from_slice(b"authorization: Bearer ");
             out.extend_from_slice(cred.secret().as_bytes());
             out.extend_from_slice(b"\r\n");
@@ -171,7 +170,7 @@ fn build_head(
                 betas.push(OAUTH_BETA.to_string());
             }
         }
-        (Provider::Anthropic, CredentialKind::ApiKey) => {
+        CredentialKind::AnthropicApiKey => {
             out.extend_from_slice(b"x-api-key: ");
             out.extend_from_slice(cred.secret().as_bytes());
             out.extend_from_slice(b"\r\n");
@@ -224,7 +223,6 @@ fn parse_status(head: &[u8]) -> Option<u16> {
 /// Forward one request and stream the response to the agent.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn forward(
-    provider: Provider,
     agent: &mut TcpStream,
     head: &RequestHead,
     target: &str,
@@ -264,7 +262,7 @@ pub(crate) fn forward(
     }
     let mut tls = rustls::StreamOwned::new(conn, sock);
 
-    let request_head = build_head(provider, head, target, upstream, cred, body.len());
+    let request_head = build_head(head, target, upstream, cred, body.len());
     let sent = tls
         .write_all(&request_head)
         .and_then(|_| tls.write_all(body))

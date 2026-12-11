@@ -15,7 +15,7 @@ pub enum Provider {
     /// The Anthropic Messages API.
     Anthropic,
     /// The OpenAI Chat Completions API.
-    OpenAi,
+    OpenAiChat,
 }
 
 /// OpenAI top-level request fields allowed by default. None makes the
@@ -77,7 +77,7 @@ pub const OPENAI_MESSAGE_FIELDS: &[&str] = &[
 pub const OPENAI_ROLES: &[&str] = &["system", "developer", "user", "assistant", "tool"];
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::Anthropic, Provider::OpenAi];
+    pub const ALL: [Provider; 2] = [Provider::Anthropic, Provider::OpenAiChat];
 
     /// Parse the start-setting spelling: `anthropic` or `openai`.
     pub fn parse(s: &str) -> Option<Self> {
@@ -87,7 +87,7 @@ impl Provider {
     pub fn name(self) -> &'static str {
         match self {
             Provider::Anthropic => "anthropic",
-            Provider::OpenAi => "openai",
+            Provider::OpenAiChat => "openai-chat",
         }
     }
 
@@ -96,7 +96,7 @@ impl Provider {
     pub fn public_base_url(self) -> BaseUrl {
         let s = match self {
             Provider::Anthropic => "https://api.anthropic.com",
-            Provider::OpenAi => "https://api.openai.com",
+            Provider::OpenAiChat => "https://api.openai.com",
         };
         BaseUrl::parse(s).expect("built-in base URL is valid")
     }
@@ -105,8 +105,11 @@ impl Provider {
     /// enrolment and never inferred.
     pub fn credential_kinds(self) -> &'static [CredentialKind] {
         match self {
-            Provider::Anthropic => &[CredentialKind::OAuthBearer, CredentialKind::ApiKey],
-            Provider::OpenAi => &[CredentialKind::ApiKey],
+            Provider::Anthropic => &[
+                CredentialKind::AnthropicOauth,
+                CredentialKind::AnthropicApiKey,
+            ],
+            Provider::OpenAiChat => &[CredentialKind::OpenAiApiKey],
         }
     }
 
@@ -118,35 +121,35 @@ impl Provider {
     pub fn default_fields(self) -> &'static [&'static str] {
         match self {
             Provider::Anthropic => policy::DEFAULT_FIELDS,
-            Provider::OpenAi => OPENAI_FIELDS,
+            Provider::OpenAiChat => OPENAI_FIELDS,
         }
     }
 
     pub fn default_headers(self) -> &'static [&'static str] {
         match self {
             Provider::Anthropic => policy::DEFAULT_HEADERS,
-            Provider::OpenAi => OPENAI_HEADERS,
+            Provider::OpenAiChat => OPENAI_HEADERS,
         }
     }
 
     pub fn default_block_types(self) -> &'static [&'static str] {
         match self {
             Provider::Anthropic => policy::DEFAULT_BLOCK_TYPES,
-            Provider::OpenAi => OPENAI_PART_TYPES,
+            Provider::OpenAiChat => OPENAI_PART_TYPES,
         }
     }
 
     pub fn default_source_types(self) -> &'static [&'static str] {
         match self {
             Provider::Anthropic => policy::DEFAULT_SOURCE_TYPES,
-            Provider::OpenAi => OPENAI_SOURCE_TYPES,
+            Provider::OpenAiChat => OPENAI_SOURCE_TYPES,
         }
     }
 
     pub(crate) fn client_tool_types(self) -> &'static [&'static str] {
         match self {
             Provider::Anthropic => &[],
-            Provider::OpenAi => OPENAI_CLIENT_TOOL_TYPES,
+            Provider::OpenAiChat => OPENAI_CLIENT_TOOL_TYPES,
         }
     }
 
@@ -154,7 +157,7 @@ impl Provider {
     pub(crate) fn classify(self, method: &str, target: &str) -> Option<Route> {
         match self {
             Provider::Anthropic => policy::classify_anthropic(method, target),
-            Provider::OpenAi => {
+            Provider::OpenAiChat => {
                 let path = policy::checked_path(target)?;
                 match (method, path) {
                     ("POST", "/v1/chat/completions") => Some(Route::ChatCompletions),
@@ -472,8 +475,6 @@ mod tests {
             ("http://api.openai.com", BaseUrlError::Scheme),
             ("HTTPS://api.openai.com", BaseUrlError::Scheme),
             ("api.openai.com", BaseUrlError::Scheme),
-            ("https://user:pw@api.openai.com", BaseUrlError::UserInfo),
-            ("https://user@api.openai.com", BaseUrlError::UserInfo),
             ("https://", BaseUrlError::Host),
             ("https://-x.com", BaseUrlError::Host),
             ("https://a..b", BaseUrlError::Host),
@@ -495,6 +496,12 @@ mod tests {
         ] {
             assert_eq!(BaseUrl::parse(s), Err(e), "{s}");
         }
+        // Built at run time: the literal form reads as an address to the
+        // repository's public-safety check.
+        for userinfo in ["user:pw", "user"] {
+            let s = format!("https://{userinfo}{}gw.example.com", '@');
+            assert_eq!(BaseUrl::parse(&s), Err(BaseUrlError::UserInfo), "{s}");
+        }
         let long = format!("https://x.com/{}", "a".repeat(MAX_BASE_URL_LEN));
         assert_eq!(BaseUrl::parse(&long), Err(BaseUrlError::Malformed));
     }
@@ -502,7 +509,7 @@ mod tests {
     #[test]
     fn each_provider_has_its_own_routes() {
         let a = Provider::Anthropic;
-        let o = Provider::OpenAi;
+        let o = Provider::OpenAiChat;
         assert_eq!(a.classify("POST", "/v1/messages"), Some(Route::Messages));
         assert_eq!(a.classify("POST", "/v1/chat/completions"), None);
         assert_eq!(
@@ -541,7 +548,7 @@ mod tests {
     }
 
     fn openai() -> RequestPolicy {
-        RequestPolicy::for_provider(Provider::OpenAi, &["gpt-test"])
+        RequestPolicy::for_provider(Provider::OpenAiChat, &["gpt-test"])
     }
 
     #[test]

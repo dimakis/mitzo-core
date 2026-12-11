@@ -121,7 +121,7 @@ fn serves_after_a_piped_enrolment_and_stops_when_the_pipe_closes() {
     let mut child = spawn(&args);
     let mut stdin = child.stdin.take().unwrap();
     stdin
-        .write_all(enrolment("oauth-bearer", "none", &si, SECRET).as_bytes())
+        .write_all(enrolment("anthropic-oauth", "none", &si, SECRET).as_bytes())
         .unwrap();
     stdin.flush().unwrap();
 
@@ -202,11 +202,11 @@ fn refuses_invalid_enrolments_without_echoing_them() {
     let si = stand_in();
     let cases: Vec<(String, &str)> = vec![
         (
-            enrolment("oauth-bearer", "none", &si, ""),
+            enrolment("anthropic-oauth", "none", &si, ""),
             "credential_empty",
         ),
         (
-            enrolment("oauth-bearer", "none", &si, " "),
+            enrolment("anthropic-oauth", "none", &si, " "),
             "credential_malformed",
         ),
         (
@@ -214,28 +214,33 @@ fn refuses_invalid_enrolments_without_echoing_them() {
             "credential_kind_unknown",
         ),
         (
-            enrolment("api-key", "none", &si, "sk-ant-oat01-mispasted-value-zz"),
+            enrolment(
+                "anthropic-api-key",
+                "none",
+                &si,
+                "sk-ant-oat01-mispasted-value-zz",
+            ),
             "credential_kind_mismatch",
         ),
         (
-            enrolment("oauth-bearer", "1000", &si, SECRET),
+            enrolment("anthropic-oauth", "1000", &si, SECRET),
             "credential_expired",
         ),
         (
-            enrolment("oauth-bearer", "soon", &si, SECRET),
+            enrolment("anthropic-oauth", "soon", &si, SECRET),
             "enrolment_syntax",
         ),
         // Too far in the future to represent: refused, not a panic.
         (
-            enrolment("oauth-bearer", &u64::MAX.to_string(), &si, SECRET),
+            enrolment("anthropic-oauth", &u64::MAX.to_string(), &si, SECRET),
             "enrolment_syntax",
         ),
         (
-            enrolment("oauth-bearer", "99999999999999999999", &si, SECRET),
+            enrolment("anthropic-oauth", "99999999999999999999", &si, SECRET),
             "enrolment_syntax",
         ),
         (
-            enrolment("oauth-bearer", "none", "not-a-stand-in", SECRET),
+            enrolment("anthropic-oauth", "none", "not-a-stand-in", SECRET),
             "stand_in_invalid",
         ),
         (
@@ -246,7 +251,7 @@ fn refuses_invalid_enrolments_without_echoing_them() {
         ),
         (
             format!(
-                "mitzo-relay-enrolment 1\nkind api-key\nexpires-at none\nstand-in {si}\ncredential {SECRET}\n"
+                "mitzo-relay-enrolment 1\nkind anthropic-api-key\nexpires-at none\nstand-in {si}\ncredential {SECRET}\n"
             ),
             "enrolment_syntax",
         ),
@@ -265,7 +270,11 @@ fn refuses_invalid_enrolments_without_echoing_them() {
 fn refuses_an_enrolment_that_is_not_on_a_pipe() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("enrolment");
-    std::fs::write(&path, enrolment("api-key", "none", &stand_in(), SECRET)).unwrap();
+    std::fs::write(
+        &path,
+        enrolment("anthropic-api-key", "none", &stand_in(), SECRET),
+    )
+    .unwrap();
     let child = Command::new(BIN)
         .args(ARGS)
         .stdin(std::fs::File::open(&path).unwrap())
@@ -309,7 +318,7 @@ fn only_a_named_profile_widens_the_default_deny_policy() {
         let mut child = spawn(&args);
         let mut stdin = child.stdin.take().unwrap();
         stdin
-            .write_all(enrolment("api-key", "none", &si, SECRET).as_bytes())
+            .write_all(enrolment("anthropic-api-key", "none", &si, SECRET).as_bytes())
             .unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let (port, _) = read_ready(&mut stdout);
@@ -404,16 +413,16 @@ impl Running {
     fn start(extra: &[&str]) -> Running {
         let mut args = ARGS.to_vec();
         args.extend_from_slice(extra);
-        Self::start_with(&args, SECRET)
+        Self::start_with(&args, "anthropic-api-key", SECRET)
     }
 
-    /// Start with exactly these arguments and an API-key enrolment.
-    fn start_with(args: &[&str], secret: &str) -> Running {
+    /// Start with exactly these arguments and an enrolment of this kind.
+    fn start_with(args: &[&str], kind: &str, secret: &str) -> Running {
         let si = stand_in();
         let mut child = spawn(args);
         let mut stdin = child.stdin.take().unwrap();
         stdin
-            .write_all(enrolment("api-key", "none", &si, secret).as_bytes())
+            .write_all(enrolment(kind, "none", &si, secret).as_bytes())
             .unwrap();
         stdin.flush().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
@@ -552,7 +561,7 @@ fn concurrent_asks_reach_the_host_in_order_through_host_end() {
     let mut child = spawn(ARGS);
     let mut stdin = child.stdin.take().unwrap();
     stdin
-        .write_all(enrolment("api-key", "none", &si, SECRET).as_bytes())
+        .write_all(enrolment("anthropic-api-key", "none", &si, SECRET).as_bytes())
         .unwrap();
     stdin.flush().unwrap();
     let sink = AnswerSink::new(stdin);
@@ -636,17 +645,24 @@ fn the_provider_and_its_base_url_are_checked_start_settings() {
     let with_userinfo = format!("https://u:p{}gw.example.com", '@');
     let cases: Vec<(Vec<&str>, &str)> = vec![
         (vec!["--provider", "OpenAI"], "usage_provider_unknown"),
+        // The provider names its wire API; there is no bare "openai".
+        (vec!["--provider", "openai"], "usage_provider_unknown"),
         (vec!["--provider", "vertex"], "usage_provider_unknown"),
         (
-            vec!["--provider", "openai", "--provider", "openai"],
+            vec!["--provider", "openai-chat", "--provider", "openai-chat"],
             "usage_provider_repeated",
         ),
         (
-            vec!["--provider", "openai", "--model", "m2"],
+            vec!["--provider", "openai-chat", "--model", "m2"],
             "usage_model_not_one",
         ),
         (
-            vec!["--provider", "openai", "--profile", "claude-code-2.1.322"],
+            vec![
+                "--provider",
+                "openai-chat",
+                "--profile",
+                "claude-code-2.1.322",
+            ],
             "usage_profile_provider_mismatch",
         ),
         (
@@ -683,15 +699,40 @@ fn the_provider_and_its_base_url_are_checked_start_settings() {
             "--name",
             "oa",
             "--provider",
-            "openai",
+            "openai-chat",
             "--base-url",
             "https://gateway.example.com/openai",
             "--model",
             "gpt-test",
         ],
+        "openai-api-key",
         "relay-test-openai-key-EEEE-zz",
     );
     let (code, rest, err) = r.stop();
     assert_eq!(code, 0, "{err}");
     assert_eq!(final_frame(&rest).asks, 0);
+}
+
+#[test]
+fn a_kind_the_provider_does_not_take_will_not_start() {
+    let si = stand_in();
+    for (provider, kind, model) in [
+        ("openai-chat", "anthropic-api-key", "gpt-test"),
+        ("openai-chat", "anthropic-oauth", "gpt-test"),
+        ("anthropic", "openai-api-key", "m"),
+    ] {
+        let (exit, out, err) = refused_with(
+            &["--name", "x", "--provider", provider, "--model", model],
+            &enrolment(kind, "none", &si, "relay-test-credential-value-KKKK-zz"),
+        );
+        assert_eq!(exit, 3, "{provider} {kind}: {err}");
+        assert!(err.contains("credential_kind_not_supported"), "{err}");
+        assert!(out.is_empty());
+    }
+    // The old spellings are gone, not aliased.
+    for kind in ["api-key", "oauth-bearer"] {
+        let (exit, _, err) = refused_with(ARGS, &enrolment(kind, "none", &si, SECRET));
+        assert_eq!(exit, 2, "{kind}");
+        assert!(err.contains("credential_kind_unknown"), "{kind}: {err}");
+    }
 }

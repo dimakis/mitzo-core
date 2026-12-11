@@ -454,7 +454,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
-            kind: CredentialKind::OAuthBearer,
+            kind: CredentialKind::AnthropicOauth,
             secret: OAUTH_SECRET,
             expires_at: None,
             budget: 100,

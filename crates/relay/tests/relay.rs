@@ -144,7 +144,7 @@ fn oauth_kind_is_sent_as_bearer_with_the_oauth_beta() {
 #[test]
 fn api_key_kind_is_sent_as_x_api_key() {
     let f = fixture(Options {
-        kind: CredentialKind::ApiKey,
+        kind: CredentialKind::AnthropicApiKey,
         secret: API_KEY_SECRET,
         ..Default::default()
     });
@@ -168,8 +168,8 @@ fn api_key_kind_is_sent_as_x_api_key() {
 fn the_declared_kind_wins_over_the_value_text() {
     // A value that looks like neither kind is sent exactly as declared.
     for (kind, header) in [
-        (CredentialKind::ApiKey, "x-api-key"),
-        (CredentialKind::OAuthBearer, "authorization"),
+        (CredentialKind::AnthropicApiKey, "x-api-key"),
+        (CredentialKind::AnthropicOauth, "authorization"),
     ] {
         let f = fixture(Options {
             kind,
@@ -219,7 +219,7 @@ fn an_expired_credential_is_refused_at_bind_and_at_request_time() {
     let stub = Stub::start();
     let start_clock = ManualClock::new();
     let cred = mitzo_relay::Credential::enrol(
-        CredentialKind::OAuthBearer,
+        CredentialKind::AnthropicOauth,
         OAUTH_SECRET.as_bytes(),
         Some(start_clock.now_plus(Duration::from_secs(120))),
         mitzo_relay::Clock::now(&*start_clock),
@@ -245,19 +245,22 @@ fn enrolment_refuses_empty_blank_and_contradicting_values() {
     use mitzo_relay::{Credential, EnrolError};
     let now = std::time::SystemTime::now();
     let e = |k, v: &str| Credential::enrol(k, v.as_bytes(), None, now).unwrap_err();
-    assert_eq!(e(CredentialKind::ApiKey, ""), EnrolError::Empty);
-    assert_eq!(e(CredentialKind::OAuthBearer, "\n"), EnrolError::Empty);
+    assert_eq!(e(CredentialKind::AnthropicApiKey, ""), EnrolError::Empty);
+    assert_eq!(e(CredentialKind::AnthropicOauth, "\n"), EnrolError::Empty);
     assert_eq!(
-        e(CredentialKind::ApiKey, "  token with spaces  "),
+        e(CredentialKind::AnthropicApiKey, "  token with spaces  "),
         EnrolError::Malformed
     );
     assert_eq!(
-        e(CredentialKind::ApiKey, "sk-ant-oat01-looks-like-oauth-zz"),
+        e(
+            CredentialKind::AnthropicApiKey,
+            "sk-ant-oat01-looks-like-oauth-zz"
+        ),
         EnrolError::KindMismatch
     );
     assert_eq!(
         e(
-            CredentialKind::OAuthBearer,
+            CredentialKind::AnthropicOauth,
             "sk-ant-api03-looks-like-a-key-zz"
         ),
         EnrolError::KindMismatch
@@ -645,10 +648,10 @@ const CHAT: &str = r#"{"model":"gpt-test","messages":[{"role":"user","content":"
 
 fn openai_fixture(host: Option<Arc<dyn RelayHost>>) -> Fixture {
     fixture(Options {
-        kind: CredentialKind::ApiKey,
+        kind: CredentialKind::OpenAiApiKey,
         secret: OPENAI_KEY,
         host,
-        policy: RequestPolicy::for_provider(Provider::OpenAi, &[OPENAI_MODEL]),
+        policy: RequestPolicy::for_provider(Provider::OpenAiChat, &[OPENAI_MODEL]),
         ..Default::default()
     })
 }
@@ -778,7 +781,7 @@ fn a_base_url_prefix_goes_before_every_route() {
     let stub = Stub::start();
     let si = StandIn::generate().unwrap();
     let cred = mitzo_relay::Credential::enrol(
-        CredentialKind::ApiKey,
+        CredentialKind::OpenAiApiKey,
         OPENAI_KEY.as_bytes(),
         None,
         std::time::SystemTime::now(),
@@ -790,7 +793,7 @@ fn a_base_url_prefix_goes_before_every_route() {
         cred,
         stub.upstream_at("/gateway/openai"),
         5,
-        RequestPolicy::for_provider(Provider::OpenAi, &[OPENAI_MODEL]),
+        RequestPolicy::for_provider(Provider::OpenAiChat, &[OPENAI_MODEL]),
     );
     let relay = Relay::bind(cfg, Arc::new(MemoryLog::default()))
         .unwrap()
@@ -837,34 +840,54 @@ fn an_openai_relay_will_not_start_outside_its_rules() {
             Err(e) => e.to_string(),
         }
     };
-    let one = || RequestPolicy::for_provider(Provider::OpenAi, &[OPENAI_MODEL]);
-    assert_eq!(start(CredentialKind::ApiKey, OPENAI_KEY, one()), "started");
+    let one = || RequestPolicy::for_provider(Provider::OpenAiChat, &[OPENAI_MODEL]);
+    assert_eq!(
+        start(CredentialKind::OpenAiApiKey, OPENAI_KEY, one()),
+        "started"
+    );
     // One model, no fallback.
     assert_eq!(
         start(
-            CredentialKind::ApiKey,
+            CredentialKind::OpenAiApiKey,
             OPENAI_KEY,
-            RequestPolicy::for_provider(Provider::OpenAi, &["gpt-a", "gpt-b"])
+            RequestPolicy::for_provider(Provider::OpenAiChat, &["gpt-a", "gpt-b"])
         ),
         "model_allowlist_not_one"
     );
-    // Only an API key, and never an Anthropic one.
-    assert_eq!(
-        start(CredentialKind::OAuthBearer, OPENAI_KEY, one()),
-        "credential_kind_not_supported"
-    );
+    // Only an OpenAI key: neither Anthropic kind is accepted.
+    for kind in [
+        CredentialKind::AnthropicApiKey,
+        CredentialKind::AnthropicOauth,
+    ] {
+        assert_eq!(
+            start(kind, OPENAI_KEY, one()),
+            "credential_kind_not_supported"
+        );
+    }
+    // And an OpenAI key cannot start an Anthropic relay.
     assert_eq!(
         start(
-            CredentialKind::ApiKey,
-            "sk-ant-api03-not-for-openai-zz",
-            one()
+            CredentialKind::OpenAiApiKey,
+            OPENAI_KEY,
+            RequestPolicy::new(&["test-model-a"])
         ),
-        "credential_provider_mismatch"
+        "credential_kind_not_supported"
+    );
+    // An Anthropic value cannot even be enrolled as an OpenAI key.
+    assert_eq!(
+        mitzo_relay::Credential::enrol(
+            CredentialKind::OpenAiApiKey,
+            "sk-ant-api03-not-for-openai-zz".as_bytes(),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap_err(),
+        mitzo_relay::EnrolError::KindMismatch
     );
     // No Anthropic betas, so no Claude Code profile.
     assert_eq!(
         start(
-            CredentialKind::ApiKey,
+            CredentialKind::OpenAiApiKey,
             OPENAI_KEY,
             one().apply(&mitzo_relay::policy::CLAUDE_CODE_2_1_322)
         ),
@@ -1655,7 +1678,7 @@ fn a_profile_forwards_exactly_the_headers_it_lists() {
 fn relay_to(upstream: mitzo_relay::Upstream) -> (RelayHandle, StandIn, Arc<MemoryLog>) {
     let stand_in = StandIn::generate().unwrap();
     let cred = mitzo_relay::Credential::enrol(
-        CredentialKind::OAuthBearer,
+        CredentialKind::AnthropicOauth,
         OAUTH_SECRET.as_bytes(),
         None,
         std::time::SystemTime::now(),

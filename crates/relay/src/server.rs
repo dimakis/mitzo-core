@@ -312,16 +312,14 @@ fn check_provider(config: &RelayConfig) -> io::Result<()> {
     if !p.has_betas() && !config.policy.betas.is_empty() {
         return Err(invalid("betas_not_supported"));
     }
-    if p == Provider::OpenAi {
+    if p == Provider::OpenAiChat {
         // One model and no fallback: the session uses the model it was
         // given or fails.
         if config.policy.models.len() != 1 {
             return Err(invalid("model_allowlist_not_one"));
         }
-        // An Anthropic key is never sent to another provider.
-        if config.credential.secret().starts_with("sk-ant-") {
-            return Err(invalid("credential_provider_mismatch"));
-        }
+        // An Anthropic value cannot be enrolled as an OpenAI key at all
+        // (credential_kind_mismatch), so no second check is needed here.
     }
     Ok(())
 }
@@ -558,7 +556,7 @@ fn refuse_named(
             "type": "error",
             "error": {"type": error_type(status), "message": message},
         }),
-        Provider::OpenAi => serde_json::json!({
+        Provider::OpenAiChat => serde_json::json!({
             "error": {
                 "message": message,
                 "type": error_type(status),
@@ -776,7 +774,6 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     }
 
     let fwd = upstream::forward(
-        p,
         sock,
         &head,
         &head.target,

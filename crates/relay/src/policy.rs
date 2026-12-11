@@ -139,7 +139,7 @@ pub struct RequestPolicy {
     /// default lists apply; the lists below only add to them.
     pub provider: Provider,
     /// Model identifiers the session may use. Must not be empty; for
-    /// [`Provider::OpenAi`], exactly one.
+    /// [`Provider::OpenAiChat`], exactly one.
     pub models: Vec<String>,
     /// `anthropic-beta` values the agent may send. Default: none.
     pub betas: Vec<String>,
@@ -566,7 +566,7 @@ impl<'de> serde::de::Visitor<'de> for StrictVisitor {
 pub(crate) fn check_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), Refused> {
     match policy.provider {
         Provider::Anthropic => check_anthropic_body(policy, body),
-        Provider::OpenAi => crate::provider::check_openai_body(policy, body),
+        Provider::OpenAiChat => crate::provider::check_openai_body(policy, body),
     }
 }
 
