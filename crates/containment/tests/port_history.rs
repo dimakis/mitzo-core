@@ -405,16 +405,19 @@ mod mac {
                     .is_some_and(|d| now_ms().saturating_sub(d.3) < 1000),
             format!("recovery {:?}; dialer {alive:?}", rec.map(|r| r.sessions)),
         );
-        let base_err = alive.as_ref().map(|d| d.1).unwrap_or(0);
-        let refused = wait_dial(&w, Duration::from_secs(3), |d| {
-            d.1 >= base_err + 5 && d.2 == format!("err{}", libc::ECONNREFUSED)
-        });
+        // Held without listening, a dial never connects: on Linux it is
+        // refused at once, on macOS it times out (the dialer waits 1 s).
+        let (base_ok, base_err) = alive.as_ref().map(|d| (d.0, d.1)).unwrap_or((0, 0));
+        let failing = wait_dial(&w, Duration::from_secs(8), |d| d.1 >= base_err + 2);
         rep.check(
-            "the old process's dials to its port are refused (nothing listens there)",
-            refused
+            "the old process's dials to its port never connect (nothing listens there)",
+            failing
                 .as_ref()
-                .is_some_and(|d| d.2 == format!("err{}", libc::ECONNREFUSED)),
-            format!("dialer {refused:?}"),
+                .is_some_and(|d| d.1 >= base_err + 2 && d.0 == base_ok),
+            format!(
+                "dialer before {:?}, after {failing:?} (ok count must not rise)",
+                (base_ok, base_err)
+            ),
         );
 
         // A new session: self-test, admission, a reservation.

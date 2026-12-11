@@ -11,8 +11,9 @@
 //!
 //! - [`RelayPorts::rebind`] (step R1, before any session opens): bind every
 //!   quarantined port again, on loopback, **without listening**, and hold it.
-//!   A process of an abandoned launch that dials its old relay is then
-//!   refused, and no program, including a later relay, can be given the port.
+//!   A process of an abandoned launch that dials its old relay then never
+//!   connects (on Linux it is refused at once; on macOS the dial times out),
+//!   and no program, including a later relay, can be given the port.
 //!   The ports that another program had already taken are returned, so the
 //!   kernel can report them with the self-test result; they are never handed
 //!   out here either.
@@ -148,8 +149,8 @@ impl RelayPorts {
     }
 }
 
-/// Bind `127.0.0.1:port` without listening: connections to it are refused, and
-/// no other socket can bind it. On macOS, `SO_REUSEADDR` lets the bind
+/// Bind `127.0.0.1:port` without listening: a dial to it never connects
+/// (refused on Linux, timed out on macOS), and no other socket can bind it. On macOS, `SO_REUSEADDR` lets the bind
 /// succeed while the dead relay's connections linger in TIME_WAIT; there it
 /// never lets another socket share the port.
 fn hold(port: u16) -> io::Result<OwnedFd> {
@@ -239,9 +240,17 @@ mod tests {
         }
         assert_eq!(unbound, vec!["nonsense".to_string()]);
         assert!(ports.holds(p) && ports.is_quarantined(p));
-        // Held, not listening: a dial is refused ...
-        let e = TcpStream::connect(("127.0.0.1", p)).unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused);
+        // Held, not listening: a dial never connects (refused on Linux; on
+        // macOS it times out, so the dial is bounded) ...
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], p));
+        let r = TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2));
+        assert!(
+            matches!(
+                r.as_ref().map_err(io::Error::kind),
+                Err(io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut)
+            ),
+            "{r:?}"
+        );
         // ... and no listener can take it.
         assert!(TcpListener::bind(("127.0.0.1", p)).is_err());
         // A reservation is never the quarantined port.
