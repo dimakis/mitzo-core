@@ -47,6 +47,9 @@ crates/
   harness/            the harness seam: harness kinds, capabilities, launch
                       plans and the neutral command and event set shared by
                       the kernel, the adapters and the admission suites
+  admission/          the launch manifest's admission suites 4 (mediation
+                      matrix) and 5 (full session), per harness kind,
+                      against a scripted stub model: `mitzo-admission`
   journal/            durable append-only record log: checksummed versioned
                       envelopes, explicit flush, honest recovery, fail-stop
                       latch, preallocated reserve, byte-level storage seam
