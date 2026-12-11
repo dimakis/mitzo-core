@@ -86,7 +86,8 @@ fn trace_f2_the_result_write_fails_after_the_provider_returned() {
             rig.provider_msg(ProviderMsg::Result {
                 op,
                 ok: true,
-                content: "done".into()
+                content: "done".into(),
+                not_applied: false,
             }),
             Err(Refusal::StorageFailed)
         );
@@ -112,6 +113,7 @@ fn trace_f2_the_result_write_fails_after_the_provider_returned() {
                     op,
                     ok: true,
                     content: "done".into(),
+                    not_applied: false,
                 })
                 .unwrap();
                 assert_eq!(rig.op_state(op), OpState::Completed);

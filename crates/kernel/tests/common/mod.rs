@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mitzo_journal::FailStop;
 use mitzo_journal::sim::SimStorage;
 use mitzo_kernel::fake::{
-    FakeBackend, FakeHandle, FakePolicy, FakeTransport, Recorder, TransportHandle,
+    FakeBackend, FakeHandle, FakePolicy, FakeRandom, FakeTransport, Recorder, TransportHandle,
 };
 use mitzo_kernel::ids::{
     Generation, InstanceNo, OwnerId, ProviderName, SessionId, SessionRevision, ToolName, TurnId,
@@ -15,7 +15,8 @@ use mitzo_kernel::ids::{
 use mitzo_kernel::log::DataDirLock;
 use mitzo_kernel::op::{ConnectionId, EffectClass, OpId, OpKind, OpState, TurnState};
 use mitzo_kernel::ports::{
-    Dest, HarnessAction, HarnessEvent, Outbound, ProviderAction, ProviderMsg, ToolSpec,
+    Account, Capabilities, Dest, HarnessAction, HarnessEvent, Manifest, Outbound, ProviderAction,
+    ProviderMsg, ToolSpec,
 };
 use mitzo_kernel::record::{Digest, Mode, Receipt, SessionConfig};
 use mitzo_kernel::reserve::ReserveConfig;
@@ -33,7 +34,39 @@ pub fn config(capacity: u64) -> Config {
         owner: OwnerId::new(OWNER),
         capacity,
         reserve: ReserveConfig::default(),
-        admitted_manifests: BTreeSet::from([manifest()]),
+        manifests: BTreeMap::from([(HARNESS.to_owned(), test_manifest(true))]),
+        accounts: BTreeMap::from([
+            (
+                ACCOUNT.to_owned(),
+                Account {
+                    kind: ACCOUNT_KIND.to_owned(),
+                    expired: false,
+                },
+            ),
+            (
+                ACCOUNT_B.to_owned(),
+                Account {
+                    kind: ACCOUNT_KIND.to_owned(),
+                    expired: false,
+                },
+            ),
+            (
+                "old-key".to_owned(),
+                Account {
+                    kind: ACCOUNT_KIND.to_owned(),
+                    expired: true,
+                },
+            ),
+            (
+                "other-kind".to_owned(),
+                Account {
+                    kind: "chatgpt-oauth".to_owned(),
+                    expired: false,
+                },
+            ),
+        ]),
+        services: BTreeMap::from([(ProviderName::new(SERVICE), BTreeSet::from([SessionId(1)]))]),
+        max_id_draws: 4,
         launch_deadline_ms: 10_000,
         tools: tools(),
         providers: BTreeSet::from([ProviderName::new(PROVIDER)]),
@@ -41,13 +74,40 @@ pub fn config(capacity: u64) -> Config {
         native_deadline_ms: NATIVE_DEADLINE,
         cancel_deadline_ms: CANCEL_DEADLINE,
         approval_expiry_ms: APPROVAL_EXPIRY,
-        query_interval_ms: 1_000,
         max_in_flight: 8,
         max_pending_approvals: 4,
     }
 }
 
 pub const PROVIDER: &str = "mitzo";
+pub const SERVICE: &str = "seat";
+pub const HARNESS: &str = "claude-code";
+pub const ACCOUNT: &str = "acct-a";
+pub const ACCOUNT_B: &str = "acct-b";
+pub const ACCOUNT_KIND: &str = "anthropic-api";
+pub const MODEL: &str = "model-a";
+
+/// The test manifest. Revision 20 has `interrupt_stops_tools` off for every
+/// real harness until an admission shows otherwise; most tests here turn it
+/// on to exercise the ordinary row T4, and the tests of the stopping cancel
+/// turn it off.
+pub fn test_manifest(interrupt_stops_tools: bool) -> Manifest {
+    Manifest {
+        digest: manifest(),
+        accounts: BTreeMap::from([(ACCOUNT_KIND.to_owned(), BTreeSet::from([MODEL.to_owned()]))]),
+        capabilities: Capabilities {
+            interrupt_stops_tools,
+            steering: false,
+            resume_across_accounts: false,
+        },
+    }
+}
+
+/// A valid open's configuration, as JSON.
+pub fn open_config() -> Value {
+    json!({"harness": HARNESS, "account": ACCOUNT, "model": MODEL,
+        "instructions": Digest::of(b"instructions"), "mode": "agent", "budget": 1000})
+}
 pub const PROVIDER_DEADLINE: u64 = 5_000;
 pub const NATIVE_DEADLINE: u64 = 10_000;
 pub const CANCEL_DEADLINE: u64 = 3_000;
@@ -95,6 +155,7 @@ pub struct Rig {
     pub events: Recorder,
     pub transport: TransportHandle,
     pub policy: FakePolicy,
+    pub random: FakeRandom,
     pub now: u64,
     pub kernel: Kernel<SimStorage>,
     pub report: StartReport,
@@ -122,6 +183,7 @@ impl Rig {
         let events = Recorder::default();
         let (transport, transport_handle) = FakeTransport::new();
         let policy = FakePolicy::default();
+        let random = FakeRandom::default();
         let (kernel, report) = Kernel::start(
             storage.clone(),
             DataDirLock::simulated(),
@@ -132,6 +194,7 @@ impl Rig {
                 observer: Box::new(events.clone()),
                 transport: Box::new(transport),
                 policy: Box::new(policy.clone()),
+                random: Box::new(random.clone()),
             },
             1_000,
         )?;
@@ -141,6 +204,7 @@ impl Rig {
             events,
             transport: transport_handle,
             policy,
+            random,
             now: 2_000,
             kernel,
             report,
@@ -197,11 +261,13 @@ impl Rig {
 
     pub fn open(&mut self) -> SessionId {
         let cfg = SessionConfig {
-            manifest: manifest(),
+            harness: HARNESS.to_owned(),
+            account: ACCOUNT.to_owned(),
+            model: MODEL.to_owned(),
             instructions: Digest::of(b"instructions"),
             mode: Mode::Agent,
             overrides: BTreeSet::new(),
-            budget: None,
+            budget: 1000,
             grant_expiry: None,
         };
         match self.send(json!({"method": "session.open", "config": cfg})) {
@@ -216,7 +282,7 @@ impl Rig {
     pub fn open_ready(&mut self) -> SessionId {
         let s = self.open();
         let i = self.session(s).instance;
-        self.kernel.launch_ready(s, i, self.now).expect("ready");
+        self.ready(s, i);
         s
     }
 
@@ -441,5 +507,60 @@ impl Rig {
     pub fn approve(&mut self, s: SessionId, op: OpId) -> Result<Answer, Refusal> {
         let a = self.approval(op);
         self.send(json!({"method": "op.approve", "session": s, "op": op, "approval": a}))
+    }
+}
+
+impl Rig {
+    /// Row S2: the adapter reports its whole launch handshake complete.
+    pub fn ready(&mut self, s: SessionId, i: InstanceNo) {
+        self.kernel
+            .harness(s, i, HarnessEvent::Ready, self.now)
+            .expect("ready");
+    }
+
+    /// A kernel whose manifest declares `interrupt_stops_tools` off.
+    pub fn with_interrupt_off() -> Self {
+        let storage = SimStorage::new();
+        Self::start_with_config(storage, |c| {
+            c.manifests.insert(HARNESS.to_owned(), test_manifest(false));
+        })
+    }
+
+    pub fn start_with_config(storage: SimStorage, f: impl FnOnce(&mut Config)) -> Self {
+        let events = Recorder::default();
+        let (transport, transport_handle) = FakeTransport::new();
+        let policy = FakePolicy::default();
+        let random = FakeRandom::default();
+        let (backend, handle) = FakeBackend::new();
+        let mut cfg = config(ROOMY);
+        f(&mut cfg);
+        let (kernel, report) = Kernel::start(
+            storage.clone(),
+            DataDirLock::simulated(),
+            FailStop::isolated(),
+            cfg,
+            Ports {
+                backend: Box::new(backend),
+                observer: Box::new(events.clone()),
+                transport: Box::new(transport),
+                policy: Box::new(policy.clone()),
+                random: Box::new(random.clone()),
+            },
+            1_000,
+        )
+        .expect("starts");
+        Self {
+            storage,
+            backend: handle,
+            events,
+            transport: transport_handle,
+            policy,
+            random,
+            now: 2_000,
+            kernel,
+            report,
+            capacity: ROOMY,
+            next_id: 0,
+        }
     }
 }

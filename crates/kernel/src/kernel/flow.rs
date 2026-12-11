@@ -10,17 +10,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use mitzo_journal::Storage;
 
 use super::{Diagnostic, Kernel, bounded};
-use crate::admission::{Answer, Command, Refusal};
+use crate::admission::{Answer, Caller, Command, Refusal};
 use crate::ids::{InstanceNo, ProviderName, SessionId, ToolName, TurnId};
 use crate::op::{
     ApprovalId, BoundedResult, CancelCause, ConnectionId, DenyReason, OpId, OpKind, OpState,
     Origin, QueryAnswer, ReportKind, TurnCancelCause, TurnEndReason, TurnState, UnknownReason,
 };
 use crate::ports::{
-    Decision, Delivery, DenyCode, Dest, HarnessAction, HarnessEvent, Outbound, PolicyView,
-    ProviderAction, ProviderMsg, ToolSpec,
+    Capabilities, Decision, Delivery, DenyCode, Dest, HarnessAction, HarnessEvent, Outbound,
+    PolicyView, ProviderAction, ProviderMsg, ToolSpec,
 };
-use crate::record::{Digest, Receipt, Record, StopCause};
+use crate::record::{Digest, PendingSeed, Receipt, Record, Setter, StartKind, StopCause};
 use crate::state::{Operation, SessionState};
 
 /// What a row that removes operations' reasons to be sent must do after its
@@ -33,6 +33,18 @@ struct Gone {
     taken_back: Vec<OpId>,
     /// Row 14: K operations whose invoke had left; a cancel is owed.
     k_sent: Vec<OpId>,
+}
+
+/// What becomes of a session's current turn in a stop's step (row T7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnEnd {
+    /// Row T7 ends it, if there is one.
+    Open,
+    /// The step has already ended it (rows T5 and T6).
+    AlreadyEnded,
+    /// Row T4 cancels it in this same step (cause `interrupt_cannot_stop`);
+    /// it ends with the reason of that cancel.
+    CancelledHere(TurnCancelCause),
 }
 
 fn deny_code(r: DenyReason) -> DenyCode {
@@ -262,16 +274,16 @@ impl<S: Storage> Kernel<S> {
     // ---- Rows S3 and S4, with every operation and turn row they carry ----
 
     /// The records of a stop, after `pre`: row 10 for proposals and pending
-    /// approvals; row 29 for queued dispatches; for a native operation that
-    /// was sent, rows 16a, 22, 24, 26 or 30 by cause; row 14 for K invokes
-    /// that had left (no record); row T7 for the turn; then
-    /// `session.stopping`.
+    /// approvals; row 29 for queued dispatches (cause `gate_closed`); for a
+    /// native operation that was sent, rows 16a, 22, 24, 26 or 30 by cause;
+    /// row 14 for K invokes that had left (no record); row T7 for the turn;
+    /// then `session.stopping`.
     fn stop_records(
         &self,
         sid: SessionId,
         cause: StopCause,
         overrides: &BTreeMap<OpId, Record>,
-        turn_ended: bool,
+        turn: TurnEnd,
     ) -> Vec<Record> {
         let mut records = Vec::new();
         for o in self.state.session_ops(sid) {
@@ -288,20 +300,29 @@ impl<S: Storage> Kernel<S> {
                         not_sent: false,
                     })
                 }
+                // Row 29: `gate_closed` whenever the gate closed, whatever
+                // closed it (section 13.7).
                 OpState::Dispatching if self.queued_only(o.id, sid) => {
                     records.push(Record::OpCancelled {
                         op: o.id,
                         session: sid,
-                        reason: CancelCause::SessionStopped,
+                        reason: CancelCause::GateClosed,
                         not_sent: true,
                     })
                 }
                 OpState::Dispatching if o.kind == OpKind::N => {
                     let reason = match cause {
+                        // Row 24.
                         StopCause::Revoked | StopCause::GrantExpired => UnknownReason::Revoked,
-                        StopCause::InstanceLost => UnknownReason::HarnessLost,
+                        // Row 22.
+                        StopCause::HarnessLost => UnknownReason::HarnessLost,
+                        // Rows 17 and 26.
                         StopCause::ProtocolViolation => UnknownReason::ProtocolViolation,
+                        // Row 16a.
                         StopCause::CancelDeadline => UnknownReason::NoResult,
+                        // Row 30: the relay failed, or (revision 20) a cancel
+                        // stopped the instance because its interrupt cannot
+                        // stop a running tool.
                         _ => UnknownReason::SessionStopped,
                     };
                     records.push(Record::OpOutcomeUnknown {
@@ -314,18 +335,22 @@ impl<S: Storage> Kernel<S> {
                 _ => {}
             }
         }
-        if !turn_ended
-            && let Some(turn) = self.state.sessions.get(&sid).and_then(|s| s.turn)
-            && let Some(t) = self.state.turns.get(&turn)
+        let current = self.state.sessions.get(&sid).and_then(|s| s.turn);
+        if let (Some(turn_id), false) = (current, turn == TurnEnd::AlreadyEnded)
+            && let Some(t) = self.state.turns.get(&turn_id)
         {
-            // Row T7.
-            let reason = match t.state {
-                TurnState::Cancelling {
-                    cause: TurnCancelCause::Limit,
-                    ..
-                } => TurnEndReason::Limit,
-                TurnState::Cancelling { .. } => TurnEndReason::Cancelled,
-                _ => match cause {
+            // Row T7. A turn already cancelling, or cancelled in this same
+            // step by row T4 (cause `interrupt_cannot_stop`), ends with the
+            // reason of its cancel.
+            let cancelled = match (t.state, turn) {
+                (TurnState::Cancelling { cause, .. }, _) => Some(cause),
+                (_, TurnEnd::CancelledHere(cause)) => Some(cause),
+                _ => None,
+            };
+            let reason = match cancelled {
+                Some(TurnCancelCause::Limit) => TurnEndReason::Limit,
+                Some(_) => TurnEndReason::Cancelled,
+                None => match cause {
                     StopCause::Revoked
                     | StopCause::GrantExpired
                     | StopCause::Close
@@ -335,7 +360,7 @@ impl<S: Storage> Kernel<S> {
             };
             records.push(Record::TurnEnded {
                 session: sid,
-                turn,
+                turn: turn_id,
                 reason,
             });
         }
@@ -354,7 +379,7 @@ impl<S: Storage> Kernel<S> {
         pre: Vec<Record>,
         now: u64,
     ) -> Result<(), Refusal> {
-        self.stop_with(sid, cause, pre, BTreeMap::new(), false, now)
+        self.stop_with(sid, cause, pre, BTreeMap::new(), TurnEnd::Open, now)
     }
 
     fn stop_with(
@@ -363,10 +388,10 @@ impl<S: Storage> Kernel<S> {
         cause: StopCause,
         mut pre: Vec<Record>,
         overrides: BTreeMap<OpId, Record>,
-        turn_ended: bool,
+        turn: TurnEnd,
         now: u64,
     ) -> Result<(), Refusal> {
-        pre.extend(self.stop_records(sid, cause, &overrides, turn_ended));
+        pre.extend(self.stop_records(sid, cause, &overrides, turn));
         self.commit(pre, now)?;
         self.finish_stop(sid);
         Ok(())
@@ -398,12 +423,76 @@ impl<S: Storage> Kernel<S> {
         }
     }
 
+    // ---- Row T4 ----------------------------------------------------------
+
+    /// The session's manifest's capabilities.
+    fn capabilities(&self, sid: SessionId) -> Capabilities {
+        self.state
+            .sessions
+            .get(&sid)
+            .and_then(|s| self.cfg.manifests.get(&s.harness))
+            .map(|m| m.capabilities)
+            .unwrap_or_default()
+    }
+
+    /// Row T4: cancel a running turn in one step after `pre`.
+    ///
+    /// Revision 20: where the manifest declares `interrupt_stops_tools` off
+    /// and a native operation of the turn has left the gate with no result,
+    /// no interrupt is sent. The same step writes `turn.cancelling` with
+    /// `session.stopping {interrupt_cannot_stop}` (row S4): rows 10 and 29
+    /// for what was not sent, row 30 for the operation in flight, and the
+    /// turn's end by row T7, with the reason of its cancel.
+    fn cancel_turn(
+        &mut self,
+        sid: SessionId,
+        turn: TurnId,
+        cause: TurnCancelCause,
+        pre: Vec<Record>,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let cancelling = Record::TurnCancelling {
+            session: sid,
+            turn,
+            cause,
+            deadline: now + self.cfg.cancel_deadline_ms,
+        };
+        let in_flight = self.state.ops.values().any(|o| {
+            o.turn == turn
+                && o.kind == OpKind::N
+                && o.state == OpState::Dispatching
+                && self.has_left(o.id, sid)
+        });
+        if in_flight && !self.capabilities(sid).interrupt_stops_tools {
+            let mut records = pre;
+            records.push(cancelling);
+            return self.stop_with(
+                sid,
+                StopCause::InterruptCannotStop,
+                records,
+                BTreeMap::new(),
+                TurnEnd::CancelledHere(cause),
+                now,
+            );
+        }
+        let (gone_records, gone) = self.gone(&self.turn_ops(turn), CancelCause::TurnCancelled);
+        let mut records = pre;
+        records.push(cancelling);
+        records.extend(gone_records);
+        self.commit(records, now)?;
+        self.after_gone(sid, gone, Some(turn));
+        Ok(())
+    }
+
     // ---- Close, restart and revoke of an open session --------------------
 
+    /// `extra` holds a restart's own records (its pending configuration and
+    /// any seed's text), written after the receipt.
     pub(super) fn control(
         &mut self,
         cmd: &Command,
         receipt: Record,
+        extra: Vec<Record>,
         now: u64,
     ) -> Result<Answer, Refusal> {
         let answer = Answer::Admitted(match &receipt {
@@ -432,33 +521,28 @@ impl<S: Storage> Kernel<S> {
                 self.stop_session(sid, StopCause::Revoked, vec![receipt, revoked], now)?;
             }
             Command::Close { .. } | Command::Restart { .. } => {
-                let (request, cause, tcause) = if matches!(cmd, Command::Close { .. }) {
+                let (mut pre, cause, tcause) = if matches!(cmd, Command::Close { .. }) {
                     (
-                        Record::CloseRequested { session: sid },
+                        vec![receipt, Record::CloseRequested { session: sid }],
                         StopCause::Close,
                         TurnCancelCause::Close,
                     )
                 } else {
-                    (
-                        Record::RestartRequested { session: sid },
-                        StopCause::Restart,
-                        TurnCancelCause::Restart,
-                    )
+                    let mut pre = vec![receipt];
+                    pre.extend(extra);
+                    (pre, StopCause::Restart, TurnCancelCause::Restart)
                 };
                 match turn {
                     // Rows 25 and T4: cancel the turn; row S4 when it ends.
-                    Some((t, TurnState::Running)) => {
-                        let (mut records, gone) = self.cancel_records(sid, t, tcause, now);
-                        records.insert(0, request);
-                        records.insert(0, receipt);
-                        self.commit(records, now)?;
-                        self.after_gone(sid, gone, Some(t));
-                    }
+                    Some((t, TurnState::Running)) => self.cancel_turn(sid, t, tcause, pre, now)?,
                     // Recorded; it waits for the cancelling turn (rows T5, T6).
                     Some((_, TurnState::Cancelling { .. })) => {
-                        self.commit(vec![receipt, request], now)?;
+                        self.commit(pre, now)?;
                     }
-                    _ => self.stop_session(sid, cause, vec![receipt, request], now)?,
+                    _ => {
+                        let pre = std::mem::take(&mut pre);
+                        self.stop_session(sid, cause, pre, now)?
+                    }
                 }
             }
             _ => return Err(Refusal::Invalid),
@@ -466,10 +550,163 @@ impl<S: Storage> Kernel<S> {
         Ok(answer)
     }
 
+    /// The command table's restart line (rule `CMD-restart`, revision 20),
+    /// with the pending launch configuration (rule `START-kind`) and the one
+    /// restart a service may send (decision D2).
+    pub(super) fn restart(
+        &mut self,
+        caller: &Caller,
+        cmd: &Command,
+        receipt: Record,
+        now: u64,
+    ) -> Result<Answer, Refusal> {
+        let Command::Restart {
+            session: sid,
+            start,
+            seed,
+            account,
+            ..
+        } = cmd
+        else {
+            return Err(Refusal::Invalid);
+        };
+        let sid = *sid;
+        let Some(s) = self.state.sessions.get(&sid).cloned() else {
+            return Err(Refusal::Invalid);
+        };
+        let setter = match caller {
+            Caller::Service(name) => Setter::Service { name: name.clone() },
+            _ => Setter::Owner,
+        };
+        // Step 7: the state's own code first.
+        match s.state {
+            SessionState::Opening => return Err(Refusal::Busy),
+            SessionState::Unavailable(_) => return Err(Refusal::Unavailable),
+            SessionState::Closed | SessionState::Abandoned => return Err(Refusal::Closed),
+            SessionState::Open | SessionState::Stopping | SessionState::Quiesced => {}
+        }
+        if let Setter::Service { .. } = setter {
+            // Decision D2: a service never cancels anyone's turn.
+            if s.turn.is_some() {
+                return Err(Refusal::Busy);
+            }
+            // It never replaces what the owner has pending.
+            let owner_kind = matches!(&s.pending.start, Some((_, Setter::Owner)));
+            let owner_seed = matches!(
+                &s.pending.seed,
+                Some(PendingSeed {
+                    supplier: Setter::Owner,
+                    ..
+                })
+            );
+            if owner_kind || owner_seed {
+                return Err(Refusal::Forbidden);
+            }
+        }
+        let stop_only = cmd.is_stop_only_restart();
+        if stop_only {
+            return match s.state {
+                // As a close, without the close.
+                SessionState::Open if s.restart_requested => Ok(Answer::NoEffect),
+                SessionState::Open => {
+                    let pending = Record::RestartRequested {
+                        session: sid,
+                        pending: s.pending.clone(),
+                    };
+                    self.control(cmd, receipt, vec![pending], now)
+                }
+                // It is stopping, or has stopped.
+                _ => Ok(Answer::NoEffect),
+            };
+        }
+        // A restart that sets something: the patch (rule `START-kind`).
+        let mut pending = s.pending.clone();
+        if let Some(kind) = start {
+            pending.start = Some((*kind, setter.clone()));
+            // Setting the start kind to `resume` clears the seed.
+            if *kind == StartKind::Resume {
+                pending.seed = None;
+            }
+        }
+        let mut seed_record = None;
+        if let Some(text) = seed {
+            let digest = Digest::of(text.as_bytes());
+            pending.seed = Some(PendingSeed {
+                digest,
+                supplier: setter.clone(),
+            });
+            // Stored once, as content of this command's step.
+            if !s.seeds.contains_key(&digest) {
+                seed_record = Some(Record::ContentSeed {
+                    session: sid,
+                    digest,
+                    text: text.clone(),
+                });
+            }
+        }
+        if let Some(label) = account {
+            pending.account = Some(label.clone());
+        }
+        // Interim, see r21 question: a seed pending under a named `resume`
+        // would be a `resume` converted to `fresh` by implication, which no
+        // command may do; the patch is refused as not fitting.
+        if matches!(&pending.start, Some((StartKind::Resume, _))) && pending.seed.is_some() {
+            return Err(Refusal::Invalid);
+        }
+        let manifest = self.cfg.manifests.get(&s.harness).cloned();
+        // An account the restart names: the open's codes (revision 20).
+        if let Some(label) = account {
+            let Some(m) = &manifest else {
+                return Err(Refusal::HarnessNotAdmitted);
+            };
+            self.check_account(m, label, &s.model)?;
+        }
+        // `resume` with a changed account, on the configuration this command
+        // would leave, unless the manifest declares it (rule `START-kind`).
+        let changed = pending.account.as_ref().is_some_and(|a| *a != s.account);
+        let resume = matches!(&pending.start, Some((StartKind::Resume, _)));
+        let across = manifest
+            .as_ref()
+            .is_some_and(|m| m.capabilities.resume_across_accounts);
+        if changed && resume && !across {
+            return Err(Refusal::Unsupported);
+        }
+        // Step 9: a seed is bounded like a prompt.
+        if seed
+            .as_ref()
+            .is_some_and(|t| t.len() as u64 > self.cfg.reserve.content_limit)
+        {
+            return Err(Refusal::Limit);
+        }
+        let mut extra = Vec::new();
+        extra.extend(seed_record);
+        extra.push(Record::RestartRequested {
+            session: sid,
+            pending,
+        });
+        match s.state {
+            // It stops the instance too, as a close without the close.
+            SessionState::Open => self.control(cmd, receipt, extra, now),
+            // Recorded, with its receipt, for the next launch; never
+            // `no_effect`.
+            _ => {
+                let answer = Answer::Admitted(match &receipt {
+                    Record::CommandAdmitted { receipt, .. } => receipt.clone(),
+                    _ => unreachable!("a command's step starts with its receipt"),
+                });
+                let mut records = vec![receipt];
+                records.extend(extra);
+                self.commit(records, now)?;
+                Ok(answer)
+            }
+        }
+    }
+
     // ---- Turn and operation commands -------------------------------------
 
     pub(super) fn turn_or_op_command(
         &mut self,
+        caller: &Caller,
         cmd: &Command,
         receipt: Record,
         now: u64,
@@ -480,8 +717,23 @@ impl<S: Storage> Kernel<S> {
         };
         match cmd {
             Command::SubmitTurn {
-                session, prompt, ..
-            } => self.submit(*session, prompt, receipt, now)?,
+                session,
+                prompt,
+                start,
+                seed,
+                operation,
+                ..
+            } => {
+                // Interim, see r21 question: an owner's start kind or seed
+                // patches the launch a submit to a quiesced session causes
+                // (row S8, a later slice). On a session it does not reopen it
+                // has nothing to apply to, and is refused as not fitting.
+                if start.is_some() || seed.is_some() {
+                    return Err(Refusal::Invalid);
+                }
+                let origin = self.origin(caller, *operation)?;
+                self.submit(*session, prompt, origin, receipt, now)?
+            }
             Command::CancelTurn { session, turn } => {
                 if !self.cancel(*session, *turn, receipt, now)? {
                     return Ok(Answer::NoEffect);
@@ -501,8 +753,9 @@ impl<S: Storage> Kernel<S> {
                 self.answer(*session, *op, *approval, approve, receipt, now)?;
             }
             Command::Acknowledge { session, op } => {
-                // Row 19, in every session state. Anything else changes
-                // nothing (interim, see r20 question).
+                // Row 19, in every session state; `no_effect` for an
+                // operation that is not `outcome_unknown` (revision 20,
+                // kernel core Q27).
                 let Some(o) = self.state.ops.get(op).filter(|o| o.session == *session) else {
                     return Err(Refusal::Invalid);
                 };
@@ -526,22 +779,49 @@ impl<S: Storage> Kernel<S> {
         Ok(Answer::Admitted(r))
     }
 
+    /// Rule `ORIGIN`: set from the authenticated caller, never the payload.
+    fn origin(&self, caller: &Caller, operation: Option<OpId>) -> Result<Origin, Refusal> {
+        match (caller, operation) {
+            (Caller::Owner, _) => Ok(Origin::Owner),
+            (Caller::Service(name), _) => Ok(Origin::Service { name: name.clone() }),
+            // A provider names the operation it is serving: it must have been
+            // dispatched to that provider, in flight or completed.
+            (Caller::Provider(name), Some(op)) => {
+                let o = self.state.ops.get(&op).filter(|o| {
+                    o.provider.as_ref() == Some(name)
+                        && matches!(o.state, OpState::Dispatching | OpState::Completed)
+                });
+                // Interim, see r21 question: the note names no code for an
+                // operation that does not check; it is refused `forbidden`.
+                o.map(|o| Origin::Agent { session: o.session })
+                    .ok_or(Refusal::Forbidden)
+            }
+            // Interim, see r21 question: a provider that names no operation
+            // submits as the service of the same name, whose credential its
+            // process holds (section 3.6, step 6).
+            (Caller::Provider(name), None) => Ok(Origin::Service { name: name.clone() }),
+            (Caller::Unauthenticated, _) => Err(Refusal::Unauthenticated),
+        }
+    }
+
     /// Row T1 (an open session only; row S8's reopen is a later slice).
     fn submit(
         &mut self,
         sid: SessionId,
         prompt: &str,
+        origin: Origin,
         receipt: Record,
         now: u64,
     ) -> Result<(), Refusal> {
         let Some(s) = self.state.sessions.get(&sid) else {
             return Err(Refusal::Invalid);
         };
+        // Step 7, by the command table (rule `CMD-submit`).
         match s.state {
             SessionState::Open => {}
             SessionState::Closed | SessionState::Abandoned => return Err(Refusal::Closed),
             SessionState::Unavailable(_) => return Err(Refusal::Unavailable),
-            // Interim: row S8 (a submit to a quiesced session) is the next
+            // Interim: row S8 (a submit to a quiesced session) is a later
             // slice; until then it is refused `busy`.
             SessionState::Opening | SessionState::Stopping | SessionState::Quiesced => {
                 return Err(Refusal::Busy);
@@ -550,25 +830,26 @@ impl<S: Storage> Kernel<S> {
         if s.turn.is_some() {
             return Err(Refusal::Busy);
         }
-        // Step 8.
-        if s.revoked {
-            return Err(Refusal::Revoked);
-        }
         // Row T1 and section 5.
         if self.state.has_unknown(sid) {
             return Err(Refusal::OutcomeUnknown);
         }
+        // Step 8.
+        if s.revoked || s.grant_expiry.is_some_and(|e| now >= e) {
+            return Err(Refusal::Revoked);
+        }
+        // Step 9.
         if prompt.len() as u64 > self.cfg.reserve.content_limit {
             return Err(Refusal::Limit);
         }
-        let turn = TurnId(self.state.next_turn);
+        let turn = self.draw_id(sid, &[prompt])?;
         self.commit(
             vec![
                 receipt,
                 Record::TurnStarted {
                     session: sid,
                     turn,
-                    origin: Origin::Owner,
+                    origin,
                 },
                 Record::ContentInput {
                     session: sid,
@@ -590,23 +871,32 @@ impl<S: Storage> Kernel<S> {
         Ok(())
     }
 
-    /// Row T4's records: `turn.cancelling` with rows 10 and 29.
-    fn cancel_records(
-        &self,
-        sid: SessionId,
-        turn: TurnId,
-        cause: TurnCancelCause,
-        now: u64,
-    ) -> (Vec<Record>, Gone) {
-        let (gone_records, gone) = self.gone(&self.turn_ops(turn), CancelCause::TurnCancelled);
-        let mut records = vec![Record::TurnCancelling {
-            session: sid,
-            turn,
-            cause,
-            deadline: now + self.cfg.cancel_deadline_ms,
-        }];
-        records.extend(gone_records);
-        (records, gone)
+    /// Section 2, "Turn ID" (rule `INPUT-ID`, revision 20): 128 bits from
+    /// the random source, drawn at admission once the input's content is
+    /// fixed. A value the session has ever recorded, or one that any part of
+    /// the input contains, is drawn again; the draws are bounded, and a
+    /// failure refuses the command `identifier_unavailable` before anything
+    /// is written. The value is recorded, so replay never draws it again.
+    fn draw_id(&mut self, sid: SessionId, parts: &[&str]) -> Result<TurnId, Refusal> {
+        let used = self
+            .state
+            .sessions
+            .get(&sid)
+            .map(|s| s.used_ids.clone())
+            .unwrap_or_default();
+        let lowered: Vec<String> = parts.iter().map(|p| p.to_ascii_lowercase()).collect();
+        for _ in 0..self.cfg.max_id_draws {
+            let Ok(v) = self.random.draw() else {
+                break;
+            };
+            let id = TurnId(v);
+            let hex = id.hex();
+            if used.contains(&id) || lowered.iter().any(|p| p.contains(&hex)) {
+                continue;
+            }
+            return Ok(id);
+        }
+        Err(Refusal::IdentifierUnavailable)
     }
 
     /// Rows T4 and T8. Returns whether anything was written.
@@ -629,10 +919,7 @@ impl<S: Storage> Kernel<S> {
             // Row T8: computed from state, nothing written.
             return Ok(false);
         }
-        let (mut records, gone) = self.cancel_records(sid, turn, TurnCancelCause::Owner, now);
-        records.insert(0, receipt);
-        self.commit(records, now)?;
-        self.after_gone(sid, gone, Some(turn));
+        self.cancel_turn(sid, turn, TurnCancelCause::Owner, vec![receipt], now)?;
         Ok(true)
     }
 
@@ -650,7 +937,8 @@ impl<S: Storage> Kernel<S> {
             return Err(Refusal::Invalid);
         };
         // Row 11: any other state, another approval ID, or after the expiry.
-        // Interim, see r20 question Q12: a `stale` refusal, nothing written.
+        // Revision 20 (kernel core Q12): a `stale` refusal, nothing written.
+        // Rule `CLOCK-first` has already applied a due expiry (row 9).
         match o.approval {
             Some((id, expiry)) if o.state == OpState::AwaitingApproval && id == approval => {
                 if now >= expiry {
@@ -830,6 +1118,16 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// Row 1a: deny with a stable reason; nothing is recorded; counted.
+    /// The session's running turn, if it has one.
+    fn running_turn(&self, sid: SessionId) -> Option<TurnId> {
+        self.state.sessions.get(&sid)?.turn.filter(|t| {
+            self.state
+                .turns
+                .get(t)
+                .is_some_and(|t| t.state == TurnState::Running)
+        })
+    }
+
     fn deny_1a(&mut self, sid: SessionId, report: ReportKind, call: &str, code: DenyCode) {
         self.diagnose(Diagnostic {
             stage: "row_1a",
@@ -874,13 +1172,7 @@ impl<S: Storage> Kernel<S> {
         now: u64,
     ) -> Result<(), Refusal> {
         let s = &self.state.sessions[&sid];
-        let turn = s.turn.filter(|t| {
-            self.state
-                .turns
-                .get(t)
-                .is_some_and(|t| t.state == TurnState::Running)
-        });
-        let Some(turn) = turn else {
+        let Some(turn) = self.running_turn(sid) else {
             self.deny_1a(sid, report, call, DenyCode::NoRunningTurn);
             return Ok(());
         };
@@ -894,7 +1186,21 @@ impl<S: Storage> Kernel<S> {
             .session_ops(sid)
             .filter(|o| o.state == OpState::AwaitingApproval)
             .count();
-        if in_flight >= self.cfg.max_in_flight || pending >= self.cfg.max_pending_approvals {
+        // Row 1a (revision 20): pending approvals are a limit only when
+        // policy would ask.
+        let asks = matches!(
+            self.policy.decide(&PolicyView {
+                mode: s.mode,
+                overrides: &s.overrides,
+                tool,
+                spec,
+                args,
+            }),
+            Decision::Ask
+        ) || self.recovery_hold(sid).is_some();
+        if in_flight >= self.cfg.max_in_flight
+            || (asks && pending >= self.cfg.max_pending_approvals)
+        {
             self.deny_1a(sid, report, call, DenyCode::Limit);
             return Ok(());
         }
@@ -1014,9 +1320,18 @@ impl<S: Storage> Kernel<S> {
         now: u64,
     ) -> Result<(), Refusal> {
         self.live()?;
+        // Rule `CLOCK-first`.
+        self.clock(now)?;
+        if matches!(
+            event,
+            HarnessEvent::Ready | HarnessEvent::HandshakeFailed { .. }
+        ) {
+            return self.handshake(sid, instance, event, now);
+        }
         // A harness instance's messages are accepted only while it is the
         // session's current, attached instance (section 2). Row 1a's
-        // `stale_instance` cannot be answered to an instance that is gone.
+        // `stale_instance` cannot be answered to an instance whose channel
+        // is detached; it is counted.
         let attached = self
             .state
             .sessions
@@ -1071,13 +1386,61 @@ impl<S: Storage> Kernel<S> {
                 self.turn_result(sid, instance, input, is_error, now)
             }
             // Rows 22 and S4: the instance exited or its channel closed.
-            HarnessEvent::Exited => {
-                self.stop_session(sid, StopCause::InstanceLost, Vec::new(), now)
-            }
+            HarnessEvent::Exited => self.stop_session(sid, StopCause::HarnessLost, Vec::new(), now),
+            HarnessEvent::Ready | HarnessEvent::HandshakeFailed { .. } => Ok(()),
             // Section 3.7: anything unknown or invalid from the harness.
             HarnessEvent::Invalid { detail } => {
                 self.harness_violation(sid, instance, &detail, BTreeMap::new(), now)
             }
+        }
+    }
+
+    /// Row S2 (revision 20): the gate opens on the adapter's whole launch
+    /// handshake; a handshake step that fails or is refused is a failed
+    /// launch step (row S3), and the gate never opens.
+    fn handshake(
+        &mut self,
+        sid: SessionId,
+        instance: InstanceNo,
+        event: HarnessEvent,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let opening = self
+            .state
+            .sessions
+            .get(&sid)
+            .is_some_and(|s| s.instance == instance && s.state == SessionState::Opening);
+        if !opening {
+            self.diagnose(Diagnostic {
+                stage: "handshake",
+                code: "stale_instance",
+                session: Some(sid),
+                detail: format!("instance {instance}"),
+            });
+            return Ok(());
+        }
+        match event {
+            HarnessEvent::Ready => {
+                self.commit(
+                    vec![Record::SessionOpen {
+                        session: sid,
+                        instance,
+                    }],
+                    now,
+                )?;
+                self.gates.entry(sid).or_default().open();
+                Ok(())
+            }
+            HarnessEvent::HandshakeFailed { detail } => {
+                self.diagnose(Diagnostic {
+                    stage: "handshake",
+                    code: "launch_failed",
+                    session: Some(sid),
+                    detail: bounded(&detail),
+                });
+                self.stop_session(sid, StopCause::LaunchFailed, Vec::new(), now)
+            }
+            _ => Ok(()),
         }
     }
 
@@ -1098,7 +1461,7 @@ impl<S: Storage> Kernel<S> {
             StopCause::ProtocolViolation,
             pre,
             overrides,
-            false,
+            TurnEnd::Open,
             now,
         )
     }
@@ -1115,17 +1478,32 @@ impl<S: Storage> Kernel<S> {
         args: &serde_json::Value,
         now: u64,
     ) -> Result<(), Refusal> {
-        let Some(spec) = self.cfg.tools.get(tool).cloned() else {
-            // Row 1a: a tool the manifest does not name; and any other name
-            // that looks like an MCP tool is denied at the hook.
-            self.deny_1a(sid, report, call, DenyCode::UnknownTool);
+        let spec = self.cfg.tools.get(tool).cloned();
+        // Row 1a (revision 20): the first reason that applies, in order;
+        // `no_running_turn` comes before `unknown_tool`. A tool the manifest
+        // does not name, or an in-band call that names a native tool (kernel
+        // core Q21), is `unknown_tool`.
+        let unknown = match &spec {
+            None => true,
+            Some(t) => t.kind == OpKind::N && report == ReportKind::InBand,
+        };
+        if unknown {
+            let code = if self.running_turn(sid).is_none() {
+                DenyCode::NoRunningTurn
+            } else {
+                DenyCode::UnknownTool
+            };
+            self.deny_1a(sid, report, call, code);
+            return Ok(());
+        }
+        let Some(spec) = spec else {
             return Ok(());
         };
-        match (spec.kind, report) {
-            // Section 2, K: the hook and permission requests Claude Code
-            // sends first for a Mitzo tool are answered allow and create no
-            // operation; the in-band call is the proposal.
-            (OpKind::K, ReportKind::Hook | ReportKind::Permission) => {
+        // Section 2, K: the hook and permission requests Claude Code sends
+        // first for a Mitzo tool are answered allow and create no operation;
+        // the in-band call is the proposal.
+        if let (OpKind::K, ReportKind::Hook | ReportKind::Permission) = (spec.kind, report) {
+            {
                 self.push_harness(
                     sid,
                     None,
@@ -1139,13 +1517,6 @@ impl<S: Storage> Kernel<S> {
                 self.pump(sid, None);
                 return Ok(());
             }
-            // Interim, see r20 question: an in-band call naming a native
-            // tool is refused as a tool the K table does not name.
-            (OpKind::N, ReportKind::InBand) => {
-                self.deny_1a(sid, report, call, DenyCode::UnknownTool);
-                return Ok(());
-            }
-            _ => {}
         }
         match self
             .state
@@ -1242,8 +1613,8 @@ impl<S: Storage> Kernel<S> {
                     deny(self);
                 }
             }
-            // Any terminal state, and (interim, see r20 question) an unknown
-            // outcome: deny.
+            // Any other state, `outcome_unknown` and `unknown_acknowledged`
+            // included: deny (row 1b, revision 20).
             _ => deny(self),
         }
         Ok(())
@@ -1265,8 +1636,8 @@ impl<S: Storage> Kernel<S> {
             .get(&(sid, instance, call.to_owned()))
             .copied()
         else {
-            // Interim, see r20 question: a result for a tool call the kernel
-            // never saw is outside the protocol.
+            // Section 3.2, notes (revision 20, kernel core Q20): a native
+            // result that no allow explains is a violation by the instance.
             return self.harness_violation(
                 sid,
                 instance,
@@ -1277,8 +1648,9 @@ impl<S: Storage> Kernel<S> {
         };
         let o = self.state.ops[&op].clone();
         if o.kind == OpKind::K {
-            // Interim, see r20 question: the adapter's echo of a Mitzo tool's
-            // result is not evidence; counted only.
+            // Section 3.2, notes (revision 20, kernel core Q22): the
+            // harness's echo of a Mitzo tool's result is the kernel's own
+            // answer coming back; dropped and counted, in every state.
             self.diagnose(Diagnostic {
                 stage: "harness",
                 code: "k_result_echo",
@@ -1324,6 +1696,7 @@ impl<S: Storage> Kernel<S> {
                         op,
                         session: sid,
                         result,
+                        not_applied: false,
                     },
                     _ => Record::OpCompleted {
                         op,
@@ -1339,18 +1712,20 @@ impl<S: Storage> Kernel<S> {
             }
             // Row 20: an identical repeat is nothing; anything else is a
             // violation, recorded once for the instance.
+            // Revision 20: a harness instance that contradicts its own
+            // recorded result breaks the protocol, and the session stops
+            // (section 3.7; row S4).
             OpState::Completed | OpState::Failed | OpState::Interrupted => {
-                if o.result != Some(result.digest) {
-                    let r = self.instance_violation(
-                        sid,
-                        instance,
-                        "result contradicts the recorded one",
-                    );
-                    if !r.is_empty() {
-                        self.commit(r, now)?;
-                    }
+                if o.result == Some(result.digest) {
+                    return Ok(());
                 }
-                Ok(())
+                self.harness_violation(
+                    sid,
+                    instance,
+                    "result contradicts the recorded one",
+                    BTreeMap::new(),
+                    now,
+                )
             }
             // Row 20a: an error result echoes a refusal and is expected; a
             // result that is not an error means the instance ran something it
@@ -1378,7 +1753,9 @@ impl<S: Storage> Kernel<S> {
                 });
                 Ok(())
             }
-            // Interim, see r20 question: a result for a tool not yet allowed.
+            // Section 3.2, notes (revision 20, kernel core Q20): a result
+            // before the decision; the operation is cancelled by row 10 in
+            // the stop's step.
             OpState::Proposed | OpState::AwaitingApproval => self.harness_violation(
                 sid,
                 instance,
@@ -1420,8 +1797,14 @@ impl<S: Storage> Kernel<S> {
                 self.after_gone(sid, gone, None);
             }
             OpState::Dispatching if self.queued_only(op, sid) => {
-                // Row 29.
-                let (records, gone) = self.gone(&[op], CancelCause::Withdrawn);
+                // Row 29: a withdrawn request (N), or a cancelled in-band call
+                // (K), with the cause from row 29's list (section 3.12).
+                let cause = if o.kind == OpKind::K {
+                    CancelCause::InBandCancelled
+                } else {
+                    CancelCause::Withdrawn
+                };
+                let (records, gone) = self.gone(&[op], cause);
                 self.commit(records, now)?;
                 self.after_gone(sid, gone, None);
             }
@@ -1455,8 +1838,8 @@ impl<S: Storage> Kernel<S> {
     ) -> Result<(), Refusal> {
         let current = self.state.sessions[&sid].turn;
         let Some(turn) = current.filter(|t| *t == input) else {
-            // Interim, see r20 question (row T10a in the steer slice): a
-            // result for an input other than the running turn's.
+            // Row T10a (revision 20, kernel core Q31): a result for an input
+            // other than the running turn's.
             return self.harness_violation(
                 sid,
                 instance,
@@ -1507,7 +1890,7 @@ impl<S: Storage> Kernel<S> {
                 StopCause::ProtocolViolation,
                 pre,
                 overrides,
-                false,
+                TurnEnd::Open,
                 now,
             );
         }
@@ -1550,7 +1933,14 @@ impl<S: Storage> Kernel<S> {
                 match stop {
                     // Row S4 in the same durable step.
                     Some(cause) => {
-                        return self.stop_with(sid, cause, records, BTreeMap::new(), true, now);
+                        return self.stop_with(
+                            sid,
+                            cause,
+                            records,
+                            BTreeMap::new(),
+                            TurnEnd::AlreadyEnded,
+                            now,
+                        );
                     }
                     None => {
                         let (gone_records, gone) = self.gone(&ops, CancelCause::TurnEnded);
@@ -1576,6 +1966,9 @@ impl<S: Storage> Kernel<S> {
         now: u64,
     ) -> Result<(), Refusal> {
         self.live()?;
+        // Rule `CLOCK-first`: a result after its deadline meets row 13's
+        // record and reconciles it (row 18).
+        self.clock(now)?;
         if !self.cfg.providers.contains(name) {
             self.diagnose(Diagnostic {
                 stage: "provider",
@@ -1588,8 +1981,10 @@ impl<S: Storage> Kernel<S> {
         match msg {
             ProviderMsg::Connected => {
                 self.connected.insert(name.clone(), connection);
-                // A provider that reconnects is asked about each operation
-                // it was sent (section 3.2, notes; rows 18 and 28).
+                // Section 3.2, notes, "When the kernel asks": at each
+                // authenticated connection, for each of its operations that is
+                // `dispatching` with its invoke sent, or `outcome_unknown`. Not
+                // on a timer (row 28, revision 20).
                 let ask: Vec<(SessionId, OpId)> = self
                     .state
                     .ops
@@ -1597,7 +1992,9 @@ impl<S: Storage> Kernel<S> {
                     .filter(|o| o.provider.as_ref() == Some(name))
                     .filter(|o| match o.state {
                         OpState::Dispatching => self.has_left(o.id, o.session),
-                        OpState::OutcomeUnknown { .. } => o.kind == OpKind::K,
+                        OpState::OutcomeUnknown { .. } => {
+                            o.kind == OpKind::K && o.queries < self.cfg.reserve.query_answers
+                        }
                         _ => false,
                     })
                     .map(|o| (o.session, o.id))
@@ -1613,9 +2010,12 @@ impl<S: Storage> Kernel<S> {
                 }
                 self.provider_lost(name, now)
             }
-            ProviderMsg::Result { op, ok, content } => {
-                self.provider_result(name, op, ok, &content, now)
-            }
+            ProviderMsg::Result {
+                op,
+                ok,
+                content,
+                not_applied,
+            } => self.provider_result(name, connection, op, ok, &content, not_applied, now),
             ProviderMsg::QueryAnswer { op, answer } => self.query_answer(name, op, answer, now),
             ProviderMsg::Invalid { op, detail } => {
                 // Section 3.7 for a provider: row 13 for the operation the
@@ -1654,13 +2054,41 @@ impl<S: Storage> Kernel<S> {
                 for (sid, op) in unknown {
                     self.tell_unknown(sid, op);
                 }
-                self.transport.drop_connection(name, connection);
-                if self.connected.get(name) == Some(&connection) {
-                    self.connected.remove(name);
-                }
-                self.provider_lost(name, now)
+                self.drop_provider(name, connection, now)
             }
         }
+    }
+
+    /// Section 3.7 for a provider: drop the connection. Invokes still queued
+    /// for it are taken back (row 29, `provider_disconnected`).
+    fn drop_provider(
+        &mut self,
+        name: &ProviderName,
+        connection: ConnectionId,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        self.transport.drop_connection(name, connection);
+        if self.connected.get(name) == Some(&connection) {
+            self.connected.remove(name);
+        }
+        self.provider_lost(name, now)
+    }
+
+    /// A provider's violation (rows 20, 20a and section 3.2's notes,
+    /// revision 20): one record per provider in an epoch, and the connection
+    /// is dropped. No operation changes.
+    fn provider_breach(
+        &mut self,
+        name: &ProviderName,
+        connection: ConnectionId,
+        detail: &str,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let r = self.provider_violation(name, detail);
+        if !r.is_empty() {
+            self.commit(r, now)?;
+        }
+        self.drop_provider(name, connection, now)
     }
 
     /// Row 29: invokes still queued for a provider whose connection is lost
@@ -1677,7 +2105,7 @@ impl<S: Storage> Kernel<S> {
             .filter(|(_, ops)| !ops.is_empty())
             .collect();
         for (sid, ops) in by_session {
-            let (records, gone) = self.gone(&ops, CancelCause::ProviderLost);
+            let (records, gone) = self.gone(&ops, CancelCause::ProviderDisconnected);
             if !records.is_empty() {
                 self.commit(records, now)?;
             }
@@ -1687,12 +2115,15 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// Rows 12, 18, 20, 20a, 27 and 29 for a provider's result.
+    #[allow(clippy::too_many_arguments)]
     fn provider_result(
         &mut self,
         name: &ProviderName,
+        connection: ConnectionId,
         op: OpId,
         ok: bool,
         content: &str,
+        not_applied: bool,
         now: u64,
     ) -> Result<(), Refusal> {
         if op.generation != self.log.generation().0 {
@@ -1706,22 +2137,27 @@ impl<S: Storage> Kernel<S> {
             });
             return Ok(());
         }
-        let Some(o) = self.state.ops.get(&op).cloned() else {
-            let r = self.provider_violation(name, "result for an unknown operation");
-            if !r.is_empty() {
-                self.commit(r, now)?;
-            }
-            return Ok(());
+        // Section 3.2, notes (revision 20): a result that names no operation
+        // of this provider is its violation; the connection is dropped and no
+        // operation changes.
+        let Some(o) = self
+            .state
+            .ops
+            .get(&op)
+            .filter(|o| o.kind == OpKind::K && o.provider.as_ref() == Some(name))
+            .cloned()
+        else {
+            return self.provider_breach(
+                name,
+                connection,
+                "result for an operation it was not sent",
+                now,
+            );
         };
         let sid = o.session;
-        if o.kind != OpKind::K || o.provider.as_ref() != Some(name) {
-            let r = self.provider_violation(name, "result for an operation it was not sent");
-            if !r.is_empty() {
-                self.commit(r, now)?;
-            }
-            return Ok(());
-        }
         let result = BoundedResult::new(content, !ok, self.cfg.reserve.result_bound);
+        // Rows 12 and 18: `not_applied` only with a failure.
+        let not_applied = not_applied && !ok;
         match o.state {
             OpState::Dispatching if self.queued_only(op, sid) => {
                 // Row 29: nothing was sent, so nothing can have been done.
@@ -1733,12 +2169,8 @@ impl<S: Storage> Kernel<S> {
                 self.after_gone(sid, gone, None);
             }
             OpState::Dispatching => {
-                // Row 12 requires the deadline not to have passed; the clock
-                // decides that first (row 13), then row 18 applies.
-                if o.deadline.is_some_and(|d| now >= d) {
-                    self.tick_operations(now)?;
-                    return self.provider_result(name, op, ok, content, now);
-                }
+                // Row 12. The clock went first, so the deadline has not
+                // passed.
                 let record = if ok {
                     Record::OpCompleted {
                         op,
@@ -1750,6 +2182,7 @@ impl<S: Storage> Kernel<S> {
                         op,
                         session: sid,
                         result: result.clone(),
+                        not_applied,
                     }
                 };
                 self.commit(vec![record], now)?;
@@ -1781,30 +2214,35 @@ impl<S: Storage> Kernel<S> {
                         session: sid,
                         ok,
                         result,
+                        not_applied,
                     }],
                     now,
                 )?;
-                self.next_query.remove(&op);
             }
-            // Row 20.
+            // Row 20: an identical repeat is nothing; a contradiction is the
+            // provider's violation, and its connection is dropped.
             OpState::Completed | OpState::Failed => {
                 if o.result != Some(result.digest) {
-                    let r = self.provider_violation(name, "result contradicts the recorded one");
-                    if !r.is_empty() {
-                        self.commit(r, now)?;
-                    }
+                    return self.provider_breach(
+                        name,
+                        connection,
+                        "result contradicts the recorded one",
+                        now,
+                    );
                 }
             }
-            // Row 20a: nothing was sent to it.
+            // Row 20a, K: nothing was sent to it.
             OpState::Denied { .. }
             | OpState::Cancelled { .. }
             | OpState::Proposed
             | OpState::AwaitingApproval
             | OpState::Interrupted => {
-                let r = self.provider_violation(name, "result for an operation never sent");
-                if !r.is_empty() {
-                    self.commit(r, now)?;
-                }
+                return self.provider_breach(
+                    name,
+                    connection,
+                    "result for an operation never sent",
+                    now,
+                );
             }
             // Row 27.
             OpState::UnknownAcknowledged => self.diagnose(Diagnostic {
@@ -1833,8 +2271,8 @@ impl<S: Storage> Kernel<S> {
             || o.provider.as_ref() != Some(name)
             || o.queries >= self.cfg.reserve.query_answers
         {
-            // While still dispatching, the deadline decides (rows 12 and 13);
-            // beyond the configured number, counted.
+            // While still dispatching, the deadline decides (section 3.2,
+            // notes); beyond the configured number, counted.
             self.diagnose(Diagnostic {
                 stage: "row_28",
                 code: "query_answer_counted",
@@ -1843,6 +2281,8 @@ impl<S: Storage> Kernel<S> {
             });
             return Ok(());
         }
+        // The kernel asks again at the provider's next connection, not on a
+        // timer (row 28, revision 20).
         self.commit(
             vec![Record::OpQueryAnswer {
                 op,
@@ -1851,18 +2291,13 @@ impl<S: Storage> Kernel<S> {
             }],
             now,
         )?;
-        if answer == QueryAnswer::StillRunning {
-            self.next_query.insert(op, now + self.cfg.query_interval_ms);
-        } else {
-            self.next_query.remove(&op);
-        }
         Ok(())
     }
 
-    /// Send `provider.query`. It starts no effect, so it is not held by the
-    /// session's gate (interim, see r20 question: the gate of a stopped
-    /// session is closed, and rows 18 and 28 still need the answer). Never
-    /// waits: a full destination drops it, and a reconnect asks again.
+    /// Send `provider.query` (rule `GATE-query`): it is not an action of any
+    /// session's gate, so it is sent for a stopped or closed session too. If
+    /// the provider's queue has no room it is dropped and asked again at the
+    /// next connection.
     fn query(&mut self, name: &ProviderName, sid: SessionId, op: OpId) {
         let action = Outbound::Provider(ProviderAction::Query { op });
         if self
@@ -1902,6 +2337,7 @@ impl<S: Storage> Kernel<S> {
     /// operation that was sent (and rows 10, 14 and 29 for the rest).
     pub fn relay_failed(&mut self, session: SessionId, now: u64) -> Result<(), Refusal> {
         self.live()?;
+        self.clock(now)?;
         if self
             .state
             .sessions
@@ -1915,139 +2351,208 @@ impl<S: Storage> Kernel<S> {
 
     // ---- The clock ---------------------------------------------------------
 
-    /// Rows 9, 13, 23, 29 (a K deadline while queued), T6 and 28's re-ask.
-    pub(super) fn tick_operations(&mut self, now: u64) -> Result<(), Refusal> {
-        // Row 9.
-        let expired: Vec<(SessionId, OpId)> = self
-            .state
-            .ops
-            .values()
-            .filter(|o| o.state == OpState::AwaitingApproval)
-            .filter(|o| o.approval.is_some_and(|(_, e)| now >= e))
-            .map(|o| (o.session, o.id))
-            .collect();
-        for (sid, op) in expired {
-            self.commit(
-                vec![Record::OpDenied {
-                    op,
-                    session: sid,
-                    reason: DenyReason::Expired,
-                    rule: None,
-                }],
-                now,
-            )?;
-            self.deny_waiters(op, DenyCode::Expired);
-            self.pump(sid, None);
+    /// Rule `CLOCK-first` (revision 20): apply every deadline and expiry that
+    /// is due by `now`, in time order, before the next step. Each is checked
+    /// again when its turn comes, because an earlier one may have changed
+    /// the state it applies to.
+    pub(super) fn clock(&mut self, now: u64) -> Result<(), Refusal> {
+        loop {
+            let mut due = self.due(now);
+            if due.is_empty() {
+                return Ok(());
+            }
+            due.sort_by_key(|(at, _)| *at);
+            let (at, first) = due.swap_remove(0);
+            let _ = at;
+            self.apply_due(first, now)?;
         }
-        // Rows 13 and 29: a K deadline.
-        let late: Vec<(SessionId, OpId)> = self
-            .state
-            .ops
-            .values()
-            .filter(|o| o.state == OpState::Dispatching && o.kind == OpKind::K)
-            .filter(|o| o.deadline.is_some_and(|d| now >= d))
-            .map(|o| (o.session, o.id))
-            .collect();
-        for (sid, op) in late {
-            if self.queued_only(op, sid) {
-                let (records, gone) = self.gone(&[op], CancelCause::Deadline);
-                self.commit(records, now)?;
-                self.after_gone(sid, gone, None);
-            } else {
+    }
+
+    /// Everything due by `now`, with the time it fell due.
+    fn due(&self, now: u64) -> Vec<(u64, Due)> {
+        let mut due = Vec::new();
+        for s in self.state.sessions.values().filter(|s| !s.state.is_final()) {
+            // A grant's own expiry is a revocation made by the clock.
+            if let Some(e) = s.grant_expiry
+                && !s.revoked
+                && e <= now
+            {
+                due.push((e, Due::GrantExpiry(s.id)));
+            }
+            // Row S3: the launch deadline.
+            let launch = s.opening_at.saturating_add(self.cfg.launch_deadline_ms);
+            if s.state == SessionState::Opening && launch <= now {
+                due.push((launch, Due::LaunchDeadline(s.id)));
+            }
+        }
+        for o in self.state.ops.values() {
+            match o.state {
+                // Row 9.
+                OpState::AwaitingApproval => {
+                    if let Some((_, e)) = o.approval
+                        && e <= now
+                    {
+                        due.push((e, Due::ApprovalExpiry(o.id)));
+                    }
+                }
+                // Rows 13 and 29: a K deadline.
+                OpState::Dispatching if o.kind == OpKind::K => {
+                    if let Some(d) = o.deadline
+                        && d <= now
+                    {
+                        due.push((d, Due::ProviderDeadline(o.id)));
+                    }
+                }
+                // Row 23: the native deadline, whose clock stops while any
+                // operation of the session awaits approval; a sub-agent start
+                // has none.
+                OpState::Dispatching => {
+                    if !self.has_left(o.id, o.session)
+                        || self
+                            .cfg
+                            .tools
+                            .get(&o.tool)
+                            .is_some_and(|t| t.subagent_start)
+                    {
+                        continue;
+                    }
+                    let Some(at) = o.dispatched_at else { continue };
+                    let s = &self.state.sessions[&o.session];
+                    if s.pause_since.is_some() {
+                        continue;
+                    }
+                    let paused = s.paused(now).saturating_sub(o.paused_at_dispatch);
+                    let deadline = at
+                        .saturating_add(paused)
+                        .saturating_add(self.cfg.native_deadline_ms);
+                    let running = self
+                        .state
+                        .turns
+                        .get(&o.turn)
+                        .is_some_and(|t| t.state == TurnState::Running);
+                    if running && deadline <= now {
+                        due.push((deadline, Due::NativeDeadline(o.session, o.turn)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Row T6: the cancel deadline.
+        for t in self.state.turns.values() {
+            if let TurnState::Cancelling { deadline, .. } = t.state
+                && deadline <= now
+            {
+                due.push((deadline, Due::CancelDeadline(t.session, t.id)));
+            }
+        }
+        due
+    }
+
+    fn apply_due(&mut self, due: Due, now: u64) -> Result<(), Refusal> {
+        match due {
+            Due::GrantExpiry(sid) => {
+                let Some(s) = self.state.sessions.get(&sid) else {
+                    return Ok(());
+                };
+                let revoked = Record::GrantRevoked {
+                    session: sid,
+                    expired: true,
+                    policy: crate::ids::PolicyRevision(s.policy.0 + 1),
+                };
+                if matches!(s.state, SessionState::Opening | SessionState::Open) {
+                    // Rows 10, 14, 24 and 29, row T7 and row S3 or S4.
+                    self.stop_session(sid, StopCause::GrantExpired, vec![revoked], now)
+                } else {
+                    self.commit(vec![revoked], now).map(|_| ())
+                }
+            }
+            Due::LaunchDeadline(sid) => {
+                self.stop_session(sid, StopCause::LaunchDeadline, Vec::new(), now)
+            }
+            Due::ApprovalExpiry(op) => {
+                let Some(o) = self.state.ops.get(&op) else {
+                    return Ok(());
+                };
+                let sid = o.session;
                 self.commit(
-                    vec![Record::OpOutcomeUnknown {
+                    vec![Record::OpDenied {
                         op,
                         session: sid,
-                        reason: UnknownReason::Timeout,
-                        local: false,
+                        reason: DenyReason::Expired,
+                        rule: None,
                     }],
                     now,
                 )?;
-                self.tell_unknown(sid, op);
+                self.deny_waiters(op, DenyCode::Expired);
+                self.pump(sid, None);
+                Ok(())
             }
-        }
-        // Row 23: the native deadline, whose clock stops while any operation
-        // of the session awaits approval; a sub-agent start has none.
-        let mut over: BTreeSet<(SessionId, TurnId)> = BTreeSet::new();
-        for o in self.state.ops.values() {
-            if o.kind != OpKind::N
-                || o.state != OpState::Dispatching
-                || !self.has_left(o.id, o.session)
-                || self
-                    .cfg
-                    .tools
-                    .get(&o.tool)
-                    .is_some_and(|t| t.subagent_start)
-            {
-                continue;
-            }
-            let Some(at) = o.dispatched_at else { continue };
-            let s = &self.state.sessions[&o.session];
-            let paused = s.paused(now).saturating_sub(o.paused_at_dispatch);
-            let ran = now.saturating_sub(at).saturating_sub(paused);
-            let running = self
-                .state
-                .turns
-                .get(&o.turn)
-                .is_some_and(|t| t.state == TurnState::Running);
-            if running && ran >= self.cfg.native_deadline_ms {
-                over.insert((o.session, o.turn));
-            }
-        }
-        for (sid, turn) in over {
-            let (records, gone) = self.cancel_records(sid, turn, TurnCancelCause::OpDeadline, now);
-            self.commit(records, now)?;
-            self.after_gone(sid, gone, Some(turn));
-        }
-        // Row T6: the cancel deadline.
-        let stuck: Vec<(SessionId, TurnId, TurnCancelCause)> = self
-            .state
-            .turns
-            .values()
-            .filter_map(|t| match t.state {
-                TurnState::Cancelling { cause, deadline } if now >= deadline => {
-                    Some((t.session, t.id, cause))
-                }
-                _ => None,
-            })
-            .collect();
-        for (sid, turn, cause) in stuck {
-            let ended = Record::TurnEnded {
-                session: sid,
-                turn,
-                reason: if cause == TurnCancelCause::Limit {
-                    TurnEndReason::Limit
+            Due::ProviderDeadline(op) => {
+                let Some(sid) = self.state.ops.get(&op).map(|o| o.session) else {
+                    return Ok(());
+                };
+                if self.queued_only(op, sid) {
+                    // Row 29: never `outcome_unknown` for an invoke that never
+                    // left.
+                    let (records, gone) = self.gone(&[op], CancelCause::Deadline);
+                    self.commit(records, now)?;
+                    self.after_gone(sid, gone, None);
                 } else {
-                    TurnEndReason::Cancelled
-                },
-            };
-            // Row 16a for native operations with no result, then row S4.
-            self.stop_with(
-                sid,
-                StopCause::CancelDeadline,
-                vec![ended],
-                BTreeMap::new(),
-                true,
-                now,
-            )?;
-        }
-        // Row 28: ask again after `still_running`.
-        let due: Vec<OpId> = self
-            .next_query
-            .iter()
-            .filter(|(_, at)| now >= **at)
-            .map(|(op, _)| *op)
-            .collect();
-        for op in due {
-            self.next_query.remove(&op);
-            if let Some(o) = self.state.ops.get(&op).cloned()
-                && let Some(p) = o.provider.clone()
-                && self.connected.contains_key(&p)
-                && o.queries < self.cfg.reserve.query_answers
-            {
-                self.query(&p, o.session, op);
+                    // Row 13.
+                    self.commit(
+                        vec![Record::OpOutcomeUnknown {
+                            op,
+                            session: sid,
+                            reason: UnknownReason::Timeout,
+                            local: false,
+                        }],
+                        now,
+                    )?;
+                    self.tell_unknown(sid, op);
+                }
+                Ok(())
+            }
+            // Row 23, by row T4.
+            Due::NativeDeadline(sid, turn) => {
+                self.cancel_turn(sid, turn, TurnCancelCause::OpDeadline, Vec::new(), now)
+            }
+            Due::CancelDeadline(sid, turn) => {
+                let Some(TurnState::Cancelling { cause, .. }) =
+                    self.state.turns.get(&turn).map(|t| t.state)
+                else {
+                    return Ok(());
+                };
+                let ended = Record::TurnEnded {
+                    session: sid,
+                    turn,
+                    reason: if cause == TurnCancelCause::Limit {
+                        TurnEndReason::Limit
+                    } else {
+                        TurnEndReason::Cancelled
+                    },
+                };
+                // Row T6, with row 16a for native operations with no result,
+                // then row S4.
+                self.stop_with(
+                    sid,
+                    StopCause::CancelDeadline,
+                    vec![ended],
+                    BTreeMap::new(),
+                    TurnEnd::AlreadyEnded,
+                    now,
+                )
             }
         }
-        Ok(())
     }
+}
+
+/// A deadline or an expiry that the clock applies (rule `CLOCK-first`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    GrantExpiry(SessionId),
+    LaunchDeadline(SessionId),
+    ApprovalExpiry(OpId),
+    ProviderDeadline(OpId),
+    NativeDeadline(SessionId, TurnId),
+    CancelDeadline(SessionId, TurnId),
 }

@@ -110,8 +110,8 @@ impl ReserveConfig {
     /// answers; one reconciliation at the result bound; one acknowledgement
     /// (receipt and record); one hold release.
     ///
-    /// Interim, see r20 question: the note's list does not name the
-    /// `outcome_unknown` record itself; it is counted here.
+    /// Revision 20 (kernel core Q17) adds the unknown-outcome record to the
+    /// list, and counts each command's receipt (rule `STO-receipt`).
     pub fn operation(&self) -> u64 {
         (1 + 1 + 1 + 1 + 1 + self.query_answers + 2 + 1) * self.record()
             + 2 * record_size(self.result_bound + self.record_bound + self.step_framing)
@@ -270,6 +270,7 @@ impl Ledger {
             | CloseRequested { session }
             | GrantRevoked { session, .. } => Payer::Session(*session),
             RestartRequested { .. }
+            | ContentSeed { .. }
             | ModeChanged { .. }
             | OverridesChanged { .. }
             | BudgetCap { .. }

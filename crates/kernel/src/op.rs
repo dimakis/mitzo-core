@@ -86,7 +86,14 @@ pub enum DenyReason {
     KernelRestart,
 }
 
-/// What removed an operation's reason to be sent (rows 10 and 29).
+/// Why an operation was cancelled (section 3.12's closed lists).
+///
+/// Row 10's reasons (`turn_cancelled`, `turn_ended`, `session_stopped`,
+/// `withdrawn`) apply to an operation that was never dispatched. Row 29's
+/// causes (`turn_cancelled`, `turn_ended`, `withdrawn`, `in_band_cancelled`,
+/// `deadline`, `provider_disconnected`, `gate_closed`, `result_before_send`)
+/// apply to one that was dispatched and not sent. The record's `not_sent`
+/// says which list a value is from; [`CancelCause::fits`] checks it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CancelCause {
@@ -94,16 +101,33 @@ pub enum CancelCause {
     TurnCancelled,
     /// Its turn ended.
     TurnEnded,
-    /// The session stopped (or its gate closed).
+    /// Row 10: the session stopped.
     SessionStopped,
-    /// The harness withdrew the request or cancelled its in-band call.
+    /// The harness withdrew the request.
     Withdrawn,
-    /// (K) its deadline passed while the invoke was still queued.
+    /// Row 29: the harness cancelled its in-band call.
+    InBandCancelled,
+    /// Row 29 (K): its deadline passed while the invoke was still queued.
     Deadline,
-    /// (K) the provider's connection was lost while the invoke was queued.
-    ProviderLost,
-    /// Its sender reported a result for an action that was never sent.
+    /// Row 29 (K): the provider's connection was lost while it was queued.
+    ProviderDisconnected,
+    /// Row 29: the gate closed, whatever closed it (section 13.7).
+    GateClosed,
+    /// Row 29: its sender reported a result for an action never sent.
     ResultBeforeSend,
+}
+
+impl CancelCause {
+    /// Whether this value is in row 10's list (`not_sent` false) or row
+    /// 29's (`not_sent` true).
+    pub fn fits(self, not_sent: bool) -> bool {
+        use CancelCause::*;
+        if not_sent {
+            !matches!(self, SessionStopped)
+        } else {
+            matches!(self, TurnCancelled | TurnEnded | SessionStopped | Withdrawn)
+        }
+    }
 }
 
 /// Why an outcome is unknown (rows 13, 16a, 17, 22, 24, 26, 30, R3, R4).
@@ -251,7 +275,8 @@ pub enum TurnCancelCause {
     Restart,
     /// A native deadline passed (row 23).
     OpDeadline,
-    /// The turn reached its content limit.
+    /// The turn reached its content limit (section 3.12: `content_limit`).
+    #[serde(rename = "content_limit")]
     Limit,
 }
 

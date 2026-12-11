@@ -42,8 +42,13 @@ pub enum ContainOutcome {
     /// The backend's restart evidence shows a restart since the launch (row
     /// S10). Reserved: not to be used until the boot identity is checked.
     Rebooted,
-    /// Containment could not show quiescence.
+    /// Containment ended what it found and could not show a clean scan
+    /// (`session.unavailable {not_quiesced}`). The text is a diagnostic.
     Unavailable(String),
+    /// Containment could not tell which processes are the session's
+    /// (`session.unavailable {membership_unknown}`). The text is a
+    /// diagnostic.
+    MembershipUnknown(String),
 }
 
 /// A backend failure that refuses an admission, with the backend's reason.
@@ -345,6 +350,15 @@ pub trait Policy {
 /// "Harness"). The adapter maps the harness's own messages onto these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HarnessEvent {
+    /// Row S2 (revision 20): the adapter's whole launch handshake is
+    /// complete: what the harness needs before it can take a prompt.
+    Ready,
+    /// Row S2 (revision 20): a handshake step failed or was refused. It is
+    /// a failed launch step (row S3).
+    HandshakeFailed {
+        /// What failed, bounded by the kernel.
+        detail: String,
+    },
     /// A pre-tool hook request.
     Hook {
         /// The tool-call ID.
@@ -418,6 +432,10 @@ pub enum ProviderMsg {
         ok: bool,
         /// The content.
         content: String,
+        /// Rows 12 and 18 (revision 20): a failure for an operation the
+        /// provider never applied, which it may say only on the strength of
+        /// a durable no-apply record. Ignored with a success.
+        not_applied: bool,
     },
     /// Row 28: an answer to a query.
     QueryAnswer {
@@ -442,4 +460,76 @@ pub struct ApprovalAnswer {
     pub approval: ApprovalId,
     /// Approve or reject.
     pub approve: bool,
+}
+
+// ---- Manifests, accounts and the random source (revision 20) --------------
+
+/// What a launch manifest declares its harness can do (section 4.6). Every
+/// capability is off unless an admission has shown it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    /// Row T4: the harness's interrupt stops a tool that is already
+    /// running. Off for every harness until an admission shows otherwise.
+    pub interrupt_stops_tools: bool,
+    /// Rows T9 to T10a: steering.
+    pub steering: bool,
+    /// Rule `START-kind`: a resume may follow an account change.
+    pub resume_across_accounts: bool,
+}
+
+/// An admitted launch manifest, selected by the harness kind an open names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    /// Its digest, recorded in `session.opening`.
+    pub digest: crate::record::Digest,
+    /// For each account kind it allows, the models it allows.
+    pub accounts: std::collections::BTreeMap<String, BTreeSet<String>>,
+    /// What its harness can do.
+    pub capabilities: Capabilities,
+}
+
+/// An enrolled model account, as the open's checks see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    /// Its kind (for example `anthropic-api`).
+    pub kind: String,
+    /// Its credential has expired.
+    pub expired: bool,
+}
+
+/// Why a random source gave nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RandomUnavailable;
+
+/// Section 2, "Turn ID": the source of an input's identifier. Production
+/// reads the operating system's random source; tests inject one.
+pub trait RandomSource {
+    /// 128 random bits.
+    fn draw(&mut self) -> Result<u128, RandomUnavailable>;
+}
+
+/// The operating system's random source.
+#[derive(Debug)]
+pub struct OsRandom(ring::rand::SystemRandom);
+
+impl Default for OsRandom {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OsRandom {
+    /// A source.
+    pub fn new() -> Self {
+        Self(ring::rand::SystemRandom::new())
+    }
+}
+
+impl RandomSource for OsRandom {
+    fn draw(&mut self) -> Result<u128, RandomUnavailable> {
+        use ring::rand::SecureRandom;
+        let mut b = [0u8; 16];
+        self.0.fill(&mut b).map_err(|_| RandomUnavailable)?;
+        Ok(u128::from_le_bytes(b))
+    }
 }
