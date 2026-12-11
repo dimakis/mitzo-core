@@ -130,7 +130,8 @@
           "enum": [
             "lagged",
             "shutdown",
-            "rules_changed"
+            "rules_changed",
+            "read_failed"
           ]
         },
         "resume_after": {
@@ -142,7 +143,7 @@
         "resume_after",
         "subscription"
       ],
-      "description": "Notification: the subscription ended. lagged: its buffer filled and it was dropped. Read or subscribe again after resume_after; nothing is lost."
+      "description": "Notification: the subscription ended. lagged: its buffer filled and it was dropped. read_failed: the kernel could not read its log for it. Read or subscribe again after resume_after; nothing is lost."
     },
     "kernel.failing": {
       "type": "object",

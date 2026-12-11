@@ -91,8 +91,10 @@ longer hold.
   its buffer, then `event.end {reason: "lagged", resume_after}`. It reads or
   subscribes again after `resume_after`. Nothing is lost: the log is the
   source, and the buffer is not.
-- `event.end` also ends a subscription at shutdown (`shutdown`) and when
-  the read rules change (`rules_changed`).
+- `event.end` also ends a subscription at shutdown (`shutdown`), when the
+  read rules change (`rules_changed`), and when the kernel cannot read its
+  log for it (`read_failed`; the detail stays in the kernel's diagnostics).
+  Each carries `resume_after`.
 - `filter` is `{session?, groups?}`. A `session` filter leaves out
   installation events. A client that wants state for every session and
   content for one opens two subscriptions.
