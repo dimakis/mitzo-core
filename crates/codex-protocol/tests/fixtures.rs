@@ -717,3 +717,27 @@ fn prompt_content_from_the_codex_home_in_0_171_0() {
     assert!(!markers("memories_default", "planted_memory").contains(&memory));
     assert!(markers("memories_on", "planted_memory").contains(&memory));
 }
+
+/// The two cases the launch plan relies on, pinned on their own.
+#[test]
+fn launch_plan_cases_in_0_171_0() {
+    // Rows planted in memories_1.sqlite, memories off: nothing reaches the
+    // next launch's model requests.
+    let o = observed("memories_db_planted");
+    assert_eq!(o["planted_rows"], "1");
+    let after = &o["launch_after_planting"];
+    assert!(after.get("failed").is_none());
+    assert!(after["model_requests"].as_u64().unwrap() >= 1);
+    assert!(
+        !after["markers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mitzo-planted-memory-marker"))
+    );
+    // Goal and queue databases deleted together: resume works, no turn
+    // starts unasked.
+    let o = observed("resume_goal_queue_db_deleted");
+    assert_eq!(o["resume_answer_ok"], true);
+    assert_eq!(o["turns_started_unasked_after_resume"], 0);
+    assert_eq!(o["between_runs"]["deleted"].as_array().unwrap().len(), 6);
+}
