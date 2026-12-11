@@ -138,6 +138,7 @@ dependencies = [
 name = "mitzo-relay"
 version = "0.0.0"
 dependencies = [
+ "mitzo-relay-control",
  "rcgen",
  "ring",
  "rustls",
@@ -147,6 +148,14 @@ dependencies = [
  "tempfile",
  "webpki-roots",
  "zeroize",
+]
+
+[[package]]
+name = "mitzo-relay-control"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
