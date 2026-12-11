@@ -105,6 +105,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "mitzo-claude-adapter"
+version = "0.0.0"
+dependencies = [
+ "mitzo-claude-protocol",
+ "mitzo-containment",
+ "mitzo-relay",
+ "mitzo-session-harness",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "mitzo-claude-protocol"
 version = "0.0.0"
 dependencies = [
