@@ -60,7 +60,13 @@ judge/                protected: scenario runner, scenarios, reference model,
 ## Protected paths
 
 The judge must not be weakened by the code it judges. So `contract/`,
-`schemas/`, `judge/` and `.github/` are protected:
+`schemas/`, `judge/` and `.github/` are protected. So are the launch
+manifest's admission suites, which decide whether a release may carry real
+sessions: `crates/admission/` (suites 4 to 6) and the scripted stub model
+they read as a witness (`crates/session-harness/src/script.rs`), and the
+containment suite rows in `crates/containment/tests/` (suites 1, 7 and 8),
+with the containment manifest that registers them and the base-allowance
+table. `.github/CODEOWNERS` lists every path:
 
 - `.github/CODEOWNERS` names the owner for each, and the `protected-paths`
   ruleset on `main` requires code-owner review. A change there needs the

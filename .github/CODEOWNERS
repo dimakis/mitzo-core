@@ -7,5 +7,23 @@
 /schemas/       @dimakis
 /judge/         @dimakis
 #
+# The launch manifest's admission suites (kernel-v1 section 4.6), which
+# decide whether a release may carry real sessions:
+# - suites 4 to 6, in their crate, and the scripted stub model whose request
+#   log is one of their witnesses;
+/crates/admission/                          @dimakis
+/crates/session-harness/src/script.rs       @dimakis
+# - the containment suites' rows (1 the Seatbelt rows, 7 the sibling probes
+#   and the port history, 8 the refusal to start), the manifest that
+#   registers them as harness = false test targets (deleting an entry turns
+#   a suite into a binary that runs no tests and passes), and the base
+#   allowance table each kept profile line is justified in.
+/crates/containment/tests/seatbelt.rs       @dimakis
+/crates/containment/tests/siblings.rs       @dimakis
+/crates/containment/tests/port_history.rs   @dimakis
+/crates/containment/tests/refusal.rs        @dimakis
+/crates/containment/Cargo.toml              @dimakis
+/crates/containment/BASE-ALLOWANCES.md      @dimakis
+#
 # What runs the judge and the gates, including this file:
 /.github/       @dimakis
