@@ -13,8 +13,9 @@ use mitzo_kernel::op::{
     UnknownReason,
 };
 use mitzo_kernel::ports::{
-    Decision, DenyCode, Dest, HarnessAction, HarnessEvent, ProviderAction, ProviderMsg,
+    DenyCode, Dest, HarnessAction, HarnessEvent, ProviderAction, ProviderMsg,
 };
+use mitzo_kernel::record::Mode;
 use mitzo_kernel::state::SessionState;
 use mitzo_kernel::{Answer, Refusal};
 use serde_json::json;
@@ -85,7 +86,7 @@ fn row_1a_denies_with_a_stable_reason_and_records_nothing() {
 #[test]
 fn row_1a_limit_on_pending_approvals() {
     let (mut rig, s, _) = ready();
-    rig.policy.set("Bash", Decision::Ask);
+    rig.set_mode(s, Mode::Agent);
     for i in 0..4 {
         rig.hook(s, &format!("c{i}"), "Bash");
     }
@@ -140,7 +141,7 @@ fn row_1b_the_permission_request_after_the_hook_gets_the_same_allow() {
 #[test]
 fn row_1b_a_report_waiting_on_an_approval_gets_the_approvals_answer() {
     let (mut rig, s, _) = ready();
-    rig.policy.set("Bash", Decision::Ask);
+    rig.set_mode(s, Mode::Agent);
     rig.hook(s, "c1", "Bash");
     rig.permission(s, "c1", "Bash");
     let op = rig.op(s, "c1");
@@ -206,13 +207,8 @@ fn section_2_hook_and_permission_for_a_mitzo_tool_are_allowed_and_create_no_oper
 #[test]
 fn row_2_a_policy_deny_is_recorded_and_answered() {
     let (mut rig, s, _) = ready();
-    rig.policy.set(
-        "Bash",
-        Decision::Deny {
-            rule: "outside write roots".into(),
-        },
-    );
-    rig.hook(s, "c1", "Bash");
+    // `POL-N-edit-outside`: an edit with no path inside the write roots.
+    rig.hook(s, "c1", "Edit");
     let op = rig.op(s, "c1");
     assert_eq!(
         rig.op_state(op),
@@ -226,7 +222,7 @@ fn row_2_a_policy_deny_is_recorded_and_answered() {
 #[test]
 fn rows_3_and_6_ask_then_approve_dispatches() {
     let (mut rig, s, _) = ready();
-    rig.policy.set("post", Decision::Ask);
+    rig.set_mode(s, Mode::Agent);
     rig.inband(s, "k1", "post");
     let op = rig.op(s, "k1");
     assert_eq!(rig.op_state(op), OpState::AwaitingApproval);
@@ -253,27 +249,29 @@ fn row_5_a_disconnected_provider_is_provider_unavailable() {
 }
 
 #[test]
-fn row_7_an_approval_is_revalidated_under_the_current_policy() {
+fn row_7_an_approval_is_revalidated_at_its_answer() {
+    // Under the version 1 table no mode or override change turns an asked
+    // operation into a deny (see r21 question), so row 7 is reached by
+    // another failed revalidation: the provider has gone.
     let (mut rig, s, _) = ready();
-    rig.policy.set("Bash", Decision::Ask);
-    rig.hook(s, "c1", "Bash");
-    let op = rig.op(s, "c1");
-    rig.policy
-        .set("Bash", Decision::Deny { rule: "now".into() });
+    rig.set_mode(s, Mode::Agent);
+    rig.inband(s, "k1", "post");
+    let op = rig.op(s, "k1");
+    rig.provider_msg(ProviderMsg::Lost).expect("lost");
     receipt(rig.approve(s, op));
     assert_eq!(
         rig.op_state(op),
         OpState::Denied {
-            reason: DenyReason::StaleAuthority
+            reason: DenyReason::ProviderUnavailable
         }
     );
-    assert_eq!(rig.allows("c1"), 0);
+    assert_eq!(rig.invokes(), 0);
 }
 
 #[test]
 fn row_8_a_rejection_denies() {
     let (mut rig, s, _) = ready();
-    rig.policy.set("Bash", Decision::Ask);
+    rig.set_mode(s, Mode::Agent);
     rig.hook(s, "c1", "Bash");
     let op = rig.op(s, "c1");
     let a = rig.approval(op);
@@ -289,7 +287,7 @@ fn row_8_a_rejection_denies() {
 #[test]
 fn row_9_an_approval_expires_and_stays_listable() {
     let (mut rig, s, _) = ready();
-    rig.policy.set("Bash", Decision::Ask);
+    rig.set_mode(s, Mode::Agent);
     rig.hook(s, "c1", "Bash");
     let op = rig.op(s, "c1");
     let t0 = rig.now;
@@ -308,7 +306,7 @@ fn row_9_an_approval_expires_and_stays_listable() {
 #[test]
 fn row_10_a_withdrawal_or_a_cancel_cancels_a_pending_approval() {
     let (mut rig, s, t) = ready();
-    rig.policy.set("Bash", Decision::Ask);
+    rig.set_mode(s, Mode::Agent);
     rig.hook(s, "c1", "Bash");
     rig.hook(s, "c2", "Bash");
     rig.ev(
@@ -331,7 +329,7 @@ fn row_10_a_withdrawal_or_a_cancel_cancels_a_pending_approval() {
 #[test]
 fn row_11_a_late_or_mismatched_answer_is_stale_and_writes_nothing() {
     let (mut rig, s, _) = ready();
-    rig.policy.set("Bash", Decision::Ask);
+    rig.set_mode(s, Mode::Agent);
     rig.hook(s, "c1", "Bash");
     let op = rig.op(s, "c1");
     let a = rig.approval(op);
@@ -721,11 +719,10 @@ fn row_20_an_identical_repeat_is_nothing_and_a_contradiction_stops_the_session()
 #[test]
 fn row_20a_an_error_echo_of_a_refusal_is_expected_and_a_success_stops() {
     let (mut rig, s, _) = ready();
-    rig.policy.set("Bash", Decision::Deny { rule: "no".into() });
-    rig.hook(s, "c1", "Bash");
+    rig.hook(s, "c1", "Edit");
     rig.tool_result(s, "c1", true);
     assert_eq!(rig.session(s).state, SessionState::Open);
-    rig.hook(s, "c2", "Bash");
+    rig.hook(s, "c2", "Edit");
     rig.tool_result(s, "c2", false);
     assert_eq!(rig.session(s).state, SessionState::Stopping);
 }
@@ -782,7 +779,7 @@ fn row_22_a_lost_instance_makes_native_work_unknown() {
 fn row_23_the_native_deadline_cancels_the_turn_and_pauses_for_approvals() {
     let (mut rig, s, t) = ready();
     rig.hook(s, "c1", "Bash");
-    rig.policy.set("post", Decision::Ask);
+    rig.set_mode(s, Mode::Agent);
     let t0 = rig.now;
     rig.at(t0 + 1_000);
     rig.inband(s, "k1", "post");
@@ -1204,7 +1201,7 @@ fn section_3_12_with_no_client_the_turn_and_its_operations_go_on() {
 #[test]
 fn section_3_12_the_owners_login_expiring_changes_no_session_and_the_approval_waits() {
     let (mut rig, s, t) = ready();
-    rig.policy.set("Bash", Decision::Ask);
+    rig.set_mode(s, Mode::Agent);
     rig.hook(s, "c1", "Bash");
     let op = rig.op(s, "c1");
     // The login expires: the client is refused further commands.

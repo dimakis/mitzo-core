@@ -18,9 +18,10 @@ use crate::op::{
     ApprovalId, BoundedResult, CancelCause, ConnectionId, DenyReason, OpId, OpKind, OpState,
     Origin, QueryAnswer, ReportKind, TurnCancelCause, TurnEndReason, TurnState, UnknownReason,
 };
+use crate::policy::{Decision, PolicyView, ToolSpec};
 use crate::ports::{
-    Capabilities, Decision, Delivery, DenyCode, Dest, HarnessAction, HarnessEvent, Outbound,
-    PolicyView, ProviderAction, ProviderMsg, ToolSpec,
+    Capabilities, Delivery, DenyCode, Dest, HarnessAction, HarnessEvent, Outbound, ProviderAction,
+    ProviderMsg,
 };
 use crate::record::{Digest, PendingSeed, Receipt, Record, Setter, StartKind, StopCause};
 use crate::state::{Operation, SessionState};
@@ -459,11 +460,8 @@ impl<S: Storage> Kernel<S> {
 
     /// The session's manifest's capabilities.
     fn capabilities(&self, sid: SessionId) -> Capabilities {
-        self.state
-            .sessions
-            .get(&sid)
-            .and_then(|s| self.cfg.manifests.get(&s.harness))
-            .map(|m| m.capabilities)
+        self.manifest_of(sid)
+            .map(|m| m.capabilities())
             .unwrap_or_default()
     }
 
@@ -703,7 +701,7 @@ impl<S: Storage> Kernel<S> {
         let resume = matches!(&pending.start, Some((StartKind::Resume, _)));
         let across = manifest
             .as_ref()
-            .is_some_and(|m| m.capabilities.resume_across_accounts);
+            .is_some_and(|m| m.capabilities().resume_across_accounts);
         if changed && resume && !across {
             return Err(Refusal::Unsupported);
         }
@@ -929,7 +927,13 @@ impl<S: Storage> Kernel<S> {
         receipt: Record,
         now: u64,
     ) -> Result<(), Refusal> {
-        let Some(o) = self.state.ops.get(&op).filter(|o| o.session == sid) else {
+        let Some(o) = self
+            .state
+            .ops
+            .get(&op)
+            .filter(|o| o.session == sid)
+            .cloned()
+        else {
             return Err(Refusal::Invalid);
         };
         // Row 11: any other state, another approval ID, or after the expiry.
@@ -962,10 +966,20 @@ impl<S: Storage> Kernel<S> {
             return Ok(());
         }
         match self.revalidate(op, now) {
-            // Row 6. (The recovery hold's release is slice 3.)
+            // Row 6, and section 5's release in the same durable step: an
+            // approval that showed at-risk operations releases every one up
+            // to the position it was raised at.
             Ok(()) => {
                 let dispatching = self.dispatch_record(op, Some(approval), now);
-                self.commit(vec![receipt, dispatching], now)?;
+                let mut records = vec![receipt, dispatching];
+                if let (false, Some(up_to)) = (o.shown.is_empty(), o.approval_at) {
+                    records.push(Record::RecoveryReleased {
+                        session: sid,
+                        op,
+                        up_to,
+                    });
+                }
+                self.commit(records, now)?;
                 self.dispatch_actions(op);
             }
             // Row 7: nothing is released.
@@ -1005,10 +1019,12 @@ impl<S: Storage> Kernel<S> {
             .get(&o.turn)
             .is_some_and(|t| t.state == TurnState::Running);
         let grant_ok = !s.revoked && s.grant_expiry.is_none_or(|e| now < e);
-        let policy_ok =
-            self.cfg.tools.get(&o.tool).is_some_and(|spec| {
-                !matches!(self.policy_decide(o, spec, s), Decision::Deny { .. })
-            });
+        let spec = self.tool_spec(o.session, &o.tool);
+        // Section 2: policy, under the current policy revision, does not
+        // deny it. A mode or override change is in force here (rows 6, 7).
+        let policy_ok = spec
+            .as_ref()
+            .is_some_and(|spec| !self.policy_decide(o, spec, s).is_deny());
         let others_ok = s.state == SessionState::Open
             && self.gate_open(o.session)
             && o.instance == s.instance
@@ -1017,11 +1033,9 @@ impl<S: Storage> Kernel<S> {
             && policy_ok;
         let provider_ok = match o.kind {
             OpKind::N => true,
-            OpKind::K => self
-                .cfg
-                .tools
-                .get(&o.tool)
-                .and_then(|spec| spec.provider.as_ref())
+            OpKind::K => spec
+                .as_ref()
+                .and_then(ToolSpec::provider)
                 .is_some_and(|p| self.connected.contains_key(p)),
         };
         match (others_ok, provider_ok) {
@@ -1032,27 +1046,105 @@ impl<S: Storage> Kernel<S> {
         }
     }
 
+    /// Section 3.11, under the session's current mode and grant.
     fn policy_decide(&self, o: &Operation, spec: &ToolSpec, s: &crate::state::Session) -> Decision {
-        self.policy.decide(&PolicyView {
+        crate::policy::decide(&PolicyView {
             mode: s.mode,
             overrides: &s.overrides,
+            write_roots: &s.write_roots,
             tool: &o.tool,
             spec,
             args: &o.args,
         })
     }
 
-    /// Section 5's recovery hold, for row 3a. Slice 3 computes it from
-    /// operation states; until then no session has a hold.
-    fn recovery_hold(&self, _sid: SessionId) -> Option<Vec<OpId>> {
-        None
+    /// Section 5: an operation's at-risk position, if it is at risk: the
+    /// position of the newest record that put it at risk or changed why.
+    /// Only effectful operations are at risk; a sub-agent start is not
+    /// effectful for the hold.
+    pub(crate) fn at_risk(&self, o: &Operation) -> Option<crate::ids::Position> {
+        if !self.tool_spec(o.session, &o.tool).is_some_and(|t| t.held()) {
+            return None;
+        }
+        let ended = self.state.turns.get(&o.turn).and_then(|t| match t.state {
+            TurnState::Ended { reason } => t.ended_at.map(|at| (reason, at)),
+            _ => None,
+        });
+        // Its turn ended in any way but `completed`, and when.
+        let not_completed = ended
+            .filter(|(reason, _)| *reason != TurnEndReason::Completed)
+            .map(|(_, at)| at);
+        match o.state {
+            // Case (a).
+            OpState::Interrupted
+            | OpState::OutcomeUnknown { .. }
+            | OpState::UnknownAcknowledged => Some(o.changed_at),
+            // Case (c): still at its provider, or still running, after its
+            // turn ended, however it ended. Its at-risk position is the end
+            // of its turn.
+            OpState::Dispatching => ended.map(|(_, at)| at),
+            OpState::Completed | OpState::Failed => {
+                // Case (b): failed, and its turn ended in any way but
+                // `completed`.
+                let b = (o.state == OpState::Failed)
+                    .then_some(not_completed)
+                    .flatten()
+                    .map(|at| at.max(o.changed_at));
+                // Case (d): a Mitzo tool's result recorded and never
+                // delivered: reconciled late (row 18), or recorded only (row
+                // 12). Interim, see r21 question: one returned to a turn that
+                // then ended in any way but `completed` may have been taken
+                // back at the gate, which the log cannot tell, so it counts
+                // as never delivered from that end.
+                let d = if o.kind != OpKind::K {
+                    None
+                } else if o.reconciled || !o.returned {
+                    Some(o.changed_at)
+                } else {
+                    not_completed.map(|at| at.max(o.changed_at))
+                };
+                b.max(d)
+            }
+            _ => None,
+        }
+    }
+
+    /// Section 5: the session's at-risk operations that no release covers,
+    /// in order. The hold is computed from operation states and has no
+    /// record of its own, so it is always current and needs no recovery
+    /// step; a late result moves an operation's at-risk position past an
+    /// earlier release and opens the hold again.
+    pub fn uncovered(&self, sid: SessionId) -> Vec<OpId> {
+        let released = self.state.sessions.get(&sid).and_then(|s| s.released_up_to);
+        self.state
+            .session_ops(sid)
+            .filter(|o| {
+                self.at_risk(o)
+                    .is_some_and(|at| released.is_none_or(|up_to| at > up_to))
+            })
+            .map(|o| o.id)
+            .collect()
+    }
+
+    /// Row 3a: the recovery hold, as it applies to a proposal of `spec`:
+    /// every effectful proposal is asked while the session has a hold, with
+    /// the at-risk operations not yet covered. Read-only operations and a
+    /// sub-agent start are not held.
+    fn recovery_hold(&self, sid: SessionId, spec: &ToolSpec) -> Option<Vec<OpId>> {
+        if !spec.held() {
+            return None;
+        }
+        let shown = self.uncovered(sid);
+        (!shown.is_empty()).then_some(shown)
     }
 
     fn dispatch_record(&self, op: OpId, approval: Option<ApprovalId>, now: u64) -> Record {
         let o = &self.state.ops[&op];
         let s = &self.state.sessions[&o.session];
         let provider = match o.kind {
-            OpKind::K => self.cfg.tools.get(&o.tool).and_then(|t| t.provider.clone()),
+            OpKind::K => self
+                .tool_spec(o.session, &o.tool)
+                .and_then(|t| t.provider().cloned()),
             OpKind::N => None,
         };
         Record::OpDispatching {
@@ -1233,17 +1325,18 @@ impl<S: Storage> Kernel<S> {
             .filter(|o| o.state == OpState::AwaitingApproval)
             .count();
         // Row 1a (revision 20): pending approvals are a limit only when
-        // policy would ask.
-        let asks = matches!(
-            self.policy.decide(&PolicyView {
-                mode: s.mode,
-                overrides: &s.overrides,
-                tool,
-                spec,
-                args,
-            }),
-            Decision::Ask
-        ) || self.recovery_hold(sid).is_some();
+        // policy would ask, or the recovery hold would (row 3a). A deny is
+        // never asked.
+        let decision = crate::policy::decide(&PolicyView {
+            mode: s.mode,
+            overrides: &s.overrides,
+            write_roots: &s.write_roots,
+            tool,
+            spec,
+            args,
+        });
+        let asks =
+            decision.is_ask() || (!decision.is_deny() && self.recovery_hold(sid, spec).is_some());
         if in_flight >= self.cfg.max_in_flight
             || (asks && pending >= self.cfg.max_pending_approvals)
         {
@@ -1261,7 +1354,7 @@ impl<S: Storage> Kernel<S> {
             session: sid,
             instance,
             turn,
-            op_kind: spec.kind,
+            op_kind: spec.kind(),
             tool: tool.clone(),
             tool_call: call.to_owned(),
             args: args.clone(),
@@ -1288,7 +1381,7 @@ impl<S: Storage> Kernel<S> {
         }
         self.waiters.insert(op, vec![report]);
         self.seen.insert(op, BTreeSet::from([report]));
-        if spec.kind == OpKind::K {
+        if spec.kind() == OpKind::K {
             self.inband_open.insert(op);
         }
         self.decide(op, now)
@@ -1299,25 +1392,49 @@ impl<S: Storage> Kernel<S> {
     fn decide(&mut self, op: OpId, now: u64) -> Result<(), Refusal> {
         let o = self.state.ops[&op].clone();
         let sid = o.session;
-        let spec = self.cfg.tools[&o.tool].clone();
+        // Row 1 found the tool in the session's manifest in this same call,
+        // and a manifest is fixed for its launch. Should it be gone, the
+        // operation fails revalidation (row 5) rather than resting in
+        // `proposed`.
+        let Some(spec) = self.tool_spec(sid, &o.tool) else {
+            self.diagnose(Diagnostic {
+                stage: "policy",
+                code: "tool_not_in_manifest",
+                session: Some(sid),
+                detail: op.to_string(),
+            });
+            self.commit(
+                vec![Record::OpDenied {
+                    op,
+                    session: sid,
+                    reason: DenyReason::StaleAuthority,
+                    rule: None,
+                }],
+                now,
+            )?;
+            self.deny_waiters(op, DenyCode::StaleAuthority);
+            self.pump(sid, None);
+            return Ok(());
+        };
         let decision = self.policy_decide(&o, &spec, &self.state.sessions[&sid]);
-        let hold = self.recovery_hold(sid);
+        let hold = self.recovery_hold(sid, &spec);
         match (decision, hold) {
-            // Row 2. Deny wins: no recovery rule changes it.
+            // Row 2. Deny wins: no recovery rule changes it (section 5).
             (Decision::Deny { rule }, _) => {
                 self.commit(
                     vec![Record::OpDenied {
                         op,
                         session: sid,
                         reason: DenyReason::Policy,
-                        rule: Some(rule),
+                        rule: Some(rule.to_owned()),
                     }],
                     now,
                 )?;
                 self.deny_waiters(op, DenyCode::Policy);
             }
-            // Rows 3 and 3a.
-            (Decision::Ask, hold) | (Decision::Allow, hold @ Some(_)) => {
+            // Rows 3 and 3a: the approval shows the at-risk operations not
+            // yet covered.
+            (Decision::Ask { .. }, hold) | (Decision::Allow { .. }, hold @ Some(_)) => {
                 self.commit(
                     vec![Record::OpAwaitingApproval {
                         op,
@@ -1329,7 +1446,7 @@ impl<S: Storage> Kernel<S> {
                     now,
                 )?;
             }
-            (Decision::Allow, None) => match self.revalidate(op, now) {
+            (Decision::Allow { .. }, None) => match self.revalidate(op, now) {
                 // Row 4.
                 Ok(()) => {
                     let r = self.dispatch_record(op, None, now);
@@ -1523,14 +1640,14 @@ impl<S: Storage> Kernel<S> {
         args: &serde_json::Value,
         now: u64,
     ) -> Result<(), Refusal> {
-        let spec = self.cfg.tools.get(tool).cloned();
+        let spec = self.tool_spec(sid, tool);
         // Row 1a (revision 20): the first reason that applies, in order;
         // `no_running_turn` comes before `unknown_tool`. A tool the manifest
         // does not name, or an in-band call that names a native tool (kernel
         // core Q21), is `unknown_tool`.
         let unknown = match &spec {
             None => true,
-            Some(t) => t.kind == OpKind::N && report == ReportKind::InBand,
+            Some(t) => t.kind() == OpKind::N && report == ReportKind::InBand,
         };
         if unknown {
             let code = if self.running_turn(sid).is_none() {
@@ -1547,7 +1664,7 @@ impl<S: Storage> Kernel<S> {
         // Section 2, K: the hook and permission requests Claude Code sends
         // first for a Mitzo tool are answered allow and create no operation;
         // the in-band call is the proposal.
-        if let (OpKind::K, ReportKind::Hook | ReportKind::Permission) = (spec.kind, report) {
+        if let (OpKind::K, ReportKind::Hook | ReportKind::Permission) = (spec.kind(), report) {
             {
                 self.remember_answered(sid, call, true);
                 self.push_harness(
@@ -1764,12 +1881,14 @@ impl<S: Storage> Kernel<S> {
                         op,
                         session: sid,
                         result,
+                        returned: false,
                         not_applied: false,
                     },
                     _ => Record::OpCompleted {
                         op,
                         session: sid,
                         result,
+                        returned: false,
                     },
                 };
                 self.commit(vec![record], now)?;
@@ -2255,18 +2374,26 @@ impl<S: Storage> Kernel<S> {
             }
             OpState::Dispatching => {
                 // Row 12. The clock went first, so the deadline has not
-                // passed.
+                // passed. It is returned to the instance that made the call
+                // if that is still current, attached, and its in-band call is
+                // open; otherwise it is recorded only, and section 5's case
+                // (d) holds the session.
+                let returned = self.state.sessions[&sid].instance == o.instance
+                    && self.gate_open(sid)
+                    && self.inband_open.contains(&op);
                 let record = if ok {
                     Record::OpCompleted {
                         op,
                         session: sid,
                         result: result.clone(),
+                        returned,
                     }
                 } else {
                     Record::OpFailed {
                         op,
                         session: sid,
                         result: result.clone(),
+                        returned,
                         not_applied,
                     }
                 };
@@ -2274,10 +2401,7 @@ impl<S: Storage> Kernel<S> {
                 if let Some(g) = self.gates.get_mut(&sid) {
                     g.finished(op);
                 }
-                // Return it to the instance that made the call, if it is still
-                // current and its in-band call is open; otherwise record only.
-                let current = self.state.sessions[&sid].instance == o.instance;
-                if current && self.inband_open.remove(&op) {
+                if returned && self.inband_open.remove(&op) {
                     self.push_harness(
                         sid,
                         None,
@@ -2494,10 +2618,8 @@ impl<S: Storage> Kernel<S> {
                 OpState::Dispatching => {
                     if !self.has_left(o.id, o.session)
                         || self
-                            .cfg
-                            .tools
-                            .get(&o.tool)
-                            .is_some_and(|t| t.subagent_start)
+                            .tool_spec(o.session, &o.tool)
+                            .is_some_and(|t| t.subagent_start())
                     {
                         continue;
                     }
