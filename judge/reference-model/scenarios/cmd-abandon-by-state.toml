@@ -1,0 +1,42 @@
+format = 1
+id = "cmd-abandon-by-state"
+row = "CMD-abandon"
+title = "Abandon is refused unless the session is unavailable"
+
+[[step]]
+action = "session.open"
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "refused" }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "refused" }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "refused" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "refused" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "quiesced" }

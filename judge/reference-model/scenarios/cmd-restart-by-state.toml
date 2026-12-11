@@ -1,0 +1,54 @@
+format = 1
+id = "cmd-restart-by-state"
+row = "CMD-restart"
+title = "Restart is refused while opening, unavailable or closed, and has no effect while stopping or quiesced"
+
+[[step]]
+action = "session.open"
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.restart"
+expect = { reply = "busy" }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable" }
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "unavailable" }
+
+[[step]]
+action = "session.retry"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.restart"
+expect = { reply = "closed" }

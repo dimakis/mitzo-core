@@ -1,0 +1,61 @@
+format = 1
+id = "cmd-policy-by-state"
+row = "CMD-policy"
+title = "A mode change while opening is recorded and in force from the launch; refused once closed"
+
+[[step]]
+action = "session.open"
+input = { mode = "agent" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness prompt t1"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask" }
+expect = { reply = "closed" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.note"] }
+expect = { reply = "closed" }

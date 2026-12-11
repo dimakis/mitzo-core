@@ -1,0 +1,60 @@
+format = 1
+id = "abandon-unavailable-session"
+row = "S11"
+title = "The owner abandons an unavailable session; it is final and never reported quiesced"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "scan_failed" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "unavailable" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.abandoned s1 processes=may_be_running"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "abandoned" }
+
+[[step]]
+action = "session.retry"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "closed" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "abandoned" }

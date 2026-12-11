@@ -1,0 +1,43 @@
+format = 1
+id = "steer-taken-into-turn"
+row = "T9a"
+title = "A steer reported queued and then completed before the turn's result is taken; the turn ends as usual"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "queued" }
+expect = {}
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "completed" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["steer.taken st1"]] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.ended t1 reason=completed"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }

@@ -1,0 +1,19 @@
+format = 1
+id = "instance-exit-stops-session"
+row = "S4"
+title = "The instance exiting stops the session and ends its turn failed"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.stopping s1 cause=harness_lost", "turn.ended t1 reason=failed"]] }

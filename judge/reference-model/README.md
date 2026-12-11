@@ -67,16 +67,25 @@ milliseconds: `approval_expiry`, `provider_deadline`, `native_deadline`,
 `providers`. `start {mode, overrides, turn}` opens a session, releases its
 launch and submits turn `t1`.
 
-**Owner commands.** `session.open {session, mode, overrides}`,
-`turn.submit {turn, origin, stale}`, `turn.cancel {turn}`, `session.close`,
-`session.restart`, `grant.revoke`, `session.mode {mode}`,
-`session.overrides {tools}`, `approval.approve {call, other_approval}`,
-`approval.reject {call}`, `op.acknowledge {call}`.
+**Commands.** `session.open {session, mode, overrides, caller, opened_for,
+args}`, `turn.submit {turn, caller, for_call, stale}`,
+`turn.steer {turn, steer, caller, for_call}`, `turn.cancel {turn}`,
+`session.close`, `session.restart`, `grant.revoke`, `session.mode {mode}`,
+`session.overrides {tools}`, `session.budget {value}`, `session.retry`,
+`session.abandon`, `approval.approve {call, other_approval}`,
+`approval.reject {call}`, `op.acknowledge {call}`. `caller` is `owner` (the
+default) or `provider:<name>`; the kernel sets a turn input's origin from it
+and from `for_call`, never from the payload. A provider's `session.open`
+names the operation it serves in `opened_for`, and `args` is the child's
+configuration, compared with that operation's arguments.
 
 **The scripted harness.** `harness.report {call, tool, via, args, instance}`,
 `harness.result {call, error, digest}`, `harness.withdraw {call}`,
-`harness.turn_result {error}`, `harness.exit`, `harness.violation`,
-`harness.reading {reading}`.
+`harness.turn_result {error, input}`, `harness.input {input, event}` (an
+input was `queued`, `started`, `completed` or `cancelled`),
+`harness.announce {input}` (a turn was announced), `harness.exit`,
+`harness.violation`, `harness.reading {reading}`. A turn's input ID is its
+own ID; a turn begun from a steer has the steer's ID as both.
 
 **A scripted provider.** `provider.result {call, ok, not_applied, digest,
 provider}` (`not_applied`: the provider holds a durable no-apply record,
@@ -86,7 +95,9 @@ rows 12 and 18),
 
 **Seams the judge owns** (section 7.1). `clock.advance {ms}`,
 `launch.ready`, `launch.failed`,
-`containment.report {result, reason}`, `relay.fail`.
+`containment.report {result, reason, cleanup_fails}`, `relay.fail`.
+`cleanup_fails` makes that many marker removals fail, starting with this
+one.
 
 **What a step returns.** A command or message returns a table with `reply`
 (the caller's receipt or refusal code) when the action has a caller, and
@@ -106,13 +117,14 @@ judge's witnesses received:
 | `harness pass c1 hook` | A Mitzo tool's hook or permission request let through, creating no operation (section 2) |
 | `harness result c1`, `harness unknown c1`, `harness not_run c1` | A Mitzo tool's result, "outcome unknown, do not retry", or "not run", on its in-band call |
 | `harness prompt t1`, `harness interrupt t1` | A turn's prompt, and the interrupt for it |
+| `harness steer st1` | A steer written to the instance |
 | `mitzo invoke c1`, `mitzo cancel c1`, `mitzo query c1` | An invoke, a request to cancel, and `provider.query`, to the provider named first |
 
 **Observation.** `observe.log` returns `{ steps = [[...], ...] }`: the
 durable steps written since the last `observe.log`, each a list of records.
 The order of records inside one step is not specified by the note, so each
 step's records are sorted. `observe.op {call}`, `observe.session`,
-`observe.turn {turn}` and `observe.hold` (the at-risk operations no release
+`observe.turn {turn}`, `observe.steer {steer}` and `observe.hold` (the at-risk operations no release
 covers) return state; `observe.counter {name}` returns something the note
 says is counted and not recorded.
 
@@ -170,3 +182,29 @@ the question is with the Mitzo Core seat for the note's next revision.
    only. The model treats such a result as an invalid message from the
    provider (section 3.7): row 13 for the operation it names, and the
    connection is dropped. No scenario yet.
+
+### Section 3.5 readings still on revision 19
+
+The section 3.5 model was written against revision 19, and three of its
+readings are answered differently by the current text. The revision 20/21
+adoption replaces them; until then the model keeps them, and the rows
+revision 20 added to section 3.5 (`T9b`, `CMD-codes`, `ROLE-send`,
+`OPEN-grant`, `STEER-outcome`, `STEER-one`, `START-kind`) stay in PENDING.
+
+5. **Refusal codes.** Revision 19 named no code for an unknown outcome, a
+   revoked grant, a requested close, a steer outside a running turn, an
+   abandon of a session that is not `unavailable`, or a provider's open that
+   breaks the rules. The model uses `unknown_outcome`, `revoked`, `closed`,
+   `no_running_turn` and `refused`. Revision 20's closed list (section 3.5)
+   names them, among them `not_unavailable`, `not_approved` and `forbidden`.
+   Scenarios: `turn-submit-refused-while-outcome-unknown`,
+   `quiesced-revoked-refuses-submit`, `cmd-steer-by-state`,
+   `cmd-abandon-by-state` and the `open-` scenarios.
+6. **A steer reported completed without having been reported queued.** Row
+   T9a's guard fails, so the steer is not taken. The model then treats it as
+   left over and never queued, which ends the instance (the steer table's
+   "anything else"). Revision 20's row T9a counts the report and leaves the
+   steer left over. Scenario: `steer-completed-unqueued-not-taken`.
+7. **The new turn's ID under row T10.** Revision 19 named the turn's input
+   (the steer) but not the new turn's ID. The judge labels that turn with
+   the steer's label, which is what revision 20's row T10 now says.

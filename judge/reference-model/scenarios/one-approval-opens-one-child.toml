@@ -1,0 +1,58 @@
+format = 1
+id = "one-approval-opens-one-child"
+row = "OPEN-one-child"
+title = "A repeat of the open returns the same child; a second child for the same approval is refused"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", args = { child = "s2", purpose = "review" } }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.open"
+input = { session = "s3", caller = "provider:mitzo", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s3" }
+expect = { state = "none" }
+
+[[step]]
+action = "session.open"
+input = { session = "s4", caller = "provider:mitzo", args = { child = "s4" }, opened_for = "c1" }
+expect = { reply = "refused" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s4" }
+expect = { state = "none" }
