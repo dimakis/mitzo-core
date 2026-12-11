@@ -59,7 +59,8 @@ the worker concerned:
   request policy, recorded from what one harness version really sends
   (`claude-code-2.1.322`).
 - **Credential kind.** The account a credential belongs to, declared when it
-  is enrolled. It alone fixes how the relay presents the credential.
+  is enrolled. With the route, it fixes how the relay presents the
+  credential; nothing else does.
 - **Stand-in.** The per-session random value the harness is given in place
   of a credential. Only its own relay accepts it.
 - **`session-harness`.** A crate name that predates this document. It is a
@@ -582,18 +583,22 @@ A credential record is:
 | Field | Meaning |
 |---|---|
 | `label` | The owner's name for it. Not secret. Recorded in `session.opening`. |
-| `kind` | One of section 5.3's kinds. It alone fixes how the credential is presented upstream. |
+| `kind` | One of section 5.3's kinds. How the credential is presented upstream is a function of the kind and the route, and of nothing else: no flag, no other setting, nothing the agent sends. |
 | `secret` | The value. Reaches a relay only over a pipe; never in arguments or an environment; zeroed when dropped; in no log. |
 | `expires_at` | Required for a kind that expires, refused for one that does not |
 | `metadata` | Declared, non-secret values a kind requires (an account ID). Sent as fixed headers. Never parsed out of the secret. |
 
 The relay's enrolment frame carries the kind, the expiry, the stand-in and
-the secret today, in a strict line format [src]. Metadata is added by a
-second version of that frame: zero or more `meta KEY VALUE` lines, with a
-closed set of keys for each kind (`chatgpt-oauth` requires exactly its
-account ID), values in printable ASCII, and a key the kind does not list
-refused. First-version frames keep working. Agreed with the relay's
-builder; built with the kind that needs it (slice K3), not before.
+the secret today, in a strict line format [src]. A second version of that
+frame carries the stand-in once and then **one block for each profile**
+the relay serves (`model`, and the network profiles): the kind, the
+expiry, zero or more `meta KEY VALUE` lines, and the value. A profile
+takes at most one block, and only a kind its compatibility table lists.
+Metadata keys are a closed set for each kind (`chatgpt-oauth` requires
+exactly its account ID), values are printable ASCII, and a key the kind
+does not list is refused. First-version frames, with the single model
+credential, stay readable. Agreed with the relay's builder, who builds it
+with the network relay.
 
 The three settings a relay is started with stay separate, because they
 answer different questions:
@@ -637,6 +642,18 @@ the API's documentation.
 | `chatgpt-oauth` | A ChatGPT subscription, as the access token of a Codex login | `openai-responses` | The ChatGPT backend's Codex address [NV] | `authorization: Bearer`, plus an account-ID header from the record's metadata [NV] | Declared at enrolment. The token's real life is [NV]. | None in version 1 | Not built. Slice K3, after X10 and L2. |
 | `google-oauth` | Google Cloud, for Anthropic models on Vertex | `anthropic-vertex` | A regional Vertex address | `authorization: Bearer` | About one hour | Required to be usable | Deferred (section 5.4) |
 
+**Kinds that are not model accounts** use the same record. The session's
+network work (`git`, `gh`, `npm` through the relay, in the design note)
+brings one: `github-app-token`, a short-lived token for a GitHub App
+installation, presented one way to the Git host and another to the API
+host, accepted only by the relay's network profiles and never by a model
+provider. It is specified with the network relay, not here. Two things
+about it belong to this model. It is **derived, not enrolled**: the
+credential the owner enrols is the App itself, which the custodian holds
+and no relay ever receives; the tokens minted from it for a session are
+not accounts and have no label. And it is the first kind that is
+re-enrolled in place (section 5.4).
+
 **The ChatGPT subscription** is the one kind that is not yet a known
 shape. Codex with a ChatGPT login holds an access token and a refresh
 token in its own home and refreshes by itself [help: `codex login`,
@@ -678,15 +695,28 @@ that do not expire. It is uncomfortable for `chatgpt-oauth` if its access
 token lives for days, and it cannot carry `google-oauth`, whose tokens live
 about an hour.
 
-**The seam for later, and nothing more.** If a short-lived kind is ever
-admitted, refresh belongs to a **custodian** on the host: the component
-that reads the Keychain and enrols a credential into a relay at launch. It
-would hold the refresh credential, mint an access token for each relay it
-starts, and for a token shorter than a session, re-enrol into a running
-relay over the control channel that pull request 33 adds. The relay would
-still never refresh, and the harness would still see only the stand-in.
-Version 1 builds none of this. It is named so that the Vertex kind and a
-short ChatGPT token have a place to go that does not bend the rule.
+**The seam for a credential shorter than a session.** Renewal belongs to
+the **custodian** on the host, the component that hands a credential to a
+relay at launch. It holds whatever can mint a new value, and re-enrols
+into a running relay. There is **one re-enrolment frame**, host to relay:
+a new value of the same kind with its expiry, swapped in for new requests
+only. Each kind says whether it may be re-enrolled in place. Three things
+hold for every kind: the relay never mints or renews anything itself;
+nothing on the session's side holds anything that could; and if no new
+value arrives before the expiry, the relay refuses locally exactly as it
+does today.
+
+| Kind | Re-enrolled in place in version 1 |
+|---|---|
+| `anthropic-api-key`, `openai-api-key` | No. They do not expire. |
+| `anthropic-oauth`, `chatgpt-oauth` | No. Fixed for the relay's life; a new value means a restart. |
+| `github-app-token` | Yes. The kernel mints it for a session and it lives about an hour. |
+| `google-oauth` | Would have to be. Deferred. |
+
+So "model kinds are not renewed" is a line in a table and not a second
+mechanism, and the day a short-lived model kind is admitted it changes one
+line. The frame is being built with the network relay for the GitHub
+token; nothing is built for a model kind. Agreed with the relay's builder.
 
 Google Vertex therefore fits the record shape and the provider seam
 cleanly, and does not fit version 1: it needs the custodian. It is not in
@@ -754,8 +784,8 @@ request 37 while it is open, which is when they are cheapest.
    `openai-api-key`. Today `api-key` is sent as `x-api-key` to one
    provider and as a bearer token to the other, so one declared kind is
    sent two ways depending on a second setting. With account-named kinds,
-   the kind alone fixes the presentation, and provider against kind is
-   only a compatibility check. No aliases for the old spellings: nothing
+   the kind fixes the presentation with no help from a second setting,
+   and provider against kind is only a compatibility check. No aliases for the old spellings: nothing
    is released, and one spelling per kind is the point.
 3. **Later, in slices:** the enrolment record gains declared metadata and
    a required expiry for kinds that expire (K2); the `openai-responses`
