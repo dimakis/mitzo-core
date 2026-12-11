@@ -1,11 +1,12 @@
 # Rooms: one group chat for the whole cycle
 
-**Status: proposal, revision 9. Nothing here is built.** This is a design for
+**Status: proposal, revision 10. Nothing here is built.** This is a design for
 review. It contains no implementation. It has been reviewed in four
-passes by an independent reviewer of a different model family, and by this
-repository's automated reviewer. Section 7 says what each found and where it is
-answered. **The answers to the latest review have not been read by any
-reviewer.** Section 10 lists the decisions the owner is asked to make;
+passes and a closing check by an independent reviewer of a different model
+family, which ended with nothing outstanding, and by this repository's
+automated reviewer. Section 7 says what each found and where it is
+answered. **The answers to the automated reviewer's last two findings have
+not been read by any reviewer.** Section 10 lists the decisions the owner is asked to make;
 until they are made, the recommendations are only recommendations. Section
 12 lists what has not been verified.
 
@@ -688,10 +689,21 @@ on services being up.**
   members while services are down or slow. The room's step is then still
   owed, and the room shows `stop incomplete` with that reason until
   services record it.
-- **Services apply every message they have received from the gateway
-  before the inbox hands anything over**, at each hand-over and when they
-  start. So a stop that arrived while services were down is applied before
-  a frozen attempt can leave.
+- **The inbox hands nothing over unless services are in step with the
+  gateway.** Three rules, all on services' side:
+  - before each hand-over, services read and apply everything the gateway
+    has sent them;
+  - while the channel to the gateway is down, the inbox hands nothing
+    over;
+  - when the channel comes up, at start or after a break, services first
+    ask the gateway for every message it still has outstanding and apply
+    them. No hand-over happens until that exchange has completed.
+- So a stop made while services were down, or cut off, is still in the
+  gateway's store when they return, and it is applied before any frozen
+  attempt can leave. Services do not have to have "received" it by luck.
+- **What this costs.** Agents' deliveries stop while the gateway is down or
+  unreachable. Running turns are not affected, and deliveries resume when
+  the exchange completes.
 - What is left is the case already stated above: a command handed over
   before services had the stop. A restart the kernel refuses as stale,
 because a busy session moved on, is one cause of an incomplete stop; a lost
@@ -1030,7 +1042,7 @@ note are used as written.
 | A Codex adapter | Section 5.5, already admitted by the kernel before the slice starts | Slice 9 |
 | The application | The five interfaces of section 5.1. Interface 2 is open. | Slice 1 for delivery, state and opening; slices 7 and 8 for the rest |
 | The application's session inbox | It asks rooms before every attempt, in the same durable step that freezes the attempt's command, and says whether the attempt is new or a recovery; it stores each attempt's exact command; it records the hand-over to the kernel in a step that reads the row again and can refuse; it does not repeat an unanswered attempt without asking again (sections 4.5 and 5.2) | Slices 2, 4, 5 and 8 |
-| The application's gateway | The owner's room post has one identifier made on the device, is stored before anything is sent, and reports each member's outcome. The owner's Stop is one recorded request; the gateway records the kernel's answer to each restart, including `no_effect`. It forwards the restarts once services confirm the room's step, or after a short wait if they do not; and services apply every message they have received from the gateway before the inbox hands anything over (sections 3.2 and 4.6). | Slices 4 and 5 |
+| The application's gateway | The owner's room post has one identifier made on the device, is stored before anything is sent, and reports each member's outcome. The owner's Stop is one recorded request; the gateway records the kernel's answer to each restart, including `no_effect`. It forwards the restarts once services confirm the room's step, or after a short wait if they do not; services apply everything the gateway has sent before each hand-over, hand nothing over while the channel to the gateway is down, and when it comes up fetch and apply every message the gateway still has outstanding before any hand-over (sections 3.2 and 4.6). | Slices 4 and 5 |
 | The kernel | A late result for an unknown outcome is accepted from the provider's identity without a query having been sent (row 18, as written) | Slice 3 |
 | The artifact provider | For each revision it records every session, and the owner, that saved it | Slice 6 |
 | The relay slice | The kernel's record of a push names the session and each ref's new head, so that the room can list who published a commit | Slice 10 |
@@ -1182,8 +1194,21 @@ The automated reviewer: three more.
 | The stop's fence rests on services recording the room's step before any restart is forwarded, and nothing said whether the gateway waits, or what happens when services are down | Section 4.6: the gateway waits for services' confirmation, forwards anyway after a short time, and services apply every message from the gateway before handing anything over. Slice 5b. |
 | The worked example counted the message that Go releases as costing nothing, so the default budget of six did not leave room for one more round | Section 3.6 is recounted; the longest window needs five. The default is eight (sections 4.1 and 6; decision 7). |
 
-**Not yet reviewed by anyone:** the answers to this last round. They change
-sections 3.5, 3.6, 4.1, 4.3, 4.6, 4.7 and 5.3.
+**The automated review of those answers** found two more.
+
+| The problem | Where it is answered |
+|---|---|
+| Services applied only the gateway messages they had received. A stop made while services were down is still in the gateway's store, so services could restart and hand over a frozen attempt before the gateway delivered it. | Section 4.6: the inbox hands nothing over while the channel to the gateway is down, and when it comes up services first fetch and apply everything the gateway has outstanding. The cost, that agents' deliveries stop while the gateway is unreachable, is stated. Slice 5b. |
+| The kernel-restart text relied on a recovery step that section 12 said had not been read | The whole of kernel 3.3 was read for that text, and section 12 now says so. |
+
+**The independent reviewer's closing check** of the answers to its fourth
+pass: all closed, and nothing new. It judged the disclosure about the
+owner's switch and the statement that Stop is best effort to be honestly
+made; whether to accept either is the owner's. It read the text before the
+two answers in the table above.
+
+**Not yet reviewed by anyone:** those two answers, which change section 4.6
+and section 12.
 
 ## 8. Guardrails
 
@@ -1244,7 +1269,7 @@ its session inbox, and interface 2 of section 5.1 is settled.
 | 4a | **Delivery under restarts.** Frozen attempts; services restart; kernel restart; a steer that becomes a turn; a post whose turn then fails. | Services crash after the kernel admitted a delivery and before its receipt was recorded, and new entries arrive meanwhile: on return the same command is repeated, the original receipt comes back, and the member has had one turn with the original text. A definitive `stale` refusal is followed by a new attempt with a new identifier. Services restart in the middle of several deliveries: none is lost and none repeated. The kernel restarts: nothing is re-run, nothing waiting is sent, and the room is held `interrupted`. A busy member's leftover steer from the owner becomes its next turn before a waiting room message: the message is delivered once, after that turn. A member posts with a mention and its turn then fails: the post and the recipient's turn stand, and a status entry shows the failure. The kernel restarts and cannot show one member's session quiesced: that member shows unavailable, the room dispatches nothing, and Continue alone does not clear it. |
 | 4b | **The owner's post.** One identifier from the device; the gateway's record; the room's record; each member's outcome. | The gateway crashes after the room recorded the owner's post and before the kernel admitted it, and in the other order: in both, the room has the post once and the member has the message once. A post that reached one of two members shows that. An owner's steer that the kernel records as discarded, or as delivery unknown, is shown and is not sent again by itself. |
 | 5a | **Cancel, stop and remove** (section 4.6). | Cancel ends the turn and leaves the session open. Stop a member whose tool left a detached child process: once its restart is admitted and containment reports, the member shows stopped and no process of the session is left. Stop while an attempt for that member is frozen and not yet handed over: the attempt is withdrawn and no turn starts. An attempt that was already handed over is slice 5b's case: it can be admitted after the stop, and this slice does not expect otherwise. A room tool call sent before the stop still gets its result recorded, or is reconciled, and is never shown as settled by the stop. Containment cannot show quiescence: the member shows unavailable and takes no delivery. Continue after Stop: the next mention reopens the member. Remove: the session closes and no later mention reaches it. |
-| 5b | **The stop fence** (sections 4.5 and 4.6): frozen, handed over, answered, unknown. | The inbox is paused after it froze an attempt and before the hand-over, and the recipient is already quiesced: the stop withdraws the attempt, the restart is no effect, nothing is sent, and the session does not reopen. The same with a crash at that point. The hand-over was recorded and the write is uncertain: the attempt is unknown, not withdrawn, and the member shows a message unconfirmed. An unknown attempt is repeated only after its session's revision is observed to have moved, and then returns its receipt or is refused as stale. A command handed over before the stop is admitted after it: the member shows running and the stop incomplete. Stop before a delivery was handed to the inbox: it is never delivered. A hand-over to the inbox repeated after the stop causes no delivery. After a kernel restart no frozen attempt is handed over, and an unknown one is settled from the session's revision. Services are down when the owner stops the room: the restarts are forwarded after the wait, the room shows stop incomplete until services record the step, and when services return they apply the stop before handing anything over, so a frozen attempt is withdrawn and not sent. |
+| 5b | **The stop fence** (sections 4.5 and 4.6): frozen, handed over, answered, unknown. | The inbox is paused after it froze an attempt and before the hand-over, and the recipient is already quiesced: the stop withdraws the attempt, the restart is no effect, nothing is sent, and the session does not reopen. The same with a crash at that point. The hand-over was recorded and the write is uncertain: the attempt is unknown, not withdrawn, and the member shows a message unconfirmed. An unknown attempt is repeated only after its session's revision is observed to have moved, and then returns its receipt or is refused as stale. A command handed over before the stop is admitted after it: the member shows running and the stop incomplete. Stop before a delivery was handed to the inbox: it is never delivered. A hand-over to the inbox repeated after the stop causes no delivery. After a kernel restart no frozen attempt is handed over, and an unknown one is settled from the session's revision. Services are down when the owner stops the room: the restarts are forwarded after the wait, the room shows stop incomplete until services record the step, and when services return they hand nothing over until they have fetched and applied what the gateway has outstanding, so the stop is applied first and a frozen attempt is withdrawn and not sent. The same when services restart and the inbox is ready before the gateway has reconnected: nothing is handed over until the exchange completes. While the gateway is unreachable no agent's delivery is handed over, and running turns go on. |
 | 5c | **What a stopped member shows** (section 4.6): the request, containment, and an incomplete stop. | A restart is admitted while a turn is cancelling: the member shows stopping until containment reports, then stopped. A restart is answered `no_effect` on a session that is already quiesced: the member shows stopped at once, with no receipt. The same, with a handed-over, unanswered command that names the session's current revision: the member shows "quiesced, stop unconfirmed", not stopped; when that command's receipt arrives as a refusal, or the session is seen at another revision, it shows stopped; when the command is admitted late instead, the member shows running and the stop incomplete. Containment cannot show quiescence: the member shows unavailable, and the room dispatches nothing. The device is lost after the hold and before the restarts: each member not observed quiesced shows stop incomplete, the room dispatches nothing, and services have sent no owner command. A restart is refused as stale: that member shows stop incomplete, and the owner's retry completes it. Two of three members are observed quiesced: the third shows as it is, and the room is not shown as stopped. |
 | 6 | **Pins and verdicts.** `room.pin`, `room.verdict`, superseding, staleness, publishers. | A pin whose hash does not match is refused. A pin that supersedes a pin that is not the latest is refused. A verdict on a superseded pin is refused and names the current one. A verdict goes stale when its pin is superseded. A reviewer's second verdict on a pin replaces its first. A pin with one `approve` and another reviewer's latest `changes` is not approved, and is approved again when that reviewer records `approve`. `incomplete` never counts as an approval. Publishers come from the application's records: a member that only pins another's artifact is not listed; a second session saving the same revision, and the owner saving it again, are added and remove no one. A verdict by a recorded publisher is `no {reviewer_is_publisher}`; by a member with the same model family as a recorded publisher, `no {same_family}`; otherwise `unknown`. No verdict is ever recorded as independent. A refused call leaves no entry in the room. |
 | 7 | **The room view**, after the owner approves its mock. | Every element is drawn from entries and state events alone. The picker yields structured recipients. A reconnecting client shows the same room from its cursor. A member shows working, stopping, unavailable, blocked and a recovery hold from the kernel's state. **Then the owner runs plan, review, revision and approval once on the phone**, with the models and accounts named beforehand, and says whether it is the experience asked for. |
@@ -1325,11 +1350,11 @@ removed before a room has done a cross-engine review on the owner's phone.
 - **Nothing in this document has been run.**
 - **The kernel design note is accepted, and not all of it was read.**
   It is also not published in this repository. This design was written
-  against its revision 19. Read: sections 1, 2, 3.1, 3.2, step R4 of 3.3,
-  3.5 to 3.9, 3.11, 3.12, the head of 4, 4.1, 4.2, the budget rows of 4.3,
-  4.6, 4.7, 5, the entries of 9 that this design touches, and 11.10 to 12.
-  Not read: 3.4, 3.10, the rest of 3.3 and 4.3, 4.4, 4.5, 6, 7, 8 and 10;
-  nothing here cites them. Its network section is requirements, not yet a
+  against its revision 19. Read: sections 1, 2, 3.1, 3.2, 3.3 (the
+  recovery steps R0 to R6), 3.5 to 3.9, 3.11, 3.12, the head of 4, 4.1,
+  4.2, the budget rows of 4.3, 4.6, 4.7, 5, the entries of 9 that this
+  design touches, and 11.10 to 12. Not read: 3.4, 3.10, the rest of 4.3,
+  4.4, 4.5, 6, 7, 8 and 10; nothing here cites them. Its network section is requirements, not yet a
   contract.
 - **Not all of this text has been reviewed independently.** Section 7
   says what the independent reviewer has not seen.
