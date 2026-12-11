@@ -35,4 +35,6 @@ pub use launch::{
     ConfigFile, FileRoot, HarnessLauncher, InBandTool, LaunchInputs, LaunchPlan, PlanError,
     RelayEndpoint, SavedState, SessionDirs, ToolEntry,
 };
-pub use wire::{Command, Event, GateRoute, InputId, InputPart, InputState, Origin, frame};
+pub use wire::{
+    Command, Event, GateRoute, InputId, InputPart, InputState, Origin, frame, tag_like_count,
+};
