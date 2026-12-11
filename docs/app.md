@@ -40,8 +40,9 @@ separate design session and is referenced here, not designed (section 5.4).
 | Session, turn, operation, approval, grant, mode, origin | The kernel's own terms, used here exactly as the kernel design note defines them. |
 | Gateway | The application's first process. It signs the owner's devices in and relays the owner's commands and the kernel's events. |
 | Services | The application's second process. It provides the Mitzo tools to sessions and runs the session inbox and the pull-request watch. |
-| Owned state | A fact that only the application knows, kept in the application's store. |
-| Derived state | A fact computed from someone else's log, kept only to be fast, and safe to delete. |
+| Owned state | A fact that only the application knows, kept in one of the application's two stores. |
+| Derived state | A fact computed from someone else's log up to a cursor, kept only to be fast, and safe to delete. |
+| Cache | The last reading of an outside source that has no log to follow, kept with the time it was read, and safe to delete. |
 | Session inbox | The one queue of inputs waiting for a session that did not come from the owner (section 5.1). |
 | Wake | One inbox row: one input for one existing session, delivered once. |
 | Seat | A lasting role with a charter and an address, held by one session. |
@@ -56,60 +57,69 @@ property and not an intention.
 1. **One fact has one home.** The kernel's log is the only record of
    sessions, turns, operations, approvals and content. The work-item service
    is the only record of work. The orchestrator's ledger is the only record
-   of pipeline runs. The application stores only what none of them knows,
-   and never a copy of what one of them does. *Test: delete every derived
-   table and restart; every screen shows what it showed before.*
+   of pipeline runs. The application is the record only of what none of them
+   knows. Anything else it keeps is a derived table or a cache, and either
+   can be deleted. *Test: delete every derived table and every cache and
+   restart, with every source reachable; every screen shows what it showed
+   before.*
 2. **A cursor is the only way to catch up.** A client says where it is and
    receives what follows. A view is a state at a cursor plus the events
    after it. There are no per-event acknowledgements, no snapshot offers, no
-   periodic resynchronisation and no reset reasons. *Test: cut a device's
-   connection at every point of a recorded session; on return it shows the
-   same thing as a device that never left.*
+   periodic resynchronisation and no reset reasons. Each source has its own
+   cursor, and section 3.3 says what that means for a screen that shows
+   several. *Test: for each feed, cut a device's connection at every point
+   of a recorded history; when every feed has caught up, the device shows
+   the same thing as one that never left.*
 3. **A list that could not be checked says so.** Every list is built from
    named sources. A source that cannot be read shows "couldn't check" with
-   its name, and never an empty list. *Test: make each source fail in turn.*
+   its name and, where there is a cached reading, that reading with its age.
+   It never shows an empty list. *Test: make each source fail in turn.*
 4. **Nothing the owner has to see expires out of sight.** A thing that
    waited for the owner and ran out of time stays listed, says that it ran
    out, and offers the next step. *Test: let every kind of item expire; each
    is still listed.*
 5. **Only a signed-in device makes the owner's commands.** A command in the
-   owner's name is forwarded as the device made it, at once or not at all.
-   There is one exception, the text of a message: the gateway may hold it
-   until the session can take it, and then chooses only whether it goes as
-   a turn or as a steer. No tool handler, service or queue of anyone else's
-   input can cause an owner's command or change one. *Test: drive every tool
-   and every inbox path with hostile input; every command the kernel
-   records from the owner is one a signed-in device made, or carries the
-   unchanged text of a message that one made, for the session it named.*
+   owner's name, to the kernel or to GitHub, is forwarded as the device made
+   it, at once or not at all. There is one exception, the text of a message:
+   the gateway may hold it until the session can take it, and then chooses
+   only whether it goes as a turn or as a steer. No tool handler, service or
+   stored row of anyone else's can cause an owner's command or change one.
+   *Test: drive every tool and every inbox path with hostile input, and fill
+   the services' store with forged rows (an owner's message, an answer, a
+   device); every command the kernel records from the owner is one a
+   signed-in device made, or carries the unchanged text of a message that
+   one made, for the session it named.*
 
 ## 3. Architecture
 
 ### 3.1 The pieces
 
 ```
-phone, web ──► gateway ──(owner's role)──────────► kernel ◄── contained
-                 │  ▲                                 ▲        sessions
-                 │  └── events, by cursor ────────────┤
-                 │                                    │
-            application store            (provider and service roles)
-                 │                                    │
-                 └───────────── services ─────────────┘
-                                   │
-                                   ├──► work-item service (revision-checked)
-                                   ├──► knowledge publication (read only)
-                                   └──► GitHub (read only: pull requests)
+phone, web ──► gateway ───(owner's role)───► kernel ◄── contained sessions
+                 │                             ▲
+                 │ requests                    │ (provider and service roles)
+                 ▼                             │
+              services ────────────────────────┘
+                 │
+                 ├──► work-item service (revision-checked)
+                 ├──► knowledge publication (read only)
+                 └──► GitHub (read only: pull requests)
 
-gateway ──► orchestrator   (pipeline events by cursor; the owner's commands)
+gateway ──► orchestrator        (pipeline events by cursor; his commands)
 gateway ──► work-item service   (the owner's own reads and edits)
+gateway ──► GitHub              (the owner's merge, with his own login)
 ```
+
+Each process has its own store. The gateway reads the services' store and
+never writes it. Services never open the gateway's store (section 3.4).
 
 | Piece | Owns | Holds | Restarting it |
 |---|---|---|---|
 | Kernel | Sessions, turns, operations, approvals, content, budgets, the log | The model credentials, in its relay | Ends every running turn. Nothing is re-run. Not gentle, by design. |
 | Orchestrator | Pipelines, triggers, the run ledger | No login and no credential | Does not touch a session. |
 | Work-item service | Work items, briefs, artifacts, revisions | Nothing of the kernel's | Does not touch a session. |
-| Gateway | Sign-in, devices, the relay of commands and events, the owner's messages that are waiting to be sent, derived indexes | The owner's role at the kernel | Stops no turn. Devices reconnect and read from their cursors. |
-| Services | Tool providers, the session inbox, pull-request watch, the rooms module | A provider's role and a service's role at the kernel | Stops no turn. A Mitzo tool call already sent waits for it to return, up to the call's deadline. |
+| Gateway | Sign-in, devices, the relay of commands and events, the owner's messages that are waiting to be sent, derived indexes | The owner's role at the kernel; the owner's GitHub login, used only for his own merge | Stops no turn. Devices reconnect and read from their cursors. |
+| Services | Tool providers, the session inbox, pull-request watch, the rooms module | A provider's role and a service's role at the kernel; a read-only GitHub credential of its own for the pull-request watch | Stops no turn. A Mitzo tool call already sent waits for it to return, up to the call's deadline. |
 | Client | What is on screen, and an outbox | A device login | Nothing. |
 
 Two properties of the kernel make this arrangement simple, and the
@@ -166,10 +176,28 @@ The application sends the kernel's commands and adds none of its own.
   cursor and is stored with that cursor. The kernel reads events only
   forwards from a cursor, so the index of turn starts is what lets a phone
   open a long chat at its end.
-- **The application's own changes are a second feed with its own cursor**
-  (a seat was edited, a question was asked, an inbox row changed state). The
-  orchestrator's events are a third, relayed the same way. Work items are
-  read on demand from their service and are not a feed.
+- **The gateway's kernel-derived indexes advance together**, in one write
+  for each event, so they share one kernel cursor.
+- **Four sources, each with its own cursor.** The kernel's events; the
+  changes in the gateway's store (a chat was renamed, an item dismissed);
+  the changes in the services' store (a question was asked, an inbox row
+  changed state, a pull request was read again); and the orchestrator's
+  events. A device's one stream carries all four, and each event is marked
+  with its source and that source's cursor. Work items are read on demand
+  from their service and are not a feed.
+- **There is no order across sources, and no screen pretends there is.** A
+  list shows each source as of that source's own cursor. Where a row joins
+  two sources, it joins by ID: a question names its session, and the
+  session's state beside it is the kernel's as of the kernel cursor. So a
+  row can for a moment show a new question beside a slightly older session
+  state. Each part is correct for its source, and the row settles when the
+  slower feed catches up.
+- **A delivery decided on a stale view is safe.** The two deliverers
+  (sections 4.5 and 5.1) each act on their own rows and the kernel's
+  events. If the session has moved on by the time a command arrives, the
+  kernel refuses it as busy or stale, nothing happens, and the deliverer
+  tries again on the next event. No correctness rests on two sources
+  agreeing at one instant.
 
 | Transport | For | Against |
 |---|---|---|
@@ -188,44 +216,82 @@ an agent chose.
 
 | Option | For | Against |
 |---|---|---|
-| **Two processes: a gateway with the owner's credential, and services with a provider's and a service's (recommended)** | Rule 5 is physical: code that handles an agent's input runs in a process that does not hold the owner's credential. The gateway stays small enough to read in one sitting. | Two supervised processes and one shared store |
-| One process, with a rule in the code that only request handlers may reach the owner's credential | One process | The rule is a lint. A mistake in one tool handler is a way past every approval. |
+| **Two processes, each with its own store: a gateway with the owner's credentials, and services with a provider's and a service's (recommended)** | Code that handles an agent's input runs in a process that holds none of the owner's credentials and cannot write anything the gateway sends in his name. The gateway stays small enough to read in one sitting. | Two supervised processes, two stores and one local channel between them |
+| One process, with a rule in the code that only request handlers may reach the owner's credential | One process and one store | The rule is a lint. A mistake in one tool handler is a way past every approval. |
+
+Two processes on one shared store would not be enough. If services could
+write the queue of the owner's waiting messages, a mistake in a tool handler
+could put text there and the gateway would send it as his. If services could
+read device logins, they could act as a device. So the split is of the
+stores as well:
+
+| | Gateway's store | Services' store |
+|---|---|---|
+| Holds | Devices and their logins; the owner's messages waiting to be sent, which include his answers to questions; which items he has dismissed; chat names, pins and archive marks; his notes on pull requests; the kernel-derived indexes | Seats; questions agents asked; the session inbox and its holds; the last reading of each pull request; the rooms tables |
+| Written by | The gateway only | Services only |
+| Read by | The gateway only. Services never open it and are not given its location. | Services; and the gateway, read-only, to show it |
+
+- **From the gateway to services there is one local channel.** It carries
+  the owner's changes to things services own: an edit to a seat, a hold on
+  a session's inbox and its lifting, the cancelling of an inbox row, and
+  his own post in a room, for the room's record. None of these is a command
+  to the kernel.
+- **From services to the gateway there is only what the gateway chooses to
+  read and show.** The gateway never turns a row it read from the services'
+  store into a command or a message in the owner's name. A question's text
+  comes from services and is displayed; the answer's text is typed on a
+  device and is kept in the gateway's store.
+- **Credentials are in neither store.** Each process keeps its own in the
+  operating system's keychain: the gateway its kernel credential and the
+  owner's GitHub login, services their kernel credentials and a read-only
+  GitHub credential that can read pull requests and checks and write
+  nothing. The pull-request watch never uses the owner's login.
 
 **What the split does not do.** Both processes run as the owner's
 operating-system account, so it guards against a mistake, not against a
 hostile program running as the owner. The kernel design note says the same
-of its own trust in the application's server.
+of its own trust in the application's server. What a mistaken tool handler
+can still do is show the owner something false, such as a question nobody
+asked. It cannot answer for him.
 
 Splitting later means untangling; splitting at the first slice costs one
-process definition.
+process definition and one channel.
 
 ### 3.5 Where state lives
 
-| Fact | Home | In the application's store |
+| Fact | Home | In the application |
 |---|---|---|
-| A session's state, turns, operations, approvals, transcript, usage, budget | The kernel's log | Derived indexes only |
+| A session's state, turns, operations, approvals, transcript, usage, budget | The kernel's log | Derived indexes, in the gateway's store |
 | Which session opened which | The kernel's log (each open records what it was opened for) | Derived |
 | Work items, briefs, artifacts | The work-item service | Nothing |
-| Knowledge | The knowledge publication | Which revision was last verified |
+| Knowledge | The knowledge publication | Cache: which revision was last verified, and when |
 | Pipelines, runs, stages | The orchestrator's ledger | Nothing |
-| Pull-request state | GitHub | A cache of the last reading, with its time |
-| A chat's name, pin and archive mark | The application | Owned |
-| Seats: name, address, charter, scope, current session | The application | Owned |
-| Questions to the owner, and their answers | The application | Owned |
-| Which finished items the owner has dismissed | The application | Owned |
-| The session inbox, and the owner's messages waiting to be sent | The application | Owned |
-| Devices and their logins | The application | Owned |
-| Notes on a pull request (merge order, a comment) | The application | Owned |
+| Pull-request state | GitHub | Cache: the last reading of each pull request, and when |
+| A chat's name, pin and archive mark | The application | Owned, gateway's store |
+| The owner's messages waiting to be sent, and his answers | The application | Owned, gateway's store |
+| Which finished items the owner has dismissed | The application | Owned, gateway's store |
+| Devices and their logins | The application | Owned, gateway's store |
+| Notes on a pull request (merge order, a comment) | The application | Owned, gateway's store |
+| Seats: name, address, charter, scope, current session | The application | Owned, services' store |
+| Questions agents asked the owner | The application | Owned, services' store |
+| The session inbox and its holds | The application | Owned, services' store |
 
-The store is one small database with two kinds of table and no third:
-**owned** and **derived**. A derived table carries the cursor it was built
-to, and can be dropped at any time.
+Each store is one small database. A table in either is one of three kinds,
+and there is no fourth:
+
+- **Owned.** Only the application knows it.
+- **Derived.** Computed from a log up to a cursor, and stored with that
+  cursor. Dropping it loses nothing: it is rebuilt from the log.
+- **Cache.** The last reading of an outside source that has no log to
+  follow, stored with the time it was read. Dropping it loses nothing while
+  the source can be read. While the source cannot be read, a screen shows
+  the cached reading with its age and says it could not check (rule 3).
 
 What is absent is the point. By the audit's count, the existing application
 keeps about twenty separate tables of request IDs and receipts, thirteen
 tables of grants, and ledgers for workers and for the merge queue that an
-agent keeps up to date by hand. None has a row above, because each restates something the kernel,
-the work-item service or GitHub already records.
+agent keeps up to date by hand. None has a row above, because each restates
+something the kernel, the work-item service or GitHub already records.
 
 ### 3.6 Work items
 
@@ -443,8 +509,9 @@ a reply, because prose cannot be listed.
   is sent once when the connection returns.
 - **Stop** cancels the turn and holds the session's inbox, so that a message
   from another agent or a service does not start it again behind the
-  owner's back. The hold is shown, and it lifts when the owner next writes
-  or lifts it.
+  owner's back. The gateway sends the cancel to the kernel and asks
+  services for the hold. The hold is shown, and it lifts when the owner
+  next writes or lifts it.
 - **Files and changes** are shown as the session reported them, in its tool
   results. The application never reads a session's working copy from outside
   a sandbox, because the kernel design note forbids anything outside a
@@ -511,10 +578,10 @@ will run before the new application has any other use.
 
 | Where the tab is built | For | Against |
 |---|---|---|
-| **Once, in the new application, as its first usable slice after the skeleton and sign-in (recommended)** | Built once; gives the new application a daily use before the kernel can carry a chat | The first pipeline has no screen until those three slices exist |
+| **Once, in the new application, as its first usable slice after the skeleton and sign-in (recommended)** | Built once; gives the new application a daily use before the kernel can carry a chat; none of the three slices waits for anything from the kernel build | The first pipeline has no screen until those three slices exist |
 | In today's app first, and again here | A screen for the first pipeline at the earliest date | Built twice, and the first copy is thrown away |
 
-If the first pipeline is ready before slices 1, 3 and 10 of section 9 are,
+If the first pipeline is ready before slices 1, 2 and 4 of section 9 are,
 its runs are still recorded in the orchestrator's ledger and repeated
 failure still pauses it. What is missing until then is the screen.
 
@@ -600,7 +667,7 @@ the gateway holds his credential (rule 5).
   session refuses, and the sender is told. A session the owner stopped holds
   its inbox until he lifts the hold (section 4.5).
 - **Rows are visible.** A chat shows what is waiting for it, and the owner
-  can cancel a row.
+  can cancel a row: the gateway asks services to (section 3.4).
 - **Delivered is not applied.** The sender learns that its message was
   recorded and written. Nothing claims the recipient acted on it.
 
@@ -643,9 +710,9 @@ decision 7.
 | **Timers set by an agent** | Application: the inbox | A wake with a time | The timer service and its tick |
 | **Recurring schedules** | Orchestrator | A pipeline | The application's reserved task scheduler |
 | **Seat check-ins on a clock** | Nowhere | A seat is woken by a message, a pull-request event or a worker's turn ending in failure | The check-in timer, and the model turns spent finding that nothing changed |
-| **Pull-request watch** | Application: services | One reader of GitHub for each repository that the working copy of a session that is not closed names. A change becomes a wake for the session that owns the pull request, and an item in Needs you when it is the owner's move. | Watching by approval card for each repository; a wake path of its own; a poll for each chat |
+| **Pull-request watch** | Application: services | One reader of GitHub for each repository that the working copy of a session that is not closed names. It reads with a read-only credential of its own, never the owner's login. A change becomes a wake for the session that owns the pull request, and an item in Needs you when it is the owner's move. | Watching by approval card for each repository; a wake path of its own; a poll for each chat |
 | **Merge queue** | Application | A view: pull-request state from the watch, joined when read to the owner's notes on order | The ledger that copies pull-request state into a second store |
-| **The merge itself** | The owner | The owner's own act, with his own GitHub login, offered only when the gate is green on the exact head | Any path by which an agent merges as the owner |
+| **The merge itself** | The owner, through the gateway | The owner's own act, made on a signed-in device and sent by the gateway with his own GitHub login, which only the gateway holds. Offered only when the gate is green on the exact head. | Any path by which an agent, or the services process, merges as the owner |
 | **Decisions and incidents ledgers** | Work-item service | Updates on the work item they concern | Two ledgers |
 | **Questions to the owner** | Application, owned | Section 4.3 | The blocking question card and its timer |
 | **Approvals, modes, grants, budgets** | Kernel | Shown and commanded | Every application-side copy |
@@ -663,7 +730,7 @@ state the same boundary:
 
 - **Rooms is a module of the application's server and a view in its
   client.** It is not a separate service, adds no kernel method and holds no
-  credential. It has its own small store, its own tools served as one tool
+  credential. It has its own tables outside the kernel's log, its own tools served as one tool
   provider, and its own routing of a mention to one turn.
 - **The application gives rooms five things:** submitting a turn to a
   member's session with the right origin (the owner's when he mentions,
@@ -678,8 +745,10 @@ state the same boundary:
   other, and stopping or closing it from its own view is allowed.
 
 With two processes (section 3.4), the room's tools and routing run in
-services, and the owner's own posts go through the gateway like any other
-input of his.
+services, and its tables are in the services' store. The owner's own post
+goes through the gateway like any other input of his: the gateway sends it
+to the member's session under his role, and passes it to services over the
+channel so that the room records it.
 
 ## 6. Side by side with today's app
 
@@ -818,14 +887,30 @@ anything else.
 ## 9. Build slices
 
 Each slice fits one working session and ends with tests that pass in CI with
-no model call. The waves are set by what the kernel build delivers, and the
-first wave waits for none of it.
+no model call. The waves are set by what the kernel build delivers. The
+first wave needs nothing from it. The second needs its schemas and its
+fixtures, and no running kernel.
 
-**What the first wave is tested against.** The lesson of today's app is
-that fixtures written by hand drift: its catalogue of client messages had
-ninety-eight, none of them captured. So the application's fixtures come from
-the kernel's side, in three steps, and the first slice waits only for the
-first.
+**Wave 0. Needs nothing from the kernel build.**
+
+| # | Slice | Acceptance tests |
+|---|---|---|
+| 1 | **Skeleton**: the repository, the two processes, their two stores and the channel between them, the client shell, CI | Both processes start and report health. A check fails the build if the client calls the server outside its one package; if the services process can load the owner's kernel credential or his GitHub login, or opens any file of the gateway's store; if the gateway opens the services' store other than read-only; or if a table is not owned, derived or a cache. |
+| 2 | **Sign-in and devices** | A request without a login is refused. A login that expires is refused and can be renewed. Removing a device ends its login and no other. The same request ID sent twice has one effect. No kernel is involved: a stand-in records what the gateway would forward. |
+| 3 | **Work tab**, against a stub of the work-item service's interface in CI, and against the service itself by hand | The tree, search and an item's page. An edit against a stale revision reloads and shows the change, and overwrites nothing. A change made by another writer appears here. An artifact larger than one read opens by range. |
+| 4 | **Pipelines tab**, against the orchestrator's commands and events | The orchestration proposal's own tests for its interface slice: every element is rendered from recorded events alone, and an unusable account is shown disabled with its reason. Its "needs the owner" items are shown on the pipeline list, and join the Needs-you list when slice 7 exists. |
+
+**Wave 1. Needs the kernel's schemas and the event interface's fixtures,
+and no running kernel.**
+
+The client schemas are proposed in this repository's pull request 34, and
+the crate that types them in pull request 32. Neither is merged, and these
+slices wait for them.
+
+The lesson of today's app is that fixtures written by hand drift: its
+catalogue of client messages had ninety-eight, none of them captured. So the
+application's fixtures come from the kernel's side, in three steps, and this
+wave waits only for the first.
 
 1. **Now: the event interface's own fixtures.** The event interface is
    adding recorded streams, as the owner's client sees them and as a service
@@ -848,52 +933,47 @@ first.
 
 No application slice asks for a change to the judge.
 
-**Wave 0. Needs nothing from the kernel build.**
-
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 1 | **Skeleton**: the repository, the two processes, the client shell, the store with its two kinds of table, CI | Both processes start and report health. A check fails the build if the client calls the server outside its one package, if the services process can load the owner's credential, or if a table is neither owned nor derived. |
-| 2 | **Kernel client and fixture player**: typed commands and events from the kernel's schemas; read and subscribe from a cursor | Cut the connection at every event of a recorded session: the client resumes with no gap and no duplicate. An event of an unknown type is shown as unknown and reported, and nothing crashes. Every refusal code and reason in the schemas has display text. |
-| 3 | **Sign-in and the gateway relay** | A command without a login is refused. The same command ID sent twice has one effect. When the login expires, the sessions and the pending approval in the fixture are unchanged, and after a new sign-in the approval can be answered. Every owner command the player receives is one that a signed-in device made (rule 5). |
-| 4 | **Needs you, kernel rows** | One fixture for each row of the kernel's table of what needs the owner gives exactly one item, with the command that resolves it. The count equals the list. A source that fails shows "couldn't check" with its name. Dropping the derived index and rebuilding gives the same list. |
-| 5 | **Approval cards** | An approval answered after thirty minutes works. Answered on one device, it leaves a second on the next event. An expired approval stays listed; "Ask again" submits one standard turn. A late answer shows the kernel's receipt. "Switch to Auto" sends a mode change and the waiting approval resolves by the kernel's rule. The gateway restarting with an approval pending changes nothing. |
-| 6 | **Chat transcript** | A recorded session renders to a stable result. A long chat opens at its end and pages backwards. Content is rendered and never interpreted: a fixture whose content imitates an approval card produces no card. |
-| 7 | **Writing, steering and stopping** | Each steer outcome shows its sentence and its action. A message sent offline is delivered once on return. A second message sent while a steer is unread is held, and is sent when that steer is read or the turn ends; at no point are two of the owner's steers unread in one turn. A held message can be taken back. A steer the kernel records as not delivered goes as the next turn with the same text; one recorded as discarded or unknown is not sent again without the owner. A cancel naming a turn that has ended says so and cancels nothing. A waiting message names the operation in flight. |
-| 8 | **Chat list and names** | No row in any fixture is untitled. Chats that need the owner sort first. Each kernel session state has its own wording, and "waiting for you" is never shown as working. A chat opened by another is nested under it. |
-| 9 | **Work tab**, against a stub of the work-item service's interface in CI, and against the service itself by hand | The tree, search and an item's page. An edit against a stale revision reloads and shows the change, and overwrites nothing. A change made by another writer appears here. An artifact larger than one read opens by range. |
-| 10 | **Pipelines tab**, against the orchestrator's commands and events | The orchestration proposal's own tests for its interface slice: every element is rendered from recorded events alone, and an unusable account is shown disabled with its reason. |
+| 5 | **Kernel client and fixture player**: typed commands and events from the kernel's schemas; read and subscribe from a cursor | Cut the connection at every event of a recorded session: the client resumes with no gap and no duplicate. An event of an unknown type is shown as unknown and reported, and nothing crashes. Every refusal code and reason in the schemas has display text. |
+| 6 | **The gateway's relay of kernel commands and events** | The same command ID sent twice has one effect at the player. When a login expires, the sessions and the pending approval in the fixture are unchanged, and after a new sign-in the approval can be answered. Rule 5's test: with the services' store filled with forged rows (an owner's message, an answer, a device), the gateway sends nothing, and every owner command the player receives is one that a signed-in device made. Each of the four feeds resumes from its own cursor. |
+| 7 | **Needs you, kernel rows** | One fixture for each row of the kernel's table of what needs the owner gives exactly one item, with the command that resolves it. The count equals the list. A source that fails shows "couldn't check" with its name. Dropping the derived index and rebuilding gives the same list. With the sources at different cursors, each item shows each source as of its own cursor, and two devices that have caught up on every feed show the same list. |
+| 8 | **Approval cards** | An approval answered after thirty minutes works. Answered on one device, it leaves a second on the next event. An expired approval stays listed; "Ask again" submits one standard turn. A late answer shows the kernel's receipt. "Switch to Auto" sends a mode change and the waiting approval resolves by the kernel's rule. The gateway restarting with an approval pending changes nothing. |
+| 9 | **Chat transcript** | A recorded session renders to a stable result. A long chat opens at its end and pages backwards. Content is rendered and never interpreted: a fixture whose content imitates an approval card produces no card. |
+| 10 | **Writing, steering and stopping** | Each steer outcome shows its sentence and its action. A message sent offline is delivered once on return. A second message sent while a steer is unread is held, and is sent when that steer is read or the turn ends; at no point are two of the owner's steers unread in one turn. A held message can be taken back. A steer the kernel records as not delivered goes as the next turn with the same text; one recorded as discarded or unknown is not sent again without the owner. A cancel naming a turn that has ended says so and cancels nothing. A waiting message names the operation in flight. |
+| 11 | **Chat list and names** | No row in any fixture is untitled. Chats that need the owner sort first. Each kernel session state has its own wording, and "waiting for you" is never shown as working. A chat opened by another is nested under it. |
 
-**Wave 1. When the kernel's core and event interface run a session against
+**Wave 2. When the kernel's core and event interface run a session against
 a stub model.**
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 11 | **The real kernel**: slices 2 to 8 against it | Their tests pass unchanged. And the kernel design note's two: every client connection is closed in the middle of a turn, and on return the turn is still running or ended as the harness reported, with every event since the cursor present; a login expires in the middle of a turn and nothing but the device is affected. |
-| 12 | **Opening a chat**: the sheet, the picker, the working copy | An unusable account is disabled with its reason. An open that the kernel refuses shows the reason. Two chats on one repository get separate working copies. After a session has opened, no application process runs Git in its working copy: a hook planted there never runs. Names are shown, identifiers only under "Details". |
-| 13 | **Notifications** | An approval that starts waiting produces one notification, and answering it withdraws it. A notification carries the item's type and its chat's name and no content. Tapping it opens the item. |
+| 12 | **The real kernel**: slices 5 to 11 against it | Their tests pass unchanged. And the kernel design note's two: every client connection is closed in the middle of a turn, and on return the turn is still running or ended as the harness reported, with every event since the cursor present; a login expires in the middle of a turn and nothing but the device is affected. |
+| 13 | **Opening a chat**: the sheet, the picker, the working copy | An unusable account is disabled with its reason. An open that the kernel refuses shows the reason. Two chats on one repository get separate working copies. After a session has opened, no application process runs Git in its working copy: a hook planted there never runs. Names are shown, identifiers only under "Details". |
+| 14 | **Notifications** | An approval that starts waiting produces one notification, and answering it withdraws it. A notification carries the item's type and its chat's name and no content. Tapping it opens the item. |
 
-**Wave 2. When the kernel's core dispatches Mitzo tools to a provider.**
+**Wave 3. When the kernel's core dispatches Mitzo tools to a provider.**
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 14 | **Services as a provider**: the tool table with each tool's class and marks; idempotency by operation ID | A handler killed after its effect and called again has one effect. While services are down, a tool call is denied as the kernel specifies and the turn goes on. A tool missing from the table cannot be called. |
-| 15 | **Work-item tools** | A change against a stale revision returns a typed conflict. A write made by today's app in between is never overwritten. A result over the bound is cut, and a ranged read returns the rest. Neither process opens the service's store. |
-| 16 | **Knowledge** | The digest in the launch record equals the digest of the compiled instructions. A new publication reaches the next instance and not a running one. With no verified publication, opening says so. The read tool names the revision it answered from. |
-| 17 | **The session inbox** | A row is delivered once, across a crash at every step. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A held inbox delivers nothing until the hold lifts. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
-| 18 | **Messages between agents** | A recipient with no running instance is started. A running recipient is steered when the row allows it. The recipient's input shows the sender's session as its origin. The sender's result says recorded or written, and nothing more. |
-| 19 | **Questions to the owner** | The tool returns at once. The question is in the second group of Needs you and survives restarts of both processes. The same question asked again replaces the first. The answer reaches the session as the owner's input. An answer that cannot be delivered says why and can be sent again. |
-| 20 | **Seats and the seat card** | The card's counts come from kernel events alone. A worker waiting on an approval counts under "needs you". An address resolves to the seat's session. The seat's name appears once. |
-| 21 | **Opening a worker** | One approval opens exactly one worker; a second open, or one whose configuration differs, is refused. The card shows the configuration by name. The worker is nested under its seat with no row written by an agent. |
-| 22 | **Fresh context in place** | After it, the session's ID, address, inbox rows and workers are unchanged, the launch record carries the seed's digest, and the context in use starts again. |
+| 15 | **Services as a provider**: the tool table with each tool's class and marks; idempotency by operation ID | A handler killed after its effect and called again has one effect. While services are down, a tool call is denied as the kernel specifies and the turn goes on. A tool missing from the table cannot be called. |
+| 16 | **Work-item tools** | A change against a stale revision returns a typed conflict. A write made by today's app in between is never overwritten. A result over the bound is cut, and a ranged read returns the rest. Neither process opens the service's store. |
+| 17 | **Knowledge** | The digest in the launch record equals the digest of the compiled instructions. A new publication reaches the next instance and not a running one. With no verified publication, opening says so. The read tool names the revision it answered from. |
+| 18 | **The session inbox** | A row is delivered once, across a crash at every step. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold asked for by the gateway stops delivery until it is lifted. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
+| 19 | **Messages between agents** | A recipient with no running instance is started. A running recipient is steered when the row allows it. The recipient's input shows the sender's session as its origin. The sender's result says recorded or written, and nothing more. |
+| 20 | **Questions to the owner** | The tool returns at once. The question is in the second group of Needs you and survives restarts of both processes. The same question asked again replaces the first. The answer is kept in the gateway's store and reaches the session as the owner's input. An answer that cannot be delivered says why and can be sent again. |
+| 21 | **Seats and the seat card** | The card's counts come from kernel events alone. A worker waiting on an approval counts under "needs you". An address resolves to the seat's session. The seat's name appears once. An edit to a seat reaches services only through the gateway's channel. |
+| 22 | **Opening a worker** | One approval opens exactly one worker; a second open, or one whose configuration differs, is refused. The card shows the configuration by name. The worker is nested under its seat with no row written by an agent. |
+| 23 | **Fresh context in place** | After it, the session's ID, address, inbox rows and workers are unchanged, the launch record carries the seed's digest, and the context in use starts again. |
 
-**Wave 3. When the model relay reports to the kernel, and then when the
+**Wave 4. When the model relay reports to the kernel, and then when the
 network relay exists.**
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 23 | **Accounts and usage** (needs the model relay reporting to the kernel) | A spent budget and a refused credential each appear in Needs you with their own reason. Setting, changing and removing the daily cap are owner commands with receipts. Usage shown equals the kernel's count. |
-| 24 | **Pull-request watch** (useful once the network relay lets a session open a pull request) | One change on GitHub makes one wake for the session that owns the pull request. A repository is watched exactly while the working copy of a session that is not closed names it. When GitHub cannot be read, the list says so. |
-| 25 | **The merge view** | It is a join made when read: deleting the owner's notes leaves every pull request's state intact. Merge is offered only when the gate is green on the exact head, and is sent with the owner's own login. |
+| 24 | **Accounts and usage** (needs the model relay reporting to the kernel) | A spent budget and a refused credential each appear in Needs you with their own reason. Setting, changing and removing the daily cap are owner commands with receipts. Usage shown equals the kernel's count. |
+| 25 | **Pull-request watch** (useful once the network relay lets a session open a pull request) | One change on GitHub makes one wake for the session that owns the pull request. A repository is watched exactly while the working copy of a session that is not closed names it. The watch reads with its own read-only credential. When GitHub cannot be read, the list shows the last reading with its age and says it could not check. |
+| 26 | **The merge view** | It is a join made when read: deleting the owner's notes leaves every pull request's state intact. Merge is offered only when the gate is green on the exact head, is made on a signed-in device and is sent by the gateway with the owner's own login. The services process cannot reach that login, and no merge is sent without a device's request. |
 
 Outside services, rooms, note capture and the smaller surfaces of section
 8.3 are not sliced here.
@@ -915,6 +995,7 @@ None of these is agreed unless its row says so.
 | Budget and credential refusals visible in the log | Section 4.9. The note says the relay cannot report them yet. | Being built with the relay |
 | Compaction decoded | The context figure in sections 4.5 and 4.6 | Open |
 | An approval held for its whole policy time, checked on the pinned harness | The admission suite checks minutes; section 4.3 recommends a day | Open |
+| A statement of whether the owner's own chats may run on the prototype milestone, before the release gate | Section 8.1 assumes they may | Open |
 
 **Of the orchestrator.** Its commands and events reachable by the gateway;
 its "needs the owner" items as events; and the one line on wakes in section
@@ -939,7 +1020,7 @@ study's mockups are the starting point for sections 4.2, 4.5 and 4.6.
 | # | Question | Options | Recommendation |
 |---|---|---|---|
 | 1 | Where does the application's code live? | (a) A new repository; (b) this repository; (c) today's app's repository | **(a)**. Section 3.9. |
-| 2 | One application process or two? | (a) A gateway that holds the owner's credential, and services that do not; (b) one process with a rule in the code | **(a)**. Section 3.4. |
+| 2 | One application process or two? | (a) A gateway that holds the owner's credentials, and services that do not, each with its own store; (b) one process and one store, with a rule in the code | **(a)**. Section 3.4. |
 | 3 | What is the client? | (a) One web client for phone and desktop in a thin native shell; (b) a native phone application and a web client | **(a)**. Section 4.10. |
 | 4 | Home and navigation. | (a) Four tabs, Needs you first, chats grouped by who they answer to; (b) one home list with what needs the owner pinned on top | **(a)**. Sections 4.1 and 4.4. |
 | 5 | How long does an approval wait? | (a) Two minutes; (b) fifteen minutes; (c) twenty-four hours; (d) no limit | **(c)**, as the kernel's policy value, with expired approvals kept and "Ask again". Section 4.3. |
@@ -964,12 +1045,13 @@ Stop holds a session's inbox (4.5).
   admitting a command, the policy, events and clients, and the launch
   manifest. It did not read the note's experiments or its network section
   in full.
-- **The kernel's schemas do not exist on this repository's main branch
-  yet**, and the Judge's reference model is being built one section of the
-  table at a time. The command and event names here are the note's. What
-  section 3.3 says about filters, cursors and the read of current state is
-  what the event interface's builder reported while this was written, and
-  is not merged. Slice 2 cannot be finished until the schemas land.
+- **The kernel's client schemas are proposed and not merged** (pull request
+  34, with the crate that types them in pull request 32), and the Judge's
+  reference model is being built one section of the table at a time. The
+  command and event names here are the note's. What section 3.3 says about
+  filters, cursors and the read of current state is what the event
+  interface's builder reported while this was written. Slice 5, and the
+  wave it starts, cannot be finished until the schemas land.
 - **The line on wakes in section 5.2 is agreed with the orchestration
   proposal's author**, and that proposal's pull request states the same
   test. Two things are not agreed between the two documents and are left to
@@ -996,5 +1078,8 @@ Stop holds a session's inbox (4.5).
   Section 4.3's recommendation depends on it.
 - **Whether the application can restart a session without the owner** is
   open (section 10). Until it is answered, a fresh context is one tap.
-- **Sizes are not estimated**: the store, the derived indexes, and how many
-  devices one gateway serves.
+- **The channel from the gateway to services is named, not specified**
+  (section 3.4): what it carries is listed, and how it is authenticated is
+  left to slice 1.
+- **Sizes are not estimated**: the two stores, the derived indexes, and how
+  many devices one gateway serves.
