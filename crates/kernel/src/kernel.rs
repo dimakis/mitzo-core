@@ -783,7 +783,11 @@ impl<S: Storage> Kernel<S> {
                     operation: Some(_), ..
                 },
             ) => Err(Refusal::Invalid),
-            (Caller::Service(_) | Caller::Provider(_), Command::SteerTurn { .. }) => Ok(()),
+            // Its reach is decided here too, as for a submit (below).
+            (
+                Caller::Service(name) | Caller::Provider(name),
+                Command::SteerTurn { session, .. },
+            ) => self.reach(name, *session),
             // A service or a provider: a submit that names no start kind and
             // no seed. A service never names an operation.
             (
@@ -792,14 +796,21 @@ impl<S: Storage> Kernel<S> {
                     operation: Some(_), ..
                 },
             ) => Err(Refusal::Invalid),
+            // Which sessions a service's or a provider's input may go to is
+            // role authority, decided here at step 3, before duplicates, the
+            // revision or the session's existence are looked at: a session it
+            // may not reach is `forbidden` whether or not it exists, and
+            // nothing else about it is told (section 3.6, step 3; interim,
+            // see r21 question, in `provider_may_reach`).
             (
-                Caller::Service(_) | Caller::Provider(_),
+                Caller::Service(name) | Caller::Provider(name),
                 Command::SubmitTurn {
+                    session,
                     start: None,
                     seed: None,
                     ..
                 },
-            ) => Ok(()),
+            ) => self.reach(name, *session),
             // Decision D2: the one restart a service may send sets a fresh
             // start and a seed, nothing else, names the session revision, and
             // is for a session configuration names for that service.
@@ -825,6 +836,15 @@ impl<S: Storage> Kernel<S> {
             // provider's `session.open` with no `opened_for` (rule
             // `OPEN-provider-only-for`).
             _ => Err(Refusal::Forbidden),
+        }
+    }
+
+    /// Step 3: whether `name` may put input into `session`.
+    fn reach(&self, name: &ProviderName, session: SessionId) -> Result<(), Refusal> {
+        if self.provider_may_reach(name, session) {
+            Ok(())
+        } else {
+            Err(Refusal::Forbidden)
         }
     }
 
@@ -859,6 +879,25 @@ impl<S: Storage> Kernel<S> {
                 Err(Refusal::NotApproved)
             };
         }
+        // The provider's authority for this open comes first, as a service's
+        // or a provider's reach does at step 3 (CEN-C65A3205285A): an open
+        // that does not match an operation it serves is `not_approved` (the
+        // code table's code, rule 3) before any other state is told. Interim,
+        // see r21 question: the note decides `not_approved` at step 7 and
+        // does not order it among step 7's codes.
+        let opener = match (caller, opened_for) {
+            (Caller::Provider(name), Some(op)) => {
+                self.check_opened_for(name, op, config)?;
+                Some((
+                    op,
+                    Opener::Provider {
+                        name: name.clone(),
+                        operation: op,
+                    },
+                ))
+            }
+            _ => None,
+        };
         // Step 7, in the code table's order (rule `CMD-codes`).
         if self.state.self_test != Some((self.epoch, true)) {
             return Err(Refusal::SelfTest);
@@ -867,15 +906,14 @@ impl<S: Storage> Kernel<S> {
             return Err(Refusal::HarnessNotAdmitted);
         };
         self.check_account(&manifest, &config.account, &config.model)?;
-        let opener = match (caller, opened_for) {
-            (Caller::Provider(name), Some(op)) => {
-                self.check_opened_for(name, op, config, now)?;
-                Opener::Provider {
-                    name: name.clone(),
-                    operation: op,
-                }
+        // Step 8, rule 5 (`OPEN-grant`): the opening operation's session must
+        // still hold its grant.
+        let opener = match opener {
+            Some((op, opener)) => {
+                self.check_parent_grant(op, now)?;
+                opener
             }
-            _ => Opener::Owner,
+            None => Opener::Owner,
         };
         // Step 9: budget, reservation, capacity, in that order.
         // Interim, see r21 question: the daily cap's room is the budget
@@ -934,19 +972,17 @@ impl<S: Storage> Kernel<S> {
         Ok(Answer::Admitted(receipt))
     }
 
-    /// Section 3.5, rules 3 and 5: a provider's open names an operation of a
-    /// tool marked "opens a session" (`OPEN-always-asks`), that the owner
+    /// Section 3.5, rule 3: a provider's open names an operation of a tool
+    /// marked "opens a session" (`OPEN-always-asks`), that the owner
     /// approved, that was dispatched to this provider and is still in flight,
     /// whose arguments are this open's configuration (`OPEN-config`), and
     /// that has opened no session yet (`OPEN-one-child`); anything else is
-    /// `not_approved` (step 7). The operation's session must still hold its
-    /// grant (`OPEN-grant`): `revoked` (step 8).
+    /// `not_approved`. Rule 5 is [`check_parent_grant`](Self::check_parent_grant).
     fn check_opened_for(
         &self,
         provider: &ProviderName,
         op: OpId,
         config: &crate::record::SessionConfig,
-        now: u64,
     ) -> Result<(), Refusal> {
         let o = self.state.ops.get(&op).ok_or(Refusal::NotApproved)?;
         let opens = self
@@ -961,10 +997,17 @@ impl<S: Storage> Kernel<S> {
         if !matches {
             return Err(Refusal::NotApproved);
         }
+        Ok(())
+    }
+
+    /// Section 3.5, rule 5 (`OPEN-grant`, step 8): the session of the
+    /// operation an open is for must still hold its grant.
+    fn check_parent_grant(&self, op: OpId, now: u64) -> Result<(), Refusal> {
         let parent = self
             .state
-            .sessions
-            .get(&o.session)
+            .ops
+            .get(&op)
+            .and_then(|o| self.state.sessions.get(&o.session))
             .ok_or(Refusal::NotApproved)?;
         if parent.revoked || parent.grant_expiry.is_some_and(|e| now >= e) {
             return Err(Refusal::Revoked);
