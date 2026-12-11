@@ -1,0 +1,33 @@
+format = 1
+id = "restart-closes-requested-close"
+row = "R5a"
+title = "A session R1 shows quiesced closes at once if a close was requested"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "op.outcome_unknown c1 reason=kernel_restart scope=local", "session.cleanup s1", "session.closed s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }

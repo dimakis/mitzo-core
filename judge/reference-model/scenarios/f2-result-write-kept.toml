@@ -1,0 +1,42 @@
+format = 1
+id = "f2-result-write-kept"
+row = "F2"
+title = "A result write that reached the disk stands after the restart"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "ack_lost" }
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["op.completed c1"] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleanup s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "completed" }

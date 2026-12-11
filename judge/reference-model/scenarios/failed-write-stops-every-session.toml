@@ -1,0 +1,44 @@
+format = 1
+id = "failed-write-stops-every-session"
+row = "STO-fail-stop"
+title = "After a failed write the kernel admits and dispatches nothing, for any session"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "session.open"
+input = { session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "absent" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "u1" }
+expect = { reply = "kernel_down" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read", via = "hook" }
+expect = { reply = "kernel_down" }
+
+[[step]]
+action = "observe.records"
+expect = { records = [] }
