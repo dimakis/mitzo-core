@@ -81,7 +81,7 @@ model call.
 | [src] | Code in this repository, at the pull request or commit named |
 | [help] | `codex --help` output, Codex CLI 0.171.0, read on macOS |
 | [schema] | The protocol schema that `codex app-server generate-json-schema` writes, 0.171.0, generated locally with an empty Codex home. It lists 110 client requests, 10 server requests and 87 server notifications. With `--experimental` it lists more client requests. |
-| [capture] | Observed by the Codex capture work against a loopback stub of the Responses API, with a fresh Codex home and a stand-in key. Reported to this design; the fixtures land with the codec's pull request, and this document's author has not read them. |
+| [capture] | Observed by the Codex capture work against a loopback stub of the Responses API, with a fresh Codex home and a stand-in key. Reported to this design. The fixtures and their index are in the codec's pull request (50); this document's author has not read them. |
 | [capture, Claude] | Observed by the admission suites' builder on Claude Code 2.1.322 against a loopback stub, with no sandbox profile yet. Reported to this design in the same way. |
 | [NV] | Not verified. Section 4.10 names the experiment that would settle it. |
 
@@ -445,9 +445,13 @@ and approval policy `untrusted` [capture]:
 | A patch, inside the workspace or outside it | `item/fileChange/requestApproval`, before the write | Writes | Does not write |
 | A Mitzo tool (section 4.4) | No approval request. The in-band call itself arrives. | | |
 
-An error answer to an approval request is treated as a decline, and an
-unanswered one waits (section 4.2, timers). So the route fails closed on
-the two things an adapter can get wrong.
+An error answer to an approval request also runs nothing: the item ends
+`failed`, where a decline ends it `declined`, and the turn completes. An
+unanswered request waits (section 4.2, timers). So the route fails closed
+on the two things an adapter can get wrong. One consequence for the
+adapter: a `failed` command item is not always a command that ran and
+failed, so the adapter reports a result as a tool's result only for a
+call it answered `accept`.
 
 The other policies do not gate [capture]. Under `on-request` a plain
 command ran with no request. Under the `granular` policy with every flag
