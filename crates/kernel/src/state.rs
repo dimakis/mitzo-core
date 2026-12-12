@@ -64,6 +64,11 @@ pub struct Session {
     pub revoked: bool,
     /// The grant's own expiry.
     pub grant_expiry: Option<u64>,
+    /// The grant's write roots (sections 3.11 and 4.6).
+    pub write_roots: BTreeSet<String>,
+    /// Section 5: the newest release of the recovery hold, as the position
+    /// it covers up to. A release never covers less than an earlier one.
+    pub released_up_to: Option<Position>,
     /// The session's request budget. Revision 20: always a number.
     pub budget: u64,
     /// The harness kind its open named (revision 20).
@@ -167,6 +172,21 @@ pub struct State {
     pub instance_violations: BTreeSet<(SessionId, InstanceNo)>,
     /// Providers whose violation is recorded, by epoch (section 3.7).
     pub provider_violations: BTreeSet<(ProviderName, Epoch)>,
+    /// Section 3.5, rule 3: the session each operation opened, with the
+    /// digest of its configuration and the first open's receipt, which a
+    /// repeat of that open is answered with.
+    pub children: BTreeMap<OpId, Child>,
+}
+
+/// A session opened for an operation (section 3.5, rule 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Child {
+    /// The session it opened.
+    pub session: SessionId,
+    /// The digest of its configuration.
+    pub config: Digest,
+    /// The first open's receipt.
+    pub receipt: Receipt,
 }
 
 /// One operation (section 3.1).
@@ -208,6 +228,20 @@ pub struct Operation {
     pub result: Option<Digest>,
     /// Query answers recorded (row 28).
     pub queries: u64,
+    /// Section 5: the position of the newest record that changed its state
+    /// (a query answer does not). Its at-risk position is read from this
+    /// and from its turn's end.
+    pub changed_at: Position,
+    /// Row 12: its result was returned on the open in-band call.
+    pub returned: bool,
+    /// Row 18: its result was a late reconciliation, never returned.
+    pub reconciled: bool,
+    /// Row 6: it was dispatched on the owner's approval.
+    pub approved: bool,
+    /// Rows 3 and 3a: the position its approval was raised at.
+    pub approval_at: Option<Position>,
+    /// Row 3a: the at-risk operations its approval showed.
+    pub shown: Vec<OpId>,
 }
 
 /// One turn (section 3.5).
@@ -232,6 +266,8 @@ pub struct Turn {
     /// Content counted against its content limit, by escaped size
     /// (section 3.10): its input, its seed, steers into it and output.
     pub content: u64,
+    /// Section 5: the position of its end, once it ended.
+    pub ended_at: Option<Position>,
 }
 
 /// One steer (section 3.5, "Steering").
@@ -273,6 +309,7 @@ impl State {
             next_approval: 1,
             instance_violations: BTreeSet::new(),
             provider_violations: BTreeSet::new(),
+            children: BTreeMap::new(),
         }
     }
 
@@ -326,13 +363,38 @@ impl State {
         for r in &step.records {
             self.apply(cfg, position, step.epoch, step.at, r);
         }
+        // Section 3.5, rule 3: `session.opening` records the child against
+        // the operation it was opened for; the step's receipt is what a
+        // repeat of that open is answered with.
+        for r in &step.records {
+            if let Record::SessionOpening {
+                session,
+                opener: Some(Opener::Provider { operation, .. }),
+                config: Some(config),
+                ..
+            } = r
+                && let Some(receipt) = step.records.iter().find_map(|r| match r {
+                    Record::CommandAdmitted { receipt, .. } => Some(receipt.clone()),
+                    _ => None,
+                })
+            {
+                self.children.insert(
+                    *operation,
+                    Child {
+                        session: *session,
+                        config: config.digest(),
+                        receipt,
+                    },
+                );
+            }
+        }
     }
 
     /// Apply one record.
     fn apply(
         &mut self,
         cfg: &ReserveConfig,
-        _position: Position,
+        position: Position,
         epoch: Epoch,
         at: u64,
         record: &Record,
@@ -350,7 +412,7 @@ impl State {
         } else {
             0
         };
-        self.apply_inner(epoch, at, record, charge);
+        self.apply_inner(position, epoch, at, record, charge);
         // Row 23: the native deadline's clock stops while any operation of
         // the session awaits approval.
         if let (Some(before), Some(sid)) = (paused_before, record.session()) {
@@ -370,7 +432,14 @@ impl State {
         self.ledger.account(cfg, record, instance);
     }
 
-    fn apply_inner(&mut self, epoch: Epoch, at: u64, record: &Record, charge: u64) {
+    fn apply_inner(
+        &mut self,
+        position: Position,
+        epoch: Epoch,
+        at: u64,
+        record: &Record,
+        charge: u64,
+    ) {
         use Record::*;
         match record {
             KernelStarted { epoch } => {
@@ -435,6 +504,8 @@ impl State {
                             overrides: cfg.overrides.clone(),
                             revoked: false,
                             grant_expiry: cfg.grant_expiry,
+                            write_roots: cfg.write_roots.clone(),
+                            released_up_to: None,
                             budget: cfg.budget,
                             harness: cfg.harness.clone(),
                             account: cfg.account.clone(),
@@ -587,6 +658,12 @@ impl State {
                         paused_at_dispatch: 0,
                         result: None,
                         queries: 0,
+                        changed_at: position,
+                        returned: false,
+                        reconciled: false,
+                        approved: false,
+                        approval_at: None,
+                        shown: Vec::new(),
                     },
                 );
             }
@@ -594,12 +671,16 @@ impl State {
                 op,
                 approval,
                 expiry,
+                shown,
                 ..
             } => {
                 self.next_approval = self.next_approval.max(approval.0 + 1);
                 if let Some(o) = self.ops.get_mut(op) {
                     o.state = OpState::AwaitingApproval;
                     o.approval = Some((*approval, *expiry));
+                    o.approval_at = Some(position);
+                    o.shown = shown.clone();
+                    o.changed_at = position;
                 }
             }
             OpDispatching {
@@ -608,6 +689,7 @@ impl State {
                 policy,
                 provider,
                 deadline,
+                approval,
                 ..
             } => {
                 let paused = self.sessions.get(session).map_or(0, |s| s.paused(at));
@@ -618,16 +700,33 @@ impl State {
                     o.deadline = *deadline;
                     o.dispatched_at = Some(at);
                     o.paused_at_dispatch = paused;
+                    o.approved = approval.is_some();
+                    o.changed_at = position;
                 }
             }
-            OpDenied { op, reason, .. } => self.set_op(op, OpState::Denied { reason: *reason }),
-            OpCancelled { op, reason, .. } => {
-                self.set_op(op, OpState::Cancelled { reason: *reason })
+            OpDenied { op, reason, .. } => {
+                self.set_op(op, OpState::Denied { reason: *reason }, position)
             }
-            OpCompleted { op, result, .. } | OpFailed { op, result, .. } => {
+            OpCancelled { op, reason, .. } => {
+                self.set_op(op, OpState::Cancelled { reason: *reason }, position)
+            }
+            OpCompleted {
+                op,
+                result,
+                returned,
+                ..
+            }
+            | OpFailed {
+                op,
+                result,
+                returned,
+                ..
+            } => {
                 let ok = matches!(record, OpCompleted { .. });
                 self.count_result(op, charge);
                 if let Some(o) = self.ops.get_mut(op) {
+                    o.returned = *returned;
+                    o.changed_at = position;
                     o.state = if ok {
                         OpState::Completed
                     } else {
@@ -639,16 +738,19 @@ impl State {
             OpInterrupted { op, result, .. } => {
                 self.count_result(op, charge);
                 if let Some(o) = self.ops.get_mut(op) {
+                    o.changed_at = position;
                     o.state = OpState::Interrupted;
                     o.result = Some(result.digest);
                 }
             }
             OpOutcomeUnknown { op, reason, .. } => {
-                self.set_op(op, OpState::OutcomeUnknown { reason: *reason })
+                self.set_op(op, OpState::OutcomeUnknown { reason: *reason }, position)
             }
             OpReconciled { op, ok, result, .. } => {
                 self.count_result(op, charge);
                 if let Some(o) = self.ops.get_mut(op) {
+                    o.reconciled = true;
+                    o.changed_at = position;
                     o.state = if *ok {
                         OpState::Completed
                     } else {
@@ -657,10 +759,16 @@ impl State {
                     o.result = Some(result.digest);
                 }
             }
-            OpAcknowledged { op, .. } => self.set_op(op, OpState::UnknownAcknowledged),
+            OpAcknowledged { op, .. } => self.set_op(op, OpState::UnknownAcknowledged, position),
             OpQueryAnswer { op, .. } => {
                 if let Some(o) = self.ops.get_mut(op) {
                     o.queries += 1;
+                }
+            }
+            // Section 5: a release never covers less than an earlier one.
+            RecoveryReleased { session, up_to, .. } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.released_up_to = s.released_up_to.max(Some(*up_to));
                 }
             }
             AdapterViolation {
@@ -701,6 +809,7 @@ impl State {
                             prompt: None,
                             seed: None,
                             content,
+                            ended_at: None,
                         },
                     );
                 }
@@ -737,6 +846,7 @@ impl State {
                         // first turn's content limit.
                         content: seed.as_ref().map_or(0, |(_, n)| *n),
                         seed: seed.map(|(s, _)| s),
+                        ended_at: None,
                     },
                 );
                 if let Some(s) = self.sessions.get_mut(session) {
@@ -823,6 +933,7 @@ impl State {
             } => {
                 if let Some(t) = self.turns.get_mut(turn) {
                     t.state = TurnState::Ended { reason: *reason };
+                    t.ended_at = Some(position);
                 }
                 if let Some(s) = self.sessions.get_mut(session)
                     && s.turn == Some(*turn)
@@ -871,9 +982,10 @@ impl State {
         }
     }
 
-    fn set_op(&mut self, op: &OpId, state: OpState) {
+    fn set_op(&mut self, op: &OpId, state: OpState, position: Position) {
         if let Some(o) = self.ops.get_mut(op) {
             o.state = state;
+            o.changed_at = position;
         }
     }
 

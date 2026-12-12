@@ -4,13 +4,15 @@
 
 mod common;
 
-use common::{ACCOUNT_B, HARNESS, Rig, SERVICE, provider, receipt, test_manifest};
+use common::{ACCOUNT_B, HARNESS, Rig, SERVICE, manifest_with, provider, receipt};
 use mitzo_kernel::fake::BackendCall;
 use mitzo_kernel::ids::{InstanceNo, ProviderName, SessionId, TurnId};
 use mitzo_kernel::op::{
     DiscardCause, Origin, SteerState, TurnCancelCause, TurnEndReason, TurnState,
 };
-use mitzo_kernel::ports::{ContainOutcome, Dest, HarnessAction, HarnessEvent, ProviderMsg};
+use mitzo_kernel::ports::{
+    Capabilities, ContainOutcome, Dest, HarnessAction, HarnessEvent, ProviderMsg,
+};
 use mitzo_kernel::record::{ContentKind, StartKind, StopCause};
 use mitzo_kernel::state::SessionState;
 use mitzo_kernel::{Answer, Caller, Record, Refusal};
@@ -19,8 +21,11 @@ use serde_json::json;
 /// A kernel whose manifest declares steering on.
 fn steering() -> Rig {
     Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
-        let mut m = test_manifest(true);
-        m.capabilities.steering = true;
+        let m = manifest_with(Capabilities {
+            interrupt_stops_tools: true,
+            steering: true,
+            resume_across_accounts: false,
+        });
         c.manifests.insert(HARNESS.to_owned(), m);
     })
 }
@@ -756,8 +761,11 @@ fn row_t10a_a_turn_announced_for_another_input_stops_the_instance() {
 #[test]
 fn row_t10_a_steer_becomes_a_turn_the_store_reaches_its_bound_and_a_cancel_succeeds() {
     let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
-        let mut m = test_manifest(true);
-        m.capabilities.steering = true;
+        let m = manifest_with(Capabilities {
+            interrupt_stops_tools: true,
+            steering: true,
+            resume_across_accounts: false,
+        });
         c.manifests.insert(HARNESS.to_owned(), m);
         c.capacity = 3 << 20;
     });
@@ -879,8 +887,11 @@ fn step_r5_a_steer_recorded_and_not_written_is_delivery_unknown_and_never_sent_a
 /// dispatched to the provider; session 2 has a running turn.
 fn provider_steering() -> (Rig, SessionId, SessionId, TurnId, mitzo_kernel::op::OpId) {
     let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
-        let mut m = test_manifest(true);
-        m.capabilities.steering = true;
+        let m = manifest_with(Capabilities {
+            interrupt_stops_tools: true,
+            steering: true,
+            resume_across_accounts: false,
+        });
         c.manifests.insert(HARNESS.to_owned(), m);
         c.providers.insert(ProviderName::new("other"));
         for name in [common::PROVIDER, "other"] {
@@ -1103,8 +1114,11 @@ fn step_3_a_steer_to_an_unreachable_session_is_forbidden_before_it_is_judged() {
 #[test]
 fn row_t10_a_steers_turn_that_cannot_be_paid_for_ends_the_instance() {
     let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
-        let mut m = test_manifest(true);
-        m.capabilities.steering = true;
+        let m = manifest_with(Capabilities {
+            interrupt_stops_tools: true,
+            steering: true,
+            resume_across_accounts: false,
+        });
         c.manifests.insert(HARNESS.to_owned(), m);
         c.capacity = 3 << 20;
     });
@@ -1196,8 +1210,11 @@ fn row_t10a_started_inputs_stay_bounded_and_an_unknown_one_is_a_violation() {
 #[test]
 fn row_t9a_taken_steers_count_against_their_turn_and_passing_the_limit_ends_it() {
     let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
-        let mut m = test_manifest(true);
-        m.capabilities.steering = true;
+        let m = manifest_with(Capabilities {
+            interrupt_stops_tools: true,
+            steering: true,
+            resume_across_accounts: false,
+        });
         c.manifests.insert(HARNESS.to_owned(), m);
         c.reserve.content_limit = 8 * 1024;
     });

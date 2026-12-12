@@ -177,7 +177,7 @@ fn replay_rebuilds_the_same_state() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
     receipt(rig.send(
-        json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "auto"}),
+        json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "agent"}),
     ));
     receipt(rig.send(json!({"method": "budget.set_cap", "value": 5})));
     receipt(rig.send(json!({"method": "session.close", "session": s, "expect": rig.rev(s)})));
@@ -220,7 +220,7 @@ fn trace_f6_at_the_bound_revoke_and_close_still_succeed() {
         Err(Refusal::Capacity)
     );
     assert_eq!(
-        rig.send(json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "auto"})),
+        rig.send(json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "agent"})),
         Err(Refusal::Capacity)
     );
     // Revision 20's code table puts `reservation` above `capacity` in step

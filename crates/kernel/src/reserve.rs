@@ -259,6 +259,10 @@ impl Ledger {
             | OpReconciled { op, .. }
             | OpAcknowledged { op, .. }
             | OpQueryAnswer { op, .. } => Payer::Op(*op),
+            // Section 5: a hold release is written with the dispatch of the
+            // approved operation, from that operation's allowance (its
+            // "one hold release").
+            RecoveryReleased { op, .. } => Payer::Op(*op),
             // One per instance, paid by its launch; one per provider in an
             // epoch, paid by the start's share.
             AdapterViolation {

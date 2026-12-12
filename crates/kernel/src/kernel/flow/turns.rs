@@ -149,7 +149,7 @@ impl<S: Storage> Kernel<S> {
         let manifest = self.cfg.manifests.get(&s.harness).cloned();
         let across = manifest
             .as_ref()
-            .is_some_and(|m| m.capabilities.resume_across_accounts);
+            .is_some_and(|m| m.capabilities().resume_across_accounts);
         let kind = match &pending.start {
             Some((k, _)) => *k,
             // A changed account with no start kind named is a fresh start.
@@ -246,7 +246,7 @@ impl<S: Storage> Kernel<S> {
             session: sid,
             instance,
             backend: self.backend.kind().to_owned(),
-            manifest: manifest.digest,
+            manifest: manifest.digest(),
             launch: launch.clone(),
             instructions: s.instructions,
             opener: None,
