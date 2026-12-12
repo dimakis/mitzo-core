@@ -1,0 +1,20 @@
+[package]
+name = "mitzo-kernel"
+description = "The Mitzo kernel: one owner, one ordered durable log, command admission, the send gate, the operation, turn and session tables, policy and budget, driven through port traits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mitzo-harness = { path = "../harness" }
+mitzo-journal = { path = "../journal" }
+# SHA-256 for canonical payload digests. Already in the lockfile through the
+# relay's TLS stack, so this adds no new package.
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -158,6 +158,16 @@ jobs:
       always() &&
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.event == 'pull_request'
+    # One report per commit at a time, and the newest wins. A report can wait
+    # up to 50 minutes on a rate limit (see the post step), so without this an
+    # older run's delayed verdict could land after a newer run's verdict for
+    # the same commit and overwrite it, possibly with a stale success. A report
+    # starts only once its own judge job has finished, so the newest report to
+    # start belongs to the newest run, and it cancels any older one that is
+    # still waiting. Keyed on the commit, so other heads are unaffected.
+    concurrency:
+      group: judge-report-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     # The status is written by the dedicated status App, from an environment
     # that only the default branch may use. The ruleset binds the required
@@ -190,8 +200,10 @@ jobs:
           # - skipped: CI did not succeed, so the judge never ran. A cancelled
           #   CI was superseded by a newer push.
           # - cancelled: a newer Judge run for this pull request replaced this
-          #   one. If that newer run is for this same commit, it posts its own
-          #   verdict after its judge finishes, which is later than this.
+          #   one. If that newer run is for this same commit, its report starts
+          #   after its judge finishes and, through the job's concurrency group,
+          #   cancels this report if it is still waiting, so its verdict is the
+          #   one that stays.
           case "$RESULT" in
             success)   state=success; description="The pinned judge accepted this commit" ;;
             failure)   state=failure; description="The pinned judge refused this commit" ;;
@@ -205,8 +217,47 @@ jobs:
               ;;
             *)         state=failure; description="Judge result: ${RESULT:-unknown}" ;;
           esac
-          gh api --method POST "repos/$REPO/statuses/$SHA" \
-            -f state="$state" \
-            -f context="Judge (default branch)" \
-            -f description="$description" \
-            -f target_url="$RUN_URL"
+          # One write and no reads. The status App's installation and its rate
+          # limit are shared by every gated repository, so a refusal for a rate
+          # limit is waited out (Retry-After, else the limit's reset time, else
+          # exponential backoff) instead of leaving this head without a verdict.
+          # At most 15 minutes per wait and 50 in total: the App token lasts an
+          # hour. Any other failure fails the job at once.
+          waited=0
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
+            if response=$(gh api --include --method POST "repos/$REPO/statuses/$SHA" \
+                -f state="$state" \
+                -f context="Judge (default branch)" \
+                -f description="$description" \
+                -f target_url="$RUN_URL" 2>&1); then
+              echo "Posted $state on $SHA (attempt $attempt)"
+              exit 0
+            fi
+            response=$(printf '%s\n' "$response" | tr -d '\r')
+            printf '%s\n' "$response" >&2
+            if ! grep -qE '^HTTP/[0-9.]+ (403|429)' <<<"$response" ||
+              ! grep -qiE 'rate limit|^x-ratelimit-remaining: 0$|^retry-after:' <<<"$response"; then
+              echo "::error::Posting the Judge status failed, and not because of a rate limit"
+              exit 1
+            fi
+            retry_after=$(grep -iE '^retry-after: *[0-9]+$' <<<"$response" | head -n 1 | grep -oE '[0-9]+$' || true)
+            reset=$(grep -iE '^x-ratelimit-reset: *[0-9]+$' <<<"$response" | head -n 1 | grep -oE '[0-9]+$' || true)
+            if [[ -n "$retry_after" ]]; then
+              wait=$retry_after
+            elif [[ -n "$reset" ]]; then
+              wait=$((reset - $(date +%s) + 5))
+            else
+              wait=$((30 * (1 << (attempt - 1))))
+            fi
+            ((wait < 5)) && wait=5
+            ((wait > 900)) && wait=900
+            if ((waited + wait > 3000)); then
+              echo "::error::Still rate limited after ${waited}s; this head has no Judge status. Re-run this job."
+              exit 1
+            fi
+            echo "::warning::Rate limited posting the Judge status (attempt $attempt); retrying in ${wait}s"
+            sleep "$wait"
+            waited=$((waited + wait))
+          done

@@ -1,0 +1,1018 @@
+//! Durable records and the step that carries them.
+//!
+//! A **step** is one row's durable write: every record the row writes "in one
+//! durable step" (section 3.10). A step is encoded as one journal envelope, so
+//! it has one frame and one checksum, and a tear discards the whole step and
+//! never part of it.
+//!
+//! Record kinds use the note's names (`op.proposed`, `session.opening`, ...).
+//! Every durable record is an event (section 3.12); the client event mapping
+//! is done above this module.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{
+    CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, ProviderName, SessionId,
+    ToolName, TurnId,
+};
+use crate::op::{
+    ApprovalId, BoundedResult, CancelCause, DenyReason, OpId, OpKind, Origin, QueryAnswer,
+    TurnCancelCause, TurnEndReason, UnknownReason,
+};
+use crate::reserve::ReserveConfig;
+
+/// The envelope version of an encoded [`Step`].
+pub const STEP_VERSION: u16 = 1;
+
+/// One durable step: the records a row writes together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    /// The installation's owner. Every record carries it (section 1).
+    pub owner: OwnerId,
+    /// The epoch of the kernel instance that wrote the step.
+    pub epoch: Epoch,
+    /// The kernel's clock when the step was written, in milliseconds since
+    /// the Unix epoch.
+    pub at: u64,
+    /// Rule `EV-command-id` (revision 20): the ID of the command that caused
+    /// this step, if a command did. A step has one trigger, so every record
+    /// of it is that command's, and every event it yields carries the ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandId>,
+    /// The records, in order.
+    pub records: Vec<Record>,
+}
+
+/// The longest command ID admitted (section 3.6, step 2). Bounded so that a
+/// step's framing, which carries the ID, is bounded too (section 3.10).
+/// Interim, see r21 question: the note bounds records, not command IDs.
+pub const COMMAND_ID_BOUND: usize = 256;
+
+/// Step 2: a command ID the kernel accepts: at most [`COMMAND_ID_BOUND`]
+/// bytes of printable ASCII other than `"` and `\`. Such an ID encodes to
+/// exactly its own length, which is what [`Step::framing`] charges for, so
+/// no step a command causes can carry more than the reserve paid for.
+pub fn command_id_valid(id: &str) -> bool {
+    id.len() <= COMMAND_ID_BOUND
+        && id
+            .bytes()
+            .all(|b| (0x20..=0x7e).contains(&b) && b != b'"' && b != b'\\')
+}
+
+/// Step 4: who sent a command, as authenticated, so that one caller's
+/// command IDs never collide with another's (section 3.6).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallerId {
+    /// The owner.
+    #[default]
+    Owner,
+    /// A configured service, by name.
+    Service(ProviderName),
+    /// A configured provider, by name.
+    Provider(ProviderName),
+}
+
+impl CallerId {
+    /// Whether it is the owner (the default, not written out).
+    pub fn is_owner(&self) -> bool {
+        *self == Self::Owner
+    }
+}
+
+impl Step {
+    /// Encode as a journal payload.
+    pub fn encode(&self) -> Vec<u8> {
+        // Serialising plain data with string keys cannot fail.
+        serde_json::to_vec(self).unwrap_or_else(|e| unreachable!("step encodes: {e}"))
+    }
+
+    /// The bytes a step adds around its records, at most, for `owner`: the
+    /// header fields at their longest, the list's brackets, and one separator
+    /// per record. The reserve charges this to every record, so the charges
+    /// of a step's records always cover the whole step.
+    pub fn framing(owner: &OwnerId) -> u64 {
+        let empty = Self {
+            owner: owner.clone(),
+            epoch: Epoch(u64::MAX),
+            at: u64::MAX,
+            command: Some(CommandId::new("x".repeat(COMMAND_ID_BOUND))),
+            records: Vec::new(),
+        };
+        empty.encode().len() as u64 + 1
+    }
+
+    /// Decode a journal payload.
+    pub fn decode(payload: &[u8]) -> Result<Self, serde_json::Error> {
+        serde_json::from_slice(payload)
+    }
+}
+
+/// A SHA-256 digest, written as lowercase hex.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Digest(pub [u8; 32]);
+
+impl Digest {
+    /// The digest of `bytes`.
+    pub fn of(bytes: &[u8]) -> Self {
+        let d = ring::digest::digest(&ring::digest::SHA256, bytes);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(d.as_ref());
+        Self(out)
+    }
+
+    fn hex(&self) -> String {
+        self.0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+impl fmt::Debug for Digest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Digest({})", self.hex())
+    }
+}
+
+impl Serialize for Digest {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for Digest {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        // Bytes, never string slices: a multibyte character must be refused,
+        // not split. Only lowercase hex digits are accepted.
+        let bytes = s.as_bytes();
+        if bytes.len() != 64 {
+            return Err(serde::de::Error::custom("digest is not 64 hex digits"));
+        }
+        let digit = |b: u8| match b {
+            b'0'..=b'9' => Ok(b - b'0'),
+            b'a'..=b'f' => Ok(b - b'a' + 10),
+            _ => Err(serde::de::Error::custom("digest is not lowercase hex")),
+        };
+        let mut out = [0u8; 32];
+        for (byte, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+            *byte = digit(pair[0])? << 4 | digit(pair[1])?;
+        }
+        Ok(Self(out))
+    }
+}
+
+/// Where a command ID is unique (section 3.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// `session.open`, grants and other installation commands.
+    Installation,
+    /// Commands about one session.
+    Session(SessionId),
+}
+
+/// A permission mode (section 3.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Anything with an effect asks the owner.
+    Ask,
+    /// File edits inside the write roots are allowed; shell and effectful
+    /// Mitzo tools ask.
+    Agent,
+    /// Everything not marked "always asks" is allowed.
+    Auto,
+}
+
+/// The unit a budget counts in (section 4.3). Version 1 has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    /// Model requests run.
+    Requests,
+}
+
+/// Who opened a session. Read by the event interface's service read rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "by")]
+pub enum Opener {
+    /// The owner, directly.
+    Owner,
+    /// A provider serving an approved operation (section 3.5, rule 3).
+    Provider {
+        /// The provider's configured name.
+        name: ProviderName,
+        /// The operation it was opened for.
+        operation: String,
+    },
+}
+
+/// The backend's launch parameters, as it rendered them (section 2). On
+/// macOS: the profile's digest and parameters, the relay's port and the boot
+/// identity. The kernel records them and never interprets them, except the
+/// reservation, which it keeps quarantined (section 3.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchParams {
+    /// The backend's named parameters.
+    pub values: BTreeMap<String, String>,
+    /// The backend's reservation (on macOS: the relay's port).
+    pub reservation: Option<String>,
+}
+
+/// Why a session is stopping (rows S3, S4 and S7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopCause {
+    /// The owner closed it.
+    Close,
+    /// The owner restarted its instance.
+    Restart,
+    /// Its grant was revoked.
+    Revoked,
+    /// Its grant reached its own expiry: a revocation by the clock.
+    GrantExpired,
+    /// A launch step failed.
+    LaunchFailed,
+    /// The launch deadline passed.
+    LaunchDeadline,
+    /// Row 22: the instance exited or its channel closed (section 3.12:
+    /// `harness_lost`).
+    HarnessLost,
+    /// The instance broke the protocol.
+    ProtocolViolation,
+    /// A steer was left over that no row made into a turn.
+    SteerUnresolved,
+    /// The cancel deadline passed (row T6).
+    CancelDeadline,
+    /// The relay failed.
+    RelayFailed,
+    /// The owner asked for containment again (row S7).
+    Retry,
+    /// Row T4 (revision 20): a cancel with a native operation in flight, on
+    /// a harness whose manifest declares `interrupt_stops_tools` off.
+    InterruptCannotStop,
+}
+
+/// Why a session is unavailable (row S6; section 3.12's closed list,
+/// revision 20). The backend's own text is a diagnostic, never recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableReason {
+    /// Containment ended what it found and could not show a clean scan.
+    NotQuiesced,
+    /// Containment could not tell which processes belong to the session.
+    MembershipUnknown,
+    /// The start-up self-test failed (step R1).
+    SelfTest,
+    /// A relay of an earlier epoch could not be shown gone (step R1).
+    Relay,
+}
+
+/// What a command's receipt says it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "result")]
+pub enum Admitted {
+    /// A session was opened.
+    Opened {
+        /// The new session.
+        session: SessionId,
+    },
+    /// The command was applied, or recorded to apply later (the command
+    /// table in section 3.5 says which).
+    Applied,
+}
+
+/// The receipt returned for an admitted command, and again for any
+/// duplicate of it (section 3.6, step 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receipt {
+    /// The command it answers.
+    pub command: CommandId,
+    /// The step that admitted it.
+    pub at: Position,
+    /// What it did.
+    pub admitted: Admitted,
+}
+
+/// One durable record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum Record {
+    /// Step R0: a kernel instance started with this epoch.
+    #[serde(rename = "kernel.started")]
+    KernelStarted {
+        /// Higher than any epoch in the log.
+        epoch: Epoch,
+    },
+    /// Step R1: the start-up self-test's result.
+    #[serde(rename = "kernel.self_test")]
+    SelfTest {
+        /// Whether it passed.
+        passed: bool,
+        /// Quarantined reservations that could not be bound again.
+        unbound: Vec<String>,
+    },
+    /// Section 3.6, step 10: a command was admitted. Written in the same
+    /// step as the command's effect, so a duplicate finds its receipt.
+    #[serde(rename = "command.admitted")]
+    CommandAdmitted {
+        /// Who sent it (step 4 keys duplicates by it).
+        #[serde(default, skip_serializing_if = "CallerId::is_owner")]
+        caller: CallerId,
+        /// Its scope.
+        scope: Scope,
+        /// What it was, for the reserve's accounting.
+        method: Method,
+        /// The digest of its canonical payload.
+        digest: Digest,
+        /// The receipt returned.
+        receipt: Receipt,
+        /// The operation or turn the command acts on, if any. The reserve
+        /// charges its receipt to that thing's allowance.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject: Option<Subject>,
+    },
+    /// Rows S1 and S8: a harness instance is being launched.
+    #[serde(rename = "session.opening")]
+    SessionOpening {
+        /// The session.
+        session: SessionId,
+        /// The instance being launched.
+        instance: InstanceNo,
+        /// The backend that runs it.
+        backend: String,
+        /// The launch manifest's digest.
+        manifest: Digest,
+        /// The backend's launch parameters.
+        launch: LaunchParams,
+        /// The session instructions' digest.
+        instructions: Digest,
+        /// Who opened it. Present on instance 1 only.
+        opener: Option<Opener>,
+        /// The session's configuration. Present on instance 1 only.
+        config: Option<Box<SessionConfig>>,
+    },
+    /// Row S2: the instance answered `initialize`.
+    #[serde(rename = "session.open")]
+    SessionOpen {
+        /// The session.
+        session: SessionId,
+        /// Its current instance.
+        instance: InstanceNo,
+    },
+    /// Rows S3, S4 and S7.
+    #[serde(rename = "session.stopping")]
+    SessionStopping {
+        /// The session.
+        session: SessionId,
+        /// Why.
+        cause: StopCause,
+    },
+    /// Rows S5 and S10, and step R5a.
+    #[serde(rename = "session.quiesced")]
+    SessionQuiesced {
+        /// The session.
+        session: SessionId,
+        /// Recorded from the backend's restart evidence (row S10).
+        reboot: bool,
+    },
+    /// Row S6, and step R1.
+    #[serde(rename = "session.unavailable")]
+    SessionUnavailable {
+        /// The session.
+        session: SessionId,
+        /// Why.
+        reason: UnavailableReason,
+    },
+    /// Row S5: the backend's clean-up for an instance (on macOS: its markers
+    /// removed).
+    #[serde(rename = "session.cleanup")]
+    SessionCleanup {
+        /// The session.
+        session: SessionId,
+        /// The instance whose launch was cleaned up.
+        instance: InstanceNo,
+    },
+    /// Row S9.
+    #[serde(rename = "session.closed")]
+    SessionClosed {
+        /// The session.
+        session: SessionId,
+    },
+    /// Row S11. Its processes may still be running.
+    #[serde(rename = "session.abandoned")]
+    SessionAbandoned {
+        /// The session.
+        session: SessionId,
+    },
+    /// A close was admitted (section 3.5): it is never lost.
+    #[serde(rename = "session.close_requested")]
+    CloseRequested {
+        /// The session.
+        session: SessionId,
+    },
+    /// A restart was admitted.
+    #[serde(rename = "session.restart_requested")]
+    RestartRequested {
+        /// The session.
+        session: SessionId,
+        /// Rule `START-kind` (revision 20): the whole pending launch
+        /// configuration as it stands after this command's patch, so the
+        /// newest such record since the last `session.opening` is complete.
+        #[serde(default)]
+        pending: PendingLaunch,
+    },
+    /// Rule `START-kind` (revision 20): a seed's text, stored once, as
+    /// content of the step of the command that supplied it. Later patches
+    /// repeat its digest, not its text.
+    #[serde(rename = "content.seed")]
+    ContentSeed {
+        /// The session.
+        session: SessionId,
+        /// The text's digest.
+        digest: Digest,
+        /// The seed.
+        text: String,
+    },
+    /// A mode change (section 3.9).
+    #[serde(rename = "session.mode_changed")]
+    ModeChanged {
+        /// The session.
+        session: SessionId,
+        /// The new mode.
+        mode: Mode,
+        /// The new policy revision.
+        policy: PolicyRevision,
+    },
+    /// A change to the grant's named-tool overrides (section 3.11).
+    #[serde(rename = "session.overrides_changed")]
+    OverridesChanged {
+        /// The session.
+        session: SessionId,
+        /// The full new list.
+        tools: BTreeSet<ToolName>,
+        /// The new policy revision.
+        policy: PolicyRevision,
+    },
+    /// The session's grant was revoked, by the owner or by its own expiry.
+    #[serde(rename = "session.grant_revoked")]
+    GrantRevoked {
+        /// The session.
+        session: SessionId,
+        /// True when the clock revoked it.
+        expired: bool,
+        /// The new policy revision.
+        policy: PolicyRevision,
+    },
+    /// Row B5: the installation's daily cap was set, changed or removed.
+    #[serde(rename = "budget.cap")]
+    BudgetCap {
+        /// The cap, or none.
+        value: Option<u64>,
+        /// Its unit.
+        unit: Unit,
+    },
+    /// Row B5: a session's budget changed.
+    #[serde(rename = "budget.session")]
+    BudgetSession {
+        /// The session.
+        session: SessionId,
+        /// The budget. Revision 20: always a number.
+        value: u64,
+        /// Its unit.
+        unit: Unit,
+    },
+
+    /// Row 1: a proposal was recorded.
+    #[serde(rename = "op.proposed")]
+    OpProposed {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The harness instance that proposed it.
+        instance: InstanceNo,
+        /// The turn it belongs to.
+        turn: TurnId,
+        /// K or N.
+        op_kind: OpKind,
+        /// The tool's exact name.
+        tool: ToolName,
+        /// The harness's tool-call ID (for K, the in-band request's ID).
+        tool_call: String,
+        /// The canonical arguments.
+        args: serde_json::Value,
+        /// The canonical operation's digest (section 2).
+        digest: Digest,
+        /// The policy revision it is decided under.
+        policy: PolicyRevision,
+    },
+    /// Rows 3 and 3a.
+    #[serde(rename = "op.awaiting_approval")]
+    OpAwaitingApproval {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The approval's ID.
+        approval: ApprovalId,
+        /// When it expires (row 9).
+        expiry: u64,
+        /// The at-risk operations shown with it (row 3a; section 5).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        shown: Vec<OpId>,
+    },
+    /// Rows 4 and 6: the durable dispatch record.
+    #[serde(rename = "op.dispatching")]
+    OpDispatching {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The epoch that dispatched it.
+        epoch: Epoch,
+        /// The policy revision it was decided under.
+        policy: PolicyRevision,
+        /// K: the provider identity it is sent to.
+        provider: Option<ProviderName>,
+        /// The harness instance it answers (N) or serves (K).
+        instance: InstanceNo,
+        /// K: the provider deadline.
+        deadline: Option<u64>,
+        /// The approval it was dispatched on (row 6).
+        approval: Option<ApprovalId>,
+    },
+    /// Rows 2, 5, 7, 8, 9 and step R2.
+    #[serde(rename = "op.denied")]
+    OpDenied {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// Why.
+        reason: DenyReason,
+        /// The policy rule, for row 2.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule: Option<String>,
+    },
+    /// Rows 10 and 29.
+    #[serde(rename = "op.cancelled")]
+    OpCancelled {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// Why.
+        reason: CancelCause,
+        /// Row 29: its dispatch was recorded and its action never left.
+        not_sent: bool,
+    },
+    /// Rows 12 and 15.
+    #[serde(rename = "op.completed")]
+    OpCompleted {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The result, bounded.
+        result: BoundedResult,
+    },
+    /// Rows 12 and 15.
+    #[serde(rename = "op.failed")]
+    OpFailed {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The result, bounded.
+        result: BoundedResult,
+        /// Row 12 (revision 20): the provider said it never applied the
+        /// operation, on the strength of a durable no-apply record.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        not_applied: bool,
+    },
+    /// Row 16.
+    #[serde(rename = "op.interrupted")]
+    OpInterrupted {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The error result, bounded.
+        result: BoundedResult,
+    },
+    /// Rows 13, 16a, 17, 22, 24, 26, 30 and steps R3 and R4.
+    #[serde(rename = "op.outcome_unknown")]
+    OpOutcomeUnknown {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// Why.
+        reason: UnknownReason,
+        /// `local` (a native tool, inside the session) or `external` (at a
+        /// provider).
+        local: bool,
+    },
+    /// Row 18.
+    #[serde(rename = "op.reconciled")]
+    OpReconciled {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// Whether the provider reported success.
+        ok: bool,
+        /// The result, bounded.
+        result: BoundedResult,
+        /// Row 18 (revision 20): a failure the provider never applied.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        not_applied: bool,
+    },
+    /// Row 19.
+    #[serde(rename = "op.unknown_acknowledged")]
+    OpAcknowledged {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+    },
+    /// Row 28.
+    #[serde(rename = "op.query_answer")]
+    OpQueryAnswer {
+        /// The operation.
+        op: OpId,
+        /// Its session.
+        session: SessionId,
+        /// The provider's answer.
+        answer: QueryAnswer,
+    },
+    /// Section 3.7: a harness instance broke the protocol. Once per
+    /// instance; later ones are counted in memory.
+    #[serde(rename = "adapter.protocol_violation")]
+    AdapterViolation {
+        /// The session.
+        session: SessionId,
+        /// The instance.
+        instance: InstanceNo,
+        /// What it did, bounded.
+        detail: String,
+    },
+    /// Section 3.7 and row 20: a provider broke the protocol. Once per
+    /// provider in an epoch.
+    #[serde(rename = "provider.protocol_violation")]
+    ProviderViolation {
+        /// The provider.
+        provider: ProviderName,
+        /// What it did, bounded.
+        detail: String,
+    },
+    /// Row T1.
+    #[serde(rename = "turn.started")]
+    TurnStarted {
+        /// The session.
+        session: SessionId,
+        /// The turn.
+        turn: TurnId,
+        /// Where its input came from.
+        origin: Origin,
+    },
+    /// Row T4.
+    #[serde(rename = "turn.cancelling")]
+    TurnCancelling {
+        /// The session.
+        session: SessionId,
+        /// The turn.
+        turn: TurnId,
+        /// Why.
+        cause: TurnCancelCause,
+        /// The cancel deadline.
+        deadline: u64,
+    },
+    /// Rows T2, T3, T5, T6, T7 and step R5.
+    #[serde(rename = "turn.ended")]
+    TurnEnded {
+        /// The session.
+        session: SessionId,
+        /// The turn.
+        turn: TurnId,
+        /// Why.
+        reason: TurnEndReason,
+    },
+    /// A turn's input, as content (section 3.12): counted against the
+    /// turn's content limit.
+    #[serde(rename = "content.input")]
+    ContentInput {
+        /// The session.
+        session: SessionId,
+        /// The turn.
+        turn: TurnId,
+        /// The prompt.
+        text: String,
+    },
+}
+
+/// A session's configuration: exactly the payload of `session.open`
+/// (section 3.5, rule 1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionConfig {
+    /// The harness kind (revision 20, "What an open names"). It selects the
+    /// admitted launch manifest.
+    pub harness: String,
+    /// The account, by its label.
+    pub account: String,
+    /// The model, on the manifest's list for the account's kind.
+    pub model: String,
+    /// The session instructions' digest.
+    pub instructions: Digest,
+    /// The initial mode.
+    pub mode: Mode,
+    /// Named Mitzo tools allowed in every mode (section 3.11).
+    #[serde(default)]
+    pub overrides: BTreeSet<ToolName>,
+    /// The session's request budget (section 4.3). Revision 20: every
+    /// session has one, always a number.
+    pub budget: u64,
+    /// The grant's own expiry, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub grant_expiry: Option<u64>,
+}
+
+/// Rule `START-kind`: how the next instance starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartKind {
+    /// Resume the harness's saved state of the newest instance.
+    Resume,
+    /// Start with no saved state, and the seed, if any, before the first
+    /// input.
+    Fresh,
+}
+
+/// Who set part of a pending launch configuration: the owner, or the one
+/// restart a service may send (decision D2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "by")]
+pub enum Setter {
+    /// The owner.
+    Owner,
+    /// A named service.
+    Service {
+        /// Its name.
+        name: ProviderName,
+    },
+}
+
+/// A pending seed: its digest and its supplier as authenticated. Its text is
+/// in the `content.seed` record of the command that supplied it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSeed {
+    /// The text's digest.
+    pub digest: Digest,
+    /// Who supplied it.
+    pub supplier: Setter,
+}
+
+/// Rule `START-kind`: a session's pending launch configuration. Durable,
+/// patched by commands, and emptied by every `session.opening`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingLaunch {
+    /// The start kind, and who set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<(StartKind, Setter)>,
+    /// The seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<PendingSeed>,
+    /// The account, by its label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+impl PendingLaunch {
+    /// Whether nothing is pending.
+    pub fn is_empty(&self) -> bool {
+        self.start.is_none() && self.seed.is_none() && self.account.is_none()
+    }
+}
+
+/// A command method. The reserve's accounting and the role check key on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    /// `session.open`.
+    SessionOpen,
+    /// A mode change.
+    SetMode,
+    /// A change to the named-tool overrides.
+    SetOverrides,
+    /// A close.
+    Close,
+    /// A revocation of the session's grant.
+    Revoke,
+    /// A restart of the instance.
+    Restart,
+    /// A retry of containment.
+    RetryContainment,
+    /// Abandon an unavailable session.
+    Abandon,
+    /// Set, change or remove the daily cap.
+    SetDailyCap,
+    /// Change a session's budget.
+    SetSessionBudget,
+    /// Submit a turn (row T1).
+    SubmitTurn,
+    /// Cancel a turn (rows T4 and T8).
+    CancelTurn,
+    /// Approve an operation (rows 6, 7 and 11).
+    Approve,
+    /// Reject an operation (rows 8 and 11).
+    Reject,
+    /// Acknowledge an unknown outcome (row 19).
+    Acknowledge,
+}
+
+/// The operation or turn a command acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Subject {
+    /// An operation.
+    Op(OpId),
+    /// A turn.
+    Turn(TurnId),
+}
+
+impl Record {
+    /// The session a record is about, if any.
+    pub fn session(&self) -> Option<SessionId> {
+        use Record::*;
+        match self {
+            KernelStarted { .. }
+            | SelfTest { .. }
+            | BudgetCap { .. }
+            | ProviderViolation { .. } => None,
+            CommandAdmitted { scope, .. } => match scope {
+                Scope::Installation => None,
+                Scope::Session(s) => Some(*s),
+            },
+            SessionOpening { session, .. }
+            | SessionOpen { session, .. }
+            | SessionStopping { session, .. }
+            | SessionQuiesced { session, .. }
+            | SessionUnavailable { session, .. }
+            | SessionCleanup { session, .. }
+            | SessionClosed { session }
+            | SessionAbandoned { session }
+            | CloseRequested { session }
+            | RestartRequested { session, .. }
+            | ContentSeed { session, .. }
+            | ModeChanged { session, .. }
+            | OverridesChanged { session, .. }
+            | GrantRevoked { session, .. }
+            | BudgetSession { session, .. }
+            | OpProposed { session, .. }
+            | OpAwaitingApproval { session, .. }
+            | OpDispatching { session, .. }
+            | OpDenied { session, .. }
+            | OpCancelled { session, .. }
+            | OpCompleted { session, .. }
+            | OpFailed { session, .. }
+            | OpInterrupted { session, .. }
+            | OpOutcomeUnknown { session, .. }
+            | OpReconciled { session, .. }
+            | OpAcknowledged { session, .. }
+            | OpQueryAnswer { session, .. }
+            | AdapterViolation { session, .. }
+            | TurnStarted { session, .. }
+            | TurnCancelling { session, .. }
+            | TurnEnded { session, .. }
+            | ContentInput { session, .. } => Some(*session),
+        }
+    }
+
+    /// The operation a record is about, if any.
+    pub fn op(&self) -> Option<OpId> {
+        use Record::*;
+        match self {
+            OpProposed { op, .. }
+            | OpAwaitingApproval { op, .. }
+            | OpDispatching { op, .. }
+            | OpDenied { op, .. }
+            | OpCancelled { op, .. }
+            | OpCompleted { op, .. }
+            | OpFailed { op, .. }
+            | OpInterrupted { op, .. }
+            | OpOutcomeUnknown { op, .. }
+            | OpReconciled { op, .. }
+            | OpAcknowledged { op, .. }
+            | OpQueryAnswer { op, .. } => Some(*op),
+            _ => None,
+        }
+    }
+
+    /// The largest encoded size this record may have (section 3.10,
+    /// "Bounded records"): a result-bearing record may hold a result at the
+    /// result bound, a turn's input up to the content limit, and every other
+    /// record the record bound.
+    pub fn bound(&self, cfg: &ReserveConfig) -> u64 {
+        use Record::*;
+        match self {
+            OpCompleted { .. } | OpFailed { .. } | OpInterrupted { .. } | OpReconciled { .. } => {
+                cfg.result_bound + cfg.record_bound
+            }
+            ContentInput { .. } | ContentSeed { .. } => cfg.content_limit + cfg.record_bound,
+            _ => cfg.record_bound,
+        }
+    }
+
+    /// The encoded length of this record alone. The reserve charges each
+    /// record as if it were its own journal record, which is never less than
+    /// its share of the step that holds it.
+    pub fn encoded_len(&self) -> u64 {
+        serde_json::to_vec(self)
+            .map(|v| v.len() as u64)
+            .unwrap_or_else(|e| unreachable!("record encodes: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_round_trips_through_its_encoding() {
+        let step = Step {
+            owner: OwnerId::new("owner"),
+            epoch: Epoch(3),
+            at: 1_000,
+            command: None,
+            records: vec![
+                Record::KernelStarted { epoch: Epoch(3) },
+                Record::ModeChanged {
+                    session: SessionId(1),
+                    mode: Mode::Auto,
+                    policy: PolicyRevision(2),
+                },
+            ],
+        };
+        let back = Step::decode(&step.encode()).expect("decodes");
+        assert_eq!(back, step);
+    }
+
+    #[test]
+    fn digests_are_stable_hex() {
+        let d = Digest::of(b"abc");
+        let json = serde_json::to_string(&d).expect("encodes");
+        assert_eq!(
+            json,
+            "\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\""
+        );
+        let back: Digest = serde_json::from_str(&json).expect("decodes");
+        assert_eq!(back, d);
+    }
+
+    #[test]
+    fn a_malformed_digest_is_refused_and_never_panics() {
+        let mut multibyte = String::from("a\u{e9}");
+        multibyte.push_str(&"a".repeat(61));
+        assert_eq!(multibyte.len(), 64);
+        let plus = format!("+{}", "a".repeat(63));
+        let upper = "A".repeat(64);
+        for bad in [multibyte, plus, upper, "a".repeat(63), "g".repeat(64)] {
+            let json = serde_json::to_string(&bad).expect("encodes");
+            assert!(serde_json::from_str::<Digest>(&json).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_steps_framing_covers_its_header_and_separators() {
+        let owner = OwnerId::new("o".repeat(500));
+        let records: Vec<Record> = (0..3)
+            .map(|i| Record::KernelStarted { epoch: Epoch(i) })
+            .collect();
+        let step = Step {
+            owner: owner.clone(),
+            epoch: Epoch(u64::MAX),
+            at: u64::MAX,
+            command: Some(CommandId::new("x".repeat(COMMAND_ID_BOUND))),
+            records: records.clone(),
+        };
+        let charged: u64 = records
+            .iter()
+            .map(|r| r.encoded_len() + Step::framing(&owner))
+            .sum();
+        assert!(charged >= step.encode().len() as u64);
+    }
+
+    #[test]
+    fn record_kinds_use_the_tables_names() {
+        let r = Record::SessionOpen {
+            session: SessionId(1),
+            instance: InstanceNo(1),
+        };
+        let v: serde_json::Value = serde_json::to_value(&r).expect("encodes");
+        assert_eq!(v["kind"], "session.open");
+    }
+}

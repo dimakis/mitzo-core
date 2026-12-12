@@ -1,0 +1,538 @@
+//! The kernel's ports: the traits other components plug into.
+//!
+//! The kernel is a deterministic state machine. It never spawns, sleeps or
+//! reads a clock: every input arrives as a method call that carries the time,
+//! and every effect leaves through one of these traits after the step that
+//! authorises it is durable.
+//!
+//! | Port | Who implements it | Rows |
+//! |---|---|---|
+//! | [`Backend`] | the macOS backend (containment and relay launch); [`fake`](crate::fake) in tests | S1 to S11, R1 |
+//! | [`StepObserver`] | the event interface (section 3.12) | every durable step |
+//! | [`Transport`] | the harness adapter and provider connections | the send gate (section 3.9) |
+//! | [`Policy`] | the version 1 policy (section 3.11) | rows 2 to 5 |
+//!
+//! Inputs from the harness adapter ([`HarnessEvent`]) and from providers
+//! ([`ProviderMsg`]) are method calls on the kernel. The relay port follows
+//! with the budget rows.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{InstanceNo, Position, ProviderName, SessionId, ToolName, TurnId};
+use crate::op::{ApprovalId, EffectClass, OpId, OpKind, QueryAnswer, ReportKind};
+use crate::record::{LaunchParams, Mode, Step};
+
+/// The start-up self-test's result (step R1).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SelfTestReport {
+    /// Whether it passed. If not, no local session starts.
+    pub passed: bool,
+    /// Quarantined reservations that another program had taken, so they
+    /// could not be bound again (section 3.5). Never allocated.
+    pub unbound: Vec<String>,
+}
+
+/// What containment found (rows S5 and S6, step R1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContainOutcome {
+    /// A clean scan: no process of the launch is left.
+    Quiesced,
+    /// The backend's restart evidence shows a restart since the launch (row
+    /// S10). Reserved: not to be used until the boot identity is checked.
+    Rebooted,
+    /// Containment ended what it found and could not show a clean scan
+    /// (`session.unavailable {not_quiesced}`). The text is a diagnostic.
+    Unavailable(String),
+    /// Containment could not tell which processes are the session's
+    /// (`session.unavailable {membership_unknown}`). The text is a
+    /// diagnostic.
+    MembershipUnknown(String),
+}
+
+/// A backend failure that refuses an admission, with the backend's reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendError(pub String);
+
+/// What runs and contains a session's processes (section 2, "Backend").
+///
+/// Calls are made only after the step that authorises them is durable,
+/// except [`reserve`](Backend::reserve), which is a guard of rows S1 and S8
+/// and is released if the step is not written.
+pub trait Backend {
+    /// The backend's name, recorded in `session.opening`.
+    fn kind(&self) -> &str;
+
+    /// Step R1: the start-up self-test. Also binds every quarantined
+    /// reservation again, before any session opens.
+    fn self_test(&mut self, quarantined: &[String]) -> SelfTestReport;
+
+    /// Rows S1 and S8, guard: make the reservation (on macOS: bind a relay
+    /// port outside the quarantine) and render the launch parameters.
+    fn reserve(
+        &mut self,
+        session: SessionId,
+        instance: InstanceNo,
+        quarantined: &[String],
+    ) -> Result<LaunchParams, BackendError>;
+
+    /// Give back a reservation whose step was not written.
+    fn unreserve(&mut self, params: &LaunchParams);
+
+    /// Rows S1 and S8, after `session.opening` is durable: start the relay
+    /// and run the gated launch. A launch step that fails is answered
+    /// through [`Kernel::launch_failed`](crate::Kernel::launch_failed) (row
+    /// S3); the completed launch handshake arrives as
+    /// [`HarnessEvent::Ready`] through
+    /// [`Kernel::harness`](crate::Kernel::harness) (row S2).
+    fn launch(&mut self, session: SessionId, instance: InstanceNo, params: &LaunchParams);
+
+    /// Rows S3, S4 and S7, after `session.stopping` is durable: stop the
+    /// relay answering, then end the session by containment. The backend
+    /// answers later through
+    /// [`Kernel::containment_returned`](crate::Kernel::containment_returned).
+    fn stop(&mut self, session: SessionId, instance: InstanceNo);
+
+    /// Step R1: end a launch recorded under an earlier epoch and report
+    /// whether it is gone. Blocking: nothing is admitted until recovery is
+    /// done.
+    fn recover(
+        &mut self,
+        session: SessionId,
+        instance: InstanceNo,
+        params: &LaunchParams,
+    ) -> ContainOutcome;
+
+    /// Row S5: the clean-up (on macOS: remove the markers).
+    fn cleanup(&mut self, session: SessionId, instance: InstanceNo) -> Result<(), BackendError>;
+
+    /// Row S5: release the reservation (on macOS: the relay's port).
+    fn release(&mut self, params: &LaunchParams);
+
+    /// Section 3.10, fail-stop point 4: end every session's processes by
+    /// containment and shut every relay, writing nothing.
+    fn kill_all(&mut self);
+}
+
+/// Told of every durable step, after its flush receipt, in log order.
+///
+/// The event interface implements this. It must not block and must not call
+/// back into the kernel.
+pub trait StepObserver {
+    /// `step` is durable at `position`. The `index` of an event within it is
+    /// its index in `step.records`.
+    fn durable(&mut self, position: Position, step: &Step);
+
+    /// Section 3.10, fail-stop point 5: tell connected clients that every
+    /// session is unavailable with reason `storage`, from memory.
+    fn storage_failed(&mut self, sessions: &[SessionId]);
+}
+
+/// An observer that drops everything.
+#[derive(Debug, Default)]
+pub struct NullObserver;
+
+impl StepObserver for NullObserver {
+    fn durable(&mut self, _: Position, _: &Step) {}
+    fn storage_failed(&mut self, _: &[SessionId]) {}
+}
+
+// ---- The send gate's destinations and actions (section 3.9) ---------------
+
+/// A destination of a session's send gate. Each has its own queue.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dest {
+    /// The session's current harness instance.
+    Harness,
+    /// One provider, by its configured name.
+    Provider(ProviderName),
+}
+
+/// Why the kernel answered deny (row 1a's reasons, and the rows' own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DenyCode {
+    /// Row 1a.
+    NoRunningTurn,
+    /// Row 1a.
+    StaleInstance,
+    /// Row 1a.
+    UnknownTool,
+    /// Row 1a.
+    Limit,
+    /// Row 1a.
+    Capacity,
+    /// Row 2.
+    Policy,
+    /// Row 8.
+    Approver,
+    /// Row 9.
+    Expired,
+    /// Rows 5 and 7.
+    StaleAuthority,
+    /// Row 5.
+    ProviderUnavailable,
+    /// Rows 10 and 29: the reason to run it is gone.
+    Cancelled,
+    /// Row 1b: a second report of a kind already seen, or a report for an
+    /// operation that is finished.
+    Repeat,
+}
+
+/// An action for the harness instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HarnessAction {
+    /// Answer a hook or permission request (N), or a hook or permission
+    /// request for a Mitzo tool, which is answered allow with no operation.
+    Answer {
+        /// The tool-call ID.
+        tool_call: String,
+        /// Which report it answers.
+        report: ReportKind,
+        /// Allow or deny.
+        allow: bool,
+        /// Why, for a deny.
+        reason: Option<DenyCode>,
+    },
+    /// Row 12: a Mitzo tool's result, bounded, returned on its in-band call.
+    InBandResult {
+        /// The in-band call.
+        call: String,
+        /// Whether the tool succeeded.
+        ok: bool,
+        /// The content, cut to the result bound.
+        content: String,
+        /// Whether it was cut.
+        truncated: bool,
+    },
+    /// Row 13: the outcome is unknown; the harness must not retry.
+    InBandUnknown {
+        /// The in-band call.
+        call: String,
+    },
+    /// Rows 2 to 10 and 29 for a Mitzo tool: it was not run.
+    InBandNotRun {
+        /// The in-band call.
+        call: String,
+        /// Why.
+        reason: DenyCode,
+    },
+    /// Row T1: a turn's input, carrying the kernel's identifier.
+    Prompt {
+        /// The turn.
+        turn: TurnId,
+        /// The text.
+        text: String,
+    },
+    /// Row T4: interrupt the turn.
+    Interrupt {
+        /// The turn.
+        turn: TurnId,
+    },
+}
+
+/// An action for a provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderAction {
+    /// Row 4: run the tool. The operation ID is the provider's idempotency
+    /// key; the session ID is set by the kernel, never taken from the call.
+    Invoke {
+        /// The operation.
+        op: OpId,
+        /// The calling session.
+        session: SessionId,
+        /// The tool.
+        tool: ToolName,
+        /// The canonical arguments.
+        args: serde_json::Value,
+        /// The deadline.
+        deadline: u64,
+    },
+    /// Row 14: stop it, best effort. Starts no effect.
+    Cancel {
+        /// The operation.
+        op: OpId,
+    },
+    /// Rows 18 and 28: what became of it?
+    Query {
+        /// The operation.
+        op: OpId,
+    },
+}
+
+/// An action leaving a send gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outbound {
+    /// To the harness instance.
+    Harness(HarnessAction),
+    /// To a provider.
+    Provider(ProviderAction),
+}
+
+/// Whether a transport took an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// Taken: from now on the action counts as sent, even if only part of it
+    /// is written (section 2).
+    Sent,
+    /// The destination cannot take it now; it stays queued.
+    Full,
+}
+
+/// Carries actions out of the kernel. Never blocks: an action that cannot be
+/// taken at once is answered [`Delivery::Full`], and the kernel tries again
+/// when told [`Kernel::transport_ready`](crate::Kernel::transport_ready).
+pub trait Transport {
+    /// Try to hand `action` to `dest` for `session`. For a provider, the
+    /// transport uses that provider's current connection.
+    fn try_send(&mut self, session: SessionId, dest: &Dest, action: &Outbound) -> Delivery;
+
+    /// Row 13 and section 3.7: drop a provider connection.
+    fn drop_connection(&mut self, provider: &ProviderName, connection: crate::op::ConnectionId);
+}
+
+// ---- Policy (rows 2 to 5) --------------------------------------------------
+
+/// One tool in the launch manifest's table (sections 3.11 and 4.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    /// K or N.
+    pub kind: OpKind,
+    /// Read-only or effectful.
+    pub class: EffectClass,
+    /// K: the provider that executes it.
+    pub provider: Option<ProviderName>,
+    /// N: the start of a sub-agent, which has no native deadline (row 23).
+    pub subagent_start: bool,
+    /// K: asks the owner in every mode (decision V13). Slice 3.
+    pub always_asks: bool,
+}
+
+/// What policy sees of an operation.
+#[derive(Debug, Clone, Copy)]
+pub struct PolicyView<'a> {
+    /// The session's mode.
+    pub mode: Mode,
+    /// The grant's named-tool overrides.
+    pub overrides: &'a BTreeSet<ToolName>,
+    /// The tool.
+    pub tool: &'a ToolName,
+    /// Its entry in the manifest's table.
+    pub spec: &'a ToolSpec,
+    /// The canonical arguments.
+    pub args: &'a serde_json::Value,
+}
+
+/// What policy says (rows 2 to 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    /// Row 4.
+    Allow,
+    /// Row 3.
+    Ask,
+    /// Row 2, with the rule that denied.
+    Deny {
+        /// The rule.
+        rule: String,
+    },
+}
+
+/// The policy table. Version 1's table is section 3.11 (slice 3); a
+/// deterministic function of the view, so the judge can compute it.
+pub trait Policy {
+    /// Decide.
+    fn decide(&self, view: &PolicyView<'_>) -> Decision;
+}
+
+// ---- Inputs ---------------------------------------------------------------
+
+/// What the harness adapter reports, as adapter events (section 2,
+/// "Harness"). The adapter maps the harness's own messages onto these.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HarnessEvent {
+    /// Row S2 (revision 20): the adapter's whole launch handshake is
+    /// complete: what the harness needs before it can take a prompt.
+    Ready,
+    /// Row S2 (revision 20): a handshake step failed or was refused. It is
+    /// a failed launch step (row S3).
+    HandshakeFailed {
+        /// What failed, bounded by the kernel.
+        detail: String,
+    },
+    /// A pre-tool hook request.
+    Hook {
+        /// The tool-call ID.
+        tool_call: String,
+        /// The tool.
+        tool: ToolName,
+        /// Its arguments.
+        args: serde_json::Value,
+    },
+    /// A permission request.
+    Permission {
+        /// The tool-call ID.
+        tool_call: String,
+        /// The tool.
+        tool: ToolName,
+        /// Its arguments.
+        args: serde_json::Value,
+    },
+    /// An in-band call of a Mitzo tool (section 4.2).
+    InBand {
+        /// The tool-call ID, or the in-band request's own ID (section 2).
+        call: String,
+        /// The tool.
+        tool: ToolName,
+        /// Its arguments.
+        args: serde_json::Value,
+    },
+    /// A native tool's result.
+    ToolResult {
+        /// The tool-call ID.
+        tool_call: String,
+        /// Its error flag.
+        is_error: bool,
+        /// Its content.
+        content: String,
+    },
+    /// The harness withdrew a request, or cancelled its in-band call.
+    Withdraw {
+        /// The tool-call ID or in-band call.
+        tool_call: String,
+    },
+    /// A turn's result, naming the input its turn belongs to.
+    TurnResult {
+        /// The input (the turn's ID).
+        input: TurnId,
+        /// Its error flag (never its subtype; section 3.5).
+        is_error: bool,
+    },
+    /// The instance exited, or its channel closed or failed.
+    Exited,
+    /// A message the adapter could not read, or one outside the protocol
+    /// (section 3.7). Never display-only content: that is dropped earlier.
+    Invalid {
+        /// What it was, bounded by the kernel.
+        detail: String,
+    },
+}
+
+/// What a provider sends, on an authenticated connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderMsg {
+    /// A new connection, authenticated as the provider's name.
+    Connected,
+    /// The connection was lost. Alone, not a trigger for sent invokes.
+    Lost,
+    /// Rows 12 and 18: a result.
+    Result {
+        /// The operation.
+        op: OpId,
+        /// Whether the tool succeeded.
+        ok: bool,
+        /// The content.
+        content: String,
+        /// Rows 12 and 18 (revision 20): a failure for an operation the
+        /// provider never applied, which it may say only on the strength of
+        /// a durable no-apply record. Ignored with a success.
+        not_applied: bool,
+    },
+    /// Row 28: an answer to a query.
+    QueryAnswer {
+        /// The operation.
+        op: OpId,
+        /// The answer.
+        answer: QueryAnswer,
+    },
+    /// Section 3.7: a message outside the protocol.
+    Invalid {
+        /// The operation it was for, if it can be tied to one.
+        op: Option<OpId>,
+        /// What it was.
+        detail: String,
+    },
+}
+
+/// The owner's answer to an approval (rows 6 to 8 and 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalAnswer {
+    /// The approval it answers.
+    pub approval: ApprovalId,
+    /// Approve or reject.
+    pub approve: bool,
+}
+
+// ---- Manifests, accounts and the random source (revision 20) --------------
+
+/// What a launch manifest declares its harness can do (section 4.6). Every
+/// capability is off unless an admission has shown it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    /// Row T4: the harness's interrupt stops a tool that is already
+    /// running. Off for every harness until an admission shows otherwise.
+    pub interrupt_stops_tools: bool,
+    /// Rows T9 to T10a: steering.
+    pub steering: bool,
+    /// Rule `START-kind`: a resume may follow an account change.
+    pub resume_across_accounts: bool,
+}
+
+/// An admitted launch manifest, selected by the harness kind an open names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    /// Its digest, recorded in `session.opening`.
+    pub digest: crate::record::Digest,
+    /// For each account kind it allows, the models it allows.
+    pub accounts: std::collections::BTreeMap<String, BTreeSet<String>>,
+    /// What its harness can do.
+    pub capabilities: Capabilities,
+}
+
+/// An enrolled model account, as the open's checks see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    /// Its kind (for example `anthropic-api`).
+    pub kind: String,
+    /// Its credential has expired.
+    pub expired: bool,
+}
+
+/// Why a random source gave nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RandomUnavailable;
+
+/// Section 2, "Turn ID": the source of an input's identifier. Production
+/// reads the operating system's random source; tests inject one.
+pub trait RandomSource {
+    /// 128 random bits, as the 16 bytes the frame's identifier is written
+    /// from (`mitzo_harness::frame`).
+    fn draw(&mut self) -> Result<[u8; 16], RandomUnavailable>;
+}
+
+/// The operating system's random source.
+#[derive(Debug)]
+pub struct OsRandom(ring::rand::SystemRandom);
+
+impl Default for OsRandom {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OsRandom {
+    /// A source.
+    pub fn new() -> Self {
+        Self(ring::rand::SystemRandom::new())
+    }
+}
+
+impl RandomSource for OsRandom {
+    fn draw(&mut self) -> Result<[u8; 16], RandomUnavailable> {
+        use ring::rand::SecureRandom;
+        let mut b = [0u8; 16];
+        self.0.fill(&mut b).map_err(|_| RandomUnavailable)?;
+        Ok(b)
+    }
+}

@@ -3,9 +3,13 @@
 mod common;
 
 use common::*;
+use mitzo_relay::control::{
+    Answer, Ask, FinalReport, LocalBudget, LocalReason, LocalRefusal, NoReason,
+    Outcome as ControlOutcome, RelayHost, Report, Route, UpstreamRefusal,
+};
 use mitzo_relay::{
-    AccessLog, CredentialKind, JsonLinesLog, Limits, MemoryLog, Outcome, Relay, RelayConfig,
-    RelayHandle, RequestPolicy, StandIn,
+    AccessLog, CredentialKind, JsonLinesLog, Limits, MemoryLog, Outcome, Provider, Relay,
+    RelayConfig, RelayHandle, RequestPolicy, StandIn,
 };
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -140,7 +144,7 @@ fn oauth_kind_is_sent_as_bearer_with_the_oauth_beta() {
 #[test]
 fn api_key_kind_is_sent_as_x_api_key() {
     let f = fixture(Options {
-        kind: CredentialKind::ApiKey,
+        kind: CredentialKind::AnthropicApiKey,
         secret: API_KEY_SECRET,
         ..Default::default()
     });
@@ -164,8 +168,8 @@ fn api_key_kind_is_sent_as_x_api_key() {
 fn the_declared_kind_wins_over_the_value_text() {
     // A value that looks like neither kind is sent exactly as declared.
     for (kind, header) in [
-        (CredentialKind::ApiKey, "x-api-key"),
-        (CredentialKind::OAuthBearer, "authorization"),
+        (CredentialKind::AnthropicApiKey, "x-api-key"),
+        (CredentialKind::AnthropicOauth, "authorization"),
     ] {
         let f = fixture(Options {
             kind,
@@ -215,7 +219,7 @@ fn an_expired_credential_is_refused_at_bind_and_at_request_time() {
     let stub = Stub::start();
     let start_clock = ManualClock::new();
     let cred = mitzo_relay::Credential::enrol(
-        CredentialKind::OAuthBearer,
+        CredentialKind::AnthropicOauth,
         OAUTH_SECRET.as_bytes(),
         Some(start_clock.now_plus(Duration::from_secs(120))),
         mitzo_relay::Clock::now(&*start_clock),
@@ -241,19 +245,22 @@ fn enrolment_refuses_empty_blank_and_contradicting_values() {
     use mitzo_relay::{Credential, EnrolError};
     let now = std::time::SystemTime::now();
     let e = |k, v: &str| Credential::enrol(k, v.as_bytes(), None, now).unwrap_err();
-    assert_eq!(e(CredentialKind::ApiKey, ""), EnrolError::Empty);
-    assert_eq!(e(CredentialKind::OAuthBearer, "\n"), EnrolError::Empty);
+    assert_eq!(e(CredentialKind::AnthropicApiKey, ""), EnrolError::Empty);
+    assert_eq!(e(CredentialKind::AnthropicOauth, "\n"), EnrolError::Empty);
     assert_eq!(
-        e(CredentialKind::ApiKey, "  token with spaces  "),
+        e(CredentialKind::AnthropicApiKey, "  token with spaces  "),
         EnrolError::Malformed
     );
     assert_eq!(
-        e(CredentialKind::ApiKey, "sk-ant-oat01-looks-like-oauth-zz"),
+        e(
+            CredentialKind::AnthropicApiKey,
+            "sk-ant-oat01-looks-like-oauth-zz"
+        ),
         EnrolError::KindMismatch
     );
     assert_eq!(
         e(
-            CredentialKind::OAuthBearer,
+            CredentialKind::AnthropicOauth,
             "sk-ant-api03-looks-like-a-key-zz"
         ),
         EnrolError::KindMismatch
@@ -633,10 +640,564 @@ fn concurrent_connections_are_capped() {
     drop(hold);
 }
 
-// ---- 4. Budget ----
+// ---- 3b. Providers: OpenAI Chat Completions, and the base URL ----
+
+const OPENAI_MODEL: &str = "gpt-test";
+const OPENAI_KEY: &str = "relay-test-openai-key-EEEE-zz";
+const CHAT: &str = r#"{"model":"gpt-test","messages":[{"role":"user","content":"hi"}]}"#;
+
+fn openai_fixture(host: Option<Arc<dyn RelayHost>>) -> Fixture {
+    fixture(Options {
+        kind: CredentialKind::OpenAiApiKey,
+        secret: OPENAI_KEY,
+        host,
+        policy: RequestPolicy::for_provider(Provider::OpenAiChat, &[OPENAI_MODEL]),
+        ..Default::default()
+    })
+}
+
+/// A request as an OpenAI client sends it: bearer stand-in, no Anthropic
+/// headers. `extra` is more header lines.
+fn post_openai(f: &Fixture, target: &str, extra: &str, body: &str) -> Resp {
+    let si = f.stand_in.expose();
+    let req = format!(
+        "POST {target} HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\nauthorization: Bearer {si}\r\n{extra}content-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    raw(f.relay.local_addr(), req.as_bytes())
+}
+
+fn openai_code(r: &Resp) -> String {
+    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    v["error"]["code"].as_str().unwrap_or_default().to_string()
+}
 
 #[test]
-fn the_budget_refuses_past_the_cap_with_429() {
+fn an_openai_chat_completion_is_forwarded_with_the_key_as_a_bearer_token() {
+    let host = Arc::new(LocalBudget::new(5));
+    let f = openai_fixture(Some(host.clone()));
+    let r = post_openai(&f, "/v1/chat/completions", "", CHAT);
+    assert_eq!(r.status, 200, "{}", r.body_text());
+    let seen = f.stub.seen();
+    assert_eq!(seen.len(), 1);
+    let s = &seen[0];
+    assert!(s.head.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
+    // The credential only in the provider's form; the stand-in never.
+    assert_eq!(s.header("authorization"), [format!("Bearer {OPENAI_KEY}")]);
+    assert!(s.header("x-api-key").is_empty());
+    assert!(s.header("anthropic-beta").is_empty());
+    assert!(!s.head.contains(f.stand_in.expose()));
+    assert_eq!(s.body, CHAT.as_bytes());
+    assert_eq!(host.state().asks, [Ask::request(1, Route::ChatCompletions)]);
+    // Model reads are the same routes as Anthropic's.
+    let si = f.stand_in.expose();
+    let models = raw(
+        f.relay.local_addr(),
+        format!("GET /v1/models HTTP/1.1\r\nauthorization: Bearer {si}\r\n\r\n").as_bytes(),
+    );
+    assert_eq!(models.status, 200);
+}
+
+#[test]
+fn openai_refusals_are_typed_in_openai_error_shape_and_reach_nobody() {
+    let f = openai_fixture(None);
+    let msg = r#""messages":[{"role":"user","content":"hi"}]"#;
+    const CC: &str = "/v1/chat/completions";
+    let with = |extra: &str| format!(r#"{{"model":"gpt-test",{msg},{extra}}}"#);
+    let cases: Vec<(&str, &str, String, u16, &str)> = vec![
+        (
+            CC,
+            "",
+            r#"{"model":"gpt-other","messages":[]}"#.into(),
+            403,
+            "model_not_allowed",
+        ),
+        (CC, "", with(r#""store":true"#), 403, "field_not_allowed"),
+        (
+            CC,
+            "",
+            with(r#""web_search_options":{}"#),
+            403,
+            "field_not_allowed",
+        ),
+        (
+            CC,
+            "",
+            with(r#""tools":[{"type":"mcp","server_url":"https://x"}]"#),
+            403,
+            "tool_not_allowed",
+        ),
+        (
+            CC,
+            "",
+            r#"{"model":"gpt-test","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://evil.example/a.png"}}]}]}"#.into(),
+            403,
+            "block_type_not_allowed",
+        ),
+        (
+            CC,
+            "",
+            r#"{"model":"gpt-test","model":"gpt-other","messages":[]}"#.into(),
+            400,
+            "bad_request",
+        ),
+        (
+            CC,
+            "openai-organization: org-x\r\n",
+            CHAT.into(),
+            403,
+            "header_not_allowed",
+        ),
+        (
+            CC,
+            "openai-project: proj-x\r\n",
+            CHAT.into(),
+            403,
+            "header_not_allowed",
+        ),
+        (
+            CC,
+            "anthropic-beta: x\r\n",
+            CHAT.into(),
+            403,
+            "header_not_allowed",
+        ),
+        ("/v1/messages", "", CHAT.into(), 403, "not_allowlisted"),
+        ("/v1/responses", "", CHAT.into(), 403, "not_allowlisted"),
+        ("/v1/files", "", CHAT.into(), 403, "not_allowlisted"),
+    ];
+    for (target, extra, body, status, code) in cases {
+        let r = post_openai(&f, target, extra, &body);
+        assert_eq!(r.status, status, "{target} {body}: {}", r.body_text());
+        assert_eq!(openai_code(&r), code, "{target} {body}");
+        assert!(r.head.contains("x-should-retry: false"));
+    }
+    assert!(f.stub.seen().is_empty());
+    assert_eq!(f.relay.forwarded(), 0);
+}
+
+#[test]
+fn a_base_url_prefix_goes_before_every_route() {
+    let stub = Stub::start();
+    let si = StandIn::generate().unwrap();
+    let cred = mitzo_relay::Credential::enrol(
+        CredentialKind::OpenAiApiKey,
+        OPENAI_KEY.as_bytes(),
+        None,
+        std::time::SystemTime::now(),
+    )
+    .unwrap();
+    let cfg = RelayConfig::new(
+        "prefix",
+        si.clone(),
+        cred,
+        stub.upstream_at("/gateway/openai"),
+        5,
+        RequestPolicy::for_provider(Provider::OpenAiChat, &[OPENAI_MODEL]),
+    );
+    let relay = Relay::bind(cfg, Arc::new(MemoryLog::default()))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let f = Fixture {
+        relay,
+        stub,
+        stand_in: si,
+        log: Arc::new(MemoryLog::default()),
+    };
+    assert_eq!(
+        post_openai(&f, "/v1/chat/completions", "", CHAT).status,
+        200
+    );
+    assert!(
+        f.stub.seen()[0]
+            .head
+            .starts_with("POST /gateway/openai/v1/chat/completions HTTP/1.1\r\n")
+    );
+}
+
+#[test]
+fn an_openai_relay_will_not_start_outside_its_rules() {
+    let stub = Stub::start();
+    let start = |kind: CredentialKind, secret: &str, policy: RequestPolicy| -> String {
+        let cred = mitzo_relay::Credential::enrol(
+            kind,
+            secret.as_bytes(),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+        let cfg = RelayConfig::new(
+            "rules",
+            StandIn::generate().unwrap(),
+            cred,
+            stub.upstream(),
+            1,
+            policy,
+        );
+        match Relay::bind(cfg, Arc::new(MemoryLog::default())) {
+            Ok(_) => "started".into(),
+            Err(e) => e.to_string(),
+        }
+    };
+    let one = || RequestPolicy::for_provider(Provider::OpenAiChat, &[OPENAI_MODEL]);
+    assert_eq!(
+        start(CredentialKind::OpenAiApiKey, OPENAI_KEY, one()),
+        "started"
+    );
+    // One model, no fallback.
+    assert_eq!(
+        start(
+            CredentialKind::OpenAiApiKey,
+            OPENAI_KEY,
+            RequestPolicy::for_provider(Provider::OpenAiChat, &["gpt-a", "gpt-b"])
+        ),
+        "model_allowlist_not_one"
+    );
+    // Only an OpenAI key: neither Anthropic kind is accepted.
+    for kind in [
+        CredentialKind::AnthropicApiKey,
+        CredentialKind::AnthropicOauth,
+    ] {
+        assert_eq!(
+            start(kind, OPENAI_KEY, one()),
+            "credential_kind_not_supported"
+        );
+    }
+    // And an OpenAI key cannot start an Anthropic relay.
+    assert_eq!(
+        start(
+            CredentialKind::OpenAiApiKey,
+            OPENAI_KEY,
+            RequestPolicy::new(&["test-model-a"])
+        ),
+        "credential_kind_not_supported"
+    );
+    // An Anthropic value cannot even be enrolled as an OpenAI key.
+    assert_eq!(
+        mitzo_relay::Credential::enrol(
+            CredentialKind::OpenAiApiKey,
+            "sk-ant-api03-not-for-openai-zz".as_bytes(),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap_err(),
+        mitzo_relay::EnrolError::KindMismatch
+    );
+    // No Anthropic betas, so no Claude Code profile.
+    assert_eq!(
+        start(
+            CredentialKind::OpenAiApiKey,
+            OPENAI_KEY,
+            one().apply(&mitzo_relay::policy::CLAUDE_CODE_2_1_322)
+        ),
+        "betas_not_supported"
+    );
+}
+
+// ---- 4. Ask before each forward, report after it ----
+
+/// A host that gives one fixed answer and records everything.
+struct Fixed {
+    answer: Answer,
+    told: LocalBudget,
+}
+
+impl Fixed {
+    fn new(answer: Answer) -> Arc<Fixed> {
+        Arc::new(Fixed {
+            answer,
+            told: LocalBudget::new(0),
+        })
+    }
+}
+
+impl RelayHost for Fixed {
+    fn ask(&self, ask: &Ask) -> Answer {
+        self.told.ask(ask);
+        self.answer
+    }
+    fn report(&self, r: &Report) {
+        self.told.report(r)
+    }
+    fn refused_locally(&self, r: &LocalRefusal) {
+        self.told.refused_locally(r)
+    }
+    fn finish(&self, f: &FinalReport) {
+        self.told.finish(f)
+    }
+}
+
+fn with_host(host: Arc<dyn RelayHost>) -> Fixture {
+    fixture(Options {
+        host: Some(host),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn every_forward_is_asked_first_and_reported_after() {
+    let host = Arc::new(LocalBudget::new(10));
+    let f = with_host(host.clone());
+    let a = f.relay.local_addr();
+    let auth = bearer(&f.stand_in);
+    // Refused locally: nothing is asked.
+    assert_eq!(post(a, "/v1/messages", None, MSG).status, 401);
+    assert_eq!(post(a, "/v1/files", Some(&auth), MSG).status, 403);
+    assert_eq!(
+        post(
+            a,
+            "/v1/messages",
+            Some(&auth),
+            r#"{"model":"other","messages":[]}"#
+        )
+        .status,
+        403
+    );
+    assert!(host.state().asks.is_empty());
+    // Every route asks for one request, including token counts and model reads.
+    assert_eq!(post(a, "/v1/messages", Some(&auth), MSG).status, 200);
+    assert_eq!(
+        post(a, "/v1/messages/count_tokens", Some(&auth), MSG).status,
+        200
+    );
+    assert_eq!(get(a, "/v1/models", Some(&auth)).status, 200);
+    assert_eq!(get(a, "/v1/models/test-model-a", Some(&auth)).status, 200);
+    let s = host.state();
+    let routes = [
+        Route::Messages,
+        Route::CountTokens,
+        Route::ModelsList,
+        Route::ModelGet,
+    ];
+    let expected: Vec<Ask> = routes
+        .iter()
+        .enumerate()
+        .map(|(i, r)| Ask::request(i as u64 + 1, *r))
+        .collect();
+    assert_eq!(s.asks, expected);
+    let reports: Vec<Report> = (1..=4)
+        .map(|id| {
+            Report::request(
+                id,
+                ControlOutcome::Completed {
+                    upstream_status: 200,
+                },
+            )
+        })
+        .collect();
+    assert_eq!(s.reports, reports);
+    assert_eq!(f.stub.seen().len(), 4);
+}
+
+#[test]
+fn a_no_is_refused_with_its_reason_and_nothing_reaches_the_upstream() {
+    for (reason, status) in [
+        (NoReason::SessionBudget, 429),
+        (NoReason::DailyCap, 429),
+        (NoReason::GateClosed, 503),
+        (NoReason::Capacity, 503),
+    ] {
+        let host = Fixed::new(Answer::No(reason));
+        let f = with_host(host.clone());
+        let r = post(
+            f.relay.local_addr(),
+            "/v1/messages",
+            Some(&bearer(&f.stand_in)),
+            MSG,
+        );
+        assert_eq!(r.status, status, "{reason:?}");
+        assert!(r.head.contains("x-should-retry: false"));
+        assert!(r.body_text().contains(reason.code()), "{}", r.body_text());
+        assert!(f.stub.seen().is_empty());
+        assert_eq!(f.relay.forwarded(), 0);
+        let s = host.told.state();
+        assert_eq!(s.asks.len(), 1);
+        assert!(s.reports.is_empty(), "a no is never reported");
+        assert_eq!(
+            f.log.records().last().unwrap().outcome.code(),
+            reason.code()
+        );
+    }
+}
+
+#[test]
+fn asks_at_once_with_one_request_left_get_one_yes() {
+    let host = Arc::new(LocalBudget::new(1));
+    let f = with_host(host.clone());
+    let (a, auth) = (f.relay.local_addr(), bearer(&f.stand_in));
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let auth = auth.clone();
+            std::thread::spawn(move || post(a, "/v1/messages", Some(&auth), MSG).status)
+        })
+        .collect();
+    let mut statuses: Vec<u16> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    statuses.sort();
+    assert_eq!(statuses, [200, 429, 429, 429, 429, 429, 429, 429]);
+    assert_eq!(f.stub.seen().len(), 1);
+    let s = host.state();
+    assert_eq!(s.asks.len(), 8);
+    let mut ids: Vec<u64> = s.asks.iter().map(|a| a.id).collect();
+    ids.sort();
+    assert_eq!(ids, (1..=8).collect::<Vec<_>>(), "ask IDs are unique");
+}
+
+#[test]
+fn the_report_says_what_became_of_the_request() {
+    let host = Arc::new(LocalBudget::new(10));
+    let f = with_host(host.clone());
+    let (a, auth) = (f.relay.local_addr(), bearer(&f.stand_in));
+    let cases = [
+        (
+            Mode::Status(401),
+            ControlOutcome::UpstreamRefused {
+                reason: UpstreamRefusal::CredentialRefused,
+                upstream_status: 401,
+            },
+        ),
+        (
+            Mode::Status(403),
+            ControlOutcome::UpstreamRefused {
+                reason: UpstreamRefusal::PermissionRefused,
+                upstream_status: 403,
+            },
+        ),
+        // A rate limit or a server error is not a refusal of the credential.
+        (
+            Mode::Status(429),
+            ControlOutcome::Completed {
+                upstream_status: 429,
+            },
+        ),
+        (
+            Mode::Status(529),
+            ControlOutcome::Completed {
+                upstream_status: 529,
+            },
+        ),
+        (
+            Mode::Redirect,
+            ControlOutcome::UpstreamError {
+                upstream_status: Some(302),
+            },
+        ),
+    ];
+    for (mode, _) in &cases {
+        f.stub.set(mode.clone());
+        post(a, "/v1/messages", Some(&auth), MSG);
+    }
+    let got: Vec<ControlOutcome> = host.state().reports.iter().map(|r| r.outcome).collect();
+    let want: Vec<ControlOutcome> = cases.iter().map(|(_, o)| *o).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn an_upstream_timeout_and_a_cut_response_are_reported() {
+    let host = Arc::new(LocalBudget::new(10));
+    let f = fixture(Options {
+        host: Some(host.clone()),
+        limits: Limits {
+            upstream_idle_timeout: Duration::from_millis(300),
+            max_response_bytes: 1000,
+            ..Limits::default()
+        },
+        ..Default::default()
+    });
+    let (a, auth) = (f.relay.local_addr(), bearer(&f.stand_in));
+    f.stub.set(Mode::Stall(Duration::from_secs(2)));
+    post(a, "/v1/messages", Some(&auth), MSG);
+    f.stub.set(Mode::Big(5000));
+    post(a, "/v1/messages", Some(&auth), MSG);
+    let got: Vec<ControlOutcome> = host.state().reports.iter().map(|r| r.outcome).collect();
+    assert_eq!(
+        got,
+        [
+            ControlOutcome::UpstreamTimeout,
+            ControlOutcome::ResponseTooLarge
+        ]
+    );
+}
+
+#[test]
+fn an_expired_credential_is_told_once_and_spends_no_ask() {
+    let clock = ManualClock::new();
+    let host = Arc::new(LocalBudget::new(10));
+    let f = fixture(Options {
+        host: Some(host.clone()),
+        expires_at: Some(clock.now_plus(Duration::from_secs(3600))),
+        clock: Some(clock.clone()),
+        ..Default::default()
+    });
+    clock.advance(Duration::from_secs(3600));
+    for _ in 0..3 {
+        let r = post(
+            f.relay.local_addr(),
+            "/v1/messages",
+            Some(&bearer(&f.stand_in)),
+            MSG,
+        );
+        assert_eq!(r.status, 503);
+        assert!(r.body_text().contains("credential_expired"));
+    }
+    let s = host.state();
+    assert!(s.asks.is_empty());
+    assert_eq!(
+        s.local_refusals,
+        [LocalRefusal {
+            reason: LocalReason::CredentialExpired
+        }]
+    );
+}
+
+#[test]
+fn shutdown_sends_one_final_report_and_the_host_hears_nothing_after() {
+    let host = Arc::new(LocalBudget::new(1));
+    let f = with_host(host.clone());
+    let (a, auth) = (f.relay.local_addr(), bearer(&f.stand_in));
+    assert_eq!(post(a, "/v1/messages", Some(&auth), MSG).status, 200);
+    assert_eq!(post(a, "/v1/messages", Some(&auth), MSG).status, 429);
+    let Fixture { relay, stub, .. } = f;
+    relay.shutdown();
+    let s = host.state();
+    assert_eq!(s.finals.len(), 1);
+    let last = s.finals[0];
+    assert_eq!(
+        (last.asks, last.yes, last.no, last.reported, last.in_flight),
+        (2, 1, 1, 1, 0)
+    );
+    drop(stub);
+}
+
+#[test]
+fn a_forward_in_progress_at_shutdown_is_in_flight_and_never_reported() {
+    let host = Arc::new(LocalBudget::new(5));
+    let f = with_host(host.clone());
+    f.stub.set(Mode::HeadThenStall(Duration::from_secs(2)));
+    let (a, auth) = (f.relay.local_addr(), bearer(&f.stand_in));
+    let request = std::thread::spawn(move || post(a, "/v1/messages", Some(&auth), MSG));
+    let start = Instant::now();
+    while f.stub.seen().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never forwarded");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let Fixture { relay, stub, .. } = f;
+    relay.shutdown();
+    let last = host.state().finals[0];
+    assert_eq!(
+        (last.asks, last.yes, last.reported, last.in_flight),
+        (1, 1, 0, 1)
+    );
+    // The request ends after the final report; the host hears nothing more.
+    request.join().unwrap();
+    let s = host.state();
+    assert!(s.reports.is_empty());
+    assert_eq!(s.finals.len(), 1);
+    drop(stub);
+}
+
+#[test]
+fn the_local_budget_host_refuses_past_its_cap_with_429() {
     let f = fixture(Options {
         budget: 2,
         ..Default::default()
@@ -652,7 +1213,7 @@ fn the_budget_refuses_past_the_cap_with_429() {
         let r = post(a, "/v1/messages", Some(&auth), MSG);
         assert_eq!(r.status, 429);
         assert!(r.head.contains("x-should-retry: false"));
-        assert!(r.body_text().contains("budget_exhausted"));
+        assert!(r.body_text().contains("session_budget"));
     }
     assert_eq!(f.stub.seen().len(), 2);
     assert_eq!(f.relay.forwarded(), 2);
@@ -1117,7 +1678,7 @@ fn a_profile_forwards_exactly_the_headers_it_lists() {
 fn relay_to(upstream: mitzo_relay::Upstream) -> (RelayHandle, StandIn, Arc<MemoryLog>) {
     let stand_in = StandIn::generate().unwrap();
     let cred = mitzo_relay::Credential::enrol(
-        CredentialKind::OAuthBearer,
+        CredentialKind::AnthropicOauth,
         OAUTH_SECRET.as_bytes(),
         None,
         std::time::SystemTime::now(),

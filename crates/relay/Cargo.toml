@@ -15,6 +15,7 @@ name = "mitzo-relay"
 path = "src/bin/mitzo-relay.rs"
 
 [dependencies]
+mitzo-relay-control = { path = "../relay-control" }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = "1"
