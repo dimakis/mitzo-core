@@ -208,7 +208,9 @@ impl<S: Storage> Kernel<S> {
         if content > self.cfg.reserve.content_limit {
             return Err(Refusal::Limit);
         }
-        if s.budget == 0 {
+        // Row S8: the session's budget and the daily cap have room (section
+        // 4.3).
+        if self.budget.session(sid) >= s.budget || !self.cap_has_room(now) {
             return Err(Refusal::Budget);
         }
         // Step 10: one value for the whole input, drawn at its last part, the

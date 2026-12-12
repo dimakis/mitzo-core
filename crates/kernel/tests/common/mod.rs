@@ -80,10 +80,14 @@ pub fn config(capacity: u64) -> Config {
         max_pending_approvals: 4,
         max_steers_per_turn: 3,
         steer_deadline_ms: 2_000,
+        budget_interval: BUDGET_INTERVAL,
+        utc_offset_minutes: 0,
     }
 }
 
 pub const PROVIDER: &str = "mitzo";
+/// Section 4.3: N, the interval at which budget counts are written.
+pub const BUDGET_INTERVAL: u64 = 4;
 pub const SERVICE: &str = "seat";
 pub const HARNESS: &str = "claude-code";
 pub const ACCOUNT: &str = "acct-a";
