@@ -147,6 +147,7 @@ impl Session {
             pending: PendingLaunch::default(),
             launch_start: None,
             seeds: BTreeMap::new(),
+            seed_charges: BTreeMap::new(),
             used_ids: BTreeSet::new(),
             instance,
             launch,
