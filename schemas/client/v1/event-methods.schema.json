@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/client/v1/event-methods.schema.json",
+  "title": "Mitzo kernel client event methods, version 1",
+  "description": "Params, results and notifications of event.read, event.subscribe and event.unsubscribe. The JSON-RPC 2.0 envelope is the transport's.",
+  "$defs": {
+    "event.read.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "$ref": "common.schema.json#/$defs/after"
+        },
+        "filter": {
+          "$ref": "common.schema.json#/$defs/filter"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "after"
+      ],
+      "description": "Read the events this caller may see after a cursor. limit is capped by the kernel's page size."
+    },
+    "event.read.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "event.schema.json"
+          }
+        },
+        "next": {
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
+        },
+        "head": {
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
+        }
+      },
+      "required": [
+        "events",
+        "head",
+        "next"
+      ],
+      "description": "next is past every event the read examined, including ones the caller may not see; read after it next time. It is start only if the read started there and examined nothing. head is start for an empty log. next equal to head: nothing more yet."
+    },
+    "event.subscribe.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "$ref": "common.schema.json#/$defs/after"
+        },
+        "filter": {
+          "$ref": "common.schema.json#/$defs/filter"
+        }
+      },
+      "required": [
+        "after"
+      ],
+      "description": "Deliver the same events as they are appended, from a cursor."
+    },
+    "event.subscribe.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subscription": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "head": {
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
+        }
+      },
+      "required": [
+        "head",
+        "subscription"
+      ]
+    },
+    "event.unsubscribe.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subscription": {
+          "$ref": "common.schema.json#/$defs/id"
+        }
+      },
+      "required": [
+        "subscription"
+      ]
+    },
+    "event.unsubscribe.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {},
+      "required": []
+    },
+    "event.batch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subscription": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "event.schema.json"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "events",
+        "subscription"
+      ],
+      "description": "Notification: events for a subscription, in log order."
+    },
+    "event.end": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subscription": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "reason": {
+          "enum": [
+            "lagged",
+            "shutdown",
+            "rules_changed",
+            "read_failed"
+          ]
+        },
+        "resume_after": {
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
+        }
+      },
+      "required": [
+        "reason",
+        "resume_after",
+        "subscription"
+      ],
+      "description": "Notification: the subscription ended. lagged: its buffer filled and it was dropped. read_failed: the kernel could not read its log for it. Read or subscribe again after resume_after; nothing is lost."
+    },
+    "kernel.failing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": [
+            "storage"
+          ]
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "description": "Notification outside the event stream, with no cursor: the kernel latched fail-stop (section 3.10). Every session is unavailable; nothing of this is recorded."
+    },
+    "refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid",
+            "forbidden",
+            "unknown_session",
+            "cursor_ahead",
+            "limit",
+            "read_failed"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "head": {
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "description": "Why a read or subscription was refused, carried as the JSON-RPC error's data. head is present with cursor_ahead.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "cursor_ahead"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "required": [
+              "head"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "head"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

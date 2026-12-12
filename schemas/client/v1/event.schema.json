@@ -1,0 +1,2588 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/client/v1/event.schema.json",
+  "title": "Mitzo kernel client event, version 1",
+  "description": "One event as a client receives it (kernel note section 3.12). The list of types is closed; so is every reason list. Content lives only in data.content and is removed for readers who may not read it; turn.content events are not delivered to them at all.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "cursor",
+    "epoch",
+    "at",
+    "type",
+    "data"
+  ],
+  "properties": {
+    "cursor": {
+      "$ref": "common.schema.json#/$defs/cursor"
+    },
+    "epoch": {
+      "$ref": "common.schema.json#/$defs/u64"
+    },
+    "at": {
+      "$ref": "common.schema.json#/$defs/millis"
+    },
+    "session": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "session_revision": {
+      "$ref": "common.schema.json#/$defs/u64"
+    },
+    "type": {
+      "enum": [
+        "session.opening",
+        "session.open",
+        "session.stopping",
+        "session.quiesced",
+        "session.unavailable",
+        "session.closed",
+        "session.abandoned",
+        "session.close_requested",
+        "session.restart_requested",
+        "session.mode_changed",
+        "session.overrides_changed",
+        "grant.revoked",
+        "session.cleaned_up",
+        "turn.waiting",
+        "turn.started",
+        "turn.cancelling",
+        "turn.ended",
+        "turn.steer",
+        "steer.written",
+        "steer.taken",
+        "steer.became_turn",
+        "steer.discarded",
+        "steer.not_delivered",
+        "steer.delivery_unknown",
+        "op.proposed",
+        "op.awaiting_approval",
+        "op.dispatching",
+        "op.completed",
+        "op.failed",
+        "op.denied",
+        "op.cancelled",
+        "op.interrupted",
+        "op.outcome_unknown",
+        "op.unknown_acknowledged",
+        "op.reconciled",
+        "op.query_answer",
+        "budget.count",
+        "budget.refused",
+        "relay.upstream_refused",
+        "budget.day",
+        "budget.cap",
+        "budget.session",
+        "session.recovery_released",
+        "turn.content",
+        "kernel.started",
+        "kernel.self_test",
+        "storage.threshold",
+        "store.rotated",
+        "adapter.protocol_violation",
+        "provider.protocol_violation"
+      ]
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.opening"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.opening"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "instance": {
+                "$ref": "common.schema.json#/$defs/u32"
+              },
+              "backend": {
+                "type": "string"
+              },
+              "manifest_digest": {
+                "$ref": "common.schema.json#/$defs/digest"
+              },
+              "launch_digest": {
+                "$ref": "common.schema.json#/$defs/digest"
+              },
+              "instructions_digest": {
+                "$ref": "common.schema.json#/$defs/digest"
+              },
+              "mode": {
+                "$ref": "common.schema.json#/$defs/mode"
+              },
+              "overrides": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "opened_by": {
+                "$ref": "common.schema.json#/$defs/principal"
+              },
+              "opened_for": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "start_kind": {
+                "$ref": "common.schema.json#/$defs/start_kind"
+              }
+            },
+            "required": [
+              "backend",
+              "instance",
+              "launch_digest",
+              "manifest_digest",
+              "mode",
+              "opened_by",
+              "overrides",
+              "start_kind"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.open"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.open"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "instance": {
+                "$ref": "common.schema.json#/$defs/u32"
+              }
+            },
+            "required": [
+              "instance"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.stopping"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.stopping"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cause": {
+                "$ref": "common.schema.json#/$defs/stop_cause"
+              }
+            },
+            "required": [
+              "cause"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.quiesced"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.quiesced"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "reboot": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "reboot"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.unavailable"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.unavailable"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "reason": {
+                "$ref": "common.schema.json#/$defs/unavailable_reason"
+              },
+              "marker_dir": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "marker_dir",
+              "reason"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.closed"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.closed"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {},
+            "required": []
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.abandoned"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.abandoned"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "marker_dir": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "marker_dir"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.close_requested"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.close_requested"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {},
+            "required": []
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.restart_requested"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.restart_requested"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "start_kind": {
+                "$ref": "common.schema.json#/$defs/start_kind"
+              }
+            },
+            "required": [
+              "start_kind"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.mode_changed"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.mode_changed"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "$ref": "common.schema.json#/$defs/mode"
+              },
+              "policy_revision": {
+                "$ref": "common.schema.json#/$defs/u64"
+              }
+            },
+            "required": [
+              "mode",
+              "policy_revision"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.overrides_changed"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.overrides_changed"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "policy_revision": {
+                "$ref": "common.schema.json#/$defs/u64"
+              }
+            },
+            "required": [
+              "policy_revision",
+              "tools"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "grant.revoked"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "grant.revoked"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cause": {
+                "$ref": "common.schema.json#/$defs/revoke_cause"
+              }
+            },
+            "required": [
+              "cause"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.cleaned_up"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.cleaned_up"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {},
+            "required": []
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "turn.waiting"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "turn.waiting"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "origin": {
+                "$ref": "common.schema.json#/$defs/origin"
+              },
+              "input_digest": {
+                "$ref": "common.schema.json#/$defs/digest"
+              },
+              "content": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "seed": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "prompt"
+                ],
+                "description": "Content. Present only for a reader who may read content (the owner)."
+              }
+            },
+            "required": [
+              "input_digest",
+              "origin",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "turn.started"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "turn.started"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "origin": {
+                "$ref": "common.schema.json#/$defs/origin"
+              },
+              "from_steer": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "input_digest": {
+                "$ref": "common.schema.json#/$defs/digest"
+              },
+              "content": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "seed": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "prompt"
+                ],
+                "description": "Content. Present only for a reader who may read content (the owner)."
+              }
+            },
+            "required": [
+              "input_digest",
+              "origin",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "turn.cancelling"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "turn.cancelling"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "cause": {
+                "$ref": "common.schema.json#/$defs/cancel_cause"
+              },
+              "deadline": {
+                "$ref": "common.schema.json#/$defs/millis"
+              }
+            },
+            "required": [
+              "cause",
+              "deadline",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "turn.ended"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "turn.ended"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "reason": {
+                "$ref": "common.schema.json#/$defs/turn_end_reason"
+              }
+            },
+            "required": [
+              "reason",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "turn.steer"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "turn.steer"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "steer": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "origin": {
+                "$ref": "common.schema.json#/$defs/origin"
+              },
+              "content_digest": {
+                "$ref": "common.schema.json#/$defs/digest"
+              },
+              "content": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ],
+                "description": "Content. Present only for a reader who may read content (the owner)."
+              }
+            },
+            "required": [
+              "content_digest",
+              "origin",
+              "steer",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "steer.written"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "steer.written"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "steer": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              }
+            },
+            "required": [
+              "steer",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "steer.taken"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "steer.taken"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "steer": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              }
+            },
+            "required": [
+              "steer",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "steer.became_turn"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "steer.became_turn"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "steer": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "new_turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              }
+            },
+            "required": [
+              "new_turn",
+              "steer",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "steer.discarded"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "steer.discarded"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "steer": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              }
+            },
+            "required": [
+              "steer",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "steer.not_delivered"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "steer.not_delivered"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "steer": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              }
+            },
+            "required": [
+              "steer",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "steer.delivery_unknown"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "steer.delivery_unknown"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "steer": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              }
+            },
+            "required": [
+              "steer",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "op.proposed"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "op.proposed"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "instance": {
+                "$ref": "common.schema.json#/$defs/u32"
+              },
+              "tool_call_id": {
+                "type": "string"
+              },
+              "tool": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "common.schema.json#/$defs/op_kind"
+              },
+              "class": {
+                "$ref": "common.schema.json#/$defs/effect_class"
+              },
+              "policy_revision": {
+                "$ref": "common.schema.json#/$defs/u64"
+              },
+              "arguments_digest": {
+                "$ref": "common.schema.json#/$defs/digest"
+              },
+              "content": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "arguments": {}
+                },
+                "required": [
+                  "arguments"
+                ],
+                "description": "Content. Present only for a reader who may read content (the owner)."
+              }
+            },
+            "required": [
+              "arguments_digest",
+              "class",
+              "instance",
+              "kind",
+              "op",
+              "policy_revision",
+              "tool",
+              "tool_call_id",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "op.awaiting_approval"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "op.awaiting_approval"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "approval": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "expires_at": {
+                "$ref": "common.schema.json#/$defs/millis"
+              },
+              "shown": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/id"
+                }
+              }
+            },
+            "required": [
+              "approval",
+              "expires_at",
+              "op",
+              "shown"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "op.dispatching"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "op.dispatching"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "policy_revision": {
+                "$ref": "common.schema.json#/$defs/u64"
+              },
+              "target": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "provider": {
+                        "$ref": "common.schema.json#/$defs/name"
+                      }
+                    },
+                    "required": [
+                      "provider"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "instance": {
+                        "$ref": "common.schema.json#/$defs/u32"
+                      }
+                    },
+                    "required": [
+                      "instance"
+                    ]
+                  }
+                ]
+              },
+              "approval": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "deadline": {
+                "$ref": "common.schema.json#/$defs/millis"
+              }
+            },
+            "required": [
+              "op",
+              "policy_revision",
+              "target"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "op.completed"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "op.completed"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "result": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "digest": {
+                    "$ref": "common.schema.json#/$defs/digest"
+                  },
+                  "length": {
+                    "$ref": "common.schema.json#/$defs/u64"
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "digest",
+                  "length",
+                  "truncated"
+                ]
+              },
+              "content": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "result": {}
+                },
+                "required": [
+                  "result"
+                ],
+                "description": "Content. Present only for a reader who may read content (the owner)."
+              }
+            },
+            "required": [
+              "op",
+              "result"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "op.failed"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "op.failed"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "result": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "digest": {
+                    "$ref": "common.schema.json#/$defs/digest"
+                  },
+                  "length": {
+                    "$ref": "common.schema.json#/$defs/u64"
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "digest",
+                  "length",
+                  "truncated"
+                ]
+              },
+              "content": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "result": {}
+                },
+                "required": [
+                  "result"
+                ],
+                "description": "Content. Present only for a reader who may read content (the owner)."
+              }
+            },
+            "required": [
+              "op",
+              "result"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "op.denied"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "op.denied"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "reason": {
+                "$ref": "common.schema.json#/$defs/deny_reason"
+              },
+              "rule": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "reason"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "op.cancelled"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "op.cancelled"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "reason": {
+                "$ref": "common.schema.json#/$defs/cancelled_reason"
+              },
+              "not_sent": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "not_sent",
+              "op",
+              "reason"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "op.interrupted"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "op.interrupted"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "op.outcome_unknown"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "op.outcome_unknown"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "reason": {
+                "$ref": "common.schema.json#/$defs/unknown_reason"
+              },
+              "locality": {
+                "$ref": "common.schema.json#/$defs/locality"
+              }
+            },
+            "required": [
+              "locality",
+              "op",
+              "reason"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "op.unknown_acknowledged"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "op.unknown_acknowledged"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "op.reconciled"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "op.reconciled"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "outcome": {
+                "$ref": "common.schema.json#/$defs/outcome"
+              },
+              "late": {
+                "type": "boolean"
+              },
+              "result": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "digest": {
+                    "$ref": "common.schema.json#/$defs/digest"
+                  },
+                  "length": {
+                    "$ref": "common.schema.json#/$defs/u64"
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "digest",
+                  "length",
+                  "truncated"
+                ]
+              },
+              "content": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "result": {}
+                },
+                "required": [
+                  "result"
+                ],
+                "description": "Content. Present only for a reader who may read content (the owner)."
+              }
+            },
+            "required": [
+              "late",
+              "op",
+              "outcome",
+              "result"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "op.query_answer"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "op.query_answer"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "answer": {
+                "$ref": "common.schema.json#/$defs/query_answer"
+              }
+            },
+            "required": [
+              "answer",
+              "op"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "budget.count"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "budget.count"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "day": {
+                "$ref": "common.schema.json#/$defs/day"
+              },
+              "unit": {
+                "$ref": "common.schema.json#/$defs/budget_unit"
+              },
+              "session_count": {
+                "$ref": "common.schema.json#/$defs/u64"
+              },
+              "day_count": {
+                "$ref": "common.schema.json#/$defs/u64"
+              }
+            },
+            "required": [
+              "day",
+              "day_count",
+              "session_count",
+              "unit"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "budget.refused"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "budget.refused"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "reason": {
+                "$ref": "common.schema.json#/$defs/budget_refusal"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "relay.upstream_refused"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "relay.upstream_refused"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "reason": {
+                "$ref": "common.schema.json#/$defs/upstream_refusal"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "budget.day"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "budget.day"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "day": {
+                "$ref": "common.schema.json#/$defs/day"
+              },
+              "previous_count": {
+                "$ref": "common.schema.json#/$defs/u64"
+              }
+            },
+            "required": [
+              "day",
+              "previous_count"
+            ]
+          },
+          "session": false,
+          "session_revision": false
+        },
+        "required": [
+          "type",
+          "data"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "budget.cap"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "budget.cap"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "value": {
+                "$ref": "common.schema.json#/$defs/u64"
+              },
+              "unit": {
+                "$ref": "common.schema.json#/$defs/budget_unit"
+              }
+            },
+            "required": [
+              "unit"
+            ]
+          },
+          "session": false,
+          "session_revision": false
+        },
+        "required": [
+          "type",
+          "data"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "budget.session"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "budget.session"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "value": {
+                "$ref": "common.schema.json#/$defs/u64"
+              },
+              "unit": {
+                "$ref": "common.schema.json#/$defs/budget_unit"
+              }
+            },
+            "required": [
+              "unit",
+              "value"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.recovery_released"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.recovery_released"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "up_to": {
+                "$ref": "common.schema.json#/$defs/cursor"
+              }
+            },
+            "required": [
+              "op",
+              "up_to"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "turn.content"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "turn.content"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "turn": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "kind": {
+                "$ref": "common.schema.json#/$defs/content_kind"
+              },
+              "op": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "content": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "body": {}
+                },
+                "required": [
+                  "body"
+                ],
+                "description": "Content. Present only for a reader who may read content (the owner)."
+              }
+            },
+            "required": [
+              "kind",
+              "turn"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "kernel.started"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "kernel.started"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "epoch": {
+                "$ref": "common.schema.json#/$defs/u64"
+              }
+            },
+            "required": [
+              "epoch"
+            ]
+          },
+          "session": false,
+          "session_revision": false
+        },
+        "required": [
+          "type",
+          "data"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "kernel.self_test"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "kernel.self_test"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "passed": {
+                "type": "boolean"
+              },
+              "failures": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "unbound_ports": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                }
+              }
+            },
+            "required": [
+              "failures",
+              "passed",
+              "unbound_ports"
+            ]
+          },
+          "session": false,
+          "session_revision": false
+        },
+        "required": [
+          "type",
+          "data"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "storage.threshold"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "storage.threshold"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "percent": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              }
+            },
+            "required": [
+              "percent"
+            ]
+          },
+          "session": false,
+          "session_revision": false
+        },
+        "required": [
+          "type",
+          "data"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "store.rotated"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "store.rotated"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "generation": {
+                "$ref": "common.schema.json#/$defs/u64"
+              },
+              "previous_digest": {
+                "$ref": "common.schema.json#/$defs/digest"
+              }
+            },
+            "required": [
+              "generation",
+              "previous_digest"
+            ]
+          },
+          "session": false,
+          "session_revision": false
+        },
+        "required": [
+          "type",
+          "data"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "adapter.protocol_violation"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "adapter.protocol_violation"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "instance": {
+                "$ref": "common.schema.json#/$defs/u32"
+              }
+            },
+            "required": [
+              "instance"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "provider.protocol_violation"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "provider.protocol_violation"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "provider": {
+                "$ref": "common.schema.json#/$defs/name"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          },
+          "session": false,
+          "session_revision": false
+        },
+        "required": [
+          "type",
+          "data"
+        ]
+      }
+    }
+  ],
+  "x-mitzo-event-table": {
+    "session.opening": {
+      "group": "session",
+      "scope": "session"
+    },
+    "session.open": {
+      "group": "session",
+      "scope": "session"
+    },
+    "session.stopping": {
+      "group": "session",
+      "scope": "session"
+    },
+    "session.quiesced": {
+      "group": "session",
+      "scope": "session"
+    },
+    "session.unavailable": {
+      "group": "session",
+      "scope": "session"
+    },
+    "session.closed": {
+      "group": "session",
+      "scope": "session"
+    },
+    "session.abandoned": {
+      "group": "session",
+      "scope": "session"
+    },
+    "session.close_requested": {
+      "group": "session",
+      "scope": "session"
+    },
+    "session.restart_requested": {
+      "group": "session",
+      "scope": "session"
+    },
+    "session.mode_changed": {
+      "group": "session",
+      "scope": "session"
+    },
+    "session.overrides_changed": {
+      "group": "session",
+      "scope": "session"
+    },
+    "grant.revoked": {
+      "group": "session",
+      "scope": "session"
+    },
+    "session.cleaned_up": {
+      "group": "session",
+      "scope": "session"
+    },
+    "turn.waiting": {
+      "group": "turn",
+      "scope": "session"
+    },
+    "turn.started": {
+      "group": "turn",
+      "scope": "session"
+    },
+    "turn.cancelling": {
+      "group": "turn",
+      "scope": "session"
+    },
+    "turn.ended": {
+      "group": "turn",
+      "scope": "session"
+    },
+    "turn.steer": {
+      "group": "turn",
+      "scope": "session"
+    },
+    "steer.written": {
+      "group": "turn",
+      "scope": "session"
+    },
+    "steer.taken": {
+      "group": "turn",
+      "scope": "session"
+    },
+    "steer.became_turn": {
+      "group": "turn",
+      "scope": "session"
+    },
+    "steer.discarded": {
+      "group": "turn",
+      "scope": "session"
+    },
+    "steer.not_delivered": {
+      "group": "turn",
+      "scope": "session"
+    },
+    "steer.delivery_unknown": {
+      "group": "turn",
+      "scope": "session"
+    },
+    "op.proposed": {
+      "group": "operation",
+      "scope": "session"
+    },
+    "op.awaiting_approval": {
+      "group": "operation",
+      "scope": "session"
+    },
+    "op.dispatching": {
+      "group": "operation",
+      "scope": "session"
+    },
+    "op.completed": {
+      "group": "operation",
+      "scope": "session"
+    },
+    "op.failed": {
+      "group": "operation",
+      "scope": "session"
+    },
+    "op.denied": {
+      "group": "operation",
+      "scope": "session"
+    },
+    "op.cancelled": {
+      "group": "operation",
+      "scope": "session"
+    },
+    "op.interrupted": {
+      "group": "operation",
+      "scope": "session"
+    },
+    "op.outcome_unknown": {
+      "group": "operation",
+      "scope": "session"
+    },
+    "op.unknown_acknowledged": {
+      "group": "operation",
+      "scope": "session"
+    },
+    "op.reconciled": {
+      "group": "operation",
+      "scope": "session"
+    },
+    "op.query_answer": {
+      "group": "operation",
+      "scope": "session"
+    },
+    "budget.count": {
+      "group": "budget",
+      "scope": "session"
+    },
+    "budget.refused": {
+      "group": "budget",
+      "scope": "session"
+    },
+    "relay.upstream_refused": {
+      "group": "budget",
+      "scope": "session"
+    },
+    "budget.day": {
+      "group": "budget",
+      "scope": "installation"
+    },
+    "budget.cap": {
+      "group": "budget",
+      "scope": "installation"
+    },
+    "budget.session": {
+      "group": "budget",
+      "scope": "session"
+    },
+    "session.recovery_released": {
+      "group": "recovery",
+      "scope": "session"
+    },
+    "turn.content": {
+      "group": "content",
+      "scope": "session"
+    },
+    "kernel.started": {
+      "group": "installation",
+      "scope": "installation"
+    },
+    "kernel.self_test": {
+      "group": "installation",
+      "scope": "installation"
+    },
+    "storage.threshold": {
+      "group": "installation",
+      "scope": "installation"
+    },
+    "store.rotated": {
+      "group": "installation",
+      "scope": "installation"
+    },
+    "adapter.protocol_violation": {
+      "group": "installation",
+      "scope": "session"
+    },
+    "provider.protocol_violation": {
+      "group": "installation",
+      "scope": "installation"
+    }
+  }
+}
