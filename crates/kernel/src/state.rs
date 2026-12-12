@@ -925,9 +925,11 @@ impl State {
                     },
                 );
             }
-            // A steer's content is counted against the turn it may become
-            // (row T10), not the turn it steers: it is paid for from free
-            // space when admitted, so it draws on no turn's allowance.
+            // A steer's content counts once, against the turn whose input it
+            // becomes: the turn it steered when it is taken (row T9a), or the
+            // turn it becomes (row T10); against none if it is discarded,
+            // not delivered or its delivery is unknown. It is paid for from
+            // free space when admitted, so it draws on no turn's allowance.
             ContentSteer { steer, text, .. } => {
                 if let Some(st) = self.steers.get_mut(steer) {
                     st.text = text.clone();
@@ -935,7 +937,16 @@ impl State {
                 }
             }
             SteerWritten { steer, .. } => self.set_steer(steer, SteerState::Written),
-            SteerTaken { steer, .. } => self.set_steer(steer, SteerState::Taken),
+            // Row T9a: a taken steer's content becomes part of the turn it
+            // steered, and counts against that turn's content limit.
+            SteerTaken { steer, .. } => {
+                self.set_steer(steer, SteerState::Taken);
+                if let Some((turn, content)) =
+                    self.steers.get(steer).map(|st| (st.turn, st.content))
+                {
+                    self.count_content(turn, content);
+                }
+            }
             SteerBecameTurn { steer, .. } => self.set_steer(steer, SteerState::BecameTurn),
             SteerDiscarded { steer, cause, .. } => {
                 self.set_steer(steer, SteerState::Discarded { cause: *cause })
