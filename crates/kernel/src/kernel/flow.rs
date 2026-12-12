@@ -438,6 +438,7 @@ impl<S: Storage> Kernel<S> {
             self.steer_queued.remove(&st);
         }
         self.last_started.remove(&sid);
+        self.started_inputs.retain(|_, s| *s != sid);
         // The instance is detached: nothing more is read from it.
         self.answered.retain(|(s, _), _| *s != sid);
         if let Some(g) = self.gates.get_mut(&sid) {
@@ -1285,6 +1286,18 @@ impl<S: Storage> Kernel<S> {
     /// 27 decide by the recorded state and result digest alone.
     pub(super) fn forget_finished(&mut self, step: &crate::record::Step) {
         for r in &step.records {
+            // Row T10a's memory of started inputs: a turn that ended, or a
+            // steer that has its outcome, is not checked again.
+            match r {
+                Record::TurnEnded { turn: id, .. }
+                | Record::SteerTaken { steer: id, .. }
+                | Record::SteerDiscarded { steer: id, .. }
+                | Record::SteerNotDelivered { steer: id, .. }
+                | Record::SteerDeliveryUnknown { steer: id, .. } => {
+                    self.started_inputs.remove(id);
+                }
+                _ => {}
+            }
             let Some(op) = r.op() else { continue };
             let Some(o) = self.state.ops.get(&op) else {
                 continue;
@@ -2726,7 +2739,7 @@ impl<S: Storage> Kernel<S> {
             let deadline = t.started_at.saturating_add(self.cfg.steer_deadline_ms);
             if t.from_steer
                 && t.state == TurnState::Running
-                && !self.started_inputs.contains(&t.id)
+                && !self.started_inputs.contains_key(&t.id)
                 && deadline <= now
             {
                 due.push((deadline, Due::SteerStart(t.session, t.id)));

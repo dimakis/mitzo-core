@@ -11,7 +11,7 @@ use super::super::{Diagnostic, Kernel, bounded};
 use super::{TurnEnd, harness_origin};
 use crate::admission::{Caller, Refusal};
 use crate::ids::{InstanceNo, SessionId, TurnId};
-use crate::op::{DiscardCause, OpId, Origin, SteerState, TurnCancelCause, TurnState, escaped_len};
+use crate::op::{DiscardCause, OpId, Origin, SteerState, TurnCancelCause, TurnState};
 use crate::ports::{HarnessAction, HarnessEvent};
 use crate::record::{Digest, LaunchStart, PendingSeed, Record, Setter, StartKind, StopCause};
 use crate::state::SessionState;
@@ -72,8 +72,9 @@ impl<S: Storage> Kernel<S> {
         if s.revoked || s.grant_expiry.is_some_and(|e| now >= e) {
             return Err(Refusal::Revoked);
         }
-        // Step 9: the content limit is on the encoded size (section 3.10).
-        if escaped_len(prompt) > self.cfg.reserve.content_limit {
+        // Step 9: the content limit is on the size its record is charged
+        // (sections 3.10 and 3.12).
+        if self.input_charge(sid, prompt) > self.cfg.reserve.content_limit {
             return Err(Refusal::Limit);
         }
         // Step 10: one value for the input, drawn now that its last part is
@@ -195,7 +196,15 @@ impl<S: Storage> Kernel<S> {
         if seed.is_some() && seed_text.is_none() {
             return Err(Refusal::Invalid);
         }
-        let content = escaped_len(prompt) + seed_text.as_deref().map_or(0, escaped_len);
+        let seed_charge = match (&seed, &seed_text) {
+            (Some(p), Some(text)) => self.cfg.reserve.charge(&Record::ContentSeed {
+                session: sid,
+                digest: p.digest,
+                text: text.clone(),
+            }),
+            _ => 0,
+        };
+        let content = self.input_charge(sid, prompt) + seed_charge;
         if content > self.cfg.reserve.content_limit {
             return Err(Refusal::Limit);
         }
@@ -427,8 +436,15 @@ impl<S: Storage> Kernel<S> {
         if count >= self.cfg.max_steers_per_turn {
             return Err(Refusal::Limit);
         }
-        let used = self.state.turns.get(&turn).map_or(0, |t| t.content);
-        if used + escaped_len(text) > self.cfg.reserve.content_limit {
+        // A steer's content is counted against the turn it may become (row
+        // T10), at its record's charged size (sections 3.10 and 3.12).
+        // Interim, see r21 question: the note does not say which turn's.
+        let charge = self.cfg.reserve.charge(&Record::ContentSteer {
+            session: sid,
+            steer: TurnId(0),
+            text: text.to_owned(),
+        });
+        if charge > self.cfg.reserve.content_limit {
             return Err(Refusal::Limit);
         }
         // Step 10.
@@ -656,9 +672,29 @@ impl<S: Storage> Kernel<S> {
                 }
                 Ok(())
             }
+            // An input is the session's turn or one of its pending steers,
+            // by the kernel's own identifier. Any other is a message outside
+            // the protocol (section 3.7; row T10a checks the announcement),
+            // so what is remembered is bounded by the session's own inputs
+            // (CEN-BC41050A7E7E).
             HarnessEvent::InputStarted { input } => {
+                let known = self.state.sessions.get(&sid).and_then(|s| s.turn) == Some(input)
+                    || self
+                        .state
+                        .steers
+                        .get(&input)
+                        .is_some_and(|st| st.session == sid && st.state.pending());
+                if !known {
+                    return self.harness_violation(
+                        sid,
+                        instance,
+                        "an input started that is not this session's",
+                        Default::default(),
+                        now,
+                    );
+                }
                 self.last_started.insert(sid, input);
-                self.started_inputs.insert(input);
+                self.started_inputs.insert(input, sid);
                 Ok(())
             }
             // Row T9a: taken, on positive evidence only.
@@ -764,22 +800,23 @@ impl<S: Storage> Kernel<S> {
         let Some(t) = self.state.turns.get(&turn).cloned() else {
             return Ok(());
         };
-        let over = t.content + escaped_len(text) > self.cfg.reserve.content_limit;
+        let record = Record::ContentOutput {
+            session: sid,
+            turn,
+            kind,
+            text: text.to_owned(),
+        };
+        // Counted at the size the turn's allowance is charged for it, so a
+        // stream of many small or empty records is bounded by the limit too
+        // (CEN-2D0E09F43E38).
+        let over = t.content + self.cfg.reserve.charge(&record) > self.cfg.reserve.content_limit;
         match (t.state, over) {
             (TurnState::Running, true) => {
                 self.cancel_turn(sid, turn, TurnCancelCause::Limit, Vec::new(), now)
             }
-            (TurnState::Running | TurnState::Cancelling { .. }, false) => self
-                .commit(
-                    vec![Record::ContentOutput {
-                        session: sid,
-                        turn,
-                        kind,
-                        text: text.to_owned(),
-                    }],
-                    now,
-                )
-                .map(|_| ()),
+            (TurnState::Running | TurnState::Cancelling { .. }, false) => {
+                self.commit(vec![record], now).map(|_| ())
+            }
             // Over the limit while already cancelling: nothing more is
             // recorded for the turn.
             _ => {
@@ -818,6 +855,18 @@ impl<S: Storage> Kernel<S> {
             return Ok(true);
         }
         Ok(false)
+    }
+}
+
+impl<S: Storage> Kernel<S> {
+    /// What a turn's `content.input` with `prompt` is charged (section
+    /// 3.10). A turn's identifier has a fixed width, so any stands in.
+    fn input_charge(&self, sid: SessionId, prompt: &str) -> u64 {
+        self.cfg.reserve.charge(&Record::ContentInput {
+            session: sid,
+            turn: TurnId(0),
+            text: prompt.to_owned(),
+        })
     }
 }
 
