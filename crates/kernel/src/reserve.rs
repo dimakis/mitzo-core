@@ -117,20 +117,30 @@ impl ReserveConfig {
             + 2 * record_size(self.result_bound + self.record_bound + self.step_framing)
     }
 
-    /// A turn (row T1): its waiting record; its start; its cancelling and the
-    /// cancel's receipt; its end; one budget refusal and one upstream refusal
-    /// per reason; and its content, up to the content limit.
-    pub fn turn(&self) -> u64 {
-        (5 + self.budget_reasons + self.upstream_reasons) * self.record()
-            + record_size(self.content_limit + self.record_bound + self.step_framing)
+    /// What one record is charged: `record_size` of its encoded length plus
+    /// the step framing, as if it were alone in a step.
+    pub fn charge(&self, record: &Record) -> u64 {
+        record_size(record.encoded_len() + self.step_framing)
     }
 
-    /// A steer (row T9): its records (accepted; written or not delivered;
-    /// taken, became a turn or discarded) and the start and end of the turn
-    /// it may become. The rest of that turn's allowance is paid for when it
-    /// becomes one (row T10).
+    /// A turn (row T1): its waiting record; its start; its cancelling and the
+    /// cancel's receipt; its end; one budget refusal and one upstream refusal
+    /// per reason; and its content. The content limit is counted in charged
+    /// bytes (sections 3.10 and 3.12: every content record at
+    /// [`charge`](Self::charge)), so the turn's content records together are
+    /// never charged more than the limit, whatever their number.
+    pub fn turn(&self) -> u64 {
+        (5 + self.budget_reasons + self.upstream_reasons) * self.record() + self.content_limit
+    }
+
+    /// A steer (row T9): its own records, at most three: accepted; written,
+    /// or not delivered; and taken, discarded or delivery unknown. Its
+    /// content and its becoming a turn are paid for from free space, and the
+    /// turn it becomes gets a whole turn's allowance then (row T10). Interim,
+    /// see r21 question: section 3.10's table also gives a steer the start
+    /// and end of that turn; paying the whole turn at row T10 covers them.
     pub fn steer(&self) -> u64 {
-        5 * self.record()
+        3 * self.record()
     }
 
     /// What an abandoned session keeps: one record.

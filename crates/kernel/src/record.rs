@@ -1221,6 +1221,26 @@ impl Record {
         }
     }
 
+    /// Sections 3.10 and 3.12: whether this record carries content of a
+    /// turn: its input, a seed, a steer, the harness's display-only content,
+    /// a tool call (its canonical operation) or a tool result. Each is
+    /// counted against the turn's content limit at its charged size.
+    pub fn carries_content(&self) -> bool {
+        use Record::*;
+        matches!(
+            self,
+            ContentInput { .. }
+                | ContentSeed { .. }
+                | ContentSteer { .. }
+                | ContentOutput { .. }
+                | OpProposed { .. }
+                | OpCompleted { .. }
+                | OpFailed { .. }
+                | OpInterrupted { .. }
+                | OpReconciled { .. }
+        )
+    }
+
     /// The largest encoded size this record may have (section 3.10,
     /// "Bounded records"): a result-bearing record may hold a result at the
     /// result bound, a turn's input up to the content limit, and every other

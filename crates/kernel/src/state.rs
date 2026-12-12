@@ -86,6 +86,9 @@ pub struct Session {
     pub launch_start: Option<LaunchStart>,
     /// Seed texts, by digest, as their `content.seed` records stored them.
     pub seeds: BTreeMap<Digest, String>,
+    /// What each seed's `content.seed` record was charged (section 3.10),
+    /// counted against the first turn's content limit.
+    pub seed_charges: BTreeMap<Digest, u64>,
     /// Section 2, "Turn ID": every input identifier the session has
     /// recorded, so a draw is never used twice, across restarts.
     pub used_ids: BTreeSet<TurnId>,
@@ -323,6 +326,9 @@ pub struct Steer {
     pub origin: Origin,
     /// Its text.
     pub text: String,
+    /// Its content, as charged (sections 3.10 and 3.12), counted against
+    /// the turn it becomes (row T10).
+    pub content: u64,
     /// Its state.
     pub state: SteerState,
 }
@@ -444,7 +450,15 @@ impl State {
             .and_then(|s| self.sessions.get(&s))
             .map(|s| s.instance);
         let paused_before = record.op().and(record.session()).map(|s| self.awaiting(s));
-        self.apply_inner(position, epoch, at, record);
+        // Sections 3.10 and 3.12: content is counted against its turn's
+        // content limit at the size the reserve charges for the record that
+        // carries it, so the limit bounds each record's overhead too.
+        let charge = if record.carries_content() {
+            cfg.charge(record)
+        } else {
+            0
+        };
+        self.apply_inner(position, epoch, at, record, charge);
         // Row 23: the native deadline's clock stops while any operation of
         // the session awaits approval.
         if let (Some(before), Some(sid)) = (paused_before, record.session()) {
@@ -464,7 +478,14 @@ impl State {
         self.ledger.account(cfg, record, instance);
     }
 
-    fn apply_inner(&mut self, position: Position, epoch: Epoch, at: u64, record: &Record) {
+    fn apply_inner(
+        &mut self,
+        position: Position,
+        epoch: Epoch,
+        at: u64,
+        record: &Record,
+        charge: u64,
+    ) {
         use Record::*;
         match record {
             KernelStarted { epoch } => {
@@ -539,6 +560,7 @@ impl State {
                             pending: PendingLaunch::default(),
                             launch_start: None,
                             seeds: BTreeMap::new(),
+                            seed_charges: BTreeMap::new(),
                             used_ids: BTreeSet::new(),
                             instance: *instance,
                             launch: launch.clone(),
@@ -602,6 +624,7 @@ impl State {
             } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.seeds.insert(*digest, text.clone());
+                    s.seed_charges.insert(*digest, charge);
                 }
             }
             RestartRequested { session, pending } => {
@@ -660,7 +683,7 @@ impl State {
                     .insert((*session, *instance, tool_call.clone()), *op);
                 // Sections 3.10 and 3.12: a tool call and its arguments count
                 // against its turn's content limit.
-                self.count_content(*turn, crate::op::call_size(tool, args));
+                self.count_content(*turn, charge);
                 self.ops.insert(
                     *op,
                     Operation {
@@ -747,7 +770,7 @@ impl State {
                 ..
             } => {
                 let ok = matches!(record, OpCompleted { .. });
-                self.count_result(op, &result.content);
+                self.count_result(op, charge);
                 if let Some(o) = self.ops.get_mut(op) {
                     o.returned = *returned;
                     o.changed_at = position;
@@ -760,7 +783,7 @@ impl State {
                 }
             }
             OpInterrupted { op, result, .. } => {
-                self.count_result(op, &result.content);
+                self.count_result(op, charge);
                 if let Some(o) = self.ops.get_mut(op) {
                     o.changed_at = position;
                     o.state = OpState::Interrupted;
@@ -771,7 +794,7 @@ impl State {
                 self.set_op(op, OpState::OutcomeUnknown { reason: *reason }, position)
             }
             OpReconciled { op, ok, result, .. } => {
-                self.count_result(op, &result.content);
+                self.count_result(op, charge);
                 if let Some(o) = self.ops.get_mut(op) {
                     o.reconciled = true;
                     o.changed_at = position;
@@ -814,6 +837,13 @@ impl State {
                     t.state = TurnState::Running;
                     t.started_at = at;
                 } else {
+                    // Row T10: a turn begun by a steer starts with the steer's
+                    // content counted, once (CEN-8D5E8EB26285).
+                    let content = if *from_steer {
+                        self.steers.get(turn).map_or(0, |st| st.content)
+                    } else {
+                        0
+                    };
                     self.turns.insert(
                         *turn,
                         Turn {
@@ -825,7 +855,7 @@ impl State {
                             started_at: at,
                             prompt: None,
                             seed: None,
-                            content: 0,
+                            content,
                             ended_at: None,
                         },
                     );
@@ -846,8 +876,8 @@ impl State {
                 let seed = self.sessions.get(session).and_then(|s| {
                     let l = s.launch_start.as_ref()?;
                     let seed = l.seed.clone()?;
-                    let text = s.seeds.get(&seed.digest)?;
-                    Some((seed, crate::op::escaped_len(text)))
+                    let charge = s.seed_charges.get(&seed.digest).copied()?;
+                    Some((seed, charge))
                 });
                 self.turns.insert(
                     *turn,
@@ -890,17 +920,18 @@ impl State {
                         turn: *turn,
                         origin: origin.clone(),
                         text: String::new(),
+                        content: 0,
                         state: SteerState::Accepted,
                     },
                 );
             }
+            // A steer's content is counted against the turn it may become
+            // (row T10), not the turn it steers: it is paid for from free
+            // space when admitted, so it draws on no turn's allowance.
             ContentSteer { steer, text, .. } => {
-                let turn = self.steers.get(steer).map(|st| st.turn);
                 if let Some(st) = self.steers.get_mut(steer) {
                     st.text = text.clone();
-                }
-                if let Some(t) = turn.and_then(|t| self.turns.get_mut(&t)) {
-                    t.content += crate::op::escaped_len(text);
+                    st.content = charge;
                 }
             }
             SteerWritten { steer, .. } => self.set_steer(steer, SteerState::Written),
@@ -913,9 +944,9 @@ impl State {
             SteerDeliveryUnknown { steer, .. } => {
                 self.set_steer(steer, SteerState::DeliveryUnknown)
             }
-            ContentOutput { turn, text, .. } => {
+            ContentOutput { turn, .. } => {
                 if let Some(t) = self.turns.get_mut(turn) {
-                    t.content += crate::op::escaped_len(text);
+                    t.content += charge;
                 }
             }
             TurnCancelling {
@@ -949,7 +980,7 @@ impl State {
             }
             ContentInput { turn, text, .. } => {
                 if let Some(t) = self.turns.get_mut(turn) {
-                    t.content += crate::op::escaped_len(text);
+                    t.content += charge;
                     t.prompt = Some(text.clone());
                 }
             }
@@ -1026,9 +1057,9 @@ impl State {
     /// content limit, at the bounded size the kernel records, while the
     /// turn has not ended. A result reconciled after its turn ended counts
     /// against no turn.
-    fn count_result(&mut self, op: &OpId, content: &str) {
+    fn count_result(&mut self, op: &OpId, charge: u64) {
         if let Some(turn) = self.ops.get(op).map(|o| o.turn) {
-            self.count_content(turn, crate::op::escaped_len(content));
+            self.count_content(turn, charge);
         }
     }
 
