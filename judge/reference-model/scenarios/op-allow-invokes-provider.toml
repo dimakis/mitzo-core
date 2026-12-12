@@ -1,0 +1,37 @@
+format = 1
+id = "op-allow-invokes-provider"
+row = "4"
+title = "A Mitzo tool is passed at the hook and invoked at its in-band call"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "hook" }
+expect = { sent = ["harness pass c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "permission" }
+expect = { sent = ["harness pass c1 permission"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed c1 tool=mitzo.search"],
+  ["op.dispatching c1"],
+] }

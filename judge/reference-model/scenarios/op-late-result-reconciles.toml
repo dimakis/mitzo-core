@@ -1,0 +1,48 @@
+format = 1
+id = "op-late-result-reconciles"
+row = "18"
+title = "A late result from the provider named in the dispatch reconciles an unknown outcome"
+
+[[step]]
+action = "config"
+input = { provider_deadline = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = { sent = ["harness unknown c1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.outcome_unknown c1 reason=timeout scope=external"]] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "outcome_unknown" }
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.reconciled c1 result=completed"]] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "completed" }

@@ -1,0 +1,38 @@
+format = 1
+id = "op-provider-reconnects-and-answers"
+row = "12"
+title = "A provider that reconnects before the deadline is asked about its operation and its result is recorded"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "provider.disconnect"
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }
+
+[[step]]
+action = "provider.connect"
+expect = { sent = ["mitzo query c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = { sent = ["harness result c1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.completed c1"]] }

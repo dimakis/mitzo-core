@@ -1,0 +1,33 @@
+format = 1
+id = "op-approval-fails-revalidation"
+row = "7"
+title = "An approval given after the provider went away is denied stale_authority and dispatches nothing"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.note", via = "inband" }
+expect = {}
+
+[[step]]
+action = "provider.disconnect"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["harness deny c1 inband stale_authority"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.denied c1 reason=stale_authority"]] }
+
+[[step]]
+action = "provider.connect"
+expect = {}

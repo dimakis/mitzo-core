@@ -1,0 +1,40 @@
+format = 1
+id = "op-stale-approval-answers"
+row = "11"
+title = "An answer naming another approval, or arriving after the operation left awaiting_approval, changes nothing"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1", other_approval = true }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "approval.reject"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["harness deny c1 hook approver"] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.denied c1 reason=approver"]] }

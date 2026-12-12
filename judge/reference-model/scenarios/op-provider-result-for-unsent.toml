@@ -1,0 +1,38 @@
+format = 1
+id = "op-provider-result-for-unsent"
+row = "20a"
+title = "A provider's result for an operation that was denied before dispatch is that provider's violation"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "provider.disconnect"
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["harness deny c1 inband provider_unavailable"] }
+
+[[step]]
+action = "provider.connect"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["protocol_violation sender=provider:mitzo"]] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "denied" }

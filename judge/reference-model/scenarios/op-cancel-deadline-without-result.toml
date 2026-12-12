@@ -1,0 +1,39 @@
+format = 1
+id = "op-cancel-deadline-without-result"
+row = "16a"
+title = "A cancel deadline with no result makes the native outcome unknown and stops the session"
+
+[[step]]
+action = "config"
+input = { cancel_deadline = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.outcome_unknown c1 reason=no_result scope=local", "session.stopping s1 cause=cancel_deadline", "turn.ended t1 reason=cancelled"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }

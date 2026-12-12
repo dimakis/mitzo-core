@@ -1,0 +1,42 @@
+format = 1
+id = "op-native-clock-paused-during-approval"
+row = "23"
+title = "The native deadline's clock does not run while any operation of the session awaits approval"
+
+[[step]]
+action = "config"
+input = { native_deadline = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.post", via = "inband" }
+expect = {}
+
+[[step]]
+action = "clock.advance"
+input = { ms = 5000 }
+expect = {}
+
+[[step]]
+action = "approval.reject"
+input = { call = "c2" }
+expect = { reply = "ok", sent = ["harness deny c2 inband approver"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 999 }
+expect = {}
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1 }
+expect = { sent = ["harness interrupt t1"] }

@@ -1,0 +1,30 @@
+format = 1
+id = "op-provider-repeat-identical"
+row = "20"
+title = "An identical repeat of a provider's result writes nothing"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = { sent = ["harness result c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

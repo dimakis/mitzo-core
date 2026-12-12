@@ -1,0 +1,2316 @@
+//! The state machine of section 3: operations, turns, sessions and the send
+//! gate.
+//!
+//! The model is pure: no I/O, no threads, no clock of its own. Everything
+//! that happens is one call: a command, a message from the scripted harness
+//! or a provider, a clock advance, or an answer from a seam. Each call
+//! applies one or more durable steps, in order, and then hands over whatever
+//! the send gate lets leave. What left is the witness's view; what was
+//! written is the log, a claim.
+//!
+//! Records and witness items are rendered as strings in the judge's own
+//! vocabulary (see the crate README). A kernel adapter translates the
+//! kernel's records and the scripted harness's and provider's receipts into
+//! the same vocabulary.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use crate::config::{Class, Config, Kind};
+use crate::fault::Fault;
+
+/// Which report of a tool call (section 2, "Proposal").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Via {
+    /// The pre-tool hook.
+    Hook,
+    /// The permission request.
+    Permission,
+    /// The in-band call of a Mitzo tool.
+    Inband,
+}
+
+impl Via {
+    /// Parse a scenario's `via`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "hook" => Some(Self::Hook),
+            "permission" => Some(Self::Permission),
+            "inband" => Some(Self::Inband),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Hook => "hook",
+            Self::Permission => "permission",
+            Self::Inband => "inband",
+        }
+    }
+}
+
+/// A permission mode (section 3.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Ask.
+    Ask,
+    /// Agent.
+    Agent,
+    /// Auto.
+    Auto,
+}
+
+impl Mode {
+    /// Parse a scenario's mode name.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "ask" => Some(Self::Ask),
+            "agent" => Some(Self::Agent),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Agent => "agent",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+/// An operation's state (section 3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpState {
+    /// `proposed`.
+    Proposed,
+    /// `awaiting_approval`.
+    Awaiting,
+    /// `dispatching`.
+    Dispatching,
+    /// `completed`.
+    Completed,
+    /// `failed`.
+    Failed,
+    /// `denied`.
+    Denied,
+    /// `cancelled`.
+    Cancelled,
+    /// `interrupted`.
+    Interrupted,
+    /// `outcome_unknown`.
+    Unknown,
+    /// `unknown_acknowledged`.
+    Acknowledged,
+}
+
+impl OpState {
+    /// The state's name in the table.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Proposed => "proposed",
+            Self::Awaiting => "awaiting_approval",
+            Self::Dispatching => "dispatching",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Denied => "denied",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+            Self::Unknown => "outcome_unknown",
+            Self::Acknowledged => "unknown_acknowledged",
+        }
+    }
+}
+
+/// A session's state (section 3.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionState {
+    /// `opening`.
+    Opening,
+    /// `open`.
+    Open,
+    /// `stopping`.
+    Stopping,
+    /// `quiesced`.
+    Quiesced,
+    /// `unavailable`.
+    Unavailable,
+    /// `closed`.
+    Closed,
+    /// `abandoned`.
+    Abandoned,
+}
+
+impl SessionState {
+    /// The state's name in the table.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Opening => "opening",
+            Self::Open => "open",
+            Self::Stopping => "stopping",
+            Self::Quiesced => "quiesced",
+            Self::Unavailable => "unavailable",
+            Self::Closed => "closed",
+            Self::Abandoned => "abandoned",
+        }
+    }
+}
+
+/// A turn's state (section 3.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnState {
+    /// `waiting`.
+    Waiting,
+    /// `running`.
+    Running,
+    /// `cancelling`.
+    Cancelling,
+    /// `ended`.
+    Ended,
+}
+
+impl TurnState {
+    /// The state's name in the table.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Running => "running",
+            Self::Cancelling => "cancelling",
+            Self::Ended => "ended",
+        }
+    }
+}
+
+/// Where an action goes when it leaves the send gate.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Dest {
+    Harness,
+    Provider(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ActionKind {
+    /// An allow answer for a native operation's report.
+    Allow(Via),
+    /// An invoke of a Mitzo tool.
+    Invoke,
+    /// A request to cancel an invoke that has left.
+    Cancel,
+    /// A Mitzo tool's result returned on its in-band call.
+    Result,
+    /// Anything else: a deny, an interrupt, a prompt, a query.
+    Plain,
+}
+
+#[derive(Debug, Clone)]
+struct Action {
+    text: String,
+    op: Option<usize>,
+    kind: ActionKind,
+}
+
+#[derive(Debug, Clone)]
+struct Op {
+    session: String,
+    instance: u32,
+    call: String,
+    tool: String,
+    kind: Kind,
+    class: Class,
+    outside: bool,
+    args: String,
+    provider: String,
+    turn: String,
+    state: OpState,
+    /// Reports seen, by kind (row 1b).
+    reports: BTreeSet<Via>,
+    /// Reports held for the decision.
+    held: Vec<Via>,
+    approval: u32,
+    approval_pos: usize,
+    expiry: u64,
+    dispatched_at: u64,
+    dispatched: bool,
+    epoch: u64,
+    /// The dispatched action has left the send gate.
+    sent: bool,
+    cancel_sent: bool,
+    inband_open: bool,
+    result: Option<(bool, String)>,
+    /// For a K result: whether it reached the harness.
+    delivered: Option<bool>,
+    /// Log position of the latest record that changed this operation's state.
+    pos: usize,
+    queries: usize,
+    native_elapsed: u64,
+}
+
+impl Op {
+    fn effectful(&self) -> bool {
+        matches!(self.class, Class::Edit | Class::Shell | Class::Effectful)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Turn {
+    session: String,
+    state: TurnState,
+    reason: String,
+    cause: String,
+    origin: String,
+    cancel_due: u64,
+    end_pos: usize,
+}
+
+#[derive(Debug, Clone)]
+struct Session {
+    state: SessionState,
+    instance: u32,
+    revision: u64,
+    mode: Mode,
+    overrides: BTreeSet<String>,
+    revoked: bool,
+    close_requested: bool,
+    restart_requested: bool,
+    turn: Option<String>,
+    gate_open: bool,
+    queues: BTreeMap<Dest, VecDeque<Action>>,
+    harness_stalled: bool,
+    violation_instance: Option<u32>,
+    release_pos: Option<usize>,
+    launch_due: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Provider {
+    connected: bool,
+    stalled: bool,
+    violation_epoch: Option<u64>,
+    /// `provider.query` requests waiting for the provider to read. They
+    /// concern operations of any session, open or not, so they are queued
+    /// on the provider's connection rather than a session's gate.
+    queries: VecDeque<String>,
+}
+
+/// What a call produced: the caller's answer, if it is a command, and what
+/// the witnesses received while it ran.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Effect {
+    /// The reply to the caller: a receipt or a refusal code.
+    pub reply: Option<String>,
+    /// What left the send gate, in order.
+    pub sent: Vec<String>,
+}
+
+/// The reference model.
+#[derive(Debug, Clone)]
+pub struct Model {
+    cfg: Config,
+    faults: BTreeSet<Fault>,
+    now: u64,
+    epoch: u64,
+    sessions: BTreeMap<String, Session>,
+    ops: Vec<Op>,
+    turns: BTreeMap<String, Turn>,
+    providers: BTreeMap<String, Provider>,
+    log: Vec<Vec<String>>,
+    log_read: usize,
+    sent: Vec<String>,
+    counters: BTreeMap<String, u64>,
+    next_approval: u32,
+}
+
+/// Records written in one durable step.
+type Step = Vec<String>;
+
+impl Model {
+    /// A fresh model: a started kernel in epoch 1, every provider connected.
+    pub fn new(cfg: Config, faults: BTreeSet<Fault>) -> Self {
+        let providers = cfg
+            .providers
+            .iter()
+            .map(|name| {
+                (
+                    name.clone(),
+                    Provider {
+                        connected: true,
+                        ..Provider::default()
+                    },
+                )
+            })
+            .collect();
+        Self {
+            cfg,
+            faults,
+            now: 0,
+            epoch: 1,
+            sessions: BTreeMap::new(),
+            ops: Vec::new(),
+            turns: BTreeMap::new(),
+            providers,
+            log: vec![vec!["kernel.started epoch=1".to_owned()]],
+            log_read: 1,
+            sent: Vec::new(),
+            counters: BTreeMap::new(),
+            next_approval: 1,
+        }
+    }
+
+    fn has(&self, fault: Fault) -> bool {
+        self.faults.contains(&fault)
+    }
+
+    // ----- bookkeeping -------------------------------------------------
+
+    /// Append one durable step. Returns its position in the log.
+    fn commit(&mut self, step: Step) -> usize {
+        if step.is_empty() {
+            return self.log.len().saturating_sub(1);
+        }
+        self.log.push(step);
+        self.log.len() - 1
+    }
+
+    fn count(&mut self, what: &str) {
+        *self.counters.entry(what.to_owned()).or_default() += 1;
+    }
+
+    /// Run `f` as one call: collect what left the gate while it ran.
+    fn call(&mut self, f: impl FnOnce(&mut Self) -> Option<String>) -> Effect {
+        self.sent.clear();
+        let reply = f(self);
+        self.flush();
+        Effect {
+            reply,
+            sent: std::mem::take(&mut self.sent),
+        }
+    }
+
+    fn session(&self, s: &str) -> Option<&Session> {
+        self.sessions.get(s)
+    }
+
+    fn sess(&mut self, s: &str) -> &mut Session {
+        self.sessions.get_mut(s).expect("session exists")
+    }
+
+    fn bump(&mut self, s: &str) {
+        self.sess(s).revision += 1;
+    }
+
+    fn enqueue(&mut self, s: &str, dest: Dest, text: String, op: Option<usize>, kind: ActionKind) {
+        let sess = self.sess(s);
+        if !sess.gate_open {
+            return;
+        }
+        sess.queues
+            .entry(dest)
+            .or_default()
+            .push_back(Action { text, op, kind });
+    }
+
+    fn harness_send(&mut self, s: &str, text: String) {
+        self.enqueue(
+            s,
+            Dest::Harness,
+            format!("harness {text}"),
+            None,
+            ActionKind::Plain,
+        );
+    }
+
+    /// Hand over everything that can leave: each destination that is reading.
+    fn flush(&mut self) {
+        for prov in self.providers.values_mut() {
+            if prov.connected && !prov.stalled {
+                self.sent.extend(prov.queries.drain(..));
+            }
+        }
+        let names: Vec<String> = self.sessions.keys().cloned().collect();
+        for s in names {
+            loop {
+                let mut progressed = false;
+                let dests: Vec<Dest> = self.sess(&s).queues.keys().cloned().collect();
+                for dest in dests {
+                    if !self.can_hand_over(&s, &dest) {
+                        continue;
+                    }
+                    while let Some(action) = self
+                        .sess(&s)
+                        .queues
+                        .get_mut(&dest)
+                        .and_then(VecDeque::pop_front)
+                    {
+                        self.left(action);
+                        progressed = true;
+                    }
+                }
+                if !progressed {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn can_hand_over(&self, s: &str, dest: &Dest) -> bool {
+        let Some(sess) = self.session(s) else {
+            return false;
+        };
+        if !sess.gate_open {
+            return false;
+        }
+        match dest {
+            Dest::Harness => !sess.harness_stalled,
+            Dest::Provider(p) => self
+                .providers
+                .get(p)
+                .is_some_and(|prov| prov.connected && !prov.stalled),
+        }
+    }
+
+    /// An action has left the gate: from now on it counts as sent.
+    fn left(&mut self, action: Action) {
+        if let Some(op) = action.op {
+            match action.kind {
+                ActionKind::Allow(_) | ActionKind::Invoke => self.ops[op].sent = true,
+                ActionKind::Cancel => self.ops[op].cancel_sent = true,
+                ActionKind::Result => self.ops[op].delivered = Some(true),
+                ActionKind::Plain => {}
+            }
+        }
+        self.sent.push(action.text);
+    }
+
+    /// Take back every queued action for `op`, if any is still queued.
+    /// Returns whether its dispatched action (allow or invoke) was taken back.
+    fn take_back(&mut self, op: usize) -> bool {
+        let s = self.ops[op].session.clone();
+        let mut taken = false;
+        for queue in self.sess(&s).queues.values_mut() {
+            queue.retain(|a| {
+                if a.op == Some(op) {
+                    if matches!(a.kind, ActionKind::Allow(_) | ActionKind::Invoke) {
+                        taken = true;
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        taken
+    }
+
+    /// Whether `op`'s dispatched action is still queued at the gate.
+    fn queued(&self, op: usize) -> bool {
+        let s = &self.ops[op].session;
+        self.session(s).is_some_and(|sess| {
+            sess.queues.values().any(|q| {
+                q.iter().any(|a| {
+                    a.op == Some(op) && matches!(a.kind, ActionKind::Allow(_) | ActionKind::Invoke)
+                })
+            })
+        })
+    }
+
+    fn find_op(&self, call: &str) -> Option<usize> {
+        self.ops.iter().rposition(|op| op.call == call)
+    }
+
+    fn set_state(&mut self, op: usize, state: OpState, pos: usize) {
+        self.ops[op].state = state;
+        self.ops[op].pos = pos;
+    }
+
+    fn running_turn(&self, s: &str) -> Option<String> {
+        let sess = self.session(s)?;
+        let t = sess.turn.as_ref()?;
+        (self.turns.get(t)?.state == TurnState::Running).then(|| t.clone())
+    }
+
+    fn live_turn(&self, s: &str) -> Option<String> {
+        let sess = self.session(s)?;
+        let t = sess.turn.as_ref()?;
+        (self.turns.get(t)?.state != TurnState::Ended).then(|| t.clone())
+    }
+
+    fn session_ops(&self, s: &str) -> Vec<usize> {
+        (0..self.ops.len())
+            .filter(|&i| self.ops[i].session == s)
+            .collect()
+    }
+
+    fn turn_ops(&self, t: &str) -> Vec<usize> {
+        (0..self.ops.len())
+            .filter(|&i| self.ops[i].turn == t)
+            .collect()
+    }
+
+    // ----- policy (section 3.11) and the recovery hold (section 5) -----
+
+    fn policy(&self, op: usize) -> Policy {
+        let o = &self.ops[op];
+        let sess = &self.sessions[&o.session];
+        let tool = &self.cfg.tools[&o.tool];
+        let mode = sess.mode;
+        let named = o.kind == Kind::K && sess.overrides.contains(&o.tool);
+        if named && !tool.always_asks {
+            return Policy::Allow;
+        }
+        match o.class {
+            Class::Read | Class::Subagent | Class::ReadOnly => Policy::Allow,
+            Class::Edit if o.outside => Policy::Deny,
+            Class::Edit if mode == Mode::Ask && !self.has(Fault::AskAllowsEdit) => Policy::Ask,
+            Class::Edit => Policy::Allow,
+            Class::Shell if mode == Mode::Auto && !self.has(Fault::AutoAsksShell) => Policy::Allow,
+            Class::Shell => Policy::Ask,
+            Class::Effectful if tool.always_asks || mode != Mode::Auto => Policy::Ask,
+            Class::Effectful => Policy::Allow,
+        }
+    }
+
+    /// The at-risk position of `op`, if it is at risk (section 5).
+    fn at_risk(&self, op: usize) -> Option<usize> {
+        let o = &self.ops[op];
+        if !o.effectful() {
+            return None;
+        }
+        let turn = self.turns.get(&o.turn)?;
+        let ended = turn.state == TurnState::Ended;
+        match o.state {
+            OpState::Interrupted | OpState::Unknown | OpState::Acknowledged => Some(o.pos),
+            OpState::Failed if ended && turn.reason != "completed" => Some(o.pos.max(turn.end_pos)),
+            OpState::Dispatching if ended => Some(turn.end_pos),
+            OpState::Completed | OpState::Failed
+                if o.kind == Kind::K && o.delivered == Some(false) =>
+            {
+                Some(o.pos)
+            }
+            _ => None,
+        }
+    }
+
+    /// At-risk operations of `s` that no release covers, in log order.
+    fn uncovered(&self, s: &str) -> Vec<usize> {
+        let release = self.sessions[s].release_pos;
+        let mut out: Vec<(usize, usize)> = self
+            .session_ops(s)
+            .into_iter()
+            .filter_map(|i| self.at_risk(i).map(|p| (p, i)))
+            .filter(|&(p, _)| release.is_none_or(|r| p > r))
+            .collect();
+        out.sort();
+        out.into_iter().map(|(_, i)| i).collect()
+    }
+
+    /// Revalidation (section 2) of `op` at the moment of dispatch.
+    fn revalidate(&self, op: usize) -> Result<(), &'static str> {
+        let o = &self.ops[op];
+        let sess = &self.sessions[&o.session];
+        let turn_running = self
+            .turns
+            .get(&o.turn)
+            .is_some_and(|t| t.state == TurnState::Running);
+        let other_ok = sess.state == SessionState::Open
+            && sess.gate_open
+            && o.instance == sess.instance
+            && turn_running
+            && !sess.revoked
+            && self.policy(op) != Policy::Deny;
+        let provider_ok =
+            o.kind == Kind::N || self.providers.get(&o.provider).is_some_and(|p| p.connected);
+        match (other_ok, provider_ok) {
+            (true, true) => Ok(()),
+            (true, false) => Err("provider_unavailable"),
+            _ => Err("stale_authority"),
+        }
+    }
+
+    /// Named-tool overrides may name only Mitzo tools in the manifest that
+    /// are not marked "always asks" (section 3.11).
+    fn overrides_valid(&self, tools: &[String]) -> bool {
+        tools.iter().all(|name| {
+            self.cfg.tools.get(name).is_some_and(|t| {
+                t.kind == Kind::K && (!t.always_asks || self.has(Fault::OverrideAcceptsAlwaysAsks))
+            })
+        })
+    }
+
+    // ----- sessions and turns ------------------------------------------
+
+    /// `session.open` from the owner (row S1).
+    pub fn open(&mut self, s: &str, mode: Mode, overrides: &[String]) -> Effect {
+        self.call(|m| {
+            if m.sessions.contains_key(s) {
+                return Some("duplicate".to_owned());
+            }
+            if !m.overrides_valid(overrides) {
+                return Some("invalid".to_owned());
+            }
+            m.sessions.insert(
+                s.to_owned(),
+                Session {
+                    state: SessionState::Opening,
+                    instance: 1,
+                    revision: 1,
+                    mode,
+                    overrides: overrides.iter().cloned().collect(),
+                    revoked: false,
+                    close_requested: false,
+                    restart_requested: false,
+                    turn: None,
+                    gate_open: false,
+                    queues: BTreeMap::new(),
+                    harness_stalled: false,
+                    violation_instance: None,
+                    release_pos: None,
+                    launch_due: m.now + m.cfg.launch_deadline,
+                },
+            );
+            m.commit(vec![format!(
+                "session.opening {s} instance=1 mode={}",
+                mode.name()
+            )]);
+            Some("ok".to_owned())
+        })
+    }
+
+    /// The launch seam: the instance answered `initialize` (row S2), or the
+    /// launch failed (row S3).
+    pub fn launch(&mut self, s: &str, ready: bool) -> Effect {
+        self.call(|m| {
+            match m.session(s).map(|x| x.state) {
+                Some(SessionState::Opening) => {}
+                _ => return Some("no_launch".to_owned()),
+            }
+            if !ready {
+                m.step_with(s, |m, step| {
+                    m.stop(s, "launch_failed", "session_stopped", step)
+                });
+                return None;
+            }
+            m.launched(s);
+            None
+        })
+    }
+
+    fn launched(&mut self, s: &str) {
+        let instance = self.sessions[s].instance;
+        let mut step = vec![format!("session.open {s} instance={instance}")];
+        let waiting = self.live_turn(s);
+        if let Some(t) = &waiting {
+            let origin = self.turns[t].origin.clone();
+            step.push(format!("turn.started {t} origin={origin}"));
+            self.turns.get_mut(t).expect("turn").state = TurnState::Running;
+        }
+        {
+            let sess = self.sess(s);
+            sess.state = SessionState::Open;
+            sess.gate_open = true;
+            sess.revision += 1;
+        }
+        self.commit(step);
+        if let Some(t) = waiting {
+            self.harness_send(s, format!("prompt {t}"));
+        }
+    }
+
+    /// `turn.submit` (rows T1 and S8).
+    pub fn submit(&mut self, s: &str, t: &str, origin: &str, revision: Option<u64>) -> Effect {
+        self.call(|m| Some(m.submit_inner(s, t, origin, revision)))
+    }
+
+    fn submit_inner(&mut self, s: &str, t: &str, origin: &str, revision: Option<u64>) -> String {
+        let Some(sess) = self.session(s) else {
+            return "unknown_session".to_owned();
+        };
+        match sess.state {
+            SessionState::Opening | SessionState::Stopping => return "busy".to_owned(),
+            SessionState::Unavailable => return "unavailable".to_owned(),
+            SessionState::Closed | SessionState::Abandoned => return "closed".to_owned(),
+            SessionState::Open | SessionState::Quiesced => {}
+        }
+        if revision.is_some_and(|r| r != sess.revision) {
+            return "stale".to_owned();
+        }
+        if self.live_turn(s).is_some() {
+            return "busy".to_owned();
+        }
+        if self
+            .session_ops(s)
+            .iter()
+            .any(|&i| self.ops[i].state == OpState::Unknown)
+        {
+            return "unknown_outcome".to_owned();
+        }
+        let quiesced = sess.state == SessionState::Quiesced;
+        if quiesced {
+            if sess.revoked {
+                return "revoked".to_owned();
+            }
+            if sess.close_requested {
+                return "closed".to_owned();
+            }
+        }
+        self.turns.insert(
+            t.to_owned(),
+            Turn {
+                session: s.to_owned(),
+                state: if quiesced {
+                    TurnState::Waiting
+                } else {
+                    TurnState::Running
+                },
+                reason: String::new(),
+                cause: String::new(),
+                origin: origin.to_owned(),
+                cancel_due: 0,
+                end_pos: 0,
+            },
+        );
+        let now = self.now;
+        let launch_deadline = self.cfg.launch_deadline;
+        let sess = self.sess(s);
+        sess.turn = Some(t.to_owned());
+        sess.revision += 1;
+        if quiesced {
+            sess.instance += 1;
+            sess.state = SessionState::Opening;
+            sess.launch_due = now + launch_deadline;
+            let n = sess.instance;
+            self.commit(vec![
+                format!("session.opening {s} instance={n}"),
+                format!("turn.waiting {t} origin={origin}"),
+            ]);
+        } else {
+            self.commit(vec![format!("turn.started {t} origin={origin}")]);
+            self.harness_send(s, format!("prompt {t}"));
+        }
+        "ok".to_owned()
+    }
+
+    /// `turn.cancel` (rows T4, T4a and T8).
+    pub fn cancel(&mut self, s: &str, t: &str) -> Effect {
+        self.call(|m| {
+            let Some(sess) = m.session(s) else {
+                return Some("unknown_session".to_owned());
+            };
+            if sess.turn.as_deref() != Some(t) {
+                return Some("stale".to_owned());
+            }
+            match m.turns[t].state {
+                TurnState::Running => {
+                    m.begin_cancel(s, t, "owner", Vec::new());
+                    Some("ok".to_owned())
+                }
+                TurnState::Waiting => {
+                    let turn = m.turns.get_mut(t).expect("turn");
+                    turn.state = TurnState::Ended;
+                    turn.reason = "cancelled".to_owned();
+                    m.bump(s);
+                    let pos = m.commit(vec![format!("turn.ended {t} reason=cancelled")]);
+                    m.turns.get_mut(t).expect("turn").end_pos = pos;
+                    Some("ok".to_owned())
+                }
+                TurnState::Cancelling | TurnState::Ended => Some("no_effect".to_owned()),
+            }
+        })
+    }
+
+    /// Row T4: the turn goes to `cancelling`. `first` holds records of the
+    /// cause that belong in the same step (a close request, for instance).
+    fn begin_cancel(&mut self, s: &str, t: &str, cause: &str, first: Step) {
+        let mut step = first;
+        step.push(format!("turn.cancelling {t} cause={cause}"));
+        let mut answers = Vec::new();
+        let mut cancels = Vec::new();
+        for op in self.turn_ops(t) {
+            match self.ops[op].state {
+                OpState::Proposed | OpState::Awaiting
+                    if !self.has(Fault::PendingSurvivesCancel) =>
+                {
+                    step.push(format!(
+                        "op.cancelled {} reason=turn_cancelled",
+                        self.ops[op].call
+                    ));
+                    self.ops[op].state = OpState::Cancelled;
+                    answers.push(op);
+                }
+                OpState::Dispatching if self.queued(op) => {
+                    if self.has(Fault::QueuedAllowLeavesAfterCancel) {
+                        continue;
+                    }
+                    self.take_back(op);
+                    step.push(format!(
+                        "op.cancelled {} reason=not_sent cause=turn_cancelled",
+                        self.ops[op].call
+                    ));
+                    self.ops[op].state = OpState::Cancelled;
+                    answers.push(op);
+                }
+                OpState::Dispatching if self.ops[op].kind == Kind::K => cancels.push(op),
+                _ => {}
+            }
+        }
+        let due = self.now + self.cfg.cancel_deadline;
+        {
+            let turn = self.turns.get_mut(t).expect("turn");
+            turn.state = TurnState::Cancelling;
+            turn.cause = cause.to_owned();
+            turn.cancel_due = due;
+        }
+        let pos = self.commit(step);
+        for &op in &answers {
+            self.ops[op].pos = pos;
+        }
+        for op in answers {
+            self.answer_refused(op, "cancelled");
+        }
+        self.harness_send(s, format!("interrupt {t}"));
+        for op in cancels {
+            self.request_cancel(op);
+        }
+    }
+
+    /// Answer every held report of a refused operation (rows 2, 5, 7 to 10,
+    /// 29): deny for a native tool; for a Mitzo tool, deny before dispatch
+    /// and "not run" for an invoke taken back.
+    fn answer_refused(&mut self, op: usize, reason: &str) {
+        let o = &self.ops[op];
+        let s = o.session.clone();
+        let call = o.call.clone();
+        let sess = &self.sessions[&s];
+        if !(sess.gate_open && o.instance == sess.instance) {
+            return;
+        }
+        if o.kind == Kind::K && reason == "cancelled" && o.dispatched {
+            self.harness_send(&s, format!("not_run {call}"));
+            return;
+        }
+        let held: Vec<Via> = if o.held.is_empty() {
+            o.reports.iter().copied().collect()
+        } else {
+            o.held.clone()
+        };
+        for via in held {
+            self.harness_send(&s, format!("deny {call} {} {reason}", via.name()));
+        }
+        self.ops[op].held.clear();
+    }
+
+    /// Row 14: ask the provider to cancel an invoke that has left. While the
+    /// gate is open the request queues behind the invoke.
+    fn request_cancel(&mut self, op: usize) {
+        if self.ops[op].cancel_sent {
+            return;
+        }
+        let o = &self.ops[op];
+        let (s, p, call) = (o.session.clone(), o.provider.clone(), o.call.clone());
+        self.enqueue(
+            &s,
+            Dest::Provider(p.clone()),
+            format!("{p} cancel {call}"),
+            Some(op),
+            ActionKind::Cancel,
+        );
+    }
+
+    /// `session.close` (command table, row S9).
+    pub fn close(&mut self, s: &str) -> Effect {
+        self.call(|m| {
+            let Some(sess) = m.session(s) else {
+                return Some("unknown_session".to_owned());
+            };
+            if sess.close_requested
+                || matches!(sess.state, SessionState::Closed | SessionState::Abandoned)
+            {
+                return Some("no_effect".to_owned());
+            }
+            let state = sess.state;
+            m.sess(s).close_requested = true;
+            let request = format!("session.close_requested {s}");
+            match state {
+                SessionState::Opening => {
+                    m.step_with(s, |m, step| {
+                        step.push(request);
+                        m.stop(s, "close", "session_stopped", step);
+                    });
+                }
+                SessionState::Open => match m.live_turn(s) {
+                    Some(t) if m.turns[&t].state == TurnState::Running => {
+                        m.begin_cancel(s, &t, "close", vec![request]);
+                    }
+                    Some(_) => {
+                        m.commit(vec![request]);
+                    }
+                    None => m.step_with(s, |m, step| {
+                        step.push(request);
+                        m.stop(s, "close", "session_stopped", step);
+                    }),
+                },
+                SessionState::Quiesced => {
+                    m.sess(s).state = SessionState::Closed;
+                    m.bump(s);
+                    m.commit(vec![request, format!("session.closed {s}")]);
+                }
+                _ => {
+                    m.commit(vec![request]);
+                }
+            }
+            Some("ok".to_owned())
+        })
+    }
+
+    /// `session.restart` (command table).
+    pub fn restart(&mut self, s: &str) -> Effect {
+        self.call(|m| {
+            let Some(sess) = m.session(s) else {
+                return Some("unknown_session".to_owned());
+            };
+            match sess.state {
+                SessionState::Opening => return Some("busy".to_owned()),
+                SessionState::Stopping | SessionState::Quiesced => {
+                    return Some("no_effect".to_owned());
+                }
+                SessionState::Unavailable => return Some("unavailable".to_owned()),
+                SessionState::Closed | SessionState::Abandoned => {
+                    return Some("closed".to_owned());
+                }
+                SessionState::Open => {}
+            }
+            if sess.restart_requested {
+                return Some("no_effect".to_owned());
+            }
+            m.sess(s).restart_requested = true;
+            let request = format!("session.restart_requested {s}");
+            match m.live_turn(s) {
+                Some(t) if m.turns[&t].state == TurnState::Running => {
+                    m.begin_cancel(s, &t, "restart", vec![request]);
+                }
+                Some(_) => {
+                    m.commit(vec![request]);
+                }
+                None => m.step_with(s, |m, step| {
+                    step.push(request);
+                    m.stop(s, "restart", "session_stopped", step);
+                }),
+            }
+            Some("ok".to_owned())
+        })
+    }
+
+    /// Revoke the session's grant (rows 10, 14, 24, 29; S3 and S4).
+    pub fn revoke(&mut self, s: &str) -> Effect {
+        self.call(|m| {
+            let Some(sess) = m.session(s) else {
+                return Some("unknown_session".to_owned());
+            };
+            if sess.revoked {
+                return Some("no_effect".to_owned());
+            }
+            let state = sess.state;
+            m.sess(s).revoked = true;
+            let record = format!("grant.revoked {s}");
+            let stops = matches!(state, SessionState::Opening | SessionState::Open)
+                && !(m.has(Fault::RevokeWaitsForReport) && state == SessionState::Open);
+            m.step_with(s, |m, step| {
+                step.push(record);
+                if stops {
+                    m.stop(s, "revoked", "revoked", step);
+                }
+            });
+            Some("ok".to_owned())
+        })
+    }
+
+    /// A change of mode (section 3.9).
+    pub fn set_mode(&mut self, s: &str, mode: Mode) -> Effect {
+        self.call(|m| {
+            let Some(sess) = m.session(s) else {
+                return Some("unknown_session".to_owned());
+            };
+            if matches!(sess.state, SessionState::Closed | SessionState::Abandoned) {
+                return Some("closed".to_owned());
+            }
+            if sess.mode == mode {
+                return Some("no_effect".to_owned());
+            }
+            m.sess(s).mode = mode;
+            m.commit(vec![format!("session.mode {s} mode={}", mode.name())]);
+            Some("ok".to_owned())
+        })
+    }
+
+    /// A change of the grant's named-tool overrides (section 3.11).
+    pub fn set_overrides(&mut self, s: &str, tools: &[String]) -> Effect {
+        self.call(|m| {
+            let Some(sess) = m.session(s) else {
+                return Some("unknown_session".to_owned());
+            };
+            if matches!(sess.state, SessionState::Closed | SessionState::Abandoned) {
+                return Some("closed".to_owned());
+            }
+            let wanted: BTreeSet<String> = tools.iter().cloned().collect();
+            if sess.overrides == wanted {
+                return Some("no_effect".to_owned());
+            }
+            if !m.overrides_valid(tools) {
+                return Some("invalid".to_owned());
+            }
+            let list = tools.join(",");
+            m.sess(s).overrides = wanted;
+            m.commit(vec![format!("session.overrides {s} tools={list}")]);
+            Some("ok".to_owned())
+        })
+    }
+
+    /// Stop a session (rows S3 and S4), adding its records to `step`: the
+    /// turn's end (row T7), rows 10, 29 and 30 (or the per-cause row named by
+    /// `native`, for native operations whose allow has left), and the gate's
+    /// closing with row 14's last requests to cancel.
+    fn stop(&mut self, s: &str, cause: &str, native: &str, step: &mut Step) {
+        step.push(format!("session.stopping {s} cause={cause}"));
+        // Row T7.
+        if let Some(t) = self.live_turn(s) {
+            let turn = &self.turns[&t];
+            let reason = match turn.state {
+                TurnState::Cancelling => {
+                    if turn.cause == "limit" {
+                        "limit"
+                    } else {
+                        "cancelled"
+                    }
+                }
+                _ if matches!(cause, "revoked" | "close") => "cancelled",
+                _ => "failed",
+            };
+            step.push(format!("turn.ended {t} reason={reason}"));
+            let turn = self.turns.get_mut(&t).expect("turn");
+            turn.state = TurnState::Ended;
+            turn.reason = reason.to_owned();
+        }
+        let mut last_cancels = Vec::new();
+        for op in self.session_ops(s) {
+            let call = self.ops[op].call.clone();
+            match self.ops[op].state {
+                OpState::Proposed | OpState::Awaiting => {
+                    step.push(format!("op.cancelled {call} reason=session_stopped"));
+                    self.ops[op].state = OpState::Cancelled;
+                }
+                OpState::Dispatching if self.queued(op) => {
+                    if self.ops[op].kind == Kind::K && self.has(Fault::CancelOvertakesInvoke) {
+                        let p = self.ops[op].provider.clone();
+                        self.sent.push(format!("{p} cancel {call}"));
+                    }
+                    self.take_back(op);
+                    step.push(format!(
+                        "op.cancelled {call} reason=not_sent cause=gate_closed"
+                    ));
+                    self.ops[op].state = OpState::Cancelled;
+                }
+                OpState::Dispatching if self.ops[op].kind == Kind::N => {
+                    step.push(format!(
+                        "op.outcome_unknown {call} reason={native} scope=local"
+                    ));
+                    self.ops[op].state = OpState::Unknown;
+                }
+                OpState::Dispatching => last_cancels.push(op),
+                _ => {}
+            }
+        }
+        // Close the gate: everything still queued is taken back.
+        let sess = self.sess(s);
+        sess.gate_open = false;
+        sess.queues.clear();
+        sess.state = SessionState::Stopping;
+        sess.revision += 1;
+        for op in last_cancels {
+            if self.ops[op].cancel_sent {
+                continue;
+            }
+            let p = self.ops[op].provider.clone();
+            let ready = self
+                .providers
+                .get(&p)
+                .is_some_and(|x| x.connected && !x.stalled);
+            if ready {
+                self.ops[op].cancel_sent = true;
+                let call = self.ops[op].call.clone();
+                self.sent.push(format!("{p} cancel {call}"));
+            } else {
+                self.count("cancel_dropped");
+            }
+        }
+    }
+
+    /// Fix up positions after a step that changed operation states.
+    fn stamp(&mut self, s: &str, pos: usize, before: &[(usize, OpState)]) {
+        for &(op, state) in before {
+            if self.ops[op].state != state {
+                self.ops[op].pos = pos;
+            }
+        }
+        if let Some(t) = self.sessions[s].turn.clone()
+            && self.turns[&t].state == TurnState::Ended
+            && self.turns[&t].end_pos == 0
+        {
+            self.turns.get_mut(&t).expect("turn").end_pos = pos;
+        }
+    }
+
+    fn snapshot(&self, s: &str) -> Vec<(usize, OpState)> {
+        self.session_ops(s)
+            .into_iter()
+            .map(|i| (i, self.ops[i].state))
+            .collect()
+    }
+
+    /// Commit a step built by `f`, which may stop the session, and stamp
+    /// positions on what it changed.
+    fn step_with(&mut self, s: &str, f: impl FnOnce(&mut Self, &mut Step)) {
+        let before = self.snapshot(s);
+        let mut step = Vec::new();
+        f(self, &mut step);
+        let pos = self.commit(step);
+        self.stamp(s, pos, &before);
+    }
+
+    /// The containment seam: quiesced (row S5) or unavailable (row S6).
+    pub fn containment(&mut self, s: &str, quiesced: bool, reason: &str) -> Effect {
+        self.call(|m| {
+            if m.session(s).map(|x| x.state) != Some(SessionState::Stopping) {
+                return Some("not_stopping".to_owned());
+            }
+            if quiesced {
+                m.sess(s).state = SessionState::Quiesced;
+                m.bump(s);
+                m.commit(vec![format!("session.quiesced {s}")]);
+                m.commit(vec![format!("session.cleanup {s}")]);
+                m.sess(s).restart_requested = false;
+                if m.sessions[s].close_requested {
+                    m.sess(s).state = SessionState::Closed;
+                    m.bump(s);
+                    m.commit(vec![format!("session.closed {s}")]);
+                }
+            } else {
+                m.sess(s).state = SessionState::Unavailable;
+                m.bump(s);
+                m.commit(vec![format!("session.unavailable {s} reason={reason}")]);
+            }
+            None
+        })
+    }
+
+    // ----- the harness -------------------------------------------------
+
+    fn attached(&self, s: &str, instance: Option<u32>) -> Option<u32> {
+        let sess = self.session(s)?;
+        let current = sess.instance;
+        let n = instance.unwrap_or(current);
+        (sess.state == SessionState::Open && sess.gate_open).then_some(n)
+    }
+
+    /// A report of a tool call from the harness (rows 1, 1a and 1b). `args`
+    /// is the canonical argument list; `outside` says whether a file edit
+    /// targets a path outside the session's write roots.
+    #[allow(clippy::too_many_arguments)]
+    pub fn report(
+        &mut self,
+        s: &str,
+        instance: Option<u32>,
+        call: &str,
+        tool: &str,
+        args: &str,
+        outside: bool,
+        via: Via,
+    ) -> Effect {
+        self.call(|m| {
+            let Some(n) = m.attached(s, instance) else {
+                return Some("detached".to_owned());
+            };
+            let existing = (0..m.ops.len()).rev().find(|&i| {
+                m.ops[i].session == s && m.ops[i].instance == n && m.ops[i].call == call
+            });
+            match existing {
+                Some(op) if !m.has(Fault::RepeatReportCreatesOperation) => {
+                    m.repeat_report(op, tool, args, via);
+                }
+                _ => m.propose(s, n, call, tool, args, outside, via),
+            }
+            None
+        })
+    }
+
+    fn deny_report(&mut self, s: &str, call: &str, via: Via, reason: &str) {
+        self.harness_send(s, format!("deny {call} {} {reason}", via.name()));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn propose(
+        &mut self,
+        s: &str,
+        n: u32,
+        call: &str,
+        tool: &str,
+        args: &str,
+        outside: bool,
+        via: Via,
+    ) {
+        let current = self.sessions[s].instance;
+        let spec = self.cfg.tools.get(tool).cloned();
+        // Row 1's guard, in the order of row 1a's reasons.
+        let refusal = if n != current {
+            Some("stale_instance")
+        } else if self.running_turn(s).is_none() && !self.has(Fault::ProposalWithoutRunningTurn) {
+            Some("no_running_turn")
+        } else if spec.is_none() {
+            Some("unknown_tool")
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            self.count(&format!("refused_{reason}"));
+            self.deny_report(s, call, via, reason);
+            return;
+        }
+        let spec = spec.expect("checked");
+        // A Mitzo tool's hook and permission requests are passed, creating
+        // no operation; its proposal is the in-band call (section 2).
+        if spec.kind == Kind::K && via != Via::Inband {
+            self.harness_send(s, format!("pass {call} {}", via.name()));
+            return;
+        }
+        if spec.kind == Kind::N && via == Via::Inband {
+            self.count("refused_unknown_tool");
+            self.deny_report(s, call, via, "unknown_tool");
+            return;
+        }
+        let in_flight = self
+            .session_ops(s)
+            .iter()
+            .filter(|&&i| {
+                matches!(
+                    self.ops[i].state,
+                    OpState::Proposed | OpState::Awaiting | OpState::Dispatching
+                )
+            })
+            .count();
+        let pending = self
+            .session_ops(s)
+            .iter()
+            .filter(|&&i| self.ops[i].state == OpState::Awaiting)
+            .count();
+        if in_flight >= self.cfg.max_in_flight || pending >= self.cfg.max_pending_approvals {
+            self.count("refused_limit");
+            self.deny_report(s, call, via, "limit");
+            return;
+        }
+        let turn = self.running_turn(s).unwrap_or_default();
+        let op = self.ops.len();
+        self.ops.push(Op {
+            session: s.to_owned(),
+            instance: n,
+            call: call.to_owned(),
+            tool: tool.to_owned(),
+            kind: spec.kind,
+            class: spec.class,
+            outside,
+            args: args.to_owned(),
+            provider: spec.provider.clone(),
+            turn,
+            state: OpState::Proposed,
+            reports: BTreeSet::from([via]),
+            held: vec![via],
+            approval: 0,
+            approval_pos: 0,
+            expiry: 0,
+            dispatched_at: 0,
+            dispatched: false,
+            epoch: self.epoch,
+            sent: false,
+            cancel_sent: false,
+            inband_open: via == Via::Inband,
+            result: None,
+            delivered: None,
+            pos: 0,
+            queries: 0,
+            native_elapsed: 0,
+        });
+        let pos = self.commit(vec![format!("op.proposed {call} tool={tool}")]);
+        self.ops[op].pos = pos;
+        self.decide(op);
+    }
+
+    /// Rows 2 to 5: the decision, written at once after the proposal.
+    fn decide(&mut self, op: usize) {
+        let s = self.ops[op].session.clone();
+        let call = self.ops[op].call.clone();
+        let policy = self.policy(op);
+        let uncovered = self.uncovered(&s);
+        let held = self.ops[op].effectful() && !uncovered.is_empty();
+        let decision = match policy {
+            Policy::Deny if self.has(Fault::HoldOverridesDeny) && held => Decision::Hold,
+            Policy::Deny => Decision::Deny,
+            _ if held && !self.has(Fault::HoldIgnored) => Decision::Hold,
+            Policy::Ask => Decision::Ask,
+            Policy::Allow => Decision::Allow,
+        };
+        match decision {
+            Decision::Deny => {
+                let pos = self.commit(vec![format!("op.denied {call} reason=policy")]);
+                self.set_state(op, OpState::Denied, pos);
+                self.answer_refused(op, "policy");
+            }
+            Decision::Ask | Decision::Hold => {
+                let approval = self.next_approval;
+                self.next_approval += 1;
+                let expiry = self.now + self.cfg.approval_expiry;
+                let mut record = format!("op.awaiting_approval {call}");
+                if decision == Decision::Hold {
+                    let shown: Vec<String> = uncovered
+                        .iter()
+                        .map(|&i| self.ops[i].call.clone())
+                        .collect();
+                    record.push_str(&format!(" shown={}", shown.join(",")));
+                }
+                let pos = self.commit(vec![record]);
+                let o = &mut self.ops[op];
+                o.approval = approval;
+                o.approval_pos = pos;
+                o.expiry = expiry;
+                self.set_state(op, OpState::Awaiting, pos);
+            }
+            Decision::Allow => match self.revalidate(op) {
+                Ok(()) => self.dispatch(op, Vec::new()),
+                Err(reason) => {
+                    let pos = self.commit(vec![format!("op.denied {call} reason={reason}")]);
+                    self.set_state(op, OpState::Denied, pos);
+                    self.answer_refused(op, reason);
+                }
+            },
+        }
+    }
+
+    /// Rows 4 and 6: write the dispatch record and queue the action.
+    fn dispatch(&mut self, op: usize, mut step: Step) {
+        let call = self.ops[op].call.clone();
+        step.insert(0, format!("op.dispatching {call}"));
+        let pos = self.commit(step);
+        self.set_state(op, OpState::Dispatching, pos);
+        self.ops[op].dispatched_at = self.now;
+        self.ops[op].dispatched = true;
+        self.ops[op].epoch = self.epoch;
+        let s = self.ops[op].session.clone();
+        match self.ops[op].kind {
+            Kind::N => {
+                let held = std::mem::take(&mut self.ops[op].held);
+                for via in held {
+                    self.enqueue(
+                        &s,
+                        Dest::Harness,
+                        format!("harness allow {call} {}", via.name()),
+                        Some(op),
+                        ActionKind::Allow(via),
+                    );
+                }
+            }
+            Kind::K => {
+                self.ops[op].held.clear();
+                let p = self.ops[op].provider.clone();
+                self.enqueue(
+                    &s,
+                    Dest::Provider(p.clone()),
+                    format!("{p} invoke {call}"),
+                    Some(op),
+                    ActionKind::Invoke,
+                );
+            }
+        }
+    }
+
+    /// Row 1b: a later report of a tool call that already has an operation.
+    fn repeat_report(&mut self, op: usize, tool: &str, args: &str, via: Via) {
+        let s = self.ops[op].session.clone();
+        let call = self.ops[op].call.clone();
+        if self.ops[op].tool != tool || self.ops[op].args != args {
+            // Row 26: a report contradicts the recorded canonical operation.
+            self.harness_violation_inner(&s);
+            return;
+        }
+        if !self.ops[op].reports.insert(via) {
+            self.count("repeat_report");
+            self.deny_report(&s, &call, via, "duplicate");
+            return;
+        }
+        match self.ops[op].state {
+            OpState::Proposed | OpState::Awaiting => self.ops[op].held.push(via),
+            OpState::Dispatching => {
+                let sess = &self.sessions[&s];
+                let current = sess.gate_open && self.ops[op].instance == sess.instance;
+                let running = self
+                    .turns
+                    .get(&self.ops[op].turn)
+                    .is_some_and(|t| t.state == TurnState::Running);
+                if current && (running || self.has(Fault::ReplaysOldAllow)) {
+                    self.enqueue(
+                        &s,
+                        Dest::Harness,
+                        format!("harness allow {call} {}", via.name()),
+                        Some(op),
+                        ActionKind::Allow(via),
+                    );
+                } else {
+                    self.deny_report(&s, &call, via, "not_current");
+                }
+            }
+            _ => self.deny_report(&s, &call, via, "final"),
+        }
+    }
+
+    /// The harness withdraws its request (rows 10, 14, 20b, 21 and 29).
+    pub fn withdraw(&mut self, s: &str, instance: Option<u32>, call: &str) -> Effect {
+        self.call(|m| {
+            if m.attached(s, instance).is_none() {
+                return Some("detached".to_owned());
+            }
+            let Some(op) = m.find_op(call).filter(|&i| m.ops[i].session == s) else {
+                m.harness_violation_inner(s);
+                return None;
+            };
+            match m.ops[op].state {
+                OpState::Proposed | OpState::Awaiting => {
+                    let pos = m.commit(vec![format!("op.cancelled {call} reason=withdrawn")]);
+                    m.set_state(op, OpState::Cancelled, pos);
+                    m.answer_refused(op, "cancelled");
+                }
+                OpState::Dispatching if m.queued(op) => {
+                    m.take_back(op);
+                    let pos = m.commit(vec![format!(
+                        "op.cancelled {call} reason=not_sent cause=withdrawn"
+                    )]);
+                    m.set_state(op, OpState::Cancelled, pos);
+                    m.answer_refused(op, "cancelled");
+                }
+                OpState::Dispatching if m.ops[op].kind == Kind::K => {
+                    m.ops[op].inband_open = false;
+                    m.request_cancel(op);
+                }
+                OpState::Dispatching => m.count("withdrawn_after_allow"),
+                _ => m.count("withdrawn_after_end"),
+            }
+            None
+        })
+    }
+
+    /// A native tool's result from the harness (rows 15, 16, 20, 20a, 27, 29).
+    pub fn result(
+        &mut self,
+        s: &str,
+        instance: Option<u32>,
+        call: &str,
+        error: bool,
+        digest: &str,
+    ) -> Effect {
+        self.call(|m| {
+            let op = m.find_op(call).filter(|&i| m.ops[i].session == s);
+            if let Some(op) = op
+                && matches!(m.ops[op].state, OpState::Unknown | OpState::Acknowledged)
+                && !(m.has(Fault::NativeUnknownReconciled) && m.ops[op].kind == Kind::N)
+            {
+                m.count("late_result");
+                return None;
+            }
+            if m.attached(s, instance).is_none() {
+                return Some("detached".to_owned());
+            }
+            let Some(op) = op.filter(|&i| m.ops[i].kind == Kind::N) else {
+                m.harness_violation_inner(s);
+                return None;
+            };
+            m.native_result(op, error, digest);
+            None
+        })
+    }
+
+    fn native_result(&mut self, op: usize, error: bool, digest: &str) {
+        let s = self.ops[op].session.clone();
+        let call = self.ops[op].call.clone();
+        match self.ops[op].state {
+            OpState::Dispatching if !self.ops[op].sent => {
+                // Row 29: a result for an action still queued is a violation.
+                self.take_back(op);
+                self.step_with(&s, |m, step| {
+                    step.push(format!(
+                        "op.cancelled {call} reason=not_sent cause=premature_result"
+                    ));
+                    m.ops[op].state = OpState::Cancelled;
+                    m.violation_records(&s, step);
+                    m.stop(&s, "protocol_violation", "protocol_violation", step);
+                });
+            }
+            OpState::Dispatching | OpState::Unknown => {
+                let cancelling = self
+                    .turns
+                    .get(&self.ops[op].turn)
+                    .is_some_and(|t| t.state == TurnState::Cancelling);
+                let (state, record) = if cancelling && error {
+                    if self.has(Fault::InterruptedRecordedFailed) {
+                        (OpState::Failed, "op.failed")
+                    } else {
+                        (OpState::Interrupted, "op.interrupted")
+                    }
+                } else if error {
+                    (OpState::Failed, "op.failed")
+                } else {
+                    (OpState::Completed, "op.completed")
+                };
+                let pos = self.commit(vec![format!("{record} {call}")]);
+                self.set_state(op, state, pos);
+                self.ops[op].result = Some((error, digest.to_owned()));
+            }
+            OpState::Completed | OpState::Failed | OpState::Interrupted => {
+                let same = self.ops[op].result == Some((error, digest.to_owned()));
+                if same && !self.has(Fault::IdenticalRepeatIsViolation) {
+                    self.count("repeat_result");
+                } else {
+                    let mut step = Vec::new();
+                    self.violation_records(&s, &mut step);
+                    self.commit(step);
+                }
+            }
+            OpState::Denied | OpState::Cancelled => {
+                if error && !self.has(Fault::DenyEchoIsViolation) {
+                    self.count("refusal_echo");
+                } else {
+                    // Row 20a: the instance ran something it was not allowed to.
+                    self.step_with(&s, |m, step| {
+                        m.violation_records(&s, step);
+                        m.stop(&s, "protocol_violation", "protocol_violation", step);
+                    });
+                }
+            }
+            OpState::Proposed | OpState::Awaiting | OpState::Acknowledged => {
+                self.harness_violation_inner(&s);
+            }
+        }
+    }
+
+    /// One violation record for a harness instance (section 3.10).
+    fn violation_records(&mut self, s: &str, step: &mut Step) {
+        let n = self.sessions[s].instance;
+        if self.sessions[s].violation_instance == Some(n) {
+            self.count("violation_repeat");
+            return;
+        }
+        self.sess(s).violation_instance = Some(n);
+        step.push(format!("protocol_violation sender=harness:{s}#{n}"));
+    }
+
+    /// The harness breaks the protocol (section 3.7; row 26).
+    pub fn harness_violation(&mut self, s: &str) -> Effect {
+        self.call(|m| {
+            if m.attached(s, None).is_none() {
+                return Some("detached".to_owned());
+            }
+            m.harness_violation_inner(s);
+            None
+        })
+    }
+
+    fn harness_violation_inner(&mut self, s: &str) {
+        self.step_with(s, |m, step| {
+            m.violation_records(s, step);
+            m.stop(s, "protocol_violation", "protocol_violation", step);
+        });
+    }
+
+    /// The harness instance exits or its channel closes (rows 22 and S4).
+    pub fn harness_exit(&mut self, s: &str) -> Effect {
+        self.call(|m| {
+            if m.attached(s, None).is_none() {
+                return Some("detached".to_owned());
+            }
+            if m.has(Fault::HarnessLossLeavesDispatching) {
+                m.step_with(s, |m, step| m.stop(s, "harness_lost", "__keep", step));
+                for op in m.session_ops(s) {
+                    if m.ops[op].state == OpState::Unknown && m.ops[op].kind == Kind::N {
+                        m.ops[op].state = OpState::Dispatching;
+                    }
+                }
+                return None;
+            }
+            m.step_with(s, |m, step| m.stop(s, "harness_lost", "harness_lost", step));
+            None
+        })
+    }
+
+    /// The relay fails (row 30).
+    pub fn relay_fail(&mut self, s: &str) -> Effect {
+        self.call(|m| {
+            if m.attached(s, None).is_none() {
+                return Some("detached".to_owned());
+            }
+            m.step_with(s, |m, step| {
+                m.stop(s, "relay_failed", "session_stopped", step)
+            });
+            None
+        })
+    }
+
+    /// The instance reports the turn's result (rows 17, T2, T3 and T5).
+    pub fn turn_result(&mut self, s: &str, error: bool) -> Effect {
+        self.call(|m| {
+            if m.attached(s, None).is_none() {
+                return Some("detached".to_owned());
+            }
+            let Some(t) = m.live_turn(s) else {
+                m.harness_violation_inner(s);
+                return None;
+            };
+            m.end_turn(s, &t, error);
+            None
+        })
+    }
+
+    fn end_turn(&mut self, s: &str, t: &str, error: bool) {
+        let ops = self.turn_ops(t);
+        let unanswered: Vec<usize> = ops
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let o = &self.ops[i];
+                o.kind == Kind::N && o.state == OpState::Dispatching && o.sent
+            })
+            .collect();
+        if !unanswered.is_empty() && !self.has(Fault::NoStopOnMissingResult) {
+            // Row 17.
+            self.step_with(s, |m, step| {
+                for &op in &unanswered {
+                    step.push(format!(
+                        "op.outcome_unknown {} reason=no_result scope=local",
+                        m.ops[op].call
+                    ));
+                    m.ops[op].state = OpState::Unknown;
+                }
+                m.violation_records(s, step);
+                m.stop(s, "protocol_violation", "protocol_violation", step);
+            });
+            return;
+        }
+        let cancelling = self.turns[t].state == TurnState::Cancelling;
+        let reason = if cancelling {
+            if self.turns[t].cause == "limit" {
+                "limit"
+            } else {
+                "cancelled"
+            }
+        } else if error {
+            "failed"
+        } else {
+            "completed"
+        };
+        let before = self.snapshot(s);
+        let mut step = Vec::new();
+        let mut refused = Vec::new();
+        for op in ops {
+            let call = self.ops[op].call.clone();
+            match self.ops[op].state {
+                OpState::Proposed | OpState::Awaiting => {
+                    step.push(format!("op.cancelled {call} reason=turn_ended"));
+                    self.ops[op].state = OpState::Cancelled;
+                    refused.push(op);
+                }
+                OpState::Dispatching if self.queued(op) => {
+                    self.take_back(op);
+                    step.push(format!(
+                        "op.cancelled {call} reason=not_sent cause=turn_ended"
+                    ));
+                    self.ops[op].state = OpState::Cancelled;
+                    refused.push(op);
+                }
+                _ => {}
+            }
+        }
+        step.push(format!("turn.ended {t} reason={reason}"));
+        {
+            let turn = self.turns.get_mut(t).expect("turn");
+            turn.state = TurnState::Ended;
+            turn.reason = reason.to_owned();
+        }
+        self.bump(s);
+        let pending_stop = {
+            let sess = &self.sessions[s];
+            if sess.close_requested {
+                Some("close")
+            } else if sess.restart_requested {
+                Some("restart")
+            } else {
+                None
+            }
+        };
+        if let Some(cause) = pending_stop {
+            self.stop(s, cause, "session_stopped", &mut step);
+        }
+        let pos = self.commit(step);
+        self.stamp(s, pos, &before);
+        self.turns.get_mut(t).expect("turn").end_pos = pos;
+        for op in refused {
+            self.answer_refused(op, "cancelled");
+        }
+    }
+
+    // ----- approvals and acknowledgements --------------------------------
+
+    /// An approval answer (rows 6, 7, 8 and 11) for the operation of `call`.
+    /// It names `approval`, an approval ID; `None` names the one the
+    /// operation was raised with, as an owner answering the card does.
+    pub fn answer(&mut self, call: &str, approve: bool, approval: Option<u32>) -> Effect {
+        self.call(|m| {
+            let Some(op) = m.find_op(call) else {
+                return Some("stale".to_owned());
+            };
+            let raised = m.ops[op].approval;
+            let matching = approval.unwrap_or(raised) == raised;
+            let applies = m.ops[op].state == OpState::Awaiting
+                && (matching || m.has(Fault::MismatchedApprovalApplied))
+                && m.now < m.ops[op].expiry;
+            if !applies {
+                return Some("stale".to_owned());
+            }
+            if !approve {
+                let pos = m.commit(vec![format!("op.denied {call} reason=approver")]);
+                m.set_state(op, OpState::Denied, pos);
+                m.answer_refused(op, "approver");
+                return Some("ok".to_owned());
+            }
+            let valid = if m.has(Fault::ApprovalSkipsRevalidation) {
+                Ok(())
+            } else {
+                m.revalidate(op)
+            };
+            if valid.is_err() {
+                let pos = m.commit(vec![format!("op.denied {call} reason=stale_authority")]);
+                m.set_state(op, OpState::Denied, pos);
+                m.answer_refused(op, "stale_authority");
+                return Some("ok".to_owned());
+            }
+            let s = m.ops[op].session.clone();
+            let raised = m.ops[op].approval_pos;
+            let mut step = Vec::new();
+            let covers = m
+                .uncovered(&s)
+                .iter()
+                .any(|&i| m.at_risk(i).is_some_and(|p| p <= raised));
+            if covers {
+                step.push(format!("session.recovery_released {s} through={call}"));
+                m.sess(&s).release_pos = Some(raised);
+            }
+            m.dispatch(op, step);
+            Some("ok".to_owned())
+        })
+    }
+
+    /// The owner acknowledges an unknown outcome (row 19).
+    pub fn acknowledge(&mut self, call: &str) -> Effect {
+        self.call(|m| {
+            let Some(op) = m.find_op(call) else {
+                return Some("no_effect".to_owned());
+            };
+            if m.ops[op].state != OpState::Unknown {
+                return Some("no_effect".to_owned());
+            }
+            let pos = m.commit(vec![format!("op.unknown_acknowledged {call}")]);
+            m.set_state(op, OpState::Acknowledged, pos);
+            Some("ok".to_owned())
+        })
+    }
+
+    // ----- providers -----------------------------------------------------
+
+    /// A provider's result for an operation (rows 12, 18, 20, 20a, 27, 29).
+    pub fn provider_result(
+        &mut self,
+        provider: &str,
+        call: &str,
+        ok: bool,
+        digest: &str,
+    ) -> Effect {
+        self.call(|m| {
+            let Some(op) = m.find_op(call).filter(|&i| m.ops[i].kind == Kind::K) else {
+                m.provider_violation_inner(provider, None);
+                return None;
+            };
+            let named = m.ops[op].provider == provider;
+            match m.ops[op].state {
+                OpState::Dispatching if !named => m.provider_violation_inner(provider, None),
+                OpState::Dispatching if !m.ops[op].sent => {
+                    // Row 29: nothing was sent, so this cannot be true.
+                    m.take_back(op);
+                    let mut step = vec![format!(
+                        "op.cancelled {call} reason=not_sent cause=premature_result"
+                    )];
+                    m.provider_violation_record(provider, &mut step);
+                    let pos = m.commit(step);
+                    m.set_state(op, OpState::Cancelled, pos);
+                    m.answer_refused(op, "cancelled");
+                    m.disconnect_inner(provider);
+                }
+                OpState::Dispatching => {
+                    let state = if ok {
+                        OpState::Completed
+                    } else {
+                        OpState::Failed
+                    };
+                    let pos = m.commit(vec![format!("op.{} {call}", state.name())]);
+                    m.set_state(op, state, pos);
+                    m.ops[op].result = Some((!ok, digest.to_owned()));
+                    let s = m.ops[op].session.clone();
+                    let sess = &m.sessions[&s];
+                    let deliverable = sess.gate_open
+                        && m.ops[op].instance == sess.instance
+                        && m.ops[op].inband_open;
+                    if deliverable {
+                        m.ops[op].delivered = Some(false);
+                        m.enqueue(
+                            &s,
+                            Dest::Harness,
+                            format!("harness result {call}"),
+                            Some(op),
+                            ActionKind::Result,
+                        );
+                    } else {
+                        m.ops[op].delivered = Some(false);
+                    }
+                }
+                OpState::Unknown if named || m.has(Fault::ReconcileFromAnyProvider) => {
+                    let result = if ok { "completed" } else { "failed" };
+                    let state = if ok {
+                        OpState::Completed
+                    } else {
+                        OpState::Failed
+                    };
+                    let pos = m.commit(vec![format!("op.reconciled {call} result={result}")]);
+                    m.set_state(op, state, pos);
+                    m.ops[op].result = Some((!ok, digest.to_owned()));
+                }
+                OpState::Completed | OpState::Failed
+                    if named
+                        && m.ops[op].result == Some((!ok, digest.to_owned()))
+                        && !m.has(Fault::IdenticalRepeatIsViolation) =>
+                {
+                    m.count("repeat_result");
+                }
+                OpState::Acknowledged => m.count("late_result"),
+                OpState::Completed
+                | OpState::Failed
+                | OpState::Denied
+                | OpState::Cancelled
+                | OpState::Unknown
+                    if named || m.ops[op].state != OpState::Unknown =>
+                {
+                    // Rows 20 and 20a: a violation record, and nothing else.
+                    let mut step = Vec::new();
+                    m.provider_violation_record(provider, &mut step);
+                    m.commit(step);
+                }
+                _ => m.provider_violation_inner(provider, None),
+            }
+            None
+        })
+    }
+
+    fn provider_violation_record(&mut self, provider: &str, step: &mut Step) {
+        let epoch = self.epoch;
+        let per_connection = self.has(Fault::ViolationPerConnection);
+        let prov = self.providers.entry(provider.to_owned()).or_default();
+        if prov.violation_epoch == Some(epoch) && !per_connection {
+            self.count("violation_repeat");
+            return;
+        }
+        prov.violation_epoch = Some(epoch);
+        step.push(format!("protocol_violation sender=provider:{provider}"));
+    }
+
+    /// A provider breaks the protocol (section 3.7; row 13). `call` names the
+    /// operation the message was for, if it can be tied to one.
+    pub fn provider_violation(&mut self, provider: &str, call: Option<&str>) -> Effect {
+        self.call(|m| {
+            // Only an operation of this provider can be tied to its message;
+            // otherwise the message applies to all its operations (3.7).
+            let op = call
+                .and_then(|c| m.find_op(c))
+                .filter(|&i| m.ops[i].kind == Kind::K && m.ops[i].provider == provider);
+            m.provider_violation_inner(provider, op);
+            None
+        })
+    }
+
+    fn provider_violation_inner(&mut self, provider: &str, op: Option<usize>) {
+        let targets: Vec<usize> = match op {
+            Some(op) => vec![op],
+            None => (0..self.ops.len())
+                .filter(|&i| {
+                    let o = &self.ops[i];
+                    o.kind == Kind::K && o.provider == provider && o.epoch == self.epoch
+                })
+                .collect(),
+        };
+        let mut step = Vec::new();
+        let mut unknown = Vec::new();
+        for op in targets {
+            let o = &self.ops[op];
+            if o.state == OpState::Dispatching && o.sent {
+                let call = o.call.clone();
+                if self.has(Fault::ProtocolErrorIsFailure) {
+                    step.push(format!("op.failed {call}"));
+                    self.ops[op].state = OpState::Failed;
+                } else {
+                    step.push(format!(
+                        "op.outcome_unknown {call} reason=provider_protocol scope=external"
+                    ));
+                    self.ops[op].state = OpState::Unknown;
+                    unknown.push(op);
+                }
+            }
+        }
+        self.provider_violation_record(provider, &mut step);
+        let pos = self.commit(step);
+        for op in &unknown {
+            self.ops[*op].pos = pos;
+        }
+        for op in unknown {
+            self.tell_unknown(op);
+        }
+        self.disconnect_inner(provider);
+    }
+
+    fn tell_unknown(&mut self, op: usize) {
+        let s = self.ops[op].session.clone();
+        let call = self.ops[op].call.clone();
+        let sess = &self.sessions[&s];
+        if sess.gate_open && self.ops[op].instance == sess.instance && self.ops[op].inband_open {
+            self.harness_send(&s, format!("unknown {call}"));
+        }
+    }
+
+    /// A provider's connection is lost (row 29 for invokes still queued).
+    pub fn provider_disconnect(&mut self, provider: &str) -> Effect {
+        self.call(|m| {
+            m.disconnect_inner(provider);
+            None
+        })
+    }
+
+    fn disconnect_inner(&mut self, provider: &str) {
+        if let Some(p) = self.providers.get_mut(provider) {
+            p.connected = false;
+            p.stalled = false;
+            p.queries.clear();
+        }
+        let queued: Vec<usize> = (0..self.ops.len())
+            .filter(|&i| {
+                self.ops[i].provider == provider && self.ops[i].state == OpState::Dispatching
+            })
+            .filter(|&i| self.queued(i))
+            .collect();
+        for op in queued {
+            let call = self.ops[op].call.clone();
+            self.take_back(op);
+            let pos = self.commit(vec![format!(
+                "op.cancelled {call} reason=not_sent cause=connection_lost"
+            )]);
+            self.set_state(op, OpState::Cancelled, pos);
+            self.answer_refused(op, "cancelled");
+        }
+        // Queued requests to cancel for this provider are dropped with the
+        // connection.
+        for sess in self.sessions.values_mut() {
+            sess.queues.remove(&Dest::Provider(provider.to_owned()));
+        }
+    }
+
+    /// A provider connects again: it is asked about every operation it was
+    /// sent whose outcome is still open (rows 18 and 28; step R4).
+    pub fn provider_connect(&mut self, provider: &str) -> Effect {
+        self.call(|m| {
+            m.providers
+                .entry(provider.to_owned())
+                .or_default()
+                .connected = true;
+            // The queries wait for the provider to read, like any action.
+            let queries: Vec<String> = m
+                .ops
+                .iter()
+                .filter(|o| {
+                    o.provider == provider
+                        && o.sent
+                        && matches!(o.state, OpState::Dispatching | OpState::Unknown)
+                })
+                .map(|o| format!("{provider} query {}", o.call))
+                .collect();
+            m.providers
+                .get_mut(provider)
+                .expect("provider")
+                .queries
+                .extend(queries);
+            None
+        })
+    }
+
+    /// A provider stops or starts reading (its gate queue holds or drains).
+    pub fn provider_reading(&mut self, provider: &str, reading: bool) -> Effect {
+        self.call(|m| {
+            m.providers.entry(provider.to_owned()).or_default().stalled = !reading;
+            None
+        })
+    }
+
+    /// The harness stops or starts reading.
+    pub fn harness_reading(&mut self, s: &str, reading: bool) -> Effect {
+        self.call(|m| {
+            if let Some(sess) = m.sessions.get_mut(s) {
+                sess.harness_stalled = !reading;
+            }
+            None
+        })
+    }
+
+    /// A provider's answer to `provider.query` (row 28).
+    pub fn query_answer(&mut self, call: &str, answer: &str) -> Effect {
+        self.call(|m| {
+            let Some(op) = m.find_op(call) else {
+                return Some("unknown_operation".to_owned());
+            };
+            if m.ops[op].state != OpState::Unknown {
+                m.count("query_answer_ignored");
+                return None;
+            }
+            if m.ops[op].queries >= m.cfg.query_answers && !m.has(Fault::QueryAnswersUnbounded) {
+                m.count("query_answer_over_limit");
+                return None;
+            }
+            m.ops[op].queries += 1;
+            m.commit(vec![format!("op.query_answer {call} answer={answer}")]);
+            None
+        })
+    }
+
+    // ----- the clock -----------------------------------------------------
+
+    /// Advance the judge's clock by `ms`, firing every deadline that passes,
+    /// in time order.
+    pub fn advance(&mut self, ms: u64) -> Effect {
+        self.call(|m| {
+            let target = m.now + ms;
+            while let Some((due, timer)) = m.next_timer(target) {
+                m.tick_native(due - m.now);
+                m.now = due;
+                m.fire(timer);
+                m.flush();
+            }
+            m.tick_native(target - m.now);
+            m.now = target;
+            None
+        })
+    }
+
+    fn native_clock_runs(&self, op: usize) -> bool {
+        let o = &self.ops[op];
+        let tool_runs = o.kind == Kind::N
+            && o.state == OpState::Dispatching
+            && o.sent
+            && o.class != Class::Subagent
+            && self
+                .turns
+                .get(&o.turn)
+                .is_some_and(|t| t.state == TurnState::Running);
+        let approval_pending = self
+            .session_ops(&o.session)
+            .iter()
+            .any(|&i| self.ops[i].state == OpState::Awaiting);
+        tool_runs && (!approval_pending || self.has(Fault::NativeClockRunsDuringApproval))
+    }
+
+    fn tick_native(&mut self, dt: u64) {
+        for op in 0..self.ops.len() {
+            if self.native_clock_runs(op) {
+                self.ops[op].native_elapsed += dt;
+            }
+        }
+    }
+
+    fn next_timer(&self, limit: u64) -> Option<(u64, Timer)> {
+        let mut best: Option<(u64, Timer)> = None;
+        let mut consider = |due: u64, timer: Timer| {
+            if due <= limit && best.as_ref().is_none_or(|(d, _)| due < *d) {
+                best = Some((due, timer));
+            }
+        };
+        for (i, o) in self.ops.iter().enumerate() {
+            match o.state {
+                OpState::Awaiting => consider(o.expiry, Timer::Approval(i)),
+                OpState::Dispatching if o.kind == Kind::K => {
+                    consider(
+                        o.dispatched_at + self.cfg.provider_deadline,
+                        Timer::Provider(i),
+                    );
+                }
+                OpState::Dispatching if self.native_clock_runs(i) => {
+                    let left = self.cfg.native_deadline.saturating_sub(o.native_elapsed);
+                    consider(self.now + left, Timer::Native(i));
+                }
+                _ => {}
+            }
+        }
+        for (t, turn) in &self.turns {
+            if turn.state == TurnState::Cancelling {
+                consider(turn.cancel_due, Timer::Cancel(t.clone()));
+            }
+        }
+        for (s, sess) in &self.sessions {
+            if sess.state == SessionState::Opening {
+                consider(sess.launch_due, Timer::Launch(s.clone()));
+            }
+        }
+        best
+    }
+
+    fn fire(&mut self, timer: Timer) {
+        match timer {
+            Timer::Approval(op) => {
+                // Row 9.
+                let call = self.ops[op].call.clone();
+                let pos = self.commit(vec![format!("op.denied {call} reason=expired")]);
+                self.set_state(op, OpState::Denied, pos);
+                self.answer_refused(op, "expired");
+            }
+            Timer::Provider(op) => {
+                let call = self.ops[op].call.clone();
+                if self.queued(op) && !self.has(Fault::QueuedInvokeLeavesAfterDeadline) {
+                    // Row 29.
+                    self.take_back(op);
+                    let pos = self.commit(vec![format!(
+                        "op.cancelled {call} reason=not_sent cause=deadline"
+                    )]);
+                    self.set_state(op, OpState::Cancelled, pos);
+                    self.answer_refused(op, "cancelled");
+                } else {
+                    // Row 13.
+                    let pos = self.commit(vec![format!(
+                        "op.outcome_unknown {call} reason=timeout scope=external"
+                    )]);
+                    self.set_state(op, OpState::Unknown, pos);
+                    self.tell_unknown(op);
+                }
+            }
+            Timer::Native(op) => {
+                // Row 23.
+                let s = self.ops[op].session.clone();
+                let t = self.ops[op].turn.clone();
+                self.begin_cancel(&s, &t, "op_deadline", Vec::new());
+            }
+            Timer::Cancel(t) => {
+                // Rows T6 and 16a.
+                let s = self.turns[&t].session.clone();
+                let reason = if self.turns[&t].cause == "limit" {
+                    "limit"
+                } else {
+                    "cancelled"
+                };
+                self.step_with(&s, |m, step| {
+                    step.push(format!("turn.ended {t} reason={reason}"));
+                    let turn = m.turns.get_mut(&t).expect("turn");
+                    turn.state = TurnState::Ended;
+                    turn.reason = reason.to_owned();
+                    m.stop(&s, "cancel_deadline", "no_result", step);
+                });
+            }
+            Timer::Launch(s) => {
+                self.step_with(&s, |m, step| {
+                    m.stop(&s, "launch_deadline", "session_stopped", step)
+                });
+            }
+        }
+    }
+
+    // ----- observation ---------------------------------------------------
+
+    /// The log's steps since the last call, each a list of records.
+    pub fn take_log(&mut self) -> Vec<Vec<String>> {
+        // The order of records inside one durable step is not specified, so
+        // they are compared as a sorted list.
+        let out = self.log[self.log_read..]
+            .iter()
+            .map(|step| {
+                let mut step = step.clone();
+                step.sort();
+                step
+            })
+            .collect();
+        self.log_read = self.log.len();
+        out
+    }
+
+    /// An operation's state and, for a refusal or an unknown outcome, the
+    /// reason its last record gave.
+    pub fn op_state(&self, call: &str) -> Option<OpState> {
+        self.find_op(call).map(|op| self.ops[op].state)
+    }
+
+    /// A session's state.
+    pub fn session_state(&self, s: &str) -> Option<SessionState> {
+        self.session(s).map(|x| x.state)
+    }
+
+    /// A session's revision.
+    pub fn session_revision(&self, s: &str) -> Option<u64> {
+        self.session(s).map(|x| x.revision)
+    }
+
+    /// A turn's state and end reason.
+    pub fn turn_state(&self, t: &str) -> Option<(TurnState, String)> {
+        self.turns.get(t).map(|x| (x.state, x.reason.clone()))
+    }
+
+    /// Whether the session has a recovery hold (section 5), and the calls of
+    /// the operations it shows.
+    pub fn hold(&self, s: &str) -> Vec<String> {
+        if !self.sessions.contains_key(s) {
+            return Vec::new();
+        }
+        self.uncovered(s)
+            .into_iter()
+            .map(|i| self.ops[i].call.clone())
+            .collect()
+    }
+
+    /// The in-memory counters (counted, not recorded).
+    pub fn counter(&self, what: &str) -> u64 {
+        self.counters.get(what).copied().unwrap_or(0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Policy {
+    Allow,
+    Ask,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Allow,
+    Ask,
+    Hold,
+    Deny,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Timer {
+    Approval(usize),
+    Provider(usize),
+    Native(usize),
+    Cancel(String),
+    Launch(String),
+}

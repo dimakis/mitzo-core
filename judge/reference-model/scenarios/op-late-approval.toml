@@ -1,0 +1,39 @@
+format = 1
+id = "op-late-approval"
+row = "11"
+title = "An approval after expiry returns stale and dispatches nothing"
+
+[[step]]
+action = "config"
+input = { approval_expiry = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = { sent = ["harness deny c1 hook expired"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "denied" }

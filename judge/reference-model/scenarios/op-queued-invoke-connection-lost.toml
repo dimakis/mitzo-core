@@ -1,0 +1,29 @@
+format = 1
+id = "op-queued-invoke-connection-lost"
+row = "29"
+title = "An invoke still queued when the provider's connection is lost is cancelled not_sent"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "provider.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "provider.disconnect"
+expect = { sent = ["harness not_run c1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.cancelled c1 reason=not_sent cause=connection_lost"]] }

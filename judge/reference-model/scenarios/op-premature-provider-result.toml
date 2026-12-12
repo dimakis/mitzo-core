@@ -1,0 +1,30 @@
+format = 1
+id = "op-premature-provider-result"
+row = "29"
+title = "A provider result for an invoke that never left is a violation, and the invoke is taken back"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "provider.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = { sent = ["harness not_run c1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.cancelled c1 reason=not_sent cause=premature_result", "protocol_violation sender=provider:mitzo"]] }

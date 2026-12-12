@@ -1,0 +1,24 @@
+# The reference model of the operation transition table. It lives under the
+# protected judge/ path and is a member of the judge runner's workspace, so CI's
+# judge runner step formats, lints and tests it, and the candidate never builds
+# or links it.
+[package]
+name = "mitzo-judge-model"
+description = "Executable reference model of the kernel's operation transition table, driven through the judge's Adapter trait"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/dimakis/mitzo-core"
+publish = false
+workspace = "../runner"
+
+[dependencies]
+mitzo-judge-runner = { path = "../runner" }
+toml = "1"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

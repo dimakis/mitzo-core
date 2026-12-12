@@ -1,0 +1,25 @@
+format = 1
+id = "op-refused-unknown-tool"
+row = "1a"
+title = "A tool the manifest does not name is denied and creates no operation"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mcp__other__thing", via = "hook" }
+expect = { sent = ["harness deny c1 hook unknown_tool"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "none" }

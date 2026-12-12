@@ -1,0 +1,49 @@
+format = 1
+id = "op-contradicting-repeat-is-violation"
+row = "20"
+title = "A different result for a finished operation is one violation record for the instance, and the state is unchanged"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", digest = "a" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", digest = "b" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["protocol_violation sender=harness:s1#1"]] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", digest = "c" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "completed" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }

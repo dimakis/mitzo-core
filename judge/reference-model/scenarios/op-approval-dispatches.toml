@@ -1,0 +1,30 @@
+format = 1
+id = "op-approval-dispatches"
+row = "6"
+title = "An owner's approval dispatches the operation"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.dispatching c1"]] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }

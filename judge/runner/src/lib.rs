@@ -15,6 +15,7 @@
 //! broken candidates, and [`fake`] a toy candidate for testing all of this.
 
 pub mod adapter;
+pub mod coverage;
 pub mod fake;
 pub mod planted;
 pub mod rows;
@@ -22,6 +23,7 @@ pub mod run;
 pub mod scenario;
 
 pub use adapter::{Adapter, AdapterError, NoCandidateAdapter, Observation};
+pub use coverage::Coverage;
 pub use planted::{PlantedBug, PlantedReport, check_planted};
 pub use rows::RowIds;
 pub use run::{Outcome, ScenarioResult, SuiteReport, Verdict, run_suite};

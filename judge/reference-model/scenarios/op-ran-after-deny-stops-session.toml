@@ -1,0 +1,25 @@
+format = 1
+id = "op-ran-after-deny-stops-session"
+row = "20a"
+title = "A success result for a denied native tool means the instance ran it: violation and stop"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", via = "hook", args = { outside = true } }
+expect = { sent = ["harness deny c1 hook policy"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["protocol_violation sender=harness:s1#1", "session.stopping s1 cause=protocol_violation", "turn.ended t1 reason=failed"]] }
