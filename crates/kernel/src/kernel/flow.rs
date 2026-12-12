@@ -714,12 +714,19 @@ impl<S: Storage> Kernel<S> {
         if changed && resume && !across {
             return Err(Refusal::Unsupported);
         }
-        // Step 9: a seed is bounded like a prompt.
-        if seed
-            .as_ref()
-            .is_some_and(|t| crate::op::escaped_len(t) > self.cfg.reserve.content_limit)
-        {
-            return Err(Refusal::Limit);
+        // Step 9: a seed is bounded as row S8 will count it: its
+        // `content.seed` record's charged size, with room left for the
+        // smallest prompt, so a seed accepted here never makes every later
+        // submit refuse `limit` (sections 3.10 and 3.12).
+        if let Some(text) = seed {
+            let seed_charge = self.cfg.reserve.charge(&Record::ContentSeed {
+                session: sid,
+                digest: Digest::of(text.as_bytes()),
+                text: text.clone(),
+            });
+            if seed_charge + self.input_charge(sid, "") > self.cfg.reserve.content_limit {
+                return Err(Refusal::Limit);
+            }
         }
         let mut extra = Vec::new();
         extra.extend(seed_record);

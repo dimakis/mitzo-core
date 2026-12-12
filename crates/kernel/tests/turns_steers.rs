@@ -1189,3 +1189,102 @@ fn row_t10a_started_inputs_stay_bounded_and_an_unknown_one_is_a_violation() {
     assert_eq!(rig.session(s).state, SessionState::Stopping);
     assert_eq!(rig.kernel.started_inputs(), 0);
 }
+
+/// CEN-829E4729C914: a taken steer's text becomes part of its turn's input
+/// and counts against that turn's content limit (row T9a); taken steers that
+/// pass it cancel the turn (`content_limit`), and it ends `limit`.
+#[test]
+fn row_t9a_taken_steers_count_against_their_turn_and_passing_the_limit_ends_it() {
+    let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        let mut m = test_manifest(true);
+        m.capabilities.steering = true;
+        c.manifests.insert(HARNESS.to_owned(), m);
+        c.reserve.content_limit = 8 * 1024;
+    });
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let text = "s".repeat(3 * 1024);
+    for i in 0..3 {
+        let before = rig.kernel.state().turns[&t].content;
+        let st = steer(&mut rig, s, t, &text);
+        // Admitted: counted against no turn yet.
+        assert_eq!(rig.kernel.state().turns[&t].content, before, "steer {i}");
+        rig.ev(s, HarnessEvent::InputQueued { input: st });
+        rig.ev(s, HarnessEvent::InputCompleted { input: st });
+        assert_eq!(steer_state(&rig, st), SteerState::Taken);
+        if rig.turn_state(t) != TurnState::Running {
+            break;
+        }
+        assert_eq!(
+            rig.kernel.state().turns[&t].content,
+            before + rig.kernel.state().steers[&st].content
+        );
+    }
+    assert!(matches!(
+        rig.turn_state(t),
+        TurnState::Cancelling {
+            cause: TurnCancelCause::Limit,
+            ..
+        }
+    ));
+    rig.turn_result(s, t, true);
+    assert_eq!(
+        rig.turn_state(t),
+        TurnState::Ended {
+            reason: TurnEndReason::Limit
+        }
+    );
+    assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
+}
+
+/// CEN-5BBCAAB7FFC6: a restart's seed is bounded as row S8 counts it, at
+/// its record's charged size with room for the smallest prompt. A seed the
+/// restart accepts never makes a minimal submit refuse `limit`; one too
+/// large is refused at the restart.
+#[test]
+fn a_restarts_seed_is_bounded_as_the_reopen_counts_it() {
+    const SMALL: u64 = 8 * 1024;
+    let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        c.reserve.content_limit = SMALL;
+    });
+    let s = rig.open_ready();
+    let seed_of = |len: usize| "q".repeat(len);
+    let counted = |len: usize| {
+        let text = seed_of(len);
+        charge(&Record::ContentSeed {
+            session: s,
+            digest: mitzo_kernel::record::Digest::of(text.as_bytes()),
+            text,
+        }) + charge(&Record::ContentInput {
+            session: s,
+            turn: TurnId(0),
+            text: String::new(),
+        })
+    };
+    let mut len = SMALL as usize;
+    while counted(len) > SMALL {
+        len -= 1;
+    }
+    // One byte more needs more room than the limit leaves.
+    let mut over = len + 1;
+    while counted(over) <= SMALL {
+        over += 1;
+    }
+    assert_eq!(
+        rig.send(
+            json!({"method": "session.restart", "session": s, "expect": rig.rev(s),
+            "start": "fresh", "seed": seed_of(over)})
+        ),
+        Err(Refusal::Limit)
+    );
+    receipt(rig.send(
+        json!({"method": "session.restart", "session": s, "expect": rig.rev(s),
+        "start": "fresh", "seed": seed_of(len)}),
+    ));
+    let i = rig.instance(s);
+    rig.kernel
+        .containment_returned(s, i, ContainOutcome::Quiesced, rig.now)
+        .unwrap();
+    receipt(submit(&mut rig, s, json!({"prompt": ""})));
+    assert!(rig.session(s).turn.is_some());
+}

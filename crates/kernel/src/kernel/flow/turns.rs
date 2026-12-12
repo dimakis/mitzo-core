@@ -434,9 +434,11 @@ impl<S: Storage> Kernel<S> {
         if count >= self.cfg.max_steers_per_turn {
             return Err(Refusal::Limit);
         }
-        // A steer's content is counted against the turn it may become (row
-        // T10), at its record's charged size (sections 3.10 and 3.12).
-        // Interim, see r21 question: the note does not say which turn's.
+        // A steer's content counts once, against the turn whose input it
+        // becomes: the turn it steers when taken (row T9a), or the turn it
+        // becomes (row T10), at its record's charged size (sections 3.10 and
+        // 3.12). Alone it must fit a turn's limit. Interim, see r21
+        // question: the note does not say which turn's.
         let charge = self.cfg.reserve.charge(&Record::ContentSteer {
             session: sid,
             steer: TurnId(0),
@@ -705,6 +707,7 @@ impl<S: Storage> Kernel<S> {
                         })
                 });
                 if taken {
+                    let turn = self.state.steers[&input].turn;
                     self.commit(
                         vec![Record::SteerTaken {
                             session: sid,
@@ -712,6 +715,11 @@ impl<S: Storage> Kernel<S> {
                         }],
                         now,
                     )?;
+                    // A taken steer's text is now part of its turn's input:
+                    // it counts against that turn's content limit, once, and
+                    // passing it cancels the turn as other content does
+                    // (CEN-829E4729C914).
+                    self.content_check(sid, turn, now)?;
                 } else {
                     count(self, "completed_counted", Some(input));
                 }
@@ -859,7 +867,7 @@ impl<S: Storage> Kernel<S> {
 impl<S: Storage> Kernel<S> {
     /// What a turn's `content.input` with `prompt` is charged (section
     /// 3.10). A turn's identifier has a fixed width, so any stands in.
-    fn input_charge(&self, sid: SessionId, prompt: &str) -> u64 {
+    pub(in crate::kernel) fn input_charge(&self, sid: SessionId, prompt: &str) -> u64 {
         self.cfg.reserve.charge(&Record::ContentInput {
             session: sid,
             turn: TurnId(0),
