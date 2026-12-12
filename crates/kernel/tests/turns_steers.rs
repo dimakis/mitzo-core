@@ -345,25 +345,57 @@ fn content_limit_output_over_the_limit_cancels_the_turn_and_it_ends_limit() {
 }
 
 // Sections 3.10 and 3.12 (`turn.content`): tool calls, tool results, usage
-// and compaction count against the content limit too, by the same escaped
-// size as inputs, seeds, steers and output.
+// and compaction count against the content limit too. Every content record
+// is counted at the size the reserve charges for it, so the limit also
+// bounds each record's overhead (CEN-2D0E09F43E38).
 
 const LIMIT: u64 = 1 << 20;
 
-/// A running turn whose content is `room` short of the limit.
+/// What the kernel charges for `record`: `record_size` of its encoded
+/// length plus this owner's step framing.
+fn charge(record: &Record) -> u64 {
+    let cfg = mitzo_kernel::reserve::ReserveConfig {
+        step_framing: mitzo_kernel::Step::framing(&mitzo_kernel::ids::OwnerId::new(common::OWNER)),
+        ..Default::default()
+    };
+    cfg.charge(record)
+}
+
+fn output(s: SessionId, t: TurnId, kind: ContentKind, text: &str) -> Record {
+    Record::ContentOutput {
+        session: s,
+        turn: t,
+        kind,
+        text: text.to_owned(),
+    }
+}
+
+/// A running turn whose content is at least `room` and less than `room`
+/// plus one alignment step short of the limit.
 fn turn_with_room(room: u64) -> (Rig, SessionId, TurnId) {
     let mut rig = Rig::new();
     let s = rig.open_ready();
     let t = rig.turn(s, "x");
     let used = rig.kernel.state().turns[&t].content;
+    let target = LIMIT - room;
+    let at = |len: usize| used + charge(&output(s, t, ContentKind::Output, &"a".repeat(len)));
+    let mut len = (target - used) as usize;
+    len -= (at(len) - target) as usize;
+    while at(len) > target {
+        len -= 1;
+    }
     rig.ev(
         s,
         HarnessEvent::Content {
             kind: ContentKind::Output,
-            text: "a".repeat((LIMIT - used - room) as usize),
+            text: "a".repeat(len),
         },
     );
-    assert_eq!(rig.kernel.state().turns[&t].content, LIMIT - room);
+    let content = rig.kernel.state().turns[&t].content;
+    assert!(
+        content <= LIMIT - room && content + 16 > LIMIT - room,
+        "{content}"
+    );
     (rig, s, t)
 }
 
@@ -408,12 +440,11 @@ fn content_limit_a_tool_result_over_the_limit_ends_the_turn_limit() {
 }
 
 #[test]
-fn content_limit_a_tool_result_just_under_the_limit_does_not() {
+fn content_limit_a_tool_result_within_the_limit_does_not() {
     let (mut rig, s, t) = turn_with_room(4_000);
     rig.hook(s, "c1", "Bash");
-    let left = LIMIT - rig.kernel.state().turns[&t].content;
-    tool_result(&mut rig, s, "c1", left);
-    assert_eq!(rig.kernel.state().turns[&t].content, LIMIT);
+    tool_result(&mut rig, s, "c1", 1_000);
+    assert!(rig.kernel.state().turns[&t].content <= LIMIT);
     assert_eq!(rig.turn_state(t), TurnState::Running);
 }
 
@@ -446,7 +477,8 @@ fn content_limit_usage_over_the_limit_ends_the_turn_limit() {
 
 #[test]
 fn content_limit_usage_and_compaction_under_the_limit_are_recorded_and_counted() {
-    let (mut rig, s, t) = turn_with_room(100);
+    let (mut rig, s, t) = turn_with_room(4_000);
+    let before = rig.kernel.state().turns[&t].content;
     for kind in [ContentKind::Usage, ContentKind::Compaction] {
         rig.ev(
             s,
@@ -456,7 +488,9 @@ fn content_limit_usage_and_compaction_under_the_limit_are_recorded_and_counted()
             },
         );
     }
-    assert_eq!(rig.kernel.state().turns[&t].content, LIMIT);
+    let counted = charge(&output(s, t, ContentKind::Usage, &"u".repeat(50)))
+        + charge(&output(s, t, ContentKind::Compaction, &"u".repeat(50)));
+    assert_eq!(rig.kernel.state().turns[&t].content, before + counted);
     assert_eq!(rig.turn_state(t), TurnState::Running);
     let kinds: Vec<ContentKind> = rig
         .events
@@ -499,6 +533,47 @@ fn content_limit_a_tool_call_over_the_limit_is_cancelled_with_its_turn() {
     assert!(cancelled_for_limit(&rig, t));
     assert_eq!(rig.allows("big"), 0);
     assert_eq!(rig.denies("big"), 1);
+}
+
+/// CEN-2D0E09F43E38 and CEN-578052E9A932: a stream of many empty and
+/// small content events cannot overdraw the reserve. Each record is counted
+/// at its charged size, so the stream reaches the limit, the turn ends
+/// `limit`, and nothing is charged beyond the turn's allowance.
+#[test]
+fn content_limit_many_empty_and_small_content_events_never_overdraw_the_reserve() {
+    let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        c.reserve.content_limit = 16 * 1024;
+    });
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let mut events = 0;
+    while rig.turn_state(t) == TurnState::Running {
+        let text = if events % 2 == 0 {
+            String::new()
+        } else {
+            "a".into()
+        };
+        rig.ev(
+            s,
+            HarnessEvent::Content {
+                kind: ContentKind::Output,
+                text,
+            },
+        );
+        events += 1;
+        assert!(events < 10_000, "the limit never bounded the stream");
+        assert_eq!(rig.kernel.state().ledger.overdrawn(), 0, "after {events}");
+    }
+    assert!(cancelled_for_limit(&rig, t));
+    assert!(rig.kernel.state().turns[&t].content <= 16 * 1024);
+    rig.turn_result(s, t, true);
+    assert_eq!(
+        rig.turn_state(t),
+        TurnState::Ended {
+            reason: TurnEndReason::Limit
+        }
+    );
+    assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
 }
 
 // ---- Row T9 and its refusals --------------------------------------------------
@@ -1020,4 +1095,97 @@ fn step_3_a_steer_to_an_unreachable_session_is_forbidden_before_it_is_judged() {
         Err(Refusal::Stale)
     );
     let _ = tn;
+}
+
+/// CEN-578052E9A932: at row T10, if the store cannot pay for the new turn's
+/// allowance, the instance is ended (`steer_unresolved`) instead, and the
+/// steer is discarded as left over.
+#[test]
+fn row_t10_a_steers_turn_that_cannot_be_paid_for_ends_the_instance() {
+    let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        let mut m = test_manifest(true);
+        m.capabilities.steering = true;
+        c.manifests.insert(HARNESS.to_owned(), m);
+        c.capacity = 3 << 20;
+    });
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let st = steer(&mut rig, s, t, "next");
+    rig.ev(s, HarnessEvent::InputQueued { input: st });
+    // The old turn spends much of its allowance on output, so what its end
+    // gives back is less than a whole turn's allowance; then fill the store.
+    rig.ev(
+        s,
+        HarnessEvent::Content {
+            kind: ContentKind::Output,
+            text: "a".repeat(512 * 1024),
+        },
+    );
+    let mut n = 1u64;
+    loop {
+        match rig.send(json!({"method": "budget.set_cap", "value": n})) {
+            Ok(Answer::Admitted(_)) => n += 1,
+            Err(Refusal::Capacity) => break,
+            other => panic!("{other:?}"),
+        }
+        assert!(n < 100_000, "the store never filled");
+    }
+    rig.turn_result(s, t, false);
+    assert!(records(&rig).contains(&Record::SessionStopping {
+        session: s,
+        cause: StopCause::SteerUnresolved
+    }));
+    assert_eq!(
+        steer_state(&rig, st),
+        SteerState::Discarded {
+            cause: DiscardCause::LeftOver
+        }
+    );
+    assert!(!rig.kernel.state().turns.contains_key(&st));
+    assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
+}
+
+/// CEN-8D5E8EB26285: a steer's content is counted once, against the turn it
+/// becomes (row T10), and not against the turn it steered.
+#[test]
+fn row_t10_a_steers_content_counts_against_the_turn_it_becomes() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    let before = rig.kernel.state().turns[&t].content;
+    let st = steer(&mut rig, s, t, "the next thing to do");
+    assert_eq!(rig.kernel.state().turns[&t].content, before);
+    let counted = rig.kernel.state().steers[&st].content;
+    assert!(counted > 0);
+    rig.ev(s, HarnessEvent::InputQueued { input: st });
+    rig.turn_result(s, t, false);
+    assert_eq!(rig.session(s).turn, Some(st));
+    assert_eq!(rig.kernel.state().turns[&st].content, counted);
+}
+
+/// CEN-BC41050A7E7E: the inputs remembered as started are the session's
+/// own turn and pending steers, forgotten when they end; an input the
+/// session does not have is a message outside the protocol.
+#[test]
+fn row_t10a_started_inputs_stay_bounded_and_an_unknown_one_is_a_violation() {
+    let mut rig = steering();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "x");
+    for _ in 0..50 {
+        rig.ev(s, HarnessEvent::InputStarted { input: t });
+    }
+    assert_eq!(rig.kernel.started_inputs(), 1);
+    rig.turn_result(s, t, false);
+    assert_eq!(rig.kernel.started_inputs(), 0);
+    let t2 = rig.turn(s, "y");
+    rig.ev(s, HarnessEvent::InputStarted { input: t2 });
+    assert_eq!(rig.kernel.started_inputs(), 1);
+    rig.ev(
+        s,
+        HarnessEvent::InputStarted {
+            input: TurnId(0x1234),
+        },
+    );
+    assert_eq!(rig.session(s).state, SessionState::Stopping);
+    assert_eq!(rig.kernel.started_inputs(), 0);
 }

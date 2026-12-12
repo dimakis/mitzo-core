@@ -224,7 +224,7 @@ pub struct Kernel<S: Storage> {
     /// Row T10a: the input each session's instance reported started last.
     last_started: BTreeMap<SessionId, TurnId>,
     /// Row T10a: inputs reported started.
-    started_inputs: BTreeSet<TurnId>,
+    started_inputs: BTreeMap<TurnId, SessionId>,
     /// Providers connected now, with their current connection.
     connected: BTreeMap<ProviderName, ConnectionId>,
     /// The connection each invoke left on (row 13).
@@ -308,7 +308,7 @@ impl<S: Storage + Clone> Kernel<S> {
             connected: BTreeMap::new(),
             steer_queued: BTreeSet::new(),
             last_started: BTreeMap::new(),
-            started_inputs: BTreeSet::new(),
+            started_inputs: BTreeMap::new(),
             sent_on: BTreeMap::new(),
             _lock: lock,
         };
@@ -378,6 +378,12 @@ impl<S: Storage> Kernel<S> {
         self.state
             .ledger
             .held(&self.cfg.reserve, self.state.live_sessions())
+    }
+
+    /// Row T10a: how many inputs are remembered as reported started. Bounded
+    /// by the sessions' running turns and pending steers.
+    pub fn started_inputs(&self) -> usize {
+        self.started_inputs.len()
     }
 
     /// What was counted rather than recorded, in order.
