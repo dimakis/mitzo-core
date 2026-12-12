@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod turns;
+
 use mitzo_journal::Storage;
 
 use super::{Diagnostic, Kernel, bounded};
@@ -102,12 +104,17 @@ impl<S: Storage> Kernel<S> {
             return;
         };
         let left = gate.pump(sid, self.transport.as_mut(), only);
+        let steers = gate.take_left_steers();
         for op in left {
             if let Some(p) = self.state.ops.get(&op).and_then(|o| o.provider.clone())
                 && let Some(c) = self.connected.get(&p)
             {
                 self.sent_on.insert(op, *c);
             }
+        }
+        // Row T9: a steer that left the gate is recorded written.
+        if !steers.is_empty() {
+            self.steers_written(sid, steers);
         }
     }
 
@@ -373,6 +380,8 @@ impl<S: Storage> Kernel<S> {
                 reason,
             });
         }
+        // Row S4: every steer with no outcome gets one in the same step.
+        records.extend(self.stop_steer_records(sid, cause));
         records.push(Record::SessionStopping {
             session: sid,
             cause,
@@ -417,6 +426,18 @@ impl<S: Storage> Kernel<S> {
             self.inband_open.remove(op);
             self.seen.remove(op);
         }
+        let steers: Vec<TurnId> = self
+            .state
+            .steers
+            .values()
+            .filter(|st| st.session == sid)
+            .map(|st| st.id)
+            .collect();
+        for st in steers {
+            self.steer_queued.remove(&st);
+        }
+        self.last_started.remove(&sid);
+        self.started_inputs.retain(|_, s| *s != sid);
         // The instance is detached: nothing more is read from it.
         self.answered.retain(|(s, _), _| *s != sid);
         if let Some(g) = self.gates.get_mut(&sid) {
@@ -488,10 +509,14 @@ impl<S: Storage> Kernel<S> {
             );
         }
         let (gone_records, gone) = self.gone(&self.turn_ops(turn), CancelCause::TurnCancelled);
+        // Row T9: a steer still queued is taken back in the cancel's step.
+        let (undelivered, taken_back) = self.undelivered_steers(turn);
         let mut records = pre;
         records.push(cancelling);
         records.extend(gone_records);
+        records.extend(undelivered);
         self.commit(records, now)?;
+        self.take_back_steers(sid, &taken_back);
         self.after_gone(sid, gone, Some(turn));
         Ok(())
     }
@@ -689,12 +714,19 @@ impl<S: Storage> Kernel<S> {
         if changed && resume && !across {
             return Err(Refusal::Unsupported);
         }
-        // Step 9: a seed is bounded like a prompt.
-        if seed
-            .as_ref()
-            .is_some_and(|t| crate::op::escaped_len(t) > self.cfg.reserve.content_limit)
-        {
-            return Err(Refusal::Limit);
+        // Step 9: a seed is bounded as row S8 will count it: its
+        // `content.seed` record's charged size, with room left for the
+        // smallest prompt, so a seed accepted here never makes every later
+        // submit refuse `limit` (sections 3.10 and 3.12).
+        if let Some(text) = seed {
+            let seed_charge = self.cfg.reserve.charge(&Record::ContentSeed {
+                session: sid,
+                digest: Digest::of(text.as_bytes()),
+                text: text.clone(),
+            });
+            if seed_charge + self.input_charge(sid, "") > self.cfg.reserve.content_limit {
+                return Err(Refusal::Limit);
+            }
         }
         let mut extra = Vec::new();
         extra.extend(seed_record);
@@ -741,17 +773,23 @@ impl<S: Storage> Kernel<S> {
                 seed,
                 operation,
                 ..
-            } => {
-                // Interim, see r21 question: an owner's start kind or seed
-                // patches the launch a submit to a quiesced session causes
-                // (row S8, a later slice). On a session it does not reopen it
-                // has nothing to apply to, and is refused as not fitting.
-                if start.is_some() || seed.is_some() {
-                    return Err(Refusal::Invalid);
-                }
-                let origin = self.origin(caller, *session, *operation)?;
-                self.submit(*session, prompt, origin, receipt, now)?
-            }
+            } => self.submit_turn(
+                caller,
+                *session,
+                prompt,
+                *start,
+                seed.as_deref(),
+                *operation,
+                receipt,
+                now,
+            )?,
+            Command::SteerTurn {
+                session,
+                turn,
+                text,
+                operation,
+                ..
+            } => self.steer(caller, *session, *turn, text, *operation, receipt, now)?,
             Command::CancelTurn { session, turn } => {
                 if !self.cancel(*session, *turn, receipt, now)? {
                     return Ok(Answer::NoEffect);
@@ -858,78 +896,6 @@ impl<S: Storage> Kernel<S> {
             .is_some_and(|sessions| sessions.contains(&target))
     }
 
-    /// Row T1 (an open session only; row S8's reopen is a later slice).
-    fn submit(
-        &mut self,
-        sid: SessionId,
-        prompt: &str,
-        origin: Origin,
-        receipt: Record,
-        now: u64,
-    ) -> Result<(), Refusal> {
-        let Some(s) = self.state.sessions.get(&sid) else {
-            return Err(Refusal::Invalid);
-        };
-        // Step 7, by the command table (rule `CMD-submit`).
-        match s.state {
-            SessionState::Open => {}
-            SessionState::Closed | SessionState::Abandoned => return Err(Refusal::Closed),
-            SessionState::Unavailable(_) => return Err(Refusal::Unavailable),
-            // Interim: row S8 (a submit to a quiesced session) is a later
-            // slice; until then it is refused `busy`.
-            SessionState::Opening | SessionState::Stopping | SessionState::Quiesced => {
-                return Err(Refusal::Busy);
-            }
-        }
-        if s.turn.is_some() {
-            return Err(Refusal::Busy);
-        }
-        // Row T1 and section 5.
-        if self.state.has_unknown(sid) {
-            return Err(Refusal::OutcomeUnknown);
-        }
-        // Step 8.
-        if s.revoked || s.grant_expiry.is_some_and(|e| now >= e) {
-            return Err(Refusal::Revoked);
-        }
-        // Step 9. Section 3.10: the content limit is on the encoded size,
-        // the size its record is checked against (review of slice 2).
-        if crate::op::escaped_len(prompt) > self.cfg.reserve.content_limit {
-            return Err(Refusal::Limit);
-        }
-        let parts = [mitzo_harness::InputPart {
-            origin: harness_origin(&origin),
-            text: prompt.to_owned(),
-        }];
-        let turn = self.draw_id(sid, &parts)?;
-        self.commit(
-            vec![
-                receipt,
-                Record::TurnStarted {
-                    session: sid,
-                    turn,
-                    origin,
-                },
-                Record::ContentInput {
-                    session: sid,
-                    turn,
-                    text: prompt.to_owned(),
-                },
-            ],
-            now,
-        )?;
-        self.push_harness(
-            sid,
-            None,
-            HarnessAction::Prompt {
-                turn,
-                text: prompt.to_owned(),
-            },
-        );
-        self.pump(sid, None);
-        Ok(())
-    }
-
     /// Section 2, "Turn ID" (rule `INPUT-ID`, revision 20): 128 bits from
     /// the injected random source, drawn at admission once the input's
     /// content is fixed, in the frame's format: 32 lower-case hex digits of
@@ -982,15 +948,20 @@ impl<S: Storage> Kernel<S> {
         receipt: Record,
         now: u64,
     ) -> Result<bool, Refusal> {
-        let running = self
+        let state = self
             .state
             .sessions
             .get(&sid)
             .and_then(|s| s.turn)
             .filter(|t| *t == turn)
             .and_then(|t| self.state.turns.get(&t))
-            .is_some_and(|t| t.state == TurnState::Running);
-        if !running {
+            .map(|t| t.state);
+        // Row T4a.
+        if state == Some(TurnState::Waiting) {
+            self.cancel_waiting(sid, turn, receipt, now)?;
+            return Ok(true);
+        }
+        if state != Some(TurnState::Running) {
             // Row T8: computed from state, nothing written.
             return Ok(false);
         }
@@ -1221,6 +1192,18 @@ impl<S: Storage> Kernel<S> {
     /// 27 decide by the recorded state and result digest alone.
     pub(super) fn forget_finished(&mut self, step: &crate::record::Step) {
         for r in &step.records {
+            // Row T10a's memory of started inputs: a turn that ended, or a
+            // steer that has its outcome, is not checked again.
+            match r {
+                Record::TurnEnded { turn: id, .. }
+                | Record::SteerTaken { steer: id, .. }
+                | Record::SteerDiscarded { steer: id, .. }
+                | Record::SteerNotDelivered { steer: id, .. }
+                | Record::SteerDeliveryUnknown { steer: id, .. } => {
+                    self.started_inputs.remove(id);
+                }
+                _ => {}
+            }
             let Some(op) = r.op() else { continue };
             let Some(o) = self.state.ops.get(&op) else {
                 continue;
@@ -1333,7 +1316,7 @@ impl<S: Storage> Kernel<S> {
             generation: self.log.generation().0,
             n: self.state.next_op,
         };
-        let canonical = serde_json::json!({ "tool": tool, "args": args });
+        let canonical = crate::op::canonical_call(tool, args);
         let digest = Digest::of(canonical.to_string().as_bytes());
         let proposed = Record::OpProposed {
             op,
@@ -1369,6 +1352,13 @@ impl<S: Storage> Kernel<S> {
         self.seen.insert(op, BTreeSet::from([report]));
         if spec.kind == OpKind::K {
             self.inband_open.insert(op);
+        }
+        // Sections 3.10 and 3.12: the call counts against its turn's content
+        // limit. One that passes it cancels the turn (row T4, cause
+        // `content_limit`), and row 10 cancels the proposal in that step,
+        // before policy decides it.
+        if self.content_check(sid, turn, now)? {
+            return Ok(());
         }
         self.decide(op, now)
     }
@@ -1513,6 +1503,14 @@ impl<S: Storage> Kernel<S> {
             // Rows 22 and S4: the instance exited or its channel closed.
             HarnessEvent::Exited => self.stop_session(sid, StopCause::HarnessLost, Vec::new(), now),
             HarnessEvent::Ready | HarnessEvent::HandshakeFailed { .. } => Ok(()),
+            e @ (HarnessEvent::InputQueued { .. }
+            | HarnessEvent::InputStarted { .. }
+            | HarnessEvent::InputCompleted { .. }
+            | HarnessEvent::InputCancelled { .. }
+            | HarnessEvent::InputRefused { .. }
+            | HarnessEvent::TurnAnnounced
+            | HarnessEvent::StillQueued { .. }
+            | HarnessEvent::Content { .. }) => self.input_event(sid, instance, e, now),
             // Section 3.7: anything unknown or invalid from the harness.
             HarnessEvent::Invalid { detail } => {
                 self.harness_violation(sid, instance, &detail, BTreeMap::new(), now)
@@ -1545,17 +1543,8 @@ impl<S: Storage> Kernel<S> {
             return Ok(());
         }
         match event {
-            HarnessEvent::Ready => {
-                self.commit(
-                    vec![Record::SessionOpen {
-                        session: sid,
-                        instance,
-                    }],
-                    now,
-                )?;
-                self.gates.entry(sid).or_default().open();
-                Ok(())
-            }
+            // Row S2, with a waiting turn's start (row S8).
+            HarnessEvent::Ready => self.start_waiting(sid, instance, now),
             HarnessEvent::HandshakeFailed { detail } => {
                 self.diagnose(Diagnostic {
                     stage: "handshake",
@@ -1668,7 +1657,7 @@ impl<S: Storage> Kernel<S> {
         now: u64,
     ) -> Result<(), Refusal> {
         let o = self.state.ops[&op].clone();
-        let canonical = serde_json::json!({ "tool": tool, "args": args });
+        let canonical = crate::op::canonical_call(tool, args);
         if Digest::of(canonical.to_string().as_bytes()) != o.digest {
             // Rows 1b and 26: a report that contradicts the recorded
             // canonical operation is a protocol violation.
@@ -1856,7 +1845,9 @@ impl<S: Storage> Kernel<S> {
                 if let Some(g) = self.gates.get_mut(&sid) {
                     g.finished(op);
                 }
-                Ok(())
+                // Sections 3.10 and 3.12: the result counts against the
+                // turn's content limit.
+                self.content_check(sid, o.turn, now).map(|_| ())
             }
             // Row 20: an identical repeat is nothing; anything else is a
             // violation, recorded once for the instance.
@@ -2044,8 +2035,19 @@ impl<S: Storage> Kernel<S> {
         }
         let ops = self.turn_ops(turn);
         match tstate {
+            // A result for a turn whose input was never written.
+            TurnState::Waiting => {
+                return self.harness_violation(
+                    sid,
+                    instance,
+                    "result for a waiting turn",
+                    BTreeMap::new(),
+                    now,
+                );
+            }
             TurnState::Running => {
-                // Rows T2 and T3, with rows 10 and 29 for its turn ending.
+                // Rows T2 and T3, with rows 10 and 29 for its turn ending, and
+                // row T10 or row S4 for a steer left over.
                 let (mut records, gone) = self.gone(&ops, CancelCause::TurnEnded);
                 records.push(Record::TurnEnded {
                     session: sid,
@@ -2056,8 +2058,7 @@ impl<S: Storage> Kernel<S> {
                         TurnEndReason::Completed
                     },
                 });
-                self.commit(records, now)?;
-                self.after_gone(sid, gone, None);
+                self.end_running_turn(sid, turn, records, gone, now)?;
             }
             TurnState::Cancelling { cause, .. } => {
                 // Row T5.
@@ -2071,7 +2072,11 @@ impl<S: Storage> Kernel<S> {
                     },
                 }];
                 let s = &self.state.sessions[&sid];
-                let stop = if s.close_requested {
+                // The steer table: a cancelled turn with a steer left over ends
+                // the instance (row S4, `steer_unresolved`).
+                let stop = if !self.left_over_steers(turn).is_empty() {
+                    Some(StopCause::SteerUnresolved)
+                } else if s.close_requested {
                     Some(StopCause::Close)
                 } else if s.restart_requested {
                     Some(StopCause::Restart)
@@ -2093,7 +2098,10 @@ impl<S: Storage> Kernel<S> {
                     None => {
                         let (gone_records, gone) = self.gone(&ops, CancelCause::TurnEnded);
                         records.extend(gone_records);
+                        let (undelivered, taken_back) = self.undelivered_steers(turn);
+                        records.extend(undelivered);
                         self.commit(records, now)?;
+                        self.take_back_steers(sid, &taken_back);
                         self.after_gone(sid, gone, None);
                     }
                 }
@@ -2353,6 +2361,9 @@ impl<S: Storage> Kernel<S> {
                     );
                     self.pump(sid, None);
                 }
+                // Sections 3.10 and 3.12: the result counts against the
+                // turn's content limit.
+                self.content_check(sid, o.turn, now)?;
             }
             // Row 18: on any connection, in any epoch.
             OpState::OutcomeUnknown { .. } => {
@@ -2366,6 +2377,7 @@ impl<S: Storage> Kernel<S> {
                     }],
                     now,
                 )?;
+                self.content_check(sid, o.turn, now)?;
             }
             // Row 20: an identical repeat is nothing; a contradiction is the
             // provider's violation, and its connection is dropped.
@@ -2585,6 +2597,18 @@ impl<S: Storage> Kernel<S> {
                 _ => {}
             }
         }
+        // Row T10a: a turn begun by row T10 must be reported started for its
+        // steer within the steer deadline.
+        for t in self.state.turns.values() {
+            let deadline = t.started_at.saturating_add(self.cfg.steer_deadline_ms);
+            if t.from_steer
+                && t.state == TurnState::Running
+                && !self.started_inputs.contains_key(&t.id)
+                && deadline <= now
+            {
+                due.push((deadline, Due::SteerStart(t.session, t.id)));
+            }
+        }
         // Row T6: the cancel deadline.
         for t in self.state.turns.values() {
             if let TurnState::Cancelling { deadline, .. } = t.state
@@ -2660,6 +2684,22 @@ impl<S: Storage> Kernel<S> {
                 }
                 Ok(())
             }
+            // Row T10a.
+            Due::SteerStart(sid, turn) => {
+                let Some(instance) = self.state.sessions.get(&sid).map(|s| s.instance) else {
+                    return Ok(());
+                };
+                if self.running_turn(sid) != Some(turn) {
+                    return Ok(());
+                }
+                self.harness_violation(
+                    sid,
+                    instance,
+                    "steer's turn not started within the steer deadline",
+                    BTreeMap::new(),
+                    now,
+                )
+            }
             // Row 23, by row T4.
             Due::NativeDeadline(sid, turn) => {
                 self.cancel_turn(sid, turn, TurnCancelCause::OpDeadline, Vec::new(), now)
@@ -2702,5 +2742,6 @@ enum Due {
     ApprovalExpiry(OpId),
     ProviderDeadline(OpId),
     NativeDeadline(SessionId, TurnId),
+    SteerStart(SessionId, TurnId),
     CancelDeadline(SessionId, TurnId),
 }

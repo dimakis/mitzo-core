@@ -76,6 +76,8 @@ pub fn config(capacity: u64) -> Config {
         approval_expiry_ms: APPROVAL_EXPIRY,
         max_in_flight: 8,
         max_pending_approvals: 4,
+        max_steers_per_turn: 3,
+        steer_deadline_ms: 2_000,
     }
 }
 

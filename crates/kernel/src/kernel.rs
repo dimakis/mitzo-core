@@ -15,7 +15,7 @@ use mitzo_journal::{FailStop, Funding, Storage};
 use crate::admission::{Answer, Caller, Command, CommandEnvelope, Refusal};
 use crate::gate::Gate;
 use crate::ids::{
-    Epoch, Generation, InstanceNo, OwnerId, Position, ProviderName, SessionId, ToolName,
+    Epoch, Generation, InstanceNo, OwnerId, Position, ProviderName, SessionId, ToolName, TurnId,
 };
 use crate::log::{CommitError, DataDirLock, KernelLog, OpenError};
 use crate::op::{
@@ -72,6 +72,11 @@ pub struct Config {
     pub max_in_flight: usize,
     /// Section 3.8: pending approvals for one session.
     pub max_pending_approvals: usize,
+    /// Section 3.8: steers in one turn (row T9).
+    pub max_steers_per_turn: usize,
+    /// Section 3.8: how long a turn begun by row T10 may take to be reported
+    /// started for its steer (row T10a), in milliseconds.
+    pub steer_deadline_ms: u64,
 }
 
 /// The ports a kernel is started with.
@@ -187,6 +192,9 @@ pub struct Kernel<S: Storage> {
     transport: Box<dyn Transport>,
     policy: Box<dyn Policy>,
     random: Box<dyn RandomSource>,
+    /// The clock of the newest step, for records written as an action
+    /// leaves the gate (`steer.written`).
+    last_now: u64,
     /// The command whose step is being written, for rule `EV-command-id`.
     command_id: Option<crate::ids::CommandId>,
     failed: Option<String>,
@@ -211,6 +219,12 @@ pub struct Kernel<S: Storage> {
     seen: HashMap<OpId, BTreeSet<ReportKind>>,
     /// K operations whose in-band call is still open (row 12).
     inband_open: BTreeSet<OpId>,
+    /// Row T10: steers the adapter reported queued.
+    steer_queued: BTreeSet<TurnId>,
+    /// Row T10a: the input each session's instance reported started last.
+    last_started: BTreeMap<SessionId, TurnId>,
+    /// Row T10a: inputs reported started.
+    started_inputs: BTreeMap<TurnId, SessionId>,
     /// Providers connected now, with their current connection.
     connected: BTreeMap<ProviderName, ConnectionId>,
     /// The connection each invoke left on (row 13).
@@ -281,6 +295,7 @@ impl<S: Storage + Clone> Kernel<S> {
             policy,
             random,
             command_id: None,
+            last_now: now,
             failed: None,
             diagnostics: VecDeque::new(),
             diagnostic_counts: BTreeMap::new(),
@@ -291,6 +306,9 @@ impl<S: Storage + Clone> Kernel<S> {
             seen: HashMap::new(),
             inband_open: BTreeSet::new(),
             connected: BTreeMap::new(),
+            steer_queued: BTreeSet::new(),
+            last_started: BTreeMap::new(),
+            started_inputs: BTreeMap::new(),
             sent_on: BTreeMap::new(),
             _lock: lock,
         };
@@ -360,6 +378,12 @@ impl<S: Storage> Kernel<S> {
         self.state
             .ledger
             .held(&self.cfg.reserve, self.state.live_sessions())
+    }
+
+    /// Row T10a: how many inputs are remembered as reported started. Bounded
+    /// by the sessions' running turns and pending steers.
+    pub fn started_inputs(&self) -> usize {
+        self.started_inputs.len()
     }
 
     /// What was counted rather than recorded, in order.
@@ -520,6 +544,13 @@ impl<S: Storage> Kernel<S> {
                     .filter(|t| !matches!(t.state, TurnState::Ended { .. }))
                     .map(|t| t.session),
             )
+            .chain(
+                self.state
+                    .steers
+                    .values()
+                    .filter(|st| st.state.pending())
+                    .map(|st| st.session),
+            )
             .collect();
         for sid in sessions {
             let mut records = Vec::new();
@@ -540,6 +571,23 @@ impl<S: Storage> Kernel<S> {
                         session: sid,
                         reason: UnknownReason::KernelRestart,
                         local: o.kind == OpKind::N,
+                    }),
+                    _ => {}
+                }
+            }
+            // R5: a steer recorded and not recorded as written or as not
+            // delivered gets `steer.delivery_unknown`, and is never sent
+            // again; one written with no outcome is discarded.
+            for st in self.state.steers.values().filter(|st| st.session == sid) {
+                match st.state {
+                    crate::op::SteerState::Accepted => records.push(Record::SteerDeliveryUnknown {
+                        session: sid,
+                        steer: st.id,
+                    }),
+                    crate::op::SteerState::Written => records.push(Record::SteerDiscarded {
+                        session: sid,
+                        steer: st.id,
+                        cause: crate::op::DiscardCause::KernelRestart,
                     }),
                     _ => {}
                 }
@@ -660,6 +708,7 @@ impl<S: Storage> Kernel<S> {
                 return self.open_session(config, admitted, now);
             }
             Command::SubmitTurn { .. }
+            | Command::SteerTurn { .. }
             | Command::CancelTurn { .. }
             | Command::Approve { .. }
             | Command::Reject { .. }
@@ -710,9 +759,25 @@ impl<S: Storage> Kernel<S> {
                 Caller::Owner,
                 Command::SubmitTurn {
                     operation: Some(_), ..
+                }
+                | Command::SteerTurn {
+                    operation: Some(_), ..
                 },
             ) => Err(Refusal::Invalid),
             (Caller::Owner, _) => Ok(()),
+            // Row T9 and rule `ROLE-send`: a service steers as itself, and
+            // never names an operation; a provider may.
+            (
+                Caller::Service(_),
+                Command::SteerTurn {
+                    operation: Some(_), ..
+                },
+            ) => Err(Refusal::Invalid),
+            // Its reach is decided here too, as for a submit (below).
+            (
+                Caller::Service(name) | Caller::Provider(name),
+                Command::SteerTurn { session, .. },
+            ) => self.reach(name, *session),
             // A service or a provider: a submit that names no start kind and
             // no seed. A service never names an operation.
             (
@@ -807,6 +872,7 @@ impl<S: Storage> Kernel<S> {
             instructions: config.instructions,
             opener: Some(Opener::Owner),
             config: Some(Box::new(config.clone())),
+            launched: None,
         };
         let probe = vec![
             admitted(Admitted::Opened { session }),
@@ -946,13 +1012,8 @@ impl<S: Storage> Kernel<S> {
             Command::Close { .. } => match &s.state {
                 St::Closed | St::Abandoned => Plan::NoEffect,
                 _ if s.close_requested => Plan::NoEffect,
-                St::Opening => with(
-                    vec![
-                        Record::CloseRequested { session: sid },
-                        stop(StopCause::Close),
-                    ],
-                    Then::Stop(sid, s.instance),
-                ),
+                // Row S3, with row T7 for a waiting turn (row S8).
+                St::Opening => Plan::Control,
                 St::Open => Plan::Control,
                 St::Stopping | St::Unavailable(_) => {
                     with(vec![Record::CloseRequested { session: sid }], Then::Nothing)
@@ -972,11 +1033,7 @@ impl<S: Storage> Kernel<S> {
                     // session, so a revocation of a closed or abandoned
                     // session has no effect and writes nothing.
                     _ if s.revoked || s.state.is_final() => Plan::NoEffect,
-                    St::Opening => with(
-                        vec![revoked, stop(StopCause::Revoked)],
-                        Then::Stop(sid, s.instance),
-                    ),
-                    St::Open => Plan::Control,
+                    St::Opening | St::Open => Plan::Control,
                     _ => with(vec![revoked], Then::Nothing),
                 }
             }
@@ -1195,6 +1252,7 @@ impl<S: Storage> Kernel<S> {
             return Err(Refusal::Invalid);
         }
         let funding = self.funding(&records);
+        self.last_now = self.last_now.max(now);
         let step = Step {
             owner: self.cfg.owner.clone(),
             epoch: self.epoch,

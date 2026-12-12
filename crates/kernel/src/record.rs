@@ -19,8 +19,8 @@ use crate::ids::{
     ToolName, TurnId,
 };
 use crate::op::{
-    ApprovalId, BoundedResult, CancelCause, DenyReason, OpId, OpKind, Origin, QueryAnswer,
-    TurnCancelCause, TurnEndReason, UnknownReason,
+    ApprovalId, BoundedResult, CancelCause, DenyReason, DiscardCause, OpId, OpKind, Origin,
+    QueryAnswer, TurnCancelCause, TurnEndReason, UnknownReason,
 };
 use crate::reserve::ReserveConfig;
 
@@ -184,6 +184,28 @@ pub enum Mode {
     Agent,
     /// Everything not marked "always asks" is allowed.
     Auto,
+}
+
+/// Section 3.12, `turn.content`: the kinds of a turn's display-only content
+/// that the harness reports outside an operation. Tool calls and tool
+/// results, the other named kinds, are the operation records themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentKind {
+    /// The model's output.
+    #[default]
+    Output,
+    /// Usage: the tokens and context the harness reports.
+    Usage,
+    /// A compaction report.
+    Compaction,
+}
+
+impl ContentKind {
+    /// Whether it is the model's output (the default, not written out).
+    pub fn is_output(&self) -> bool {
+        *self == Self::Output
+    }
 }
 
 /// The unit a budget counts in (section 4.3). Version 1 has one.
@@ -353,6 +375,10 @@ pub enum Record {
         opener: Option<Opener>,
         /// The session's configuration. Present on instance 1 only.
         config: Option<Box<SessionConfig>>,
+        /// Row S8 (rule `START-kind`): what this launch was given, from the
+        /// pending launch configuration, which this record empties.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launched: Option<LaunchStart>,
     },
     /// Row S2: the instance answered `initialize`.
     #[serde(rename = "session.open")]
@@ -669,15 +695,123 @@ pub enum Record {
         /// What it did, bounded.
         detail: String,
     },
-    /// Row T1.
+    /// Rows T1, S2 and T10.
     #[serde(rename = "turn.started")]
     TurnStarted {
         /// The session.
         session: SessionId,
-        /// The turn.
+        /// The turn: the identifier of its input (section 2, "Turn ID").
         turn: TurnId,
         /// Where its input came from.
         origin: Origin,
+        /// Row T10: its input is the steer of the same ID.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_steer: bool,
+    },
+    /// Rows T1 and S8: a turn submitted to a quiesced session waits for the
+    /// launch's handshake.
+    #[serde(rename = "turn.waiting")]
+    TurnWaiting {
+        /// The session.
+        session: SessionId,
+        /// The turn: the identifier of its input.
+        turn: TurnId,
+        /// Where its prompt came from.
+        origin: Origin,
+    },
+    /// Row T9: a steer is accepted.
+    #[serde(rename = "turn.steer")]
+    TurnSteer {
+        /// The session.
+        session: SessionId,
+        /// The turn it was written for.
+        turn: TurnId,
+        /// The steer: the identifier of its input.
+        steer: TurnId,
+        /// Where it came from.
+        origin: Origin,
+        /// Its content's digest.
+        digest: Digest,
+    },
+    /// Row T9: a steer's text, as content of its admission's step.
+    #[serde(rename = "content.steer")]
+    ContentSteer {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+        /// Its text.
+        text: String,
+    },
+    /// Row T9: the steer left the send gate.
+    #[serde(rename = "steer.written")]
+    SteerWritten {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+    },
+    /// Row T9a.
+    #[serde(rename = "steer.taken")]
+    SteerTaken {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+    },
+    /// Row T10.
+    #[serde(rename = "steer.became_turn")]
+    SteerBecameTurn {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+    },
+    /// Rows S4, T9b and step R5.
+    #[serde(rename = "steer.discarded")]
+    SteerDiscarded {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+        /// Why.
+        cause: DiscardCause,
+    },
+    /// Row T9: taken back before it was written.
+    #[serde(rename = "steer.not_delivered")]
+    SteerNotDelivered {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+    },
+    /// Step R5.
+    #[serde(rename = "steer.delivery_unknown")]
+    SteerDeliveryUnknown {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+    },
+    /// Section 3.12: content of its turn reported by the harness that is
+    /// not an operation (the model's output, usage, compaction), counted
+    /// against the turn's content limit (section 3.10).
+    #[serde(rename = "content.output")]
+    ContentOutput {
+        /// The session.
+        session: SessionId,
+        /// The turn.
+        turn: TurnId,
+        /// Which kind of content (`kind` is the record's own tag, so it is
+        /// written as `content`).
+        #[serde(
+            rename = "content",
+            default,
+            skip_serializing_if = "ContentKind::is_output"
+        )]
+        kind: ContentKind,
+        /// The text.
+        text: String,
     },
     /// Row T4.
     #[serde(rename = "turn.cancelling")]
@@ -766,6 +900,18 @@ pub enum Setter {
     },
 }
 
+/// Row S8: what a launch was given (rule `START-kind`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchStart {
+    /// Resume or fresh.
+    pub start: StartKind,
+    /// A fresh start's seed, if any, with its supplier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<PendingSeed>,
+    /// The account the instance runs under.
+    pub account: String,
+}
+
 /// A pending seed: its digest and its supplier as authenticated. Its text is
 /// in the `content.seed` record of the command that supplied it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -832,6 +978,8 @@ pub enum Method {
     Reject,
     /// Acknowledge an unknown outcome (row 19).
     Acknowledge,
+    /// Steer a running turn (row T9).
+    Steer,
 }
 
 /// The operation or turn a command acts on.
@@ -888,7 +1036,17 @@ impl Record {
             | TurnStarted { session, .. }
             | TurnCancelling { session, .. }
             | TurnEnded { session, .. }
-            | ContentInput { session, .. } => Some(*session),
+            | ContentInput { session, .. }
+            | TurnWaiting { session, .. }
+            | TurnSteer { session, .. }
+            | ContentSteer { session, .. }
+            | SteerWritten { session, .. }
+            | SteerTaken { session, .. }
+            | SteerBecameTurn { session, .. }
+            | SteerDiscarded { session, .. }
+            | SteerNotDelivered { session, .. }
+            | SteerDeliveryUnknown { session, .. }
+            | ContentOutput { session, .. } => Some(*session),
         }
     }
 
@@ -912,6 +1070,26 @@ impl Record {
         }
     }
 
+    /// Sections 3.10 and 3.12: whether this record carries content of a
+    /// turn: its input, a seed, a steer, the harness's display-only content,
+    /// a tool call (its canonical operation) or a tool result. Each is
+    /// counted against the turn's content limit at its charged size.
+    pub fn carries_content(&self) -> bool {
+        use Record::*;
+        matches!(
+            self,
+            ContentInput { .. }
+                | ContentSeed { .. }
+                | ContentSteer { .. }
+                | ContentOutput { .. }
+                | OpProposed { .. }
+                | OpCompleted { .. }
+                | OpFailed { .. }
+                | OpInterrupted { .. }
+                | OpReconciled { .. }
+        )
+    }
+
     /// The largest encoded size this record may have (section 3.10,
     /// "Bounded records"): a result-bearing record may hold a result at the
     /// result bound, a turn's input up to the content limit, and every other
@@ -922,7 +1100,10 @@ impl Record {
             OpCompleted { .. } | OpFailed { .. } | OpInterrupted { .. } | OpReconciled { .. } => {
                 cfg.result_bound + cfg.record_bound
             }
-            ContentInput { .. } | ContentSeed { .. } => cfg.content_limit + cfg.record_bound,
+            ContentInput { .. }
+            | ContentSeed { .. }
+            | ContentSteer { .. }
+            | ContentOutput { .. } => cfg.content_limit + cfg.record_bound,
             _ => cfg.record_bound,
         }
     }

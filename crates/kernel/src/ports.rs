@@ -219,12 +219,21 @@ pub enum HarnessAction {
         /// Why.
         reason: DenyCode,
     },
-    /// Row T1: a turn's input, carrying the kernel's identifier.
+    /// Rows T1 and S2: a turn's input, carrying the kernel's identifier: one
+    /// frame for each part (a seed, then the prompt), rendered by
+    /// `mitzo_harness::frame::render` under the input's identifier.
     Prompt {
-        /// The turn.
-        turn: TurnId,
-        /// The text.
-        text: String,
+        /// The input's identifier: the turn.
+        input: TurnId,
+        /// The rendered frames, written as one input with nothing between.
+        frames: Vec<String>,
+    },
+    /// Row T9: a steer, written into the running turn, framed the same way.
+    Steer {
+        /// The steer's identifier.
+        steer: TurnId,
+        /// The rendered frame.
+        frames: Vec<String>,
     },
     /// Row T4: interrupt the turn.
     Interrupt {
@@ -401,6 +410,51 @@ pub enum HarnessEvent {
     Withdraw {
         /// The tool-call ID or in-band call.
         tool_call: String,
+    },
+    /// What became of an input, by the kernel's identifier (section 3.5,
+    /// the adapter-event table).
+    InputQueued {
+        /// The input.
+        input: TurnId,
+    },
+    /// An input started.
+    InputStarted {
+        /// The input.
+        input: TurnId,
+    },
+    /// An input completed.
+    InputCompleted {
+        /// The input.
+        input: TurnId,
+    },
+    /// An input was cancelled.
+    InputCancelled {
+        /// The input.
+        input: TurnId,
+    },
+    /// The harness refused an input and will never run it (row T9b).
+    InputRefused {
+        /// The input.
+        input: TurnId,
+    },
+    /// A turn was announced (row T10a checks it against the input that
+    /// started last).
+    TurnAnnounced,
+    /// An interrupt left these inputs queued.
+    StillQueued {
+        /// The inputs.
+        inputs: Vec<TurnId>,
+    },
+    /// Display-only content of the running turn that is not an operation:
+    /// the model's output, and usage and compaction reports (section 3.12,
+    /// `turn.content`), each counted against the turn's content limit
+    /// (section 3.10). Tool calls and tool results are counted from their
+    /// operation records.
+    Content {
+        /// Which kind of content.
+        kind: crate::record::ContentKind,
+        /// The text.
+        text: String,
     },
     /// A turn's result, naming the input its turn belongs to.
     TurnResult {
