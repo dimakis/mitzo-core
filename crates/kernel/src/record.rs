@@ -562,6 +562,54 @@ pub enum Record {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         resumed: bool,
     },
+    /// Section 3.10: the new generation's first record, and an
+    /// installation event (section 3.12): the chain from the old generation.
+    #[serde(rename = "store.rotated")]
+    StoreRotated {
+        /// The new generation.
+        generation: u64,
+        /// The digest of the old generation's last record.
+        previous_digest: Digest,
+    },
+    /// Section 3.10's carried list: the epoch in force, so step R0 takes a
+    /// higher one. Interim, see r21 question: the note names no record for
+    /// it, and also carries no next session ID; without one a session ID
+    /// of the old generation would be used again, so it is carried here.
+    #[serde(rename = "store.carried_epoch")]
+    CarriedEpoch {
+        /// The epoch in force.
+        epoch: Epoch,
+        /// The lowest session ID not yet used.
+        next_session: SessionId,
+    },
+    /// Section 3.10's carried list: an abandoned session whose markers are
+    /// not recorded removed: its ID, its launch (the marker directory, the
+    /// boot identity if recorded, and the reservation are its launch
+    /// parameters), which step R1 still owes after a reboot.
+    #[serde(rename = "store.carried_abandoned")]
+    CarriedAbandoned {
+        /// The session.
+        session: SessionId,
+        /// Its last launch.
+        instance: InstanceNo,
+        /// That launch's parameters, as the backend rendered them.
+        launch: LaunchParams,
+    },
+    /// Section 3.10's carried list: the daily cap in force, the accounting
+    /// day and the requests charged to it (section 4.3).
+    #[serde(rename = "store.carried_budget")]
+    CarriedBudget {
+        /// The cap, if the owner set one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cap: Option<u64>,
+        /// The accounting day, `YYYY-MM-DD`, if one was recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day: Option<String>,
+        /// The requests charged to that day.
+        day_count: u64,
+        /// Their unit.
+        unit: Unit,
+    },
     /// Row B4: a new accounting day, with the day before's last count.
     #[serde(rename = "budget.day")]
     BudgetDay {
@@ -1112,6 +1160,8 @@ pub enum Method {
     Abandon,
     /// Set, change or remove the daily cap.
     SetDailyCap,
+    /// Rotate the log to a new generation (section 3.10).
+    Rotate,
     /// Change a session's budget.
     SetSessionBudget,
     /// Submit a turn (row T1).
@@ -1147,7 +1197,11 @@ impl Record {
             | SelfTest { .. }
             | BudgetCap { .. }
             | BudgetDay { .. }
+            | StoreRotated { .. }
+            | CarriedEpoch { .. }
+            | CarriedBudget { .. }
             | ProviderViolation { .. } => None,
+            CarriedAbandoned { session, .. } => Some(*session),
             BudgetCount { session, .. } => *session,
             CommandAdmitted { scope, .. } => match scope {
                 Scope::Installation => None,

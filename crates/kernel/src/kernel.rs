@@ -7,6 +7,7 @@
 
 mod flow;
 mod relay;
+mod rotation;
 
 pub use relay::{Clock, RelayLink};
 
@@ -723,6 +724,7 @@ impl<S: Storage> Kernel<S> {
             Command::SessionOpen { config, opened_for } => {
                 return self.open_session(caller, config, *opened_for, admitted, now);
             }
+            Command::Rotate {} => return self.rotate_store(&env.id, now),
             Command::SubmitTurn { .. }
             | Command::SteerTurn { .. }
             | Command::CancelTurn { .. }

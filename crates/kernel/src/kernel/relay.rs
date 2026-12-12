@@ -46,6 +46,13 @@ pub(crate) struct Counts {
 }
 
 impl Counts {
+    /// Section 3.10: after a rotation no session of the old generation can
+    /// ask again; the day's count is kept, as it is carried.
+    pub(crate) fn forget_sessions(&mut self) {
+        self.sessions.clear();
+        self.launches.clear();
+    }
+
     /// A session's count.
     pub(crate) fn session(&self, sid: SessionId) -> u64 {
         self.sessions.get(&sid).copied().unwrap_or(0)
