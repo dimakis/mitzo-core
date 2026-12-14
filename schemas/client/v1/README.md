@@ -25,8 +25,9 @@ A pull request that brings it into line follows this one. Until then, the
 crate's events do not all validate against these schemas.
 `examples/` holds accepted and refused samples of every command and of
 caller authentication. They were validated against these schemas with a
-draft 2020-12 validator, and the transport crate's tests decode each one
-(`crates/client-transport`).
+draft 2020-12 validator when they were written. Nothing in CI checks them
+yet. The transport crate (`crates/client-transport`, proposed in #67) will
+decode each one in its tests when it lands.
 
 ## An event
 
