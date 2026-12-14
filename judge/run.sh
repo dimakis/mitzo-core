@@ -18,27 +18,32 @@
 # candidate builds. Remove --allow-empty once real scenarios land.
 #
 # Containment (judge/contain.sh). The candidate's build, including its build
-# scripts and procedural macros, runs in a bubblewrap sandbox on Linux: the
-# filesystem is read-only apart from a scratch directory, there is no network,
+# scripts and procedural macros, runs in a bubblewrap sandbox on Linux: it sees
+# only the system's programs and libraries, /etc, the Rust toolchain and the
+# candidate, all read-only, plus a writable scratch directory (so no judge
+# file and no host Unix socket is reachable), there is no network,
 # no process outside the sandbox can be seen or signalled, and the job's
 # environment is not passed in. The judge's runner is built, and the verdict is
 # computed, outside the sandbox. judge/contain-selftest.sh proves those
 # properties on this machine before any candidate code runs; if bubblewrap is
 # missing or the self-test fails, the judge refuses to judge (exit 5).
 # Dependencies are fetched before the build, with the network, by cargo run
-# from the runner's directory: cargo reads configuration from its working
-# directory, so the candidate's cargo configuration is not read, and fetching
-# runs none of the candidate's code. A future adapter that runs the kernel must
-# start it through `contain` too.
+# from an empty directory in scratch with the candidate's own toolchain channel
+# (a plain name from its rust-toolchain.toml): cargo reads configuration from
+# its working directory, so the candidate's cargo configuration is not read,
+# and fetching runs none of the candidate's code. A future adapter that runs
+# the kernel must start it through `contain` too.
 #
 # Defence in depth: a digest of every judging input the runner reads (the runner
 # binary, table-rows.txt, and every entry under scenarios/, by name, type and
 # content) is recorded before the candidate builds and checked again just before
 # the runner runs.
 #
-# Exit codes: 0 conformant (or empty), 1 refused (including a candidate that
-# does not build), 2 usage or loading error, 3 empty without --allow-empty,
-# 4 the judging inputs changed, 5 the containment is unavailable or broken.
+# Exit codes: 0 conformant (or empty), 1 refused (by the runner, or because the
+# candidate did not build inside the sandbox; the messages differ), 2 usage or
+# loading error (including a rust-toolchain.toml with no plain channel), 3 empty
+# without --allow-empty, 4 the judging inputs changed, 5 the containment is
+# unavailable or broken, 6 fetching the candidate's dependencies failed.
 set -euo pipefail
 
 # sha256 [FILE]: hex digest of FILE, or of standard input without one.
@@ -73,6 +78,21 @@ inputs_digest() {
   } | sha256
 }
 
+# candidate_toolchain CANDIDATE: the channel named by the candidate's
+# rust-toolchain.toml, or nothing without one. Only a plain toolchain name is
+# accepted, so the fetch outside the sandbox cannot be pointed at a toolchain
+# directory the candidate supplies.
+candidate_toolchain() {
+  local file=$1/rust-toolchain.toml channel
+  [[ -f "$file" ]] || return 0
+  channel=$(sed -n -E 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]*)".*$/\1/p' "$file" | head -n 1)
+  if [[ ! "$channel" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "judge: the candidate's rust-toolchain.toml names no plain toolchain channel (got '${channel}')" >&2
+    return 1
+  fi
+  printf '%s\n' "$channel"
+}
+
 scratch=
 cleanup() {
   if [[ -n "$scratch" ]]; then
@@ -83,7 +103,7 @@ trap cleanup EXIT
 
 main() {
   local candidate=${1:?usage: judge/run.sh <candidate-checkout>}
-  local judge_dir runner_dir runner digest status=0
+  local judge_dir runner_dir runner digest toolchain status=0
   judge_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   runner_dir=$judge_dir/runner
   # shellcheck source=judge/contain.sh
@@ -119,12 +139,25 @@ main() {
   fi
 
   scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/judge-scratch.XXXXXX")
-  echo "judge: fetching the candidate's locked dependencies"
-  (cd "$runner_dir" && CARGO_HOME="$scratch/cargo-home" cargo fetch --locked --manifest-path "$candidate/Cargo.toml")
+  if ! toolchain=$(candidate_toolchain "$candidate"); then
+    return 2
+  fi
+  echo "judge: fetching the candidate's locked dependencies (toolchain ${toolchain:-default})"
+  mkdir -p "$scratch/fetch"
+  if ! (
+    cd "$scratch/fetch"
+    if [[ -n "$toolchain" ]]; then
+      export RUSTUP_TOOLCHAIN=$toolchain
+    fi
+    CARGO_HOME="$scratch/cargo-home" cargo fetch --locked --manifest-path "$candidate/Cargo.toml"
+  ); then
+    echo "judge: fetching the candidate's locked dependencies failed; not judged" >&2
+    return 6
+  fi
 
   echo "judge: building candidate workspace (contained)"
-  if ! contain "$scratch" "$candidate" cargo build --workspace --locked --offline; then
-    echo "judge: the candidate did not build; verdict: REFUSED" >&2
+  if ! contain "$scratch" "$candidate" "$candidate" -- cargo build --workspace --locked --offline; then
+    echo "judge: the candidate did not build inside the sandbox; refused" >&2
     return 1
   fi
 

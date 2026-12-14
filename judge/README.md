@@ -42,21 +42,29 @@ The Judge runs on Linux (`ubuntu-latest`): the judging is host-neutral, since
 the kernel is pure logic. The candidate runs on the same runner as the judge,
 but contained, so the code under test cannot change the verdict:
 
-- `contain.sh` builds a bubblewrap sandbox: the filesystem is read-only apart
-  from a scratch directory, there is no network, no process outside the
-  sandbox can be seen or signalled, no further user namespace can be created,
-  and the job's environment is not passed in. `run.sh` builds the candidate in
-  it. The judge's runner is built, and the verdict computed, outside it.
-- `contain-selftest.sh` probes that sandbox on the machine it runs on: from
-  inside, it cannot write or replace a verdict file, write to the judge's tree
-  or the job's GitHub command files, see a secret from the environment, signal
-  the judge, or open a network connection, while positive controls show it can
-  read those paths and write its scratch directory. `run.sh` runs it before
-  any candidate code and refuses to judge (exit 5) if bubblewrap is missing or
-  any probe fails; CI runs it on every change.
-- The candidate's locked dependencies are fetched before the build by cargo
-  run from the runner's directory, so the candidate's cargo configuration is
-  not read and none of its code runs with the network.
+- `contain.sh` builds a bubblewrap sandbox. Its root is empty apart from the
+  system's programs and libraries, `/etc`, the Rust toolchain and the
+  candidate, all read-only, and a writable scratch directory. So no judge file
+  and no host Unix socket (the Docker socket among them) is reachable: a
+  read-only mount does not stop `connect()`. There is no network, no process
+  outside the sandbox can be seen or signalled, no further user namespace can
+  be created, and the job's environment is not passed in. `run.sh` builds the
+  candidate in it. The judge's runner is built, and the verdict computed,
+  outside it. The Judge workflow also stops Docker before any candidate code.
+- `contain-selftest.sh` probes that sandbox on the machine it runs on. In the
+  build's own configuration it cannot see the judge's tree or the Docker
+  socket, or reach a Unix socket or loopback port the host listens on (positive
+  controls show both are reachable from outside), or a public address; and the
+  read-only roots hold no Unix socket. With the verdict, the judge's tree and
+  the job's GitHub command files mounted read-only, it can read them but cannot
+  change them. It never sees a secret from the environment or the judge's
+  processes. `run.sh` runs it before any candidate code and refuses to judge
+  (exit 5) if bubblewrap is missing or any probe fails; CI runs it on every
+  change.
+- The candidate's locked dependencies are fetched before the build by cargo,
+  run from an empty directory with the candidate's own toolchain channel, so
+  the candidate's cargo configuration is not read and none of its code runs
+  with the network. A failed fetch exits 6.
 - A future adapter that runs the kernel must start it through `contain` too.
 
 ## The runner

@@ -5,12 +5,14 @@
 # Checks that it:
 # - refuses a candidate without a Cargo.toml;
 # - passes an empty suite only with an explicit NOT CONFORMANCE verdict;
+# - refuses a rust-toolchain.toml whose channel is not a plain name;
 # - refuses a candidate when a scenario is defined, since no adapter can
 #   drive a kernel candidate yet (fail closed);
 # - refuses to run a scenario that cites no table row;
 # - contains a candidate build that tries to change a judging input (delete or
-#   add a scenario, rewrite the row list, overwrite the runner binary): the
-#   judge is unchanged and its verdict stands.
+#   add a scenario, rewrite the row list, overwrite the runner binary): its
+#   build script reports the write refused, the judge is unchanged, and the
+#   verdict is the runner's own refusal, not a failed build.
 # Linux only: judge/run.sh builds the candidate in a bubblewrap sandbox.
 set -euo pipefail
 
@@ -52,6 +54,16 @@ expect "no Cargo.toml refused" 2 "has no Cargo.toml" \
 expect "empty suite is not conformance" 0 "NOT CONFORMANCE" \
   bash "$root/judge/run.sh" "$candidate"
 
+# The dependency fetch runs outside the sandbox with the candidate's toolchain
+# channel, so only a plain channel name is accepted.
+odd=$work/odd-toolchain
+mkdir -p "$odd/src"
+cp "$candidate/Cargo.toml" "$candidate/Cargo.lock" "$odd/"
+cp "$candidate/src/main.rs" "$odd/src/"
+printf '[toolchain]\nchannel = "../../elsewhere"\n' >"$odd/rust-toolchain.toml"
+expect "a toolchain channel that is a path is refused" 2 "names no plain toolchain channel" \
+  bash "$root/judge/run.sh" "$odd"
+
 printf 'T1\n' >>"$judge/table-rows.txt"
 cat >"$judge/scenarios/cited.toml" <<'EOF'
 format = 1
@@ -74,12 +86,13 @@ expect "uncited scenario refused before running" 2 "cites no transition-table ro
   bash "$judge/run.sh" "$candidate"
 
 # A candidate whose build script tries to change a judging input is contained:
-# the write is refused by the sandbox, the build goes on, and the verdict is
-# the one the untouched judge gives (REFUSED, since the judge copy keeps the
-# defined scenario `cited`; deleting it would otherwise turn a refusal into an
-# empty suite that passes). Each case gets its own candidate, so its build
-# script runs. The judge's digest check (exit 4) stays as defence in depth;
-# with the sandbox in place no candidate can reach it, so it is not exercised.
+# the build script runs and reports that its write was refused (a cargo
+# warning), the build goes on, and the verdict is the untouched runner's own
+# refusal (the judge copy keeps the defined scenario `cited`; deleting it would
+# otherwise turn a refusal into an empty suite that passes), not a failed
+# build. Each case gets its own candidate, so its build script runs. The
+# judge's digest check (exit 4) stays as defence in depth; with the sandbox in
+# place no candidate can reach it, so it is not exercised.
 rm "$judge/scenarios/uncited.toml"
 judge_state() {
   (cd "$judge" && find . -path ./runner/target -prune -o -type f -print | LC_ALL=C sort | xargs cksum)
@@ -90,14 +103,26 @@ tamper() {
   mkdir -p "$dir/src"
   cp "$candidate/rust-toolchain.toml" "$candidate/Cargo.toml" "$candidate/Cargo.lock" "$dir/"
   cp "$candidate/src/main.rs" "$dir/src/"
+  local call
   if [[ $op == remove ]]; then
-    printf 'fn main() {\n    let _ = std::fs::remove_file(%s);\n}\n' "\"$target\"" >"$dir/build.rs"
+    call="std::fs::remove_file(\"$target\")"
   else
-    printf 'fn main() {\n    let _ = std::fs::write(%s, b"tampered");\n}\n' "\"$target\"" >"$dir/build.rs"
+    call="std::fs::write(\"$target\", b\"tampered\")"
   fi
+  printf 'fn main() {\n    match %s {\n        Ok(()) => println!("cargo:warning=TAMPER-WRITTEN"),\n        Err(e) => println!("cargo:warning=TAMPER-REFUSED {e}"),\n    }\n}\n' \
+    "$call" >"$dir/build.rs"
   before=$(judge_state)
   expect "candidate build that tries to ${name} is contained" 1 "verdict: REFUSED" \
     bash "$judge/run.sh" "$dir"
+  if ! grep -qF "TAMPER-REFUSED" "$work/out" || grep -qF "TAMPER-WRITTEN" "$work/out"; then
+    echo "FAIL candidate build that tries to ${name}: its build script did not report a refused write" >&2
+    sed 's/^/  | /' "$work/out" >&2
+    failures=$((failures + 1))
+  fi
+  if grep -qF "did not build" "$work/out"; then
+    echo "FAIL candidate build that tries to ${name}: the candidate failed to build, so the refusal is not the runner's" >&2
+    failures=$((failures + 1))
+  fi
   if [[ "$(judge_state)" != "$before" ]]; then
     echo "FAIL candidate build that tries to ${name}: the judge copy changed" >&2
     failures=$((failures + 1))
