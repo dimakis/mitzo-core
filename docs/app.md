@@ -515,7 +515,13 @@ section 12).
 - **`apps/gateway`** is a crate of this repository's Rust workspace. It
   reuses the kernel's client library, the one the version 1 integration
   builds for the kernel's transport, rather than a second client of its
-  own. That settles the gateway's language.
+  own. That settles the gateway's language. Today the workspace takes
+  its members from `crates/` only, and the agent instructions say every
+  crate lives in `crates/<name>/` and is named `mitzo-<name>`. So the
+  skeleton (slice 1) changes both, in the same pull request: the
+  workspace's members add `apps/gateway`, and the crate rule says that
+  kernel crates live in `crates/` and application crates in `apps/`. The
+  gateway's crate keeps the naming rule: `mitzo-gateway`.
 - **`apps/client`** is the web client of section 4.10, built for the
   phone first.
 - **The kernel never depends on `apps/`.** No crate outside `apps/` may
@@ -1471,7 +1477,7 @@ fixtures, and no running kernel.
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 1 | **Skeleton**: `apps/gateway` and the services process, their two stores in PostgreSQL with a role each, the channel between them, the client shell in `apps/client`, CI | Both processes start and report health. A check fails the build if a crate outside `apps/` depends on one inside it; if the client calls the server outside its one package; if the services process can load the owner's kernel credential or his GitHub login, or its database role has any right on the gateway's schema; if the gateway's role can write the services' schema; if a schema migration is not versioned; or if a table is not owned, derived or a cache. The checks of each role's rights run against PostgreSQL in CI. The same tables and migrations run on PostgreSQL and on the single-file database used in tests, less the statements for schemas, roles and grants, which run on PostgreSQL only. |
+| 1 | **Skeleton**: `apps/gateway` (the crate `mitzo-gateway`, added to the workspace's members, with the agent instructions' crate rule extended to `apps/`) and the services process, their two stores in PostgreSQL with a role each, the channel between them, the client shell in `apps/client`, CI | Both processes start and report health. The workspace builds `mitzo-gateway` from `apps/gateway`. A check fails the build if a crate outside `apps/` depends on one inside it; if the client calls the server outside its one package; if the services process can load the owner's kernel credential or his GitHub login, or its database role has any right on the gateway's schema; if the gateway's role can write the services' schema; if a schema migration is not versioned; or if a table is not owned, derived or a cache. The checks of each role's rights run against PostgreSQL in CI. The same tables and migrations run on PostgreSQL and on the single-file database used in tests, less the statements for schemas, roles and grants, which run on PostgreSQL only. |
 | 2 | **Sign-in and devices** | A request without a login is refused. A login that expires is refused and can be renewed. Removing a device ends its login and no other. The same request ID sent twice has one effect. No kernel is involved: a stand-in records what the gateway would forward. |
 | 3 | **Work tab**, against a stub of the work-item service's interface in CI, and against the service itself by hand | The tree, search and an item's page. An edit against a stale revision reloads and shows the change, and overwrites nothing. A change made by another writer appears here. An artifact larger than one read opens by range. |
 | 4 | **Pipelines tab**, against the orchestrator's commands and events | The orchestration proposal's own tests for its interface slice: every element is rendered from recorded events alone, and an unusable account is shown disabled with its reason. Its "needs the owner" items are shown on the pipeline list, and join the Needs-you list when slice 7 exists. |
