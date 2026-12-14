@@ -46,15 +46,20 @@ impl Served {
             .spawn()
             .expect("the binary starts");
         let mut served = Self { child };
+        // Ready when it accepts a connection. The file alone proves
+        // nothing: a killed daemon leaves its socket file behind, and the
+        // next one removes it and binds again.
         let deadline = Instant::now() + WAIT;
-        while !socket.exists() {
+        loop {
             if let Some(status) = served.child.try_wait().unwrap() {
                 panic!("mitzo-kerneld serve exited: {status}");
             }
-            assert!(Instant::now() < deadline, "no socket after {WAIT:?}");
+            if UnixStream::connect(&socket).is_ok() {
+                return served;
+            }
+            assert!(Instant::now() < deadline, "not listening after {WAIT:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
-        served
     }
 
     /// SIGKILL: a crash, with nothing written on the way out.
