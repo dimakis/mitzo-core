@@ -50,6 +50,44 @@ fn rows_s6_and_s11_name_the_sessions_marker_directory() {
 }
 
 #[test]
+fn step_r1_names_the_marker_directory_on_every_unavailable_path() {
+    // CEN-1E842210F6BC: the self-test's failure, and recovery's Rebooted,
+    // MembershipUnknown and Unavailable outcomes.
+    let scripts: [(&str, fn(&mut mitzo_kernel::fake::FakeScript)); 4] = [
+        ("self-test", |s| s.self_test_passes = false),
+        ("rebooted", |s| s.recover = ContainOutcome::Rebooted),
+        ("membership", |s| {
+            s.recover = ContainOutcome::MembershipUnknown("x".into())
+        }),
+        ("unavailable", |s| {
+            s.recover = ContainOutcome::Unavailable("x".into())
+        }),
+    ];
+    for (path, script) in scripts {
+        let mut rig = Rig::new();
+        let s = rig.open_ready();
+        let rig = rig.restart_with(|h| h.script(script)).expect("starts");
+        assert!(
+            matches!(rig.session(s).state, SessionState::Unavailable(_)),
+            "{path}"
+        );
+        // The rig's recorder sees this start's steps only.
+        let named: Vec<Option<String>> = records(&rig)
+            .into_iter()
+            .filter_map(|r| match r {
+                Record::SessionUnavailable {
+                    session,
+                    marker_dir,
+                    ..
+                } if session == s => Some(marker_dir),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(named, vec![marker_dir(s)], "{path}");
+    }
+}
+
+#[test]
 fn a_turn_records_its_inputs_digest_and_a_waiting_turn_keeps_it() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
