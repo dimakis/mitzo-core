@@ -712,9 +712,18 @@ impl CProcess for Shim {
     }
 }
 
+/// The seam over in-memory pipes, with the test playing Claude Code: lines
+/// shaped as the codec's 2.1.322 captures and the adapter's fake CLI write
+/// them. No process, no socket, no model.
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    use mitzo_harness::{InputPart, Origin, ToolFunction};
+
+    const WAIT: Duration = Duration::from_secs(5);
 
     #[test]
     fn uuids_are_version_4() {
@@ -723,5 +732,534 @@ mod tests {
         assert_eq!(&u[14..15], "4");
         assert!(matches!(&u[19..20], "8" | "9" | "a" | "b"));
         assert_ne!(u, new_uuid().unwrap());
+    }
+
+    /// What the seam wrote to Claude Code's input.
+    #[derive(Clone, Default)]
+    struct Written(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Written {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A process that runs until it is stopped.
+    #[derive(Debug)]
+    struct Running;
+
+    impl Process for Running {
+        fn pid(&self) -> Option<i32> {
+            None
+        }
+
+        fn exit(&mut self, limit: Duration) -> Option<ProcessExit> {
+            std::thread::sleep(limit.min(Duration::from_millis(5)));
+            None
+        }
+
+        fn stop(self: Box<Self>) -> Stopped {
+            Stopped {
+                exit: None,
+                was_running: true,
+                containment: Containment::NotContained,
+            }
+        }
+    }
+
+    struct Claude {
+        seam: ClaudeSeam,
+        out: Option<std::io::PipeWriter>,
+        written: Written,
+    }
+
+    impl Claude {
+        /// The seam opened and ready, with `in_band` tools in its plan.
+        fn ready(in_band: Vec<InBandTool>) -> Self {
+            let (read, out) = std::io::pipe().unwrap();
+            let written = Written::default();
+            let plan = LaunchPlan {
+                argv: vec![],
+                env: vec![],
+                cwd: "/".into(),
+                files: vec![],
+                tools: vec![],
+                in_band,
+            };
+            let seam = ClaudeSeam::open(
+                &plan,
+                Transport {
+                    input: Box::new(written.clone()),
+                    output: Box::new(read),
+                    process: Box::new(Running),
+                },
+                Limits::default(),
+            );
+            let mut c = Claude {
+                seam,
+                out: Some(out),
+                written,
+            };
+            let init = c.wrote(|l| l["request"]["subtype"] == "initialize");
+            assert_eq!(init["request_id"], "mitzo-initialize");
+            c.say(
+                json!({"type": "control_response", "response": {"subtype": "success",
+                "request_id": "mitzo-initialize",
+                "response": {"commands": [], "pid": 1, "hook_on_failure_supported": true}}}),
+            );
+            assert_eq!(c.next(), Event::Ready);
+            c
+        }
+
+        /// Claude Code writes one line.
+        fn say(&mut self, v: Value) {
+            let out = self.out.as_mut().unwrap();
+            writeln!(out, "{v}").unwrap();
+            out.flush().unwrap();
+        }
+
+        fn next(&mut self) -> Event {
+            self.seam.next_event(WAIT).expect("an event")
+        }
+
+        /// No event within a moment.
+        fn quiet(&mut self) {
+            let e = self.seam.next_event(Duration::from_millis(200));
+            assert!(e.is_none(), "unexpected {e:?}");
+        }
+
+        /// Every line written so far.
+        fn lines(&self) -> Vec<Value> {
+            let bytes = self.written.0.lock().unwrap().clone();
+            String::from_utf8(bytes)
+                .unwrap()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        }
+
+        /// The last line written that matches, waiting for the writer.
+        fn wrote(&self, f: impl Fn(&Value) -> bool) -> Value {
+            let end = Instant::now() + WAIT;
+            loop {
+                if let Some(l) = self.lines().into_iter().rev().find(|l| f(l)) {
+                    return l;
+                }
+                assert!(
+                    Instant::now() < end,
+                    "not written; wrote {:?}",
+                    self.lines()
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// The answer written to Claude Code's request `id`.
+        fn answer_to(&self, id: &str) -> Value {
+            self.wrote(|l| l["type"] == "control_response" && l["response"]["request_id"] == id)
+        }
+
+        fn send(&mut self, c: Command) -> Result<(), SendError> {
+            self.seam.send(c)
+        }
+    }
+
+    fn tool(function: ToolFunction, name: &str) -> InBandTool {
+        InBandTool {
+            function,
+            name: name.into(),
+            description: "d".into(),
+            input_schema: json!({"type": "object"}),
+        }
+    }
+
+    fn input(s: &str) -> InputId {
+        InputId::new(s).unwrap()
+    }
+
+    fn owner(text: &str) -> Vec<InputPart> {
+        vec![InputPart {
+            origin: Origin::Owner,
+            text: text.into(),
+        }]
+    }
+
+    fn mcp(id: &str, message: Value) -> Value {
+        json!({"type": "control_request", "request_id": id, "request": {
+            "subtype": "mcp_message", "server_name": SERVER, "message": message}})
+    }
+
+    #[test]
+    fn initialize_registers_the_hook_and_the_in_band_server() {
+        let c = Claude::ready(vec![tool(ToolFunction::MitzoInBand, "probe")]);
+        let init = c.wrote(|l| l["request"]["subtype"] == "initialize");
+        assert_eq!(
+            init["request"]["hooks"]["PreToolUse"][0]["hookCallbackIds"],
+            json!([HOOK_ID])
+        );
+        assert_eq!(init["request"]["sdkMcpServers"], json!([SERVER]));
+        let none = Claude::ready(vec![]);
+        let init = none.wrote(|l| l["request"]["subtype"] == "initialize");
+        assert!(init["request"].get("sdkMcpServers").is_none());
+    }
+
+    #[test]
+    fn a_hook_callback_is_a_gate_answered_only_by_the_caller() {
+        let mut c = Claude::ready(vec![]);
+        let args = json!({"command": "touch x", "description": "d"});
+        c.say(
+            json!({"type": "control_request", "request_id": "req-1", "request": {
+            "subtype": "hook_callback", "callback_id": HOOK_ID, "tool_use_id": "toolu_1",
+            "input": {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                "tool_input": args, "tool_use_id": "toolu_1"}}}),
+        );
+        assert_eq!(
+            c.next(),
+            Event::Gate {
+                route: GateRoute::Hook,
+                tool_call: "toolu_1".into(),
+                tool: "Bash".into(),
+                args,
+            }
+        );
+        // Nothing is answered until the caller says so.
+        c.quiet();
+        assert!(
+            c.lines()
+                .iter()
+                .all(|l| l["response"]["request_id"] != "req-1")
+        );
+        let deny = |route| Command::Answer {
+            tool_call: "toolu_1".into(),
+            route,
+            allow: false,
+            reason: Some("no".into()),
+        };
+        // The same call on the other route is not open.
+        assert_eq!(
+            c.send(deny(GateRoute::Permission)),
+            Err(SendError::UnknownCall("toolu_1".into()))
+        );
+        c.send(deny(GateRoute::Hook)).unwrap();
+        let out = &c.answer_to("req-1")["response"]["response"]["hookSpecificOutput"];
+        assert_eq!(out["permissionDecision"], "deny");
+        assert_eq!(out["permissionDecisionReason"], "no");
+        // Answered once only.
+        assert_eq!(
+            c.send(deny(GateRoute::Hook)),
+            Err(SendError::UnknownCall("toolu_1".into()))
+        );
+        // A hook callback that names no tool is reported, not guessed at.
+        c.say(
+            json!({"type": "control_request", "request_id": "req-2", "request": {
+            "subtype": "hook_callback", "callback_id": HOOK_ID,
+            "input": {"hook_event_name": "PreToolUse"}}}),
+        );
+        assert!(matches!(c.next(), Event::Invalid { .. }));
+    }
+
+    #[test]
+    fn a_permission_request_is_a_gate_and_its_withdrawal_a_withdraw() {
+        let mut c = Claude::ready(vec![]);
+        let args = json!({"command": "echo"});
+        c.say(
+            json!({"type": "control_request", "request_id": "req-1", "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash", "input": args,
+            "tool_use_id": "toolu_1"}}),
+        );
+        assert_eq!(
+            c.next(),
+            Event::Gate {
+                route: GateRoute::Permission,
+                tool_call: "toolu_1".into(),
+                tool: "Bash".into(),
+                args,
+            }
+        );
+        let allow = Command::Answer {
+            tool_call: "toolu_1".into(),
+            route: GateRoute::Permission,
+            allow: true,
+            reason: None,
+        };
+        c.send(allow).unwrap();
+        assert_eq!(
+            c.answer_to("req-1")["response"]["response"]["behavior"],
+            "allow"
+        );
+        c.say(
+            json!({"type": "control_request", "request_id": "req-2", "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash", "input": {},
+            "tool_use_id": "toolu_2"}}),
+        );
+        assert!(matches!(c.next(), Event::Gate { .. }));
+        c.say(json!({"type": "control_cancel_request", "request_id": "req-2"}));
+        assert_eq!(
+            c.next(),
+            Event::Withdraw {
+                tool_call: "toolu_2".into(),
+                route: GateRoute::Permission,
+            }
+        );
+        // A withdrawn gate can no longer be answered.
+        let late = Command::Answer {
+            tool_call: "toolu_2".into(),
+            route: GateRoute::Permission,
+            allow: true,
+            reason: None,
+        };
+        assert_eq!(c.send(late), Err(SendError::UnknownCall("toolu_2".into())));
+    }
+
+    #[test]
+    fn the_in_band_handshake_is_answered_and_every_call_reported() {
+        let mut c = Claude::ready(vec![
+            tool(ToolFunction::MitzoInBand, "probe"),
+            tool(ToolFunction::MitzoSearch, "search"),
+        ]);
+        c.say(mcp(
+            "m-1",
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18"}}),
+        ));
+        c.say(mcp(
+            "m-2",
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        ));
+        c.say(mcp(
+            "m-3",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        ));
+        // The handshake is the protocol's, not a fact for the caller.
+        c.quiet();
+        let init = &c.answer_to("m-1")["response"]["response"]["mcp_response"];
+        assert_eq!(init["id"], 0);
+        assert_eq!(init["result"]["serverInfo"]["name"], SERVER);
+        assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+        c.answer_to("m-2");
+        let list = &c.answer_to("m-3")["response"]["response"]["mcp_response"];
+        assert_eq!(list["id"], 1);
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["probe", "search"]);
+
+        // A call carries the tool-call ID the gate reported.
+        c.say(mcp(
+            "m-4",
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "probe", "arguments": {"text": "hi"},
+                "_meta": {"claudecode/toolUseId": "toolu_9"}}}),
+        ));
+        assert_eq!(
+            c.next(),
+            Event::InBand {
+                call: "toolu_9".into(),
+                tool: in_band_name("probe"),
+                args: json!({"text": "hi"}),
+            }
+        );
+        c.quiet();
+        c.send(Command::InBandResult {
+            call: "toolu_9".into(),
+            ok: true,
+            content: "result".into(),
+            truncated: false,
+        })
+        .unwrap();
+        let r = &c.answer_to("m-4")["response"]["response"]["mcp_response"];
+        assert_eq!(r["id"], 2);
+        assert_eq!(r["result"]["isError"], false);
+        assert_eq!(r["result"]["content"][0]["text"], "result");
+        assert_eq!(
+            c.send(Command::InBandNotRun {
+                call: "toolu_9".into(),
+                reason: "again".into(),
+            }),
+            Err(SendError::UnknownCall("toolu_9".into()))
+        );
+
+        // Without the tool-call ID, the control request's ID names it; a
+        // withdrawal of it is a cancelled call, not a gate withdrawal.
+        c.say(mcp(
+            "m-5",
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+                "name": "search", "arguments": {"query": "q"}}}),
+        ));
+        assert!(matches!(c.next(), Event::InBand { call, .. } if call == "m-5"));
+        c.say(json!({"type": "control_cancel_request", "request_id": "m-5"}));
+        assert_eq!(c.next(), Event::InBandCancelled { call: "m-5".into() });
+
+        // An unknown method, another server, another subtype: reported.
+        c.say(mcp(
+            "m-6",
+            json!({"jsonrpc": "2.0", "id": 4, "method": "resources/list"}),
+        ));
+        assert!(matches!(c.next(), Event::Invalid { .. }));
+        c.say(json!({"type": "control_request", "request_id": "m-7", "request": {
+            "subtype": "mcp_message", "server_name": "other", "message": {"method": "tools/list"}}}));
+        assert!(matches!(c.next(), Event::Invalid { .. }));
+        c.say(
+            json!({"type": "control_request", "request_id": "m-8", "request": {
+            "subtype": "something_new"}}),
+        );
+        assert!(matches!(c.next(), Event::Invalid { .. }));
+    }
+
+    #[test]
+    fn inputs_come_back_by_their_ids_and_guards_hold() {
+        let mut c = Claude::ready(vec![]);
+        let (p1, s1, other) = (input("p-1"), input("s-1"), input("p-other"));
+        // No turn: neither a steer nor an interrupt is sent.
+        let steer = |input: InputId, turn: InputId| Command::Steer {
+            input,
+            turn,
+            parts: owner("steer"),
+        };
+        assert_eq!(
+            c.send(steer(s1.clone(), p1.clone())),
+            Err(SendError::NoTurnRunning)
+        );
+        assert_eq!(
+            c.send(Command::Interrupt { turn: p1.clone() }),
+            Err(SendError::NoTurnRunning)
+        );
+        c.send(Command::Prompt {
+            input: p1.clone(),
+            parts: owner("hello"),
+        })
+        .unwrap();
+        let prompt = c.wrote(|l| l["type"] == "user");
+        let u1 = prompt["uuid"].as_str().unwrap().to_string();
+        assert!(prompt["message"]["content"].to_string().contains("hello"));
+        // The same input is never sent twice.
+        assert!(matches!(
+            c.send(Command::Prompt {
+                input: p1.clone(),
+                parts: owner("again"),
+            }),
+            Err(SendError::Violated(_) | SendError::TurnRunning)
+        ));
+
+        c.say(
+            json!({"type": "system", "subtype": "init", "session_id": "fake-session",
+            "uuid": "u-init", "cwd": "/", "model": "m", "tools": [], "mcp_servers": [],
+            "permissionMode": "default", "apiKeySource": "none",
+            "claude_code_version": "2.1.322", "slash_commands": [], "output_style": "default",
+            "skills": [], "plugins": []}),
+        );
+        assert_eq!(c.next(), Event::TurnAnnounced);
+        assert_eq!(
+            c.seam.saved_state(),
+            Some(SavedState {
+                harness_session: "fake-session".into()
+            })
+        );
+        let lifecycle = |uuid: &str, state: &str| {
+            json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state,
+                "uuid": "u-x", "session_id": "fake-session"})
+        };
+        c.say(lifecycle(&u1, "started"));
+        assert_eq!(
+            c.next(),
+            Event::Input {
+                input: p1.clone(),
+                state: InputState::Started,
+            }
+        );
+
+        // A steer only into the turn that is running.
+        assert_eq!(
+            c.send(steer(s1.clone(), other.clone())),
+            Err(SendError::NoTurnRunning)
+        );
+        c.send(steer(s1.clone(), p1.clone())).unwrap();
+        let line = c.wrote(|l| l["type"] == "user" && l["uuid"] != u1.as_str());
+        let u2 = line["uuid"].as_str().unwrap().to_string();
+        c.say(lifecycle(&u2, "queued"));
+        assert_eq!(
+            c.next(),
+            Event::Input {
+                input: s1.clone(),
+                state: InputState::Queued,
+            }
+        );
+        // A lifecycle line for an input this seam never wrote (as a resumed
+        // instance would see for a steer replayed from the old one).
+        c.say(lifecycle("not-sent-here", "queued"));
+        assert!(matches!(c.next(), Event::Invalid { detail } if detail.contains("not-sent-here")));
+
+        // An interrupt only for the turn that is running; what it leaves
+        // queued comes back by input ID.
+        assert_eq!(
+            c.send(Command::Interrupt { turn: other }),
+            Err(SendError::NoTurnRunning)
+        );
+        c.send(Command::Interrupt { turn: p1.clone() }).unwrap();
+        let req = c.wrote(|l| l["request"]["subtype"] == "interrupt");
+        c.say(
+            json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": req["request_id"], "response": {"still_queued": [u2, "elsewhere"]}}}),
+        );
+        assert_eq!(
+            c.next(),
+            Event::InterruptLeftQueued {
+                inputs: vec![s1.clone(), input("unknown:elsewhere")],
+            }
+        );
+
+        // A tool's result, display content, then the turn's result for the
+        // prompt that started it.
+        c.say(
+            json!({"type": "assistant", "message": {"id": "msg", "model": "m",
+            "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1",
+            "name": "Bash", "input": {}}], "stop_reason": null, "type": "message",
+            "usage": {"input_tokens": 1, "output_tokens": 1}},
+            "parent_tool_use_id": null, "session_id": "fake-session", "uuid": "u-a"}),
+        );
+        assert!(matches!(c.next(), Event::Content { .. }));
+        c.say(
+            json!({"type": "user", "message": {"role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": "toolu_1", "content": "ran",
+            "is_error": false}]}, "parent_tool_use_id": null, "session_id": "fake-session",
+            "uuid": "u-r"}),
+        );
+        assert_eq!(
+            c.next(),
+            Event::ToolResult {
+                tool_call: "toolu_1".into(),
+                is_error: false,
+                uncertain: false,
+                content: "ran".into(),
+            }
+        );
+        c.say(
+            json!({"type": "result", "subtype": "success", "is_error": false,
+            "duration_ms": 1, "duration_api_ms": 1, "num_turns": 1, "stop_reason": null,
+            "total_cost_usd": 0, "usage": {}, "permission_denials": [], "result": "done",
+            "session_id": "fake-session", "uuid": "u-res"}),
+        );
+        assert_eq!(
+            c.next(),
+            Event::TurnResult {
+                input: Some(p1),
+                is_error: false,
+            }
+        );
+    }
+
+    #[test]
+    fn closed_output_is_an_exit() {
+        let mut c = Claude::ready(vec![]);
+        c.out.take();
+        assert_eq!(c.next(), Event::Exited);
     }
 }
