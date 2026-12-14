@@ -1,0 +1,681 @@
+//! The gateway end to end, over the real client transport: a transport
+//! server over a fake command service and the client-events fake source,
+//! reached through socket pairs, and the in-memory login store. The routes
+//! are driven as HTTP requests without a listening socket.
+//!
+//! What these show: a request with no login, an expired login or a gateway
+//! holding the wrong kernel credential is refused, and nothing reaches the
+//! kernel; a command passes through unchanged and a retry gets the original
+//! receipt; events arrive by cursor, with no gap or duplicate; and a login's
+//! expiry ends only that device's requests and stream (brief test 6, against
+//! the fake service; the daemon version follows when `mitzo-kerneld` lands).
+
+use std::collections::HashMap;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use mitzo_client_events::event::{Event, Mode, SessionOpen, SessionOpening, StartKind};
+use mitzo_client_events::fake::FakeSource;
+use mitzo_client_events::{Digest, Hub, HubConfig, Principal, ReadRules, SessionId as EvSessionId};
+use mitzo_client_transport::ids::SessionId;
+use mitzo_client_transport::wire::{
+    Admitted, CallerName, Command, CommandParams, CommandRefusal, CommandRefusalCode,
+    CommandResult, Receipt,
+};
+use mitzo_client_transport::{Authenticated, Client, CredentialKey, Server, ServerConfig, Service};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use crate::http::{App, router};
+use crate::kernel::{Kernel, Pump};
+use crate::logins::Logins;
+use crate::logins::memory::MemoryLogins;
+use crate::passphrase::PassphraseHash;
+use crate::{Diagnostic, DiagnosticSink};
+
+const OWNER_SECRET: &str = "owner-secret";
+const SERVICE_SECRET: &str = "service-secret";
+const PASSPHRASE: &str = "correct horse battery";
+const WAIT: Duration = Duration::from_secs(5);
+
+/// A command service with the kernel's once-only rule and nothing else. It
+/// records every command it is handed.
+#[derive(Default)]
+struct FakeService {
+    admitted: Mutex<HashMap<String, (Value, Receipt)>>,
+    received: Mutex<Vec<CommandParams>>,
+    effects: AtomicU64,
+}
+
+impl FakeService {
+    fn received(&self) -> Vec<CommandParams> {
+        self.received.lock().unwrap().clone()
+    }
+}
+
+impl Service for FakeService {
+    fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
+        let key = match (caller, credential) {
+            (CallerName::Owner, OWNER_SECRET) => CredentialKey(1),
+            (CallerName::Service(n), SERVICE_SECRET) if n.as_str() == "gate" => CredentialKey(2),
+            _ => return None,
+        };
+        Some(Authenticated {
+            credential: key,
+            owner: "o".parse().unwrap(),
+            generation: 1,
+        })
+    }
+
+    fn command(
+        &self,
+        caller: &CallerName,
+        params: CommandParams,
+    ) -> Result<CommandResult, CommandRefusal> {
+        self.received.lock().unwrap().push(params.clone());
+        if *caller != CallerName::Owner {
+            return Err(CommandRefusal::new(CommandRefusalCode::Forbidden));
+        }
+        let canonical = serde_json::to_value(&params.command).unwrap();
+        let mut admitted = self.admitted.lock().unwrap();
+        if let Some((payload, receipt)) = admitted.get(params.id.as_str()) {
+            if *payload == canonical {
+                return Ok(CommandResult::Duplicate {
+                    receipt: receipt.clone(),
+                });
+            }
+            return Err(CommandRefusal::new(CommandRefusalCode::Mismatch));
+        }
+        let step = self.effects.fetch_add(1, Ordering::SeqCst) + 1;
+        let receipt = Receipt {
+            command: params.id.clone(),
+            step,
+            admitted: Admitted::Applied,
+        };
+        admitted.insert(params.id.to_string(), (canonical, receipt.clone()));
+        Ok(CommandResult::Admitted { receipt })
+    }
+}
+
+struct Rig {
+    server: Server,
+    service: Arc<FakeService>,
+    source: Arc<FakeSource>,
+    hub: Hub,
+    app: Arc<App>,
+    pump: Option<Pump>,
+    diags: Arc<Mutex<Vec<Diagnostic>>>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self::with_credential(OWNER_SECRET)
+    }
+
+    fn with_credential(credential: &str) -> Self {
+        let source = Arc::new(FakeSource::new(1, 1_000));
+        let hub = Hub::new(source.clone(), ReadRules::default(), HubConfig::default());
+        let service = Arc::new(FakeService::default());
+        let server = Server::new(
+            service.clone(),
+            hub.clone(),
+            ServerConfig {
+                poll: Duration::from_millis(20),
+                ..ServerConfig::default()
+            },
+            Arc::new(|_| {}),
+        );
+        let diags = Arc::new(Mutex::new(Vec::new()));
+        let d = diags.clone();
+        let diag: DiagnosticSink = Arc::new(move |x| d.lock().unwrap().push(x));
+        let s = server.clone();
+        let kernel = Kernel::with_retry(
+            Arc::new(move || {
+                let (ours, theirs) = UnixStream::pair()?;
+                s.attach(theirs)?;
+                Client::from_stream(ours)
+            }),
+            credential.to_owned(),
+            diag.clone(),
+            Duration::from_millis(20),
+        );
+        let pump = kernel.start_subscription().unwrap();
+        let mut app = App::new(
+            kernel,
+            Logins::Memory(MemoryLogins::default()),
+            PassphraseHash::hash_with(PASSPHRASE, 1_000).unwrap(),
+            24,
+            diag,
+        );
+        app.recheck = Duration::from_millis(50);
+        Self {
+            server,
+            service,
+            source,
+            hub,
+            app: Arc::new(app),
+            pump: Some(pump),
+            diags,
+        }
+    }
+
+    fn memory(&self) -> &MemoryLogins {
+        match &self.app.logins {
+            Logins::Memory(m) => m,
+            Logins::Postgres(_) => unreachable!(),
+        }
+    }
+
+    async fn call(&self, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Value) {
+        let r = router(self.app.clone()).oneshot(req).await.unwrap();
+        let status = r.status();
+        let headers = r.headers().clone();
+        let bytes = r.into_body().collect().await.unwrap().to_bytes();
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, headers, body)
+    }
+
+    async fn sign_in(&self) -> String {
+        let (status, headers, _) = self
+            .call(post(
+                "/api/sign-in",
+                None,
+                json!({"passphrase": PASSPHRASE, "device": "phone"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let cookie = headers
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("Secure"));
+        assert!(cookie.contains("SameSite=Strict"));
+        cookie.split(';').next().unwrap().to_owned()
+    }
+
+    async fn command(&self, cookie: Option<&str>, cmd: &CommandParams) -> (StatusCode, Value) {
+        let (s, _, b) = self
+            .call(post(
+                "/api/command",
+                cookie,
+                serde_json::to_value(cmd).unwrap(),
+            ))
+            .await;
+        (s, b)
+    }
+
+    async fn events(&self, cookie: Option<&str>, after: &str, last: Option<&str>) -> Stream {
+        let mut req = Request::get(format!("/api/events?after={after}"));
+        if let Some(c) = cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        if let Some(l) = last {
+            req = req.header("last-event-id", l);
+        }
+        let r = router(self.app.clone())
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        Stream {
+            status: r.status(),
+            body: r.into_body(),
+            buf: String::new(),
+        }
+    }
+
+    /// Opens session `s`: one step, `session.opening` then `session.open`.
+    fn open_session(&self, s: &str) {
+        let sid = EvSessionId::new(s).unwrap();
+        let opening = Event::SessionOpening(SessionOpening {
+            instance: 1,
+            backend: "macos-local".into(),
+            manifest_digest: digest(1),
+            launch_digest: digest(2),
+            instructions_digest: None,
+            mode: Mode::Agent,
+            overrides: vec![],
+            opened_by: Principal::Owner,
+            opened_for: None,
+            start_kind: StartKind::Resume,
+        });
+        self.source
+            .commit(
+                &self.hub,
+                vec![
+                    (Some(sid.clone()), opening),
+                    (Some(sid), Event::SessionOpen(SessionOpen { instance: 1 })),
+                ],
+            )
+            .unwrap();
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if let Some(p) = self.pump.take() {
+            p.stop();
+        }
+        self.server.shutdown(Duration::from_millis(200));
+    }
+}
+
+fn digest(b: u8) -> Digest {
+    Digest::new(format!("sha256:{}", format!("{b:02x}").repeat(32))).unwrap()
+}
+
+fn post(path: &str, cookie: Option<&str>, body: Value) -> Request<Body> {
+    let mut r = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+    if let Some(c) = cookie {
+        r = r.header(header::COOKIE, c);
+    }
+    r.body(Body::from(body.to_string())).unwrap()
+}
+
+fn close_cmd(id: &str, expect: u64) -> CommandParams {
+    CommandParams {
+        id: id.parse().unwrap(),
+        owner: "o".parse().unwrap(),
+        generation: 1,
+        command: Command::Close {
+            session: SessionId(7),
+            expect,
+        },
+    }
+}
+
+fn gateway_code(body: &Value) -> &str {
+    body["gateway"]["code"].as_str().unwrap()
+}
+
+/// One server-sent event.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Sse {
+    event: String,
+    id: Option<String>,
+    data: String,
+}
+
+struct Stream {
+    status: StatusCode,
+    body: Body,
+    buf: String,
+}
+
+impl Stream {
+    /// The next event that is not a keep-alive comment, or `None` when the
+    /// stream ended. Panics after [`WAIT`].
+    async fn next(&mut self) -> Option<Sse> {
+        loop {
+            if let Some(at) = self.buf.find("\n\n") {
+                let block: String = self.buf.drain(..at + 2).collect();
+                let mut e = Sse::default();
+                for line in block.lines() {
+                    if let Some(v) = line.strip_prefix("event: ") {
+                        e.event = v.to_owned();
+                    } else if let Some(v) = line.strip_prefix("id: ") {
+                        e.id = Some(v.to_owned());
+                    } else if let Some(v) = line.strip_prefix("data: ") {
+                        e.data.push_str(v);
+                    }
+                }
+                if e.event.is_empty() && e.data.is_empty() {
+                    continue;
+                }
+                return Some(e);
+            }
+            let frame = tokio::time::timeout(WAIT, self.body.frame())
+                .await
+                .expect("an event in time");
+            match frame {
+                None => return None,
+                Some(f) => {
+                    if let Ok(data) = f.unwrap().into_data() {
+                        self.buf.push_str(std::str::from_utf8(&data).unwrap());
+                    }
+                }
+            }
+        }
+    }
+
+    /// The next `kernel` event, skipping `status` events.
+    async fn next_kernel(&mut self) -> Sse {
+        loop {
+            let e = self.next().await.expect("the stream is open");
+            if e.event == "kernel" {
+                return e;
+            }
+            assert_eq!(e.event, "status", "{e:?}");
+        }
+    }
+
+    /// Waits until the stream ends, returning its last event.
+    async fn end(&mut self) -> Sse {
+        let mut last = None;
+        while let Some(e) = self.next().await {
+            last = Some(e);
+        }
+        last.expect("an event before the end")
+    }
+}
+
+fn event_type(e: &Sse) -> String {
+    let v: Value = serde_json::from_str(&e.data).unwrap();
+    v["type"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_login_is_refused_and_nothing_reaches_the_kernel() {
+    let rig = Rig::new();
+    let (s, b) = rig.command(None, &close_cmd("c1", 1)).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "not_signed_in")
+    );
+    let (s, b) = rig
+        .command(Some("mitzo_login=forged"), &close_cmd("c1", 1))
+        .await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "not_signed_in")
+    );
+    let stream = rig.events(None, "start", None).await;
+    assert_eq!(stream.status, StatusCode::UNAUTHORIZED);
+    let (s, _, _) = rig
+        .call(Request::get("/api/me").body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert!(rig.service.received().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_passphrase_is_refused_then_throttled() {
+    let rig = Rig::new();
+    let wrong = json!({"passphrase": "not the passphrase", "device": "phone"});
+    let (s, h, b) = rig.call(post("/api/sign-in", None, wrong.clone())).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "sign_in_refused")
+    );
+    assert!(h.get(header::SET_COOKIE).is_none());
+    let right = json!({"passphrase": PASSPHRASE, "device": "phone"});
+    let (s, _, b) = rig.call(post("/api/sign-in", None, right)).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::TOO_MANY_REQUESTS, "sign_in_throttled")
+    );
+    let (s, _, b) = rig
+        .call(post(
+            "/api/sign-in",
+            None,
+            json!({"passphrase": PASSPHRASE}),
+        ))
+        .await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::BAD_REQUEST, "bad_request")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_passes_through_unchanged_and_a_retry_gets_the_original_receipt() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    let cmd = close_cmd("c1", 3);
+    let (s, first) = rig.command(Some(&cookie), &cmd).await;
+    assert_eq!(s, StatusCode::OK, "{first}");
+    assert_eq!(first["result"]["answer"], "admitted", "{first}");
+    // The kernel got exactly what the device made.
+    assert_eq!(rig.service.received(), vec![cmd.clone()]);
+    // A retry, as after a lost answer: the original receipt, no second effect.
+    let (s, again) = rig.command(Some(&cookie), &cmd).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(again["result"]["answer"], "duplicate", "{again}");
+    assert_eq!(again["result"]["receipt"], first["result"]["receipt"]);
+    assert_eq!(rig.service.effects.load(Ordering::SeqCst), 1);
+    // The kernel's refusal, in its own shape.
+    let (s, b) = rig.command(Some(&cookie), &close_cmd("c1", 4)).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(b["refused"]["code"], "mismatch", "{b}");
+    // A body that is not a command envelope never reaches the kernel.
+    let (s, _, b) = rig
+        .call(post("/api/command", Some(&cookie), json!({"id": "c2"})))
+        .await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::BAD_REQUEST, "bad_request")
+    );
+    assert_eq!(rig.service.received().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_from_another_origin_is_refused() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    let mut req = post(
+        "/api/command",
+        Some(&cookie),
+        serde_json::to_value(close_cmd("c1", 1)).unwrap(),
+    );
+    req.headers_mut()
+        .insert(header::HOST, "gateway.example:8443".parse().unwrap());
+    req.headers_mut()
+        .insert(header::ORIGIN, "https://elsewhere.example".parse().unwrap());
+    let (s, _, b) = rig.call(req).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_origin")
+    );
+    assert!(rig.service.received().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wrong_kernel_credential_refuses_every_command() {
+    // A service's credential presented as the owner's.
+    let rig = Rig::with_credential(SERVICE_SECRET);
+    let cookie = rig.sign_in().await;
+    let (s, b) = rig.command(Some(&cookie), &close_cmd("c1", 1)).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "kernel_credential_refused")
+    );
+    assert!(rig.service.received().is_empty());
+    let (_, _, me) = rig
+        .call(
+            Request::get("/api/me")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(me["kernel"]["state"], "unreachable", "{me}");
+    assert_eq!(me["kernel"]["code"], "kernel_credential_refused", "{me}");
+    assert!(
+        rig.diags
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|d| d.code == "kernel_credential_refused")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreachable_kernel_is_said_so() {
+    let diag: DiagnosticSink = Arc::new(|_| {});
+    let kernel = Kernel::with_retry(
+        Arc::new(|| Err(std::io::Error::other("no socket"))),
+        OWNER_SECRET.into(),
+        diag.clone(),
+        Duration::from_millis(20),
+    );
+    let app = Arc::new(App::new(
+        kernel,
+        Logins::Memory(MemoryLogins::default()),
+        PassphraseHash::hash_with(PASSPHRASE, 1_000).unwrap(),
+        24,
+        diag,
+    ));
+    let r = router(app.clone())
+        .oneshot(post(
+            "/api/sign-in",
+            None,
+            json!({"passphrase": PASSPHRASE, "device": "phone"}),
+        ))
+        .await
+        .unwrap();
+    let cookie = r.headers()[header::SET_COOKIE].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    let r = router(app)
+        .oneshot(post(
+            "/api/command",
+            Some(&cookie),
+            serde_json::to_value(close_cmd("c1", 1)).unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let b: Value =
+        serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(gateway_code(&b), "kernel_unreachable");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn events_arrive_by_cursor_with_no_gap_or_duplicate() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    rig.open_session("1");
+    let mut stream = rig.events(Some(&cookie), "start", None).await;
+    assert_eq!(stream.status, StatusCode::OK);
+    let a = stream.next_kernel().await;
+    let b = stream.next_kernel().await;
+    assert_eq!(event_type(&a), "session.opening");
+    assert_eq!(event_type(&b), "session.open");
+    // The kernel's own shape: the logged event, as the kernel's wire has it.
+    let logged: Value = serde_json::from_str(&a.data).unwrap();
+    assert_eq!(logged["cursor"].as_str(), a.id.as_deref());
+    // Live, from the one subscription.
+    rig.open_session("2");
+    let c = stream.next_kernel().await;
+    let d = stream.next_kernel().await;
+    assert_eq!(
+        [event_type(&c), event_type(&d)],
+        ["session.opening", "session.open"]
+    );
+    let all: Vec<_> = rig
+        .source
+        .all()
+        .iter()
+        .map(|e| e.position.to_string())
+        .collect();
+    assert_eq!(
+        vec![a.id.clone(), b.id.clone(), c.id.clone(), d.id.clone()],
+        all.iter().cloned().map(Some).collect::<Vec<_>>()
+    );
+    // A reconnecting device sends its last cursor and gets what follows.
+    drop(stream);
+    let mut again = rig.events(Some(&cookie), "start", b.id.as_deref()).await;
+    assert_eq!(again.next_kernel().await.id, c.id);
+    assert_eq!(again.next_kernel().await.id, d.id);
+    // From an explicit cursor, too.
+    let mut from = rig
+        .events(Some(&cookie), c.id.as_deref().unwrap(), None)
+        .await;
+    assert_eq!(from.next_kernel().await.id, d.id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cursor_ahead_of_the_log_gets_the_kernels_refusal() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    let mut stream = rig.events(Some(&cookie), "c1.99.0", None).await;
+    let end = stream.end().await;
+    assert_eq!(end.event, "refused");
+    let r: Value = serde_json::from_str(&end.data).unwrap();
+    assert_eq!(r["code"], "cursor_ahead", "{r}");
+}
+
+/// Brief test 6, at the gateway: a login's expiry refuses that device and
+/// changes nothing else. No command reaches the kernel, the log gains
+/// nothing, and after signing in again the same owner's command is admitted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_expiry_is_harmless() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    rig.open_session("7");
+    let mut stream = rig.events(Some(&cookie), "start", None).await;
+    stream.next_kernel().await;
+    stream.next_kernel().await;
+    let logged = rig.source.all().len();
+
+    let login = match rig.memory().check(cookie.split_once('=').unwrap().1) {
+        crate::logins::Check::Live(l) => l,
+        other => panic!("{other:?}"),
+    };
+    rig.memory().expire(login.id);
+
+    // The device's command is refused; nothing reaches the kernel.
+    let (s, b) = rig.command(Some(&cookie), &close_cmd("c1", 2)).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "login_expired")
+    );
+    assert!(rig.service.received().is_empty());
+    // Its stream ends, saying why.
+    let end = stream.end().await;
+    assert_eq!(end.event, "login");
+    assert_eq!(end.data, r#"{"code":"login_expired"}"#);
+    // Nothing was written to the log, and no command was composed.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(rig.source.all().len(), logged);
+    assert!(rig.service.received().is_empty());
+
+    // Signed in again, the same owner's command is admitted.
+    let cookie = rig.sign_in().await;
+    let (s, b) = rig.command(Some(&cookie), &close_cmd("c1", 2)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(rig.service.received(), vec![close_cmd("c1", 2)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_ends_only_that_login() {
+    let rig = Rig::new();
+    let phone = rig.sign_in().await;
+    let laptop = rig.sign_in().await;
+    let mut stream = rig.events(Some(&phone), "start", None).await;
+    assert_eq!(stream.next().await.unwrap().event, "status");
+    let req = Request::post("/api/sign-out")
+        .header(header::COOKIE, &phone)
+        .body(Body::empty())
+        .unwrap();
+    let (s, h, _) = rig.call(req).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        h[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    let end = stream.end().await;
+    assert_eq!(
+        (end.event.as_str(), end.data.as_str()),
+        ("login", r#"{"code":"not_signed_in"}"#)
+    );
+    let (s, b) = rig.command(Some(&phone), &close_cmd("c1", 1)).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "not_signed_in")
+    );
+    let (s, _) = rig.command(Some(&laptop), &close_cmd("c1", 1)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(rig.service.received().len(), 1);
+}
