@@ -266,7 +266,7 @@ impl<S: Storage> Kernel<S> {
         // since the channel's calls may come from several threads, an ID
         // below the newest is not taken as a violation, only one in flight.
         if !ask.is_valid() || launch.unreported.contains(&ask.id) {
-            self.relay_violation(session, "invalid ask", now);
+            self.relay_broke_protocol(session, "invalid ask", now);
             return Answer::No(NoReason::GateClosed);
         }
         launch.last_ask = launch.last_ask.max(ask.id);
@@ -367,7 +367,7 @@ impl<S: Storage> Kernel<S> {
             && report.amount == 1
             && launch.unreported.remove(&report.id);
         if !valid {
-            self.relay_violation(session, "report for no yes", now);
+            self.relay_broke_protocol(session, "report for no yes", now);
             return;
         }
         let kind = match report.outcome {
@@ -610,7 +610,7 @@ impl<S: Storage> Kernel<S> {
 
     /// The relay broke its channel's protocol: it has failed, and its
     /// session stops (row S4, cause `relay_failed`).
-    fn relay_violation(&mut self, session: SessionId, detail: &str, now: u64) {
+    fn relay_broke_protocol(&mut self, session: SessionId, detail: &str, now: u64) {
         self.relay_diagnostic(session, "relay_protocol", detail.to_owned());
         let stoppable = self
             .state
