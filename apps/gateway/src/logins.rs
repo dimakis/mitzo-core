@@ -21,6 +21,10 @@ pub const MIGRATION: &str = include_str!("../migrations/0001_device_logins.sql")
 /// The longest device name, in characters.
 pub const DEVICE_MAX: usize = 80;
 
+/// How long an expired login's row is kept, in days, before a sign-in
+/// deletes it.
+pub const EXPIRED_KEPT_DAYS: i32 = 7;
+
 /// A live login.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Login {
@@ -208,6 +212,16 @@ impl PgLogins {
     async fn sign_in(&self, device: &str, hours: u32) -> Result<Issued, StoreError> {
         let (token, hashed) = new_token()?;
         let c = self.client().await?;
+        // Bounded storage: logins expired for longer than EXPIRED_KEPT_DAYS go
+        // when another device signs in. Until then a device that presents an
+        // expired login is told it expired, not that it was never signed in.
+        c.execute(
+            "DELETE FROM gateway.device_logins \
+             WHERE expires_at < now() - make_interval(days => $1)",
+            &[&EXPIRED_KEPT_DAYS],
+        )
+        .await
+        .map_err(|e| StoreError(format!("prune: {e}")))?;
         let hours = i32::try_from(hours).map_err(|_| StoreError("hours out of range".into()))?;
         let row = c
             .query_one(
@@ -298,14 +312,18 @@ impl PgLogins {
 
 #[cfg(test)]
 mod pg_tests {
-    //! The PostgreSQL store against a real server. CI runs these with a
-    //! PostgreSQL service and `MITZO_GATEWAY_TEST_DATABASE` set to a
-    //! connection string whose role may create the `gateway` schema:
-    //! `cargo test -p mitzo-gateway -- --ignored`.
+    //! The PostgreSQL store against a real server, run with
+    //! `MITZO_GATEWAY_TEST_DATABASE` set to a connection string whose role
+    //! may create the `gateway` schema: `cargo test -p mitzo-gateway --
+    //! --ignored`. CI runs them once its PostgreSQL step is on the default
+    //! branch. They share one schema, so each holds [`SERIAL`] throughout.
 
     use std::sync::Arc;
 
-    use super::{Check, Logins, PgLogins};
+    use super::{Check, EXPIRED_KEPT_DAYS, Logins, PgLogins};
+
+    /// One test at a time: each recreates the `gateway` schema.
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     async fn store() -> PgLogins {
         let url = std::env::var("MITZO_GATEWAY_TEST_DATABASE")
@@ -326,6 +344,7 @@ mod pg_tests {
     #[tokio::test]
     #[ignore = "needs PostgreSQL: set MITZO_GATEWAY_TEST_DATABASE"]
     async fn a_login_lives_expires_and_signs_out() {
+        let _one = SERIAL.lock().await;
         let pg = store().await;
         let logins = Logins::Postgres(pg);
         let a = logins.sign_in("phone", 24).await.unwrap();
@@ -355,20 +374,61 @@ mod pg_tests {
     #[tokio::test]
     #[ignore = "needs PostgreSQL: set MITZO_GATEWAY_TEST_DATABASE"]
     async fn only_the_tokens_digest_is_stored() {
+        let _one = SERIAL.lock().await;
         let pg = store().await;
         let issued = Logins::Postgres(pg).sign_in("phone", 24).await.unwrap();
-        let url = std::env::var("MITZO_GATEWAY_TEST_DATABASE").unwrap();
-        let (c, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
-            .await
-            .unwrap();
-        tokio::spawn(conn);
+        let c = direct().await;
         let row = c
-            .query_one("SELECT token_sha256 FROM gateway.device_logins", &[])
+            .query_one(
+                "SELECT token_sha256 FROM gateway.device_logins WHERE id = $1",
+                &[&issued.login.id],
+            )
             .await
             .unwrap();
         let stored: Vec<u8> = row.get(0);
         assert_eq!(stored, super::token_digest(&issued.token).to_vec());
         assert_ne!(stored, issued.token.as_bytes());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set MITZO_GATEWAY_TEST_DATABASE"]
+    async fn a_sign_in_deletes_logins_long_expired_and_keeps_recent_ones() {
+        let _one = SERIAL.lock().await;
+        let pg = store().await;
+        let logins = Logins::Postgres(pg);
+        let old = logins.sign_in("old phone", 1).await.unwrap();
+        let recent = logins.sign_in("recent phone", 1).await.unwrap();
+        let c = direct().await;
+        // `old` expired long ago, `recent` a moment ago.
+        c.execute(
+            "UPDATE gateway.device_logins \
+             SET signed_in_at = now() - make_interval(days => $2 + 2), \
+                 expires_at = now() - make_interval(days => $2 + 1) WHERE id = $1",
+            &[&old.login.id, &EXPIRED_KEPT_DAYS],
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "UPDATE gateway.device_logins \
+             SET signed_in_at = now() - interval '2 hours', \
+                 expires_at = now() - interval '1 hour' WHERE id = $1",
+            &[&recent.login.id],
+        )
+        .await
+        .unwrap();
+        logins.sign_in("new phone", 1).await.unwrap();
+        assert_eq!(logins.check(&old.token).await.unwrap(), Check::Unknown);
+        assert_eq!(logins.check(&recent.token).await.unwrap(), Check::Expired);
+    }
+
+    /// A connection of the test's own, beside the store's.
+    async fn direct() -> tokio_postgres::Client {
+        let url = std::env::var("MITZO_GATEWAY_TEST_DATABASE").unwrap();
+        let (c, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        c
     }
 }
 
@@ -408,6 +468,13 @@ pub mod memory {
     impl MemoryLogins {
         pub fn sign_in(&self, device: &str, hours: u32) -> Result<Issued, StoreError> {
             let (token, hashed) = new_token()?;
+            // As the PostgreSQL store: long-expired logins go on a sign-in.
+            let cutoff = self.now_ms.load(Ordering::SeqCst)
+                - i64::from(super::EXPIRED_KEPT_DAYS) * 86_400_000;
+            self.rows
+                .lock()
+                .unwrap()
+                .retain(|_, l| l.expires_at_ms >= cutoff);
             let login = Login {
                 id: self.next.fetch_add(1, Ordering::SeqCst) + 1,
                 device: device.to_owned(),

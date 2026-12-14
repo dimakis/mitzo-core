@@ -17,7 +17,6 @@ use std::io::BufRead;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use mitzo_client_transport::Client;
 use mitzo_gateway::config::{self, Config};
 use mitzo_gateway::http::{App, router};
 use mitzo_gateway::kernel::Kernel;
@@ -39,13 +38,46 @@ fn config_path(args: &[String]) -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| "--config needs a file".into())
 }
 
+/// Sets the terminal on standard input to echo typed characters or not.
+fn terminal_echo(on: bool) -> Result<(), String> {
+    let status = std::process::Command::new("stty")
+        .arg(if on { "echo" } else { "-echo" })
+        .stdin(std::process::Stdio::inherit())
+        .status()
+        .map_err(|e| format!("stty: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("stty: {status}"))
+    }
+}
+
 fn passphrase() -> Result<(), String> {
+    use std::io::IsTerminal;
+    let tty = std::io::stdin().is_terminal();
     eprintln!("Type the owner's passphrase and press return:");
+    // On a terminal the passphrase is not echoed, so it stays out of the
+    // screen and its scrollback. Piped input is read as it is.
+    if tty {
+        terminal_echo(false)?;
+    }
     let mut line = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
+    let read = std::io::stdin().lock().read_line(&mut line);
+    let restored = if tty {
+        eprintln!();
+        terminal_echo(true)
+    } else {
+        Ok(())
+    };
+    // A read failure is the primary error; a failure to restore echo is
+    // still reported beside it.
+    if let Err(e) = read {
+        if let Err(r) = restored {
+            eprintln!("mitzo-gateway: {r}; run `stty echo` to restore the terminal");
+        }
+        return Err(e.to_string());
+    }
+    restored?;
     let line = line.trim_end_matches(['\r', '\n']);
     let hash = PassphraseHash::hash(line).map_err(|e| e.to_string())?;
     println!("{hash}");
@@ -58,7 +90,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
     store.migrate().await.map_err(|e| e.to_string())?;
     let socket = cfg.kernel_socket.clone();
     let kernel = Kernel::new(
-        Arc::new(move || Client::connect(&socket)),
+        Arc::new(move || std::os::unix::net::UnixStream::connect(&socket)),
         cfg.kernel_credential,
         diag.clone(),
     );
@@ -72,7 +104,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
         cfg.login_hours,
         diag,
     ));
-    let service = router(app).into_make_service();
+    let service = router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
     let handle = axum_server::Handle::new();
     let shutdown = handle.clone();
     tokio::spawn(async move {

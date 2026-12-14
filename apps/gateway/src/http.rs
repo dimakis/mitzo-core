@@ -22,7 +22,9 @@
 //! `login` event (this device's login ended). A reconnecting browser sends
 //! `Last-Event-ID`, which takes the place of `after`.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -69,7 +71,7 @@ pub struct App {
     pub recheck: Duration,
     /// Diagnostics.
     pub diag: DiagnosticSink,
-    throttle: Mutex<Throttle>,
+    throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
 
@@ -104,7 +106,7 @@ impl App {
             login_hours,
             recheck: Duration::from_secs(30),
             diag,
-            throttle: Mutex::new(Throttle::default()),
+            throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
     }
@@ -238,7 +240,51 @@ fn login_cookie(token: &str, max_age_s: i64) -> HeaderValue {
     HeaderValue::from_str(&v).expect("a token is base64url")
 }
 
-async fn sign_in(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+/// The most peers whose wrong passphrases are remembered. Past it, peers
+/// whose wait has run out are forgotten first.
+const THROTTLE_PEERS: usize = 1024;
+
+impl App {
+    /// Whether `peer` must wait before another attempt.
+    fn throttled(&self, peer: Option<IpAddr>) -> bool {
+        let t = self.throttle.lock().unwrap_or_else(PoisonError::into_inner);
+        t.get(&peer)
+            .is_some_and(|t| t.until.is_some_and(|u| Instant::now() < u))
+    }
+
+    /// Records an attempt's outcome for `peer` alone: a wrong passphrase from
+    /// one device never locks out another.
+    fn attempted(&self, peer: Option<IpAddr>, ok: bool) {
+        let mut map = self.throttle.lock().unwrap_or_else(PoisonError::into_inner);
+        if ok {
+            map.remove(&peer);
+            return;
+        }
+        if map.len() >= THROTTLE_PEERS && !map.contains_key(&peer) {
+            let now = Instant::now();
+            map.retain(|_, t| t.until.is_some_and(|u| now < u));
+            if map.len() >= THROTTLE_PEERS {
+                // Every remembered peer is still waiting: forget the one
+                // whose wait ends first.
+                if let Some(k) = map.iter().min_by_key(|(_, t)| t.until).map(|(k, _)| *k) {
+                    map.remove(&k);
+                }
+            }
+        }
+        let t = map.entry(peer).or_default();
+        t.failures = t.failures.saturating_add(1);
+        let wait = 1u64 << t.failures.min(8);
+        t.until = Some(Instant::now() + Duration::from_secs(wait.min(300)));
+    }
+}
+
+async fn sign_in(
+    State(app): State<Arc<App>>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(a))| a.ip());
     if let Err(r) = same_origin(&headers) {
         return r;
     }
@@ -249,15 +295,13 @@ async fn sign_in(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -
     if device.is_empty() || device.chars().count() > DEVICE_MAX {
         return refusal(GatewayCode::BadRequest);
     }
-    // One attempt at a time, and a growing wait after each wrong one.
+    // One attempt at a time, and a growing wait for a peer after each wrong
+    // one it sends.
     let Ok(_permit) = app.sign_in.acquire().await else {
         return refusal(GatewayCode::SignInThrottled);
     };
-    {
-        let t = app.throttle.lock().unwrap_or_else(PoisonError::into_inner);
-        if t.until.is_some_and(|u| Instant::now() < u) {
-            return refusal(GatewayCode::SignInThrottled);
-        }
+    if app.throttled(peer) {
+        return refusal(GatewayCode::SignInThrottled);
     }
     let hash = app.passphrase.clone();
     let ok = match tokio::task::spawn_blocking(move || hash.verify(&req.passphrase)).await {
@@ -267,17 +311,10 @@ async fn sign_in(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -
             return refusal(GatewayCode::SignInRefused);
         }
     };
-    {
-        let mut t = app.throttle.lock().unwrap_or_else(PoisonError::into_inner);
-        if !ok {
-            t.failures = t.failures.saturating_add(1);
-            let wait = 1u64 << t.failures.min(8);
-            t.until = Some(Instant::now() + Duration::from_secs(wait.min(300)));
-            drop(t);
-            app.report("sign_in", "sign_in_refused", "a wrong passphrase".into());
-            return refusal(GatewayCode::SignInRefused);
-        }
-        *t = Throttle::default();
+    app.attempted(peer, ok);
+    if !ok {
+        app.report("sign_in", "sign_in_refused", "a wrong passphrase".into());
+        return refusal(GatewayCode::SignInRefused);
     }
     match app.logins.sign_in(&device, app.login_hours).await {
         Ok(issued) => {
@@ -483,6 +520,14 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, tx: Tx) {
                             let _ = send(&tx, ended(GatewayCode::LoginExpired)).await;
                             return;
                         }
+                        _ = recheck.tick() => {
+                            // A sign-out elsewhere ends the stream within
+                            // `recheck`, kernel or no kernel.
+                            if let Some(code) = login_ended(&app, login.id).await {
+                                let _ = send(&tx, ended(code)).await;
+                                return;
+                            }
+                        }
                         _ = live.recv() => {}
                         _ = status.changed() => {}
                     }
@@ -499,17 +544,9 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, tx: Tx) {
                     return;
                 }
                 _ = recheck.tick() => {
-                    match app.logins.state(login.id).await {
-                        Ok(Check::Live(_)) => {}
-                        Ok(Check::Expired) => {
-                            let _ = send(&tx, ended(GatewayCode::LoginExpired)).await;
-                            return;
-                        }
-                        Ok(Check::Unknown) => {
-                            let _ = send(&tx, ended(GatewayCode::NotSignedIn)).await;
-                            return;
-                        }
-                        Err(e) => app.report("stream_recheck", "store_unavailable", e.to_string()),
+                    if let Some(code) = login_ended(&app, login.id).await {
+                        let _ = send(&tx, ended(code)).await;
+                        return;
                     }
                 }
                 changed = status.changed() => {
@@ -538,6 +575,20 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, tx: Tx) {
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
             }
+        }
+    }
+}
+
+/// Why login `id` no longer holds, if it does not. A store that cannot be
+/// read is reported and keeps the stream: expiry still ends it on time.
+async fn login_ended(app: &App, id: i64) -> Option<GatewayCode> {
+    match app.logins.state(id).await {
+        Ok(Check::Live(_)) => None,
+        Ok(Check::Expired) => Some(GatewayCode::LoginExpired),
+        Ok(Check::Unknown) => Some(GatewayCode::NotSignedIn),
+        Err(e) => {
+            app.report("stream_recheck", "store_unavailable", e.to_string());
+            None
         }
     }
 }
