@@ -6,7 +6,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::cursor::Position;
-use crate::event::{Event, Scope};
+use crate::event::{Event, InvalidData, Scope, present};
 use crate::ids::{CommandId, SessionId};
 
 /// One event as the kernel logged it and a client receives it.
@@ -15,7 +15,7 @@ use crate::ids::{CommandId, SessionId};
 ///
 /// ```json
 /// {"cursor": "c1.42.0", "epoch": 3, "at": 1796950000000,
-///  "session": "s-1", "session_revision": 7,
+///  "session": "1", "session_revision": 7, "command_id": "x1",
 ///  "type": "turn.started", "data": {...}}
 /// ```
 ///
@@ -33,23 +33,24 @@ pub struct LoggedEvent {
     pub at: u64,
     /// The session it is about. Present exactly when the event is
     /// session-scoped.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
     /// The session's revision after the event's step, on session-scoped
     /// events. A command about the session names the revision it expects.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub session_revision: Option<u64>,
-    /// The ID of the command whose step wrote it, if a command did. A
-    /// caller that lost the kernel's answer learns from this whether its
-    /// command was admitted, without sending it again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The ID of the command whose step wrote it, if a command did. It
+    /// names the command, not who sent it: command IDs are unique per
+    /// caller, not across callers, so it alone does not tell a caller that
+    /// its own command was admitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub command_id: Option<CommandId>,
     /// The event.
     #[serde(flatten)]
     pub event: Event,
 }
 
-/// Why a logged event breaks the envelope's rules.
+/// Why a logged event breaks the envelope's rules or its data's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InvalidEvent {
     /// A session-scoped event without a session, or the reverse.
@@ -63,13 +64,8 @@ pub enum InvalidEvent {
         /// The event's type.
         event_type: &'static str,
     },
-    /// The event's data breaks a rule that ties its fields together.
-    Data {
-        /// The event's type.
-        event_type: &'static str,
-        /// The rule.
-        rule: &'static str,
-    },
+    /// The data breaks a rule between its members ([`Event::check`]).
+    Data(InvalidData),
 }
 
 impl fmt::Display for InvalidEvent {
@@ -85,27 +81,34 @@ impl fmt::Display for InvalidEvent {
                 f,
                 "{event_type}: 'session_revision' must be present exactly when the event is session-scoped"
             ),
-            InvalidEvent::Data { event_type, rule } => write!(f, "{event_type}: {rule}"),
+            InvalidEvent::Data(d) => d.fmt(f),
         }
     }
 }
 
 impl std::error::Error for InvalidEvent {}
 
+impl From<InvalidData> for InvalidEvent {
+    fn from(d: InvalidData) -> Self {
+        InvalidEvent::Data(d)
+    }
+}
+
 /// The envelope as it arrives, with no member it does not name. `flatten`
 /// cannot be combined with `deny_unknown_fields`, so the event is decoded
-/// from `type` and `data` in a second step.
+/// from `type` and `data` in a second step. A present optional member is
+/// never `null`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
     cursor: Position,
     epoch: u64,
     at: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     session: Option<SessionId>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     session_revision: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     command_id: Option<CommandId>,
     #[serde(rename = "type")]
     event_type: String,
@@ -118,7 +121,7 @@ impl<'de> Deserialize<'de> for LoggedEvent {
         let event: Event =
             serde_json::from_value(serde_json::json!({"type": e.event_type, "data": e.data}))
                 .map_err(D::Error::custom)?;
-        Ok(LoggedEvent {
+        let logged = LoggedEvent {
             position: e.cursor,
             epoch: e.epoch,
             at: e.at,
@@ -126,13 +129,16 @@ impl<'de> Deserialize<'de> for LoggedEvent {
             session_revision: e.session_revision,
             command_id: e.command_id,
             event,
-        })
+        };
+        logged.check().map_err(D::Error::custom)?;
+        Ok(logged)
     }
 }
 
 impl LoggedEvent {
-    /// Checks the envelope's rules. The kernel core runs this on what it
-    /// emits; the judge checks the same rules.
+    /// Checks the envelope's rules and the data's ([`Event::check`]). The
+    /// kernel core runs this on what it emits, and decoding runs it on what
+    /// a client receives; the judge checks the same rules.
     pub fn check(&self) -> Result<(), InvalidEvent> {
         let event_type = self.event.type_name();
         let scoped = self.event.scope() == Scope::Session;
@@ -142,16 +148,15 @@ impl LoggedEvent {
         if scoped != self.session_revision.is_some() {
             return Err(InvalidEvent::Revision { event_type });
         }
-        self.event
-            .check_data()
-            .map_err(|rule| InvalidEvent::Data { event_type, rule })
+        self.event.check()?;
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{Empty, KernelStarted};
+    use crate::event::{Empty, KernelStarted, StorageThreshold};
     use serde_json::json;
 
     #[test]
@@ -160,19 +165,55 @@ mod tests {
             position: Position::new(42, 1),
             epoch: 3,
             at: 1_796_950_000_000,
-            session: Some(SessionId::new("s-1").unwrap()),
+            session: Some(SessionId::new("1").unwrap()),
             session_revision: Some(7),
-            command_id: Some(CommandId::new("cmd-9").unwrap()),
+            command_id: None,
             event: Event::SessionClosed(Empty {}),
         };
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(
             v,
-            json!({"cursor": "c1.42.1", "epoch": 3, "at": 1_796_950_000_000u64, "session": "s-1",
-                   "session_revision": 7, "command_id": "cmd-9", "type": "session.closed", "data": {}})
+            json!({"cursor": "c1.42.1", "epoch": 3, "at": 1_796_950_000_000u64, "session": "1",
+                   "session_revision": 7, "type": "session.closed", "data": {}})
         );
         assert_eq!(serde_json::from_value::<LoggedEvent>(v).unwrap(), e);
         e.check().unwrap();
+    }
+
+    #[test]
+    fn command_id_is_carried_only_when_present() {
+        let e = LoggedEvent {
+            position: Position::new(42, 0),
+            epoch: 3,
+            at: 0,
+            session: Some(SessionId::from_number(1)),
+            session_revision: Some(7),
+            command_id: Some(CommandId::new("x1").unwrap()),
+            event: Event::SessionClosed(Empty {}),
+        };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["command_id"], json!("x1"));
+        assert_eq!(serde_json::from_value::<LoggedEvent>(v.clone()).unwrap(), e);
+        for bad in [json!(null), json!(""), json!("has space"), json!(1)] {
+            let mut b = v.clone();
+            b["command_id"] = bad.clone();
+            assert!(serde_json::from_value::<LoggedEvent>(b).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_envelope_has_the_session_form() {
+        let good = json!({"cursor": "c1.1.0", "epoch": 1, "at": 0, "session": "7",
+                          "session_revision": 1, "type": "session.closed", "data": {}});
+        assert!(serde_json::from_value::<LoggedEvent>(good.clone()).is_ok());
+        for bad in [json!("s-1"), json!("07"), json!(null)] {
+            let mut b = good.clone();
+            b["session"] = bad.clone();
+            assert!(serde_json::from_value::<LoggedEvent>(b).is_err(), "{bad}");
+        }
+        let mut b = good;
+        b["session_revision"] = json!(null);
+        assert!(serde_json::from_value::<LoggedEvent>(b).is_err());
     }
 
     #[test]
@@ -187,15 +228,31 @@ mod tests {
             event: Event::KernelStarted(KernelStarted { epoch: 1 }),
         };
         e.check().unwrap();
-        e.session = Some(SessionId::new("s").unwrap());
+        e.session = Some(SessionId::new("1").unwrap());
         assert!(matches!(e.check(), Err(InvalidEvent::Scope { .. })));
         e.session = None;
         e.event = Event::SessionClosed(Empty {});
         assert!(matches!(e.check(), Err(InvalidEvent::Scope { .. })));
-        e.session = Some(SessionId::new("s").unwrap());
+        e.session = Some(SessionId::new("1").unwrap());
         assert!(matches!(e.check(), Err(InvalidEvent::Revision { .. })));
         e.session_revision = Some(1);
         e.check().unwrap();
+    }
+
+    #[test]
+    fn check_enforces_the_data_rules() {
+        let e = LoggedEvent {
+            position: Position::new(1, 0),
+            epoch: 1,
+            at: 0,
+            session: None,
+            session_revision: None,
+            command_id: None,
+            event: Event::StorageThreshold(StorageThreshold { percent: 101 }),
+        };
+        assert!(matches!(e.check(), Err(InvalidEvent::Data(_))));
+        let v = serde_json::to_value(&e).unwrap();
+        assert!(serde_json::from_value::<LoggedEvent>(v).is_err());
     }
 
     #[test]
@@ -225,63 +282,5 @@ mod tests {
         );
         let bare = json!({"type": "kernel.started", "data": {"epoch": 1}, "bogus": 1});
         assert!(serde_json::from_value::<Event>(bare).is_err(), "bare event");
-    }
-
-    #[test]
-    fn check_enforces_data_rules() {
-        use crate::event::*;
-        use crate::ids::OperationId;
-        let op = || OperationId::new("op-1").unwrap();
-        let mut e = LoggedEvent {
-            position: Position::new(1, 0),
-            epoch: 1,
-            at: 0,
-            session: Some(SessionId::new("s").unwrap()),
-            session_revision: Some(1),
-            command_id: None,
-            event: Event::OpCancelled(OpCancelled {
-                op: op(),
-                not_sent: false,
-                reason: Some(CancelledReason::TurnEnded),
-                cause: None,
-            }),
-        };
-        e.check().unwrap();
-        e.event = Event::OpCancelled(OpCancelled {
-            op: op(),
-            not_sent: true,
-            reason: Some(CancelledReason::TurnEnded),
-            cause: None,
-        });
-        assert!(matches!(e.check(), Err(InvalidEvent::Data { .. })));
-        e.event = Event::OpCancelled(OpCancelled {
-            op: op(),
-            not_sent: true,
-            reason: None,
-            cause: Some(NotSentCause::GateClosed),
-        });
-        e.check().unwrap();
-        e.event = Event::OpOutcomeUnknown(OpOutcomeUnknown {
-            op: op(),
-            reason: UnknownReason::Timeout,
-            locality: Locality::Local,
-        });
-        assert!(matches!(e.check(), Err(InvalidEvent::Data { .. })));
-        e.event = Event::OpOutcomeUnknown(OpOutcomeUnknown {
-            op: op(),
-            reason: UnknownReason::KernelRestart,
-            locality: Locality::External,
-        });
-        e.check().unwrap();
-        e.event = Event::RelayUpstreamRefused(RelayUpstreamRefused {
-            reason: UpstreamRefusal::CredentialRefused,
-            resets_at: Some(5),
-        });
-        assert!(matches!(e.check(), Err(InvalidEvent::Data { .. })));
-        e.event = Event::RelayUpstreamRefused(RelayUpstreamRefused {
-            reason: UpstreamRefusal::LimitReached,
-            resets_at: Some(5),
-        });
-        e.check().unwrap();
     }
 }

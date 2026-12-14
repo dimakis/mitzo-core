@@ -20,10 +20,41 @@
 //! an open set. A client shows or ignores a kind it does not know; it is not
 //! a violation.
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::cursor::Position;
-use crate::ids::{ApprovalId, Digest, Name, OperationId, Origin, Principal, SteerId, TurnId};
+use crate::ids::{ApprovalId, Day, Digest, Name, OperationId, Origin, Principal, SteerId, TurnId};
+
+/// Decodes an optional member that, when present, is never `null`: the
+/// schema gives each optional member a type that `null` is not. Used with
+/// `#[serde(default)]`, so an absent member is `None`.
+pub(crate) fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
+}
+
+/// Why an event's data breaks a rule the schema states between its
+/// members, or a bound its types do not carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidData {
+    /// The event's type.
+    pub event_type: &'static str,
+    /// The rule it broke.
+    pub rule: &'static str,
+}
+
+impl fmt::Display for InvalidData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.event_type, self.rule)
+    }
+}
+
+impl std::error::Error for InvalidData {}
 
 macro_rules! closed_enum {
     ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $var:ident = $s:literal),+ $(,)? }) => {
@@ -86,6 +117,9 @@ closed_enum!(
         CancelDeadline = "cancel_deadline",
         /// A turn ended with a steer left over that row T10 did not make into a turn.
         SteerUnresolved = "steer_unresolved",
+        /// A cancel found a native operation in flight on a harness whose
+        /// manifest declares `interrupt_stops_tools` off (row T4).
+        InterruptCannotStop = "interrupt_cannot_stop",
         /// The instance broke the protocol (rows 17, 20a, 26, 29 and T10a).
         ProtocolViolation = "protocol_violation",
         /// The instance exited or its channel closed (row 22 and row S4).
@@ -94,10 +128,6 @@ closed_enum!(
         RelayFailed = "relay_failed",
         /// The owner asked for containment to be retried (row S7).
         Retry = "retry",
-        /// A cancel found a native operation in flight on a harness whose
-        /// manifest declares `interrupt_stops_tools` off, so no interrupt
-        /// was sent (rows T4 and S4, revision 20).
-        InterruptCannotStop = "interrupt_cannot_stop",
     }
 );
 
@@ -196,7 +226,8 @@ closed_enum!(
 );
 
 closed_enum!(
-    /// Why an operation was cancelled before it was decided or dispatched (row 10).
+    /// Why an operation was cancelled before dispatch (`op.cancelled
+    /// {reason}` with `not_sent` false, row 10).
     CancelledReason {
         /// Its turn was cancelled.
         TurnCancelled = "turn_cancelled",
@@ -210,8 +241,8 @@ closed_enum!(
 );
 
 closed_enum!(
-    /// Why the send gate took back an operation's dispatched action before
-    /// it left (row 29, `not_sent`).
+    /// Why the send gate took back a dispatched action before it left
+    /// (`op.cancelled {cause}` with `not_sent` true, row 29).
     NotSentCause {
         /// Its turn was cancelled.
         TurnCancelled = "turn_cancelled",
@@ -233,11 +264,12 @@ closed_enum!(
 );
 
 closed_enum!(
-    /// Why a written steer was discarded (section 3.5, row T9b, step R5).
+    /// Why a written steer was discarded (`steer.discarded {cause}`; section
+    /// 3.5, row T9b, step R5).
     DiscardCause {
-        /// Left over when its instance was ended for it (row S4, `steer_unresolved`).
+        /// It was left over when its session stopped with `steer_unresolved` (row S4).
         LeftOver = "left_over",
-        /// Left over when its session stopped for another cause (row S4).
+        /// Its instance was ended for any other cause (row S4).
         Stopped = "stopped",
         /// The kernel restarted (step R5).
         KernelRestart = "kernel_restart",
@@ -271,12 +303,30 @@ closed_enum!(
 closed_enum!(
     /// Where an unknown outcome's effect may be.
     Locality {
-        /// Inside the session: its processes have been ended.
+        /// Inside the session: its processes have been ended. A native tool.
         Local = "local",
-        /// At a provider: it may still finish there.
+        /// At a provider: it may still finish there. A Mitzo tool.
         External = "external",
     }
 );
+
+impl UnknownReason {
+    /// Whether this reason can go with `locality`: `external` (a Mitzo
+    /// tool) takes `timeout`, `provider_protocol` or `kernel_restart`;
+    /// `local` (a native tool) takes the others or `kernel_restart`.
+    pub const fn fits(self, locality: Locality) -> bool {
+        let external = matches!(locality, Locality::External);
+        match self {
+            UnknownReason::KernelRestart => true,
+            UnknownReason::Timeout | UnknownReason::ProviderProtocol => external,
+            UnknownReason::NoResult
+            | UnknownReason::HarnessLost
+            | UnknownReason::Revoked
+            | UnknownReason::ProtocolViolation
+            | UnknownReason::SessionStopped => !external,
+        }
+    }
+}
 
 closed_enum!(
     /// How a reconciled operation ended (row 18).
@@ -321,15 +371,16 @@ closed_enum!(
 );
 
 closed_enum!(
-    /// Why the model credential could not be used (row B3).
+    /// Why the upstream refused the model credential (row B3).
     UpstreamRefusal {
-        /// The upstream did not accept the credential.
+        /// The upstream answered that the credential is not valid.
         CredentialRefused = "credential_refused",
-        /// The credential is valid but not allowed this request.
+        /// The credential is valid and not allowed this.
         PermissionRefused = "permission_refused",
-        /// The credential has expired, upstream or by its own expiry.
+        /// The relay's own expiry check; nothing was sent.
         CredentialExpired = "credential_expired",
-        /// The account's usage limit is reached.
+        /// The account's usage limit was reached. The only reason that
+        /// carries `resets_at`.
         LimitReached = "limit_reached",
     }
 );
@@ -502,7 +553,11 @@ pub struct InputContent {
     /// The prompt.
     pub prompt: String,
     /// A `fresh` start's seed, delivered in front of the prompt as one input.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub seed: Option<String>,
 }
 
@@ -521,7 +576,11 @@ pub struct SessionOpening {
     /// The digest of the rendered launch parameters (on macOS, the profile).
     pub launch_digest: Digest,
     /// The session instructions' digest, if there are any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub instructions_digest: Option<Digest>,
     /// The mode in force.
     pub mode: Mode,
@@ -530,7 +589,11 @@ pub struct SessionOpening {
     /// Who opened the session. The same on every instance.
     pub opened_by: Principal,
     /// The approved operation this session was opened for (section 3.5).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub opened_for: Option<OperationId>,
     /// How the instance starts.
     pub start_kind: StartKind,
@@ -631,7 +694,11 @@ pub struct TurnWaiting {
     /// The digest of its input.
     pub input_digest: Digest,
     /// The input's text. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<InputContent>,
 }
 
@@ -644,12 +711,20 @@ pub struct TurnStarted {
     /// Where its input came from.
     pub origin: Origin,
     /// The steer it began as (row T10).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub from_steer: Option<SteerId>,
     /// The digest of its input.
     pub input_digest: Digest,
     /// The input's text. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<InputContent>,
 }
 
@@ -688,7 +763,11 @@ pub struct TurnSteer {
     /// The digest of its text.
     pub content_digest: Digest,
     /// Its text. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<SteerContent>,
 }
 
@@ -698,6 +777,19 @@ pub struct TurnSteer {
 pub struct SteerContent {
     /// The text.
     pub text: String,
+}
+
+/// `steer.discarded`: a written steer was discarded (section 3.5, row T9b,
+/// step R5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SteerDiscarded {
+    /// The steer.
+    pub steer: SteerId,
+    /// The turn it was written to.
+    pub turn: TurnId,
+    /// Why.
+    pub cause: DiscardCause,
 }
 
 /// `steer.became_turn` (row T10).
@@ -712,18 +804,6 @@ pub struct SteerBecameTurn {
     pub new_turn: TurnId,
 }
 
-/// `steer.discarded`: a written steer that will never run.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SteerDiscarded {
-    /// The steer.
-    pub steer: SteerId,
-    /// The turn it was written to.
-    pub turn: TurnId,
-    /// Why.
-    pub cause: DiscardCause,
-}
-
 /// `turn.content`: the harness's content, in a display-only envelope.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -733,10 +813,18 @@ pub struct TurnContent {
     /// What it is. An open set.
     pub kind: ContentKind,
     /// The operation it is about, for a tool call or a tool result.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub op: Option<OperationId>,
     /// The content as the harness reported it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<DisplayContent>,
 }
 
@@ -773,7 +861,11 @@ pub struct OpProposed {
     /// The digest of the canonical arguments.
     pub arguments_digest: Digest,
     /// The canonical arguments. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<ArgumentsContent>,
 }
 
@@ -820,10 +912,18 @@ pub struct OpDispatching {
     /// Who was told.
     pub target: DispatchTarget,
     /// The approval that allowed it, if it was asked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub approval: Option<ApprovalId>,
     /// A Mitzo tool's deadline, in milliseconds since the Unix epoch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub deadline: Option<u64>,
 }
 
@@ -836,7 +936,11 @@ pub struct OpResult {
     /// What is known about the result.
     pub result: ResultMeta,
     /// The result. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<ResultContent>,
 }
 
@@ -846,13 +950,17 @@ pub struct OpResult {
 pub struct OpFailed {
     /// The operation.
     pub op: OperationId,
-    /// The provider never applied the operation, on a durable no-apply
-    /// record (row 12).
+    /// The provider said it never applied the operation, on the strength of
+    /// a durable no-apply record (row 12).
     pub not_applied: bool,
     /// What is known about the result.
     pub result: ResultMeta,
     /// The result. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<ResultContent>,
 }
 
@@ -865,29 +973,95 @@ pub struct OpDenied {
     /// Why.
     pub reason: DenyReason,
     /// The policy rule, for a policy deny (row 2).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rule: Option<String>,
 }
 
 /// `op.cancelled` (rows 10 and 29).
+///
+/// On the wire: `{op, not_sent: false, reason}` (row 10) or `{op, not_sent:
+/// true, cause}` (row 29), never both and never neither.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "OpCancelledWire", into = "OpCancelledWire")]
 pub struct OpCancelled {
     /// The operation.
     pub op: OperationId,
-    /// Its dispatch was recorded and the send gate took the action back (row 29).
-    pub not_sent: bool,
-    /// Why, when it was cancelled before dispatch (row 10). Present exactly
-    /// when `not_sent` is false.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<CancelledReason>,
-    /// Why, when the gate took it back (row 29). Present exactly when
-    /// `not_sent` is true.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cause: Option<NotSentCause>,
+    /// Before dispatch, or taken back by the send gate.
+    pub cancellation: Cancellation,
 }
 
-/// `op.outcome_unknown`.
+/// How an operation was cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cancellation {
+    /// Before dispatch (row 10). On the wire: `not_sent` false, with `reason`.
+    BeforeDispatch(CancelledReason),
+    /// Its dispatch was recorded and the send gate took the action back
+    /// before it left (row 29). On the wire: `not_sent` true, with `cause`.
+    NotSent(NotSentCause),
+}
+
+/// `op.cancelled`'s data as it is on the wire.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpCancelledWire {
+    op: OperationId,
+    not_sent: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    reason: Option<CancelledReason>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    cause: Option<NotSentCause>,
+}
+
+impl TryFrom<OpCancelledWire> for OpCancelled {
+    type Error = InvalidData;
+    fn try_from(w: OpCancelledWire) -> Result<Self, InvalidData> {
+        let cancellation = match (w.not_sent, w.reason, w.cause) {
+            (false, Some(r), None) => Cancellation::BeforeDispatch(r),
+            (true, None, Some(c)) => Cancellation::NotSent(c),
+            _ => {
+                return Err(InvalidData {
+                    event_type: "op.cancelled",
+                    rule: "reason exactly when not_sent is false, cause exactly when it is true",
+                });
+            }
+        };
+        Ok(OpCancelled {
+            op: w.op,
+            cancellation,
+        })
+    }
+}
+
+impl From<OpCancelled> for OpCancelledWire {
+    fn from(c: OpCancelled) -> Self {
+        let (not_sent, reason, cause) = match c.cancellation {
+            Cancellation::BeforeDispatch(r) => (false, Some(r), None),
+            Cancellation::NotSent(c) => (true, None, Some(c)),
+        };
+        OpCancelledWire {
+            op: c.op,
+            not_sent,
+            reason,
+            cause,
+        }
+    }
+}
+
+/// `op.outcome_unknown`. Its reason must fit its locality
+/// ([`UnknownReason::fits`]); decoding and [`Event::check`] refuse one that
+/// does not.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpOutcomeUnknown {
@@ -899,7 +1073,8 @@ pub struct OpOutcomeUnknown {
     pub locality: Locality,
 }
 
-/// `op.reconciled` (row 18).
+/// `op.reconciled` (row 18). `not_applied` is true only with outcome
+/// `failed`; decoding and [`Event::check`] refuse it otherwise.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpReconciled {
@@ -909,13 +1084,16 @@ pub struct OpReconciled {
     pub outcome: Outcome,
     /// The result arrived after its deadline.
     pub late: bool,
-    /// The provider says it never applied the operation, on a durable
-    /// no-apply record (row 18). Only with `failed`.
+    /// A failure the provider never applied (row 18).
     pub not_applied: bool,
     /// What is known about the result.
     pub result: ResultMeta,
     /// The result. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<ResultContent>,
 }
 
@@ -935,8 +1113,8 @@ pub struct OpQueryAnswer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetCount {
-    /// The accounting day, `YYYY-MM-DD`.
-    pub day: String,
+    /// The accounting day.
+    pub day: Day,
     /// The unit.
     pub unit: BudgetUnit,
     /// The session's count.
@@ -953,15 +1131,20 @@ pub struct BudgetRefused {
     pub reason: BudgetRefusal,
 }
 
-/// `relay.upstream_refused` (row B3).
+/// `relay.upstream_refused` (row B3). `resets_at` is present only with
+/// `limit_reached`; decoding and [`Event::check`] refuse it otherwise.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelayUpstreamRefused {
     /// Why.
     pub reason: UpstreamRefusal,
-    /// When the usage limit resets, in milliseconds since the Unix epoch.
-    /// Only with `limit_reached`, and only when the provider gave it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// When the limit resets, in milliseconds since the Unix epoch, if the
+    /// provider said.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub resets_at: Option<u64>,
 }
 
@@ -969,8 +1152,8 @@ pub struct RelayUpstreamRefused {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetDay {
-    /// The new day, `YYYY-MM-DD`.
-    pub day: String,
+    /// The new day.
+    pub day: Day,
     /// The day before's last count.
     pub previous_count: u64,
 }
@@ -980,7 +1163,11 @@ pub struct BudgetDay {
 #[serde(deny_unknown_fields)]
 pub struct BudgetCap {
     /// The cap; absent when removed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub value: Option<u64>,
     /// The unit.
     pub unit: BudgetUnit,
@@ -1035,7 +1222,8 @@ pub struct KernelSelfTest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StorageThreshold {
-    /// The threshold, in percent of the bound.
+    /// The threshold, in percent of the bound: at most 100. Decoding and
+    /// [`Event::check`] refuse more.
     pub percent: u8,
 }
 
@@ -1078,6 +1266,7 @@ with_content!(
 without_content!(
     Empty,
     SteerRef,
+    SteerDiscarded,
     OpRef,
     SessionOpening,
     SessionOpen,
@@ -1092,7 +1281,6 @@ without_content!(
     TurnCancelling,
     TurnEnded,
     SteerBecameTurn,
-    SteerDiscarded,
     OpAwaitingApproval,
     OpDispatching,
     OpDenied,
@@ -1117,10 +1305,29 @@ without_content!(
 macro_rules! events {
     ($($(#[$vm:meta])* $var:ident($data:ty) = $s:literal, $group:ident, $scope:ident;)+) => {
         /// One event of the closed list. On the wire: `{"type": ..., "data": {...}}`.
+        ///
+        /// Decoding refuses an unknown type or member, and data that breaks
+        /// a rule [`Event::check`] states.
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[serde(tag = "type", content = "data", deny_unknown_fields)]
+        #[serde(tag = "type", content = "data", try_from = "RawEvent")]
         pub enum Event {
             $($(#[$vm])* #[serde(rename = $s)] $var($data),)+
+        }
+
+        /// The event as decoded, before [`Event::check`].
+        #[derive(Deserialize)]
+        #[serde(tag = "type", content = "data", deny_unknown_fields)]
+        enum RawEvent {
+            $(#[serde(rename = $s)] $var($data),)+
+        }
+
+        impl TryFrom<RawEvent> for Event {
+            type Error = InvalidData;
+            fn try_from(raw: RawEvent) -> Result<Self, InvalidData> {
+                let e = match raw { $(RawEvent::$var(d) => Event::$var(d)),+ };
+                e.check()?;
+                Ok(e)
+            }
         }
 
         impl Event {
@@ -1156,46 +1363,41 @@ macro_rules! events {
 }
 
 impl Event {
-    /// Checks the rules that tie one field of an event to another, which
-    /// decoding alone does not enforce. `Err` names the rule broken.
-    pub fn check_data(&self) -> Result<(), &'static str> {
-        match self {
-            Event::OpCancelled(c) => match (c.not_sent, c.reason.is_some(), c.cause.is_some()) {
-                (false, true, false) | (true, false, true) => Ok(()),
-                (false, ..) => Err("op.cancelled without not_sent carries a reason and no cause"),
-                (true, ..) => Err("op.cancelled with not_sent carries a cause and no reason"),
-            },
-            Event::OpOutcomeUnknown(u) => {
-                use UnknownReason::*;
-                let ok = match u.locality {
-                    Locality::External => {
-                        matches!(u.reason, Timeout | ProviderProtocol | KernelRestart)
-                    }
-                    Locality::Local => matches!(
-                        u.reason,
-                        NoResult
-                            | HarnessLost
-                            | Revoked
-                            | ProtocolViolation
-                            | SessionStopped
-                            | KernelRestart
-                    ),
-                };
-                if ok {
-                    Ok(())
-                } else {
-                    Err("op.outcome_unknown reason does not match its locality")
-                }
-            }
-            Event::OpReconciled(r) if r.not_applied && r.outcome != Outcome::Failed => {
-                Err("op.reconciled not_applied only with failed")
-            }
-            Event::RelayUpstreamRefused(r)
-                if r.resets_at.is_some() && r.reason != UpstreamRefusal::LimitReached =>
-            {
-                Err("relay.upstream_refused resets_at only with limit_reached")
-            }
-            _ => Ok(()),
+    /// Checks the rules the schema states between an event's data members,
+    /// and the bounds its Rust types do not carry. Decoding runs it;
+    /// [`LoggedEvent::check`](crate::LoggedEvent::check) runs it on what
+    /// the kernel emits.
+    ///
+    /// - `op.outcome_unknown`: the reason fits the locality ([`UnknownReason::fits`]);
+    /// - `op.reconciled`: `not_applied` only with outcome `failed`;
+    /// - `relay.upstream_refused`: `resets_at` only with `limit_reached`;
+    /// - `storage.threshold`: `percent` at most 100;
+    /// - `turn.content`: `kind` is not empty.
+    ///
+    /// `op.cancelled`'s rule (`reason` or `cause`, by `not_sent`) is in its
+    /// type, [`Cancellation`].
+    pub fn check(&self) -> Result<(), InvalidData> {
+        let broken = match self {
+            Event::OpOutcomeUnknown(d) => (!d.reason.fits(d.locality)).then_some(
+                "reason fits locality: external takes timeout, provider_protocol or \
+                 kernel_restart; local takes the others or kernel_restart",
+            ),
+            Event::OpReconciled(d) => (d.not_applied && d.outcome != Outcome::Failed)
+                .then_some("not_applied is true only with outcome failed"),
+            Event::RelayUpstreamRefused(d) => (d.resets_at.is_some()
+                && d.reason != UpstreamRefusal::LimitReached)
+                .then_some("resets_at only with reason limit_reached"),
+            Event::StorageThreshold(d) => (d.percent > 100).then_some("percent is at most 100"),
+            Event::TurnContent(d) => matches!(&d.kind, ContentKind::Other(k) if k.is_empty())
+                .then_some("kind is not empty"),
+            _ => None,
+        };
+        match broken {
+            Some(rule) => Err(InvalidData {
+                event_type: self.type_name(),
+                rule,
+            }),
+            None => Ok(()),
         }
     }
 }
@@ -1244,7 +1446,7 @@ events! {
     SteerTaken(SteerRef) = "steer.taken", Turn, Session;
     /// A steer became the next turn.
     SteerBecameTurn(SteerBecameTurn) = "steer.became_turn", Turn, Session;
-    /// A left-over steer was discarded with its instance.
+    /// A written steer was discarded.
     SteerDiscarded(SteerDiscarded) = "steer.discarded", Turn, Session;
     /// A steer was not written, for certain.
     SteerNotDelivered(SteerRef) = "steer.not_delivered", Turn, Session;
@@ -1318,18 +1520,213 @@ mod tests {
         Digest::new(format!("sha256:{}", "ab".repeat(32))).unwrap()
     }
 
+    fn turn() -> TurnId {
+        TurnId::from_bits(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef)
+    }
+
+    fn op() -> OperationId {
+        OperationId::from_parts(1, 42)
+    }
+
+    fn result() -> ResultMeta {
+        ResultMeta {
+            digest: digest(),
+            length: 3,
+            truncated: false,
+        }
+    }
+
     #[test]
     fn event_wire_form_is_type_and_data() {
         let e = Event::TurnEnded(TurnEnded {
-            turn: TurnId::new("t-1").unwrap(),
+            turn: turn(),
             reason: TurnEndReason::Completed,
         });
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(
             v,
-            json!({"type": "turn.ended", "data": {"turn": "t-1", "reason": "completed"}})
+            json!({"type": "turn.ended", "data": {"turn": turn().as_str(), "reason": "completed"}})
         );
         assert_eq!(serde_json::from_value::<Event>(v).unwrap(), e);
+    }
+
+    #[test]
+    fn identifiers_in_data_have_their_own_forms() {
+        let ok =
+            json!({"type": "turn.ended", "data": {"turn": turn().as_str(), "reason": "completed"}});
+        assert!(serde_json::from_value::<Event>(ok).is_ok());
+        let bad = json!({"type": "turn.ended", "data": {"turn": "t-1", "reason": "completed"}});
+        assert!(serde_json::from_value::<Event>(bad).is_err());
+        let bad = json!({"type": "op.interrupted", "data": {"op": "op-1"}});
+        assert!(serde_json::from_value::<Event>(bad).is_err());
+        let ok = json!({"type": "op.interrupted", "data": {"op": "g1.2"}});
+        assert!(serde_json::from_value::<Event>(ok).is_ok());
+    }
+
+    #[test]
+    fn an_optional_member_is_never_null() {
+        let v = json!({"type": "op.denied", "data": {"op": "g1.2", "reason": "policy"}});
+        assert!(serde_json::from_value::<Event>(v).is_ok());
+        let v =
+            json!({"type": "op.denied", "data": {"op": "g1.2", "reason": "policy", "rule": null}});
+        assert!(serde_json::from_value::<Event>(v).is_err());
+    }
+
+    #[test]
+    fn op_cancelled_carries_reason_or_cause_by_not_sent() {
+        let before = Event::OpCancelled(OpCancelled {
+            op: op(),
+            cancellation: Cancellation::BeforeDispatch(CancelledReason::SessionStopped),
+        });
+        let v = serde_json::to_value(&before).unwrap();
+        assert_eq!(
+            v["data"],
+            json!({"op": "g1.42", "not_sent": false, "reason": "session_stopped"})
+        );
+        assert_eq!(serde_json::from_value::<Event>(v).unwrap(), before);
+        let not_sent = Event::OpCancelled(OpCancelled {
+            op: op(),
+            cancellation: Cancellation::NotSent(NotSentCause::GateClosed),
+        });
+        let v = serde_json::to_value(&not_sent).unwrap();
+        assert_eq!(
+            v["data"],
+            json!({"op": "g1.42", "not_sent": true, "cause": "gate_closed"})
+        );
+        assert_eq!(serde_json::from_value::<Event>(v).unwrap(), not_sent);
+        for bad in [
+            json!({"op": "g1.42", "not_sent": true, "reason": "withdrawn"}),
+            json!({"op": "g1.42", "not_sent": false, "cause": "withdrawn"}),
+            json!({"op": "g1.42", "not_sent": false}),
+            json!({"op": "g1.42", "not_sent": true}),
+            json!({"op": "g1.42", "not_sent": true, "reason": "withdrawn", "cause": "withdrawn"}),
+            json!({"op": "g1.42", "reason": "withdrawn"}),
+            // A row 29 cause is not a row 10 reason, and the reverse.
+            json!({"op": "g1.42", "not_sent": false, "reason": "gate_closed"}),
+            json!({"op": "g1.42", "not_sent": true, "cause": "session_stopped"}),
+            json!({"op": "g1.42", "not_sent": false, "reason": "withdrawn", "x": 1}),
+        ] {
+            let v = json!({"type": "op.cancelled", "data": bad});
+            assert!(serde_json::from_value::<Event>(v).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn outcome_unknown_reason_fits_locality() {
+        let external = [
+            UnknownReason::Timeout,
+            UnknownReason::ProviderProtocol,
+            UnknownReason::KernelRestart,
+        ];
+        for &reason in UnknownReason::ALL {
+            for &locality in Locality::ALL {
+                let fits = match locality {
+                    Locality::External => external.contains(&reason),
+                    Locality::Local => {
+                        reason == UnknownReason::KernelRestart || !external.contains(&reason)
+                    }
+                };
+                assert_eq!(reason.fits(locality), fits, "{reason:?} {locality:?}");
+                let e = Event::OpOutcomeUnknown(OpOutcomeUnknown {
+                    op: op(),
+                    reason,
+                    locality,
+                });
+                assert_eq!(e.check().is_ok(), fits);
+                let v = serde_json::to_value(&e).unwrap();
+                assert_eq!(serde_json::from_value::<Event>(v).is_ok(), fits);
+            }
+        }
+    }
+
+    #[test]
+    fn reconciled_not_applied_only_with_failed() {
+        for (outcome, not_applied, ok) in [
+            (Outcome::Completed, false, true),
+            (Outcome::Failed, false, true),
+            (Outcome::Failed, true, true),
+            (Outcome::Completed, true, false),
+        ] {
+            let e = Event::OpReconciled(OpReconciled {
+                op: op(),
+                outcome,
+                late: true,
+                not_applied,
+                result: result(),
+                content: None,
+            });
+            assert_eq!(e.check().is_ok(), ok);
+            let v = serde_json::to_value(&e).unwrap();
+            assert_eq!(v["data"]["not_applied"], json!(not_applied));
+            assert_eq!(serde_json::from_value::<Event>(v).is_ok(), ok);
+        }
+        let missing = json!({"type": "op.reconciled", "data": {"op": "g1.2",
+            "outcome": "failed", "late": false, "result": {"digest": digest(), "length": 1, "truncated": false}}});
+        assert!(serde_json::from_value::<Event>(missing).is_err());
+    }
+
+    #[test]
+    fn op_failed_says_whether_it_was_applied() {
+        let e = Event::OpFailed(OpFailed {
+            op: op(),
+            not_applied: true,
+            result: result(),
+            content: None,
+        });
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["data"]["not_applied"], json!(true));
+        assert_eq!(serde_json::from_value::<Event>(v.clone()).unwrap(), e);
+        let mut missing = v;
+        missing["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("not_applied");
+        assert!(serde_json::from_value::<Event>(missing).is_err());
+    }
+
+    #[test]
+    fn resets_at_only_with_limit_reached() {
+        for &reason in UpstreamRefusal::ALL {
+            for resets_at in [None, Some(1_796_950_000_000)] {
+                let ok = resets_at.is_none() || reason == UpstreamRefusal::LimitReached;
+                let e = Event::RelayUpstreamRefused(RelayUpstreamRefused { reason, resets_at });
+                assert_eq!(e.check().is_ok(), ok, "{reason:?}");
+                let v = serde_json::to_value(&e).unwrap();
+                assert_eq!(serde_json::from_value::<Event>(v).is_ok(), ok);
+            }
+        }
+        let old =
+            json!({"type": "relay.upstream_refused", "data": {"reason": "credential_rejected"}});
+        assert!(serde_json::from_value::<Event>(old).is_err());
+    }
+
+    #[test]
+    fn steer_discarded_has_a_cause() {
+        let e = Event::SteerDiscarded(SteerDiscarded {
+            steer: SteerId::from_bits(1),
+            turn: turn(),
+            cause: DiscardCause::Refused,
+        });
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["data"]["cause"], json!("refused"));
+        assert_eq!(serde_json::from_value::<Event>(v.clone()).unwrap(), e);
+        let mut missing = v;
+        missing["data"].as_object_mut().unwrap().remove("cause");
+        assert!(serde_json::from_value::<Event>(missing).is_err());
+    }
+
+    #[test]
+    fn bounds_the_types_do_not_carry_are_checked() {
+        let v = json!({"type": "storage.threshold", "data": {"percent": 100}});
+        assert!(serde_json::from_value::<Event>(v).is_ok());
+        let v = json!({"type": "storage.threshold", "data": {"percent": 101}});
+        assert!(serde_json::from_value::<Event>(v).is_err());
+        let v = json!({"type": "turn.content", "data": {"turn": turn().as_str(), "kind": ""}});
+        assert!(serde_json::from_value::<Event>(v).is_err());
+        let v = json!({"type": "budget.day", "data": {"day": "yesterday", "previous_count": 1}});
+        assert!(serde_json::from_value::<Event>(v).is_err());
+        let v = json!({"type": "budget.day", "data": {"day": "2026-12-14", "previous_count": 1}});
+        assert!(serde_json::from_value::<Event>(v).is_ok());
     }
 
     #[test]
@@ -1343,15 +1740,16 @@ mod tests {
         assert!(
             serde_json::from_value::<Event>(json!({"type": "turn.paused", "data": {}})).is_err()
         );
+        let t = turn();
         assert!(
             serde_json::from_value::<Event>(
-                json!({"type": "turn.ended", "data": {"turn": "t", "reason": "refused"}})
+                json!({"type": "turn.ended", "data": {"turn": t.as_str(), "reason": "refused"}})
             )
             .is_err()
         );
         assert!(
             serde_json::from_value::<Event>(
-                json!({"type": "turn.ended", "data": {"turn": "t", "reason": "completed", "extra": 1}})
+                json!({"type": "turn.ended", "data": {"turn": t.as_str(), "reason": "completed", "extra": 1}})
             )
             .is_err()
         );
@@ -1359,7 +1757,7 @@ mod tests {
 
     #[test]
     fn content_kind_is_open() {
-        let v = json!({"type": "turn.content", "data": {"turn": "t", "kind": "hologram", "content": {"body": 1}}});
+        let v = json!({"type": "turn.content", "data": {"turn": turn().as_str(), "kind": "hologram", "content": {"body": 1}}});
         let e: Event = serde_json::from_value(v.clone()).unwrap();
         match &e {
             Event::TurnContent(c) => assert_eq!(c.kind, ContentKind::Other("hologram".into())),
@@ -1371,8 +1769,8 @@ mod tests {
     #[test]
     fn strip_content_removes_only_content() {
         let mut e = Event::OpProposed(OpProposed {
-            op: OperationId::new("op-1").unwrap(),
-            turn: TurnId::new("t-1").unwrap(),
+            op: op(),
+            turn: turn(),
             instance: 1,
             tool_call_id: "toolu_1".into(),
             tool: "Bash".into(),
@@ -1417,7 +1815,7 @@ mod tests {
     #[test]
     fn content_group_is_session_scoped() {
         let e = Event::TurnContent(TurnContent {
-            turn: TurnId::new("t").unwrap(),
+            turn: turn(),
             kind: ContentKind::Usage,
             op: None,
             content: None,
