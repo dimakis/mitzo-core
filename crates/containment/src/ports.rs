@@ -27,15 +27,15 @@
 //! - [`RelayPorts::is_quarantined`]: the gated launch refuses a profile whose
 //!   relay port is quarantined.
 //!
-//! Unsafe code is allowed in this module only for `socket`, `setsockopt` and
-//! `bind` on a descriptor it owns: the standard library cannot bind a TCP
-//! socket without also listening on it.
+//! Unsafe code is allowed in this module only for `socket`, `fcntl`,
+//! `setsockopt`, `bind`, `getsockname` and `listen` on a descriptor it owns:
+//! the standard library cannot bind a TCP socket without also listening on it.
 #![allow(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::net::{Ipv4Addr, TcpListener};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 /// Why a port could not be reserved.
@@ -120,20 +120,23 @@ impl RelayPorts {
             .extend(quarantined.iter().filter_map(|r| parse_reservation(r)));
         // The system will not offer a port this process holds, but a
         // quarantined port another program held may have been freed since.
-        // Such an offer is held at once, without listening, like any other
-        // quarantined port: a listener, even briefly, would let an abandoned
-        // process complete a connection to it.
+        // So the fresh port is bound without listening and checked first:
+        // a quarantined offer is kept exactly as bound, which is the hold,
+        // and never listens, since a listener, even briefly, would let an
+        // abandoned process complete a connection to it. Only a port outside
+        // the quarantine starts listening.
         for _ in 0..64 {
-            let l = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
-                .map_err(PortError::Bind)?;
-            let port = l.local_addr().map_err(PortError::Bind)?.port();
-            if !self.quarantine.contains(&port) {
-                return Ok(l);
-            }
-            drop(l);
-            if let Ok(fd) = hold(port) {
+            let fd = hold(0).map_err(PortError::Bind)?;
+            let port = local_port(&fd).map_err(PortError::Bind)?;
+            if self.quarantine.contains(&port) {
                 self.held.insert(port, fd);
+                continue;
             }
+            // SAFETY: `listen` on a bound descriptor this function owns.
+            if unsafe { libc::listen(fd.as_raw_fd(), libc::SOMAXCONN) } != 0 {
+                return Err(PortError::Bind(io::Error::last_os_error()));
+            }
+            return Ok(TcpListener::from(fd));
         }
         Err(PortError::Exhausted)
     }
@@ -159,11 +162,31 @@ impl RelayPorts {
     }
 }
 
-/// Bind `127.0.0.1:port` without listening: a dial to it never connects
-/// (refused on Linux, timed out on macOS), and no other socket can bind it.
-/// The descriptor is close-on-exec. On macOS, `SO_REUSEADDR` lets the bind
-/// succeed while the dead relay's connections linger in TIME_WAIT; there it
-/// never lets another socket share the port.
+/// The port a bound descriptor has, listening or not.
+fn local_port(fd: &OwnedFd) -> io::Result<u16> {
+    // SAFETY: `getsockname` into a zeroed sockaddr_in with its size passed,
+    // on a descriptor the caller owns.
+    unsafe {
+        let mut sa: libc::sockaddr_in = std::mem::zeroed();
+        let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        if libc::getsockname(
+            fd.as_raw_fd(),
+            (&mut sa as *mut libc::sockaddr_in).cast(),
+            &mut len,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(u16::from_be(sa.sin_port))
+    }
+}
+
+/// Bind `127.0.0.1:port` without listening (port 0: a port the system
+/// chooses): a dial to it never connects (refused on Linux, timed out on
+/// macOS), and no other socket can bind it. The descriptor is close-on-exec.
+/// On macOS, `SO_REUSEADDR` lets the bind succeed while the dead relay's
+/// connections linger in TIME_WAIT; there it never lets another socket share
+/// the port.
 fn hold(port: u16) -> io::Result<OwnedFd> {
     // SAFETY: plain socket calls on a descriptor owned from creation; the
     // sockaddr_in is fully initialised and its size passed.
@@ -279,6 +302,31 @@ mod tests {
         ports.release(&reservation(p));
         assert!(!ports.holds(p) && !ports.is_quarantined(p));
         assert!(TcpListener::bind(("127.0.0.1", p)).is_ok());
+    }
+
+    #[test]
+    fn a_system_chosen_hold_has_a_port_and_never_connects() {
+        let fd = hold(0).unwrap();
+        let p = local_port(&fd).unwrap();
+        assert_ne!(p, 0);
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], p));
+        let r = TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2));
+        assert!(
+            matches!(
+                r.as_ref().map_err(io::Error::kind),
+                Err(io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut)
+            ),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_reserved_port_listens() {
+        let mut ports = RelayPorts::new();
+        let l = ports.reserve(&[]).unwrap();
+        let addr = l.local_addr().unwrap();
+        assert!(addr.ip().is_loopback() && addr.port() != 0);
+        assert!(TcpStream::connect(addr).is_ok());
     }
 
     #[test]
