@@ -62,6 +62,9 @@ crates/
                       event list, cursors, per-role read rules, event.read
                       and event.subscribe with bounded subscriber buffers,
                       over an event source the kernel implements
+  client-transport/   the client wire v1 over one Unix socket: line-framed
+                      JSON-RPC 2.0, caller authentication, commands with
+                      receipts, event read and subscribe; server and client
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenario runner, scenarios, reference model,
