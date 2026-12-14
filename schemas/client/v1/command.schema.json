@@ -146,6 +146,16 @@
             "grant_expiry": {
               "$ref": "common.schema.json#/$defs/millis",
               "description": "The grant's own expiry. Absent means the grant has none."
+            },
+            "write_roots": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "uniqueItems": true,
+              "description": "The grant's write roots, resolved (section 4.6, 'Roots'): a file edit inside them is POL-N-edit-inside, outside them POL-N-edit-outside (section 3.11). Absent means none: every edit is outside."
             }
           },
           "required": [
@@ -156,6 +166,10 @@
             "mode",
             "model"
           ]
+        },
+        "opened_for": {
+          "$ref": "common.schema.json#/$defs/op_id",
+          "description": "Section 3.5, rules 3 and 4: the operation a provider opens this session for. Only a provider names it, and a provider always does: an owner's open that carries it is refused invalid, and a provider's open without it is refused forbidden."
         }
       },
       "required": [

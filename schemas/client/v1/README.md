@@ -215,7 +215,7 @@ closed list of sixteen, each with its own members:
 
 | Method | Names | Rows |
 |---|---|---|
-| `session.open` | `config` | S1 |
+| `session.open` | `config`; `opened_for` (a provider's only) | S1 |
 | `session.set_mode` | `session`, `expect`, `mode` | 3.9 |
 | `session.set_overrides` | `session`, `expect`, `tools` | 3.11 |
 | `session.close` | `session`, `expect` | S3, S4, S9 |
