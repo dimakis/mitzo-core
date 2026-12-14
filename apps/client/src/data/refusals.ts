@@ -1,0 +1,114 @@
+// One plain sentence and one next step for every refusal code in the
+// kernel's closed lists (schemas/client/v1: command, caller and read
+// refusals) and the gateway's own list. A test walks the schemas and fails if
+// a code has no text. An unknown code still gets a sentence, naming it.
+
+import type { Refusal } from './gateway';
+
+export interface RefusalText {
+  text: string;
+  next: string;
+}
+
+type Table = Record<string, RefusalText>;
+
+const t = (text: string, next: string): RefusalText => ({ text, next });
+
+/** `schemas/client/v1/command.schema.json`, `refusal.code`. */
+export const COMMAND_REFUSALS: Table = {
+  invalid: t('The request was not one the kernel accepts.', 'Reload Mitzo and try again.'),
+  forbidden: t('This action is not allowed for this caller.', 'Check the session and try again.'),
+  mismatch: t(
+    'A different request was already sent with this ID.',
+    'Start the action again from the screen.',
+  ),
+  stale: t('The session changed since this screen was drawn.', 'Look at its new state and try again.'),
+  busy: t('The session is busy with something else.', 'Wait for it to finish, then try again.'),
+  unavailable: t('The session is unavailable right now.', 'Retry containment, or wait.'),
+  closed: t('The session is closed.', 'Open a new chat.'),
+  no_running_turn: t('Nothing is running in this session.', 'Send a new message instead.'),
+  steer_pending: t('A message is already waiting to be steered in.', 'Wait until it is taken.'),
+  not_unavailable: t('The session is not unavailable, so there is nothing to retry.', 'Carry on.'),
+  outcome_unknown: t(
+    'An operation’s outcome is unknown and must be acknowledged first.',
+    'Review it and acknowledge.',
+  ),
+  unsupported: t('This harness does not support that.', 'Use another control.'),
+  self_test: t('The kernel’s self-test has not passed.', 'Check the kernel on the Mac.'),
+  harness_not_admitted: t('This harness is not admitted on this kernel.', 'Choose another harness.'),
+  account_missing: t('That account is not set up.', 'Choose another account.'),
+  account_expired: t('That account’s credential has expired.', 'Renew it on the Mac.'),
+  account_kind_not_allowed: t('That account cannot run this harness.', 'Choose another account.'),
+  model_not_allowed: t('That model is not allowed here.', 'Choose another model.'),
+  markers: t('The working directory’s markers do not match.', 'Check the directory on the Mac.'),
+  not_approved: t('That was not approved.', 'Ask again, or carry on without it.'),
+  revoked: t('The session’s grant was revoked.', 'Close it and open a new chat.'),
+  limit: t('A limit was reached.', 'Wait, or close something first.'),
+  budget: t('The budget does not allow this.', 'Raise the budget, or wait for tomorrow.'),
+  reservation: t('The kernel cannot reserve room for this.', 'Free space on the Mac, then retry.'),
+  capacity: t('The kernel is at capacity.', 'Close a session, then retry.'),
+  identifier_unavailable: t('The kernel could not allocate an identifier.', 'Try again.'),
+  storage_failed: t('The kernel could not write its log.', 'Check the Mac’s disk; the kernel stops.'),
+};
+
+/** `schemas/client/v1/caller.schema.json`, `refusal.code`. */
+export const CALLER_REFUSALS: Table = {
+  unauthenticated: t('The kernel did not accept the caller.', 'Check the gateway’s credential.'),
+  already_authenticated: t('The connection was already signed in.', 'Reconnect.'),
+};
+
+/** `schemas/client/v1/event-methods.schema.json`, `refusal.code`. */
+export const READ_REFUSALS: Table = {
+  invalid: t('The kernel could not read that request.', 'Reload Mitzo.'),
+  forbidden: t('This caller may not read that.', 'Reload Mitzo.'),
+  unknown_session: t('That session does not exist.', 'Go back to your chats.'),
+  cursor_ahead: t(
+    'This device is ahead of the kernel’s log: the log was replaced.',
+    'Reload Mitzo to read from the start.',
+  ),
+  limit: t('Too many devices are following the log.', 'Close another tab, then reload.'),
+  read_failed: t('The kernel could not read its log.', 'Check the kernel on the Mac.'),
+};
+
+/** The gateway's own codes (`GatewayCode` in apps/gateway). */
+export const GATEWAY_REFUSALS: Table = {
+  not_signed_in: t('This device is not signed in.', 'Sign in.'),
+  login_expired: t('This device’s login has expired. Nothing else changed.', 'Sign in again.'),
+  bad_request: t('Mitzo sent something the gateway could not read.', 'Reload Mitzo.'),
+  forbidden_origin: t('The request came from another site.', 'Open Mitzo from its own address.'),
+  sign_in_refused: t('That passphrase is not right.', 'Check it and try again.'),
+  sign_in_throttled: t('Too many wrong passphrases.', 'Wait a little, then try again.'),
+  store_unavailable: t('The gateway cannot reach its database.', 'Check the database on the Mac.'),
+  kernel_unreachable: t('The gateway cannot reach the kernel.', 'Check the kernel on the Mac.'),
+  kernel_credential_refused: t(
+    'The kernel refused the gateway’s credential.',
+    'Make a new owner credential on the Mac.',
+  ),
+  kernel_wrong_role: t('The kernel did not accept the gateway as the owner.', 'Check its credential.'),
+  kernel_protocol: t('The kernel’s answer could not be read.', 'Update the gateway and the kernel.'),
+  outcome_unknown: t(
+    'The connection dropped before the answer: it may or may not have happened.',
+    'Send it again; it will not happen twice.',
+  ),
+};
+
+const NETWORK: Table = {
+  unreachable: t('Mitzo cannot reach the gateway.', 'Check your connection and try again.'),
+  unexpected_answer: t('The gateway answered something unexpected.', 'Reload Mitzo.'),
+};
+
+/** The text for a refusal. Never throws; an unknown code is named. */
+export function describeRefusal(r: Refusal): RefusalText {
+  const table =
+    r.source === 'command'
+      ? COMMAND_REFUSALS
+      : r.source === 'read'
+        ? READ_REFUSALS
+        : r.source === 'gateway'
+          ? GATEWAY_REFUSALS
+          : NETWORK;
+  return (
+    (Object.hasOwn(table, r.code) ? table[r.code] : undefined) ??
+    t(`Refused, with a reason this version of Mitzo does not know (${r.code}).`, 'Update Mitzo.')
+  );
+}

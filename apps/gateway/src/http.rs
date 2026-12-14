@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -40,6 +40,7 @@ use serde_json::json;
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::client_files::{ClientFiles, security_headers};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
 use crate::logins::{Check, DEVICE_MAX, Login, Logins};
 use crate::passphrase::PassphraseHash;
@@ -69,6 +70,8 @@ pub struct App {
     pub recheck: Duration,
     /// Diagnostics.
     pub diag: DiagnosticSink,
+    /// The built client, when the gateway serves it.
+    pub client: Option<ClientFiles>,
     throttle: Mutex<Throttle>,
     sign_in: Semaphore,
 }
@@ -104,6 +107,7 @@ impl App {
             login_hours,
             recheck: Duration::from_secs(30),
             diag,
+            client: None,
             throttle: Mutex::new(Throttle::default()),
             sign_in: Semaphore::new(1),
         }
@@ -126,7 +130,22 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me", get(me))
         .route("/api/command", post(command))
         .route("/api/events", get(events))
+        .fallback(client_file)
+        .layer(axum::middleware::map_response(with_security_headers))
         .with_state(app)
+}
+
+async fn with_security_headers(mut r: Response) -> Response {
+    security_headers(&mut r);
+    r
+}
+
+/// The built client's files, or 404 when the gateway serves none.
+async fn client_file(State(app): State<Arc<App>>, method: Method, uri: Uri) -> Response {
+    match &app.client {
+        Some(files) => files.serve(&method, &uri),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 fn status_for(code: GatewayCode) -> StatusCode {
