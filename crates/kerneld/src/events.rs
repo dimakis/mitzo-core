@@ -914,13 +914,10 @@ fn digest(d: &krec::Digest) -> Result<Digest, MapFailure> {
     let mut s = String::with_capacity(7 + 64);
     s.push_str("sha256:");
     for b in d.0 {
-        s.push(char::from(HEX[usize::from(b >> 4)]));
-        s.push(char::from(HEX[usize::from(b & 0xf)]));
+        s.push_str(&format!("{b:02x}"));
     }
     Digest::new(s).map_err(MapFailure::Identifier)
 }
-
-const HEX: &[u8; 16] = b"0123456789abcdef";
 
 fn instance_no(i: InstanceNo) -> Result<u32, MapFailure> {
     u32::try_from(i.0).map_err(|_| MapFailure::TooLarge {
