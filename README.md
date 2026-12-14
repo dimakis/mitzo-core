@@ -62,6 +62,10 @@ crates/
   client-transport/   the client wire v1 over one Unix socket: line-framed
                       JSON-RPC 2.0, caller authentication, commands with
                       receipts, event read and subscribe; server and client
+  kerneld/            the kernel as a service: its log on disk, a clock,
+                      callers' credentials made at the machine, the client
+                      transport, the records-to-events mapping, a launchd
+                      definition (no session launcher yet)
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenario runner, scenarios, reference model,

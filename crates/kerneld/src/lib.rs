@@ -1,0 +1,20 @@
+//! The Mitzo kernel as a service (step I2 of the first v1 integration
+//! slice): `mitzo-kernel` with real ports for its log and its clock, the
+//! client transport over one Unix socket, callers' credentials made at the
+//! machine, and the mapping from the kernel's durable records to the client
+//! events.
+//!
+//! - [`daemon`]: the kernel on its own thread, the event publisher, the
+//!   transport and the credential watch.
+//! - [`credentials`]: the store the local `credential` command writes.
+//! - [`events`]: durable steps to client events.
+//! - [`source`]: the events as the hub reads them.
+//! - [`convert`]: wire commands to the kernel's, and answers back.
+//! - [`nolauncher`]: the backend of this build, which launches nothing.
+
+pub mod convert;
+pub mod credentials;
+pub mod daemon;
+pub mod events;
+pub mod nolauncher;
+pub mod source;
