@@ -559,40 +559,75 @@ publication compiled into a session's instructions. This section is the
 store that publication is built from, and the writes, searches and
 upkeep that act on it.
 
-**One interface, four operations.** Every backend implements all four,
-and nothing in the application reaches past them.
+**Two layers.** The owner named four things the store does: write,
+search, consolidate and provenance. Those are the store's interface, as
+agents and the owner use it. Underneath, a backend implements a fixed set
+of operations, and everything the store does, those four and the rest of
+this design, is made of them. Nothing in the application reaches past
+the backend's operations.
 
-| Operation | What it does | What it never does |
+| Backend operation | What it does | What it never does |
 |---|---|---|
-| **Write** | Saves an entry, or a new revision of one, as a draft, with its provenance and its audience. A write carries a request ID and, for a revision, the revision it expects; a repeated write returns the same revision, and a stale one is refused as a conflict. | Accept anything. A draft becomes accepted knowledge only by the owner's acceptance or a reviewed merge, outside this operation. |
+| **Write** | Saves an entry, or a new revision of one, as a draft, with its provenance and its audience. A write carries a request ID and, for a revision, the revision it expects; a repeated write returns the same revision, and a stale one is refused as a conflict. | Accept anything. |
+| **Accept** | Makes a draft revision accepted knowledge. Only the owner's command makes this call, and only through the gateway (rule 5); the services process never does. The Markdown backend carries it out as a reviewed merge, so acceptance there is the same act as today. | Accept a revision that is no longer the latest draft of its entry. |
+| **Read** | Returns one entry at one revision, if the caller's audience allows it. | Return an entry above the caller's audience. |
+| **List** | Returns every accepted entry, at one revision of the store, with a cursor to page. This is what builds the verified publication of section 3.7, and the publication's builder is the only caller that lists the whole store. | Skip an entry silently. A page it cannot read is an error. |
 | **Search** | Returns entries that match a query, each with its revision, an excerpt and a summary of its provenance, filtered by the caller's audience. The answer names the backend and the revision of the store it read. | Return an empty answer for a store it could not read. That is an error with a reason (rule 3). |
-| **Consolidate** | Proposes upkeep over a scope: merge two entries, retire a stale one, promote a repeated note into curated guidance. Each proposal is a draft that cites the entries it would change. | Change an accepted entry. Consolidation only proposes. |
 | **Provenance** | Returns, for one entry and revision, its sources, the period it applies to, when it was last verified, who changed it and why, and its audience. | Invent a date or a source. What is unknown is returned as unknown. |
+| **Export and import** | Moves every entry with all its revisions, provenance and audience to another backend, with counts and hashes equal before and after. | Drop a revision or an audience. |
+
+**Consolidation is not a backend operation.** It needs judgement, which a
+backend does not have. It is done above the backend: a turn that reads
+with list, read and search, and writes its proposals with write, as
+drafts that cite the entries they would change: merge two entries, retire
+a stale one, promote a repeated note into curated guidance. Its output is
+drafts for the owner to accept, never accepted changes. In version 1 it is
+an agent turn on an inexpensive model, run as a pipeline that ends by
+waking a session (section 5.2). The owner chose that on 2026-12-14
+(section 12.2), as option E2(b) of revision 21 of the kernel design note;
+revision 21 has not landed and revision 20 is the contract until it does,
+so this point follows revision 21 if it changes.
 
 - **Every entry carries an audience label**, and the backend enforces it
-  on every search, read and consolidation. A backend that cannot enforce
-  audiences may hold only entries whose audience is public, and the
-  application refuses to write any other entry to it.
-- **A backend declares what it can do**, from a closed list: full-text
-  search, semantic search, revision history and audience enforcement. The
-  client disables what a backend lacks and says why, as it does for a
-  harness's capabilities (section 4.9).
+  on every read, list and search. A backend that cannot enforce audiences
+  may hold only entries whose audience is public, and the application
+  refuses to write any other entry to it.
+- **A caller's audience comes from a trusted record, never from the
+  call.** The kernel gives every tool call the calling session's ID. A
+  session's audience is set by the owner, for the session or for its seat,
+  through the gateway's channel, as a seat edit is (section 3.4), and kept
+  in the services' store. The tool provider looks it up by that session
+  ID. A tool argument can narrow the audience and never widen it. A
+  session with no audience set reads only public entries. The owner's own
+  reads go through the gateway with his audience.
+- **Revisions are required of every backend.** Write, accept, read,
+  provenance and export all work by revision, so a backend without
+  revision history cannot pass the conformance suite.
+- **A backend declares what else it can do**, from a closed list:
+  full-text search, semantic search and audience enforcement. The client
+  disables what a backend lacks and says why, as it does for a harness's
+  capabilities (section 4.9).
 - **Agents reach the store through the services process**, as tools: write
-  a draft, search, read provenance. Search and provenance are read-only
-  and allowed in every mode; a write asks or not by the session's mode
-  like any other tool. The owner reaches it through the gateway. Neither
-  application store keeps the entries: at most a derived search index or
-  a cache, under the rules of section 3.5.
-- **Consolidation runs as an agent turn on an inexpensive model in
-  version 1.** The owner decided this on 2026-12-14 (section 12.2). It is
-  a pipeline that ends by waking a session (section 5.2), and its output
-  is drafts for the owner to accept, never accepted changes.
-- **Changing backend is an export and an import**: every entry with its
-  revisions, provenance and audience, with counts and hashes equal before
-  and after. The application's configuration names one backend at a time.
-- **One conformance suite** (slice 32) runs the four operations, the
-  audience rule and the request-ID rule against every backend in CI. A
-  backend that does not pass it is not offered.
+  a draft, read, search, read provenance. Reads, search and provenance are
+  read-only and allowed in every mode; a write asks or not by the
+  session's mode like any other tool. Acceptance is the owner's only.
+  Neither application store keeps the entries: at most a derived search
+  index or a cache, under the rules of section 3.5.
+- **Today's app keeps reading the same store while both run.** The
+  knowledge publication is shared with it (section 1), and its tools read
+  and write the Markdown files directly today. So while both run, today's
+  app is one more writer of the default backend, as another person editing
+  the files would be: its commits are revisions like any other, and the
+  backend reads them through Git, not from a cache that it could miss. The
+  new application never reads those files outside the backend. Changing
+  to another backend waits until today's app has retired, because it would
+  cut today's app off from the shared knowledge; the configuration
+  refuses it until the owner has recorded that today's app is retired.
+- **The application's configuration names one backend at a time.**
+- **One conformance suite** (slice 32) runs every backend operation, the
+  revision, audience and request-ID rules, and an export and import,
+  against every backend in CI. A backend that does not pass it is not
+  offered.
 
 | Backend | For | Against |
 |---|---|---|
@@ -1534,8 +1569,8 @@ The custody of model credentials must also have left today's app by then
 | Approving and rejecting tool calls | Approvals | Section 4.3; slice 8 |
 | An agent's question to the owner | Questions | Section 4.3; slice 20 |
 | A chat on Codex | The same chat, with controls by the harness's capabilities | Section 4.9; the harness proposal; the kernel's admission of that manifest |
-| Chats on today's other engines: a hosted sandbox backend, and direct loops on other providers' interfaces, OpenAI's especially | Not in version 1 of the kernel | **Required for the switch** (the owner, 2026-12-14; section 4.9). **To slice.** |
-| Every kind of model account, for every engine above | Accounts and models | Section 4.9; **to slice** beyond version 1's four kinds |
+| Chats on today's other engines: a hosted sandbox backend, and direct loops on other providers' interfaces, OpenAI's especially | Not in version 1 of the kernel | **Required for the switch, still to slice**: not a build-or-drop question (the owner, 2026-12-14; section 4.9) |
+| Every kind of model account, for every engine above | Accounts and models | Section 4.9. Beyond version 1's four kinds, **required for the switch, still to slice**: not a build-or-drop question |
 | Several model accounts, the picker, usage | Accounts and models | Section 4.9; slices 13 and 24 |
 | Images and files attached to a message | Not designed | **To slice** |
 | Context in use, and compaction | The chat's header; the seat card | Sections 4.5 and 4.6; slice 9 |
@@ -1689,8 +1724,8 @@ switches to the new application (section 8.4), beyond the slices above.
 | 29 | **Work items: the service on its own.** Lifted out of today's app into its own process, still on its existing single-file store, with its interface unchanged. Nothing moves to PostgreSQL here. | Today's app and the new application both use it through the same interface and see the same items, from that one store. Every change still names the revision it expects, and a conflict is still refused. With today's app stopped, the new application's Work tab and tools still work. |
 | 30 | **Work items: the migration and the cut-over.** The items move from the service's single-file store to its PostgreSQL database, and the service is cut over to it | Every item, revision, update and artifact is in the new store, with counts equal and every artifact's hash equal. An edit made in the old store during the move is either moved or refused, never lost. After the cut-over the old store is read-only, and can be put back. |
 | 31 | **A seat's ledgers** | A seat shows its five ledgers. What needs the owner, workers and merge queue are computed, and no agent writes a row of them. Decisions and incidents are updates on the seat's own work item, each with a revision. Every seat has such an item: an existing seat's is the one today's app keeps for it, and a new seat gets one when it is made. Today's decisions and incidents entries are converted into updates on that item, in their order and with their dates and authors, with counts equal before and after; today's ledgers are then read-only. |
-| 32 | **The knowledge store's interface**, with the Markdown backend as the default, and its tools for agents and the owner | One conformance suite runs write, search, consolidate and provenance against every backend, and the Markdown backend passes it. A repeated write with the same request ID returns the same revision; a write naming a stale revision is refused as a conflict. Nothing a write or a consolidation does changes an accepted entry. A search never returns an entry above the caller's audience, and a backend that cannot enforce audiences refuses any entry that is not public. A store that cannot be read is an error with its reason, never an empty answer. Provenance returns unknown where it does not know. An export from one backend imported into another has equal counts and hashes, with every revision, provenance and audience. The Markdown backend's files are read by nothing outside it. |
-| 33 | **Zero to hero** | On a clean machine, the checklist walks from install to a room in which an agent has posted. Each step's done state is computed from the state it needs, and an expired account makes step 2 not done again. Every empty screen in section 4.12 shows its text and its one action. Every failure in section 4.12 is produced from a fixture and shows its own reason and next action, and a failure in one step leaves the steps that do not depend on it usable. The installer's first knowledge publication is verified and empty, so a first chat opens with no warning about it. |
+| 32 | **The knowledge store's interface**, with the Markdown backend as the default, and its tools for agents and the owner | One conformance suite runs write, accept, read, list, search, provenance, export and import against every backend, and the Markdown backend passes it. A repeated write with the same request ID returns the same revision; a write naming a stale revision is refused as a conflict. Accept is refused from the services process and accepted only from an owner's command through the gateway, and only for the latest draft. Nothing a write or a consolidation turn does changes an accepted entry. List returns every accepted entry exactly once across its pages, and the publication built from it equals the accepted store. Read, list and search never return an entry above the caller's audience; a tool call that names a wider audience than its session's gets the session's, and a session with none gets public entries only. A backend that cannot enforce audiences refuses any entry that is not public. A store that cannot be read is an error with its reason, never an empty answer. Provenance returns unknown where it does not know. An export from one backend imported into another has equal counts and hashes, with every revision, provenance and audience. Nothing in the new application reads the Markdown backend's files outside the backend. A commit that today's app makes to those files appears as a new revision on the next read, list or search. A change of backend is refused until the owner has recorded that today's app is retired. |
+| 33 | **Zero to hero** | On a clean machine, the checklist walks every step of section 4.12, from install to a room in which an agent has posted and a work item with a linked chat. With the work-item service unreachable, the Work tab says it is unavailable and why, never an empty list, and the steps before it stay usable. Each step's done state is computed from the state it needs, and an expired account makes step 2 not done again. Every empty screen in section 4.12 shows its text and its one action. Every failure in section 4.12 is produced from a fixture and shows its own reason and next action, and a failure in one step leaves the steps that do not depend on it usable. The installer's first knowledge publication is verified and empty, so a first chat opens with no warning about it. |
 
 The rows of section 8.4 marked "to slice", and rooms, are not sliced here.
 
@@ -1878,11 +1913,12 @@ says where this document follows it.
   from today's screens or its code. Rows may be missing. It is the owner's
   and the seat's to correct, and it is the criterion for the switch.
 - **The rows of that checklist marked "to slice" need the owner's word**:
-  for each, whether it is built or dropped. Today's other engines and
-  every kind of account are no longer among them: the owner decided on
-  2026-12-14 that the switch needs them (section 12.2).
+  for each, whether it is built or dropped. Two of them, today's other
+  engines and every kind of account, are not that question: the owner
+  decided on 2026-12-14 that the switch needs them (section 12.2). They are
+  still to slice, and must be built.
 - **The knowledge store's interface is designed and not specified**
-  (section 3.10). The four operations, the audience rule and the
+  (section 3.10). The backend's operations, the audience rule and the
   conformance suite are stated; the shape of an entry, of a query and of
   a provenance record are left to slice 32. Whether a semantic index is
   added to the Markdown backend, or is a backend of its own, is not
