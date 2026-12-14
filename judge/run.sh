@@ -6,9 +6,10 @@
 # pull request. The candidate checkout is the kernel under test.
 #
 # It builds the judge's runner (judge/runner, built from this judging revision,
-# never from the candidate), builds the candidate workspace, then runs the
-# scenarios in judge/scenarios/ against the candidate. The runner fails closed:
-# a scenario that fails, errors, is skipped or does not run refuses the
+# never from the candidate), checks the containment, fetches the candidate's
+# locked dependencies, builds the candidate workspace inside the sandbox, then
+# runs the scenarios in judge/scenarios/ against the candidate. The runner fails
+# closed: a scenario that fails, errors, is skipped or does not run refuses the
 # candidate, and no adapter can drive a kernel candidate yet, so any defined
 # scenario refuses it.
 #
@@ -16,15 +17,28 @@
 # "NOT CONFORMANCE" verdict (--allow-empty below): it then proves only that the
 # candidate builds. Remove --allow-empty once real scenarios land.
 #
-# Integrity limit. The candidate's build scripts and proc macros run as the
-# same user as the judge, so until the candidate build is contained they can
-# change anything the judge can, including the runner binary and this file.
-# Two partial measures follow, and neither is a guarantee: the whole script is
-# parsed before anything runs (main is called on the last line), and a digest
-# of every judging input the runner reads (the runner binary, table-rows.txt,
-# and every entry under scenarios/, by name, type and content) is recorded
-# before the candidate builds and checked again just before the runner runs.
-# Do not rely on build order for the verdict's integrity.
+# Containment (judge/contain.sh). The candidate's build, including its build
+# scripts and procedural macros, runs in a bubblewrap sandbox on Linux: the
+# filesystem is read-only apart from a scratch directory, there is no network,
+# no process outside the sandbox can be seen or signalled, and the job's
+# environment is not passed in. The judge's runner is built, and the verdict is
+# computed, outside the sandbox. judge/contain-selftest.sh proves those
+# properties on this machine before any candidate code runs; if bubblewrap is
+# missing or the self-test fails, the judge refuses to judge (exit 5).
+# Dependencies are fetched before the build, with the network, by cargo run
+# from the runner's directory: cargo reads configuration from its working
+# directory, so the candidate's cargo configuration is not read, and fetching
+# runs none of the candidate's code. A future adapter that runs the kernel must
+# start it through `contain` too.
+#
+# Defence in depth: a digest of every judging input the runner reads (the runner
+# binary, table-rows.txt, and every entry under scenarios/, by name, type and
+# content) is recorded before the candidate builds and checked again just before
+# the runner runs.
+#
+# Exit codes: 0 conformant (or empty), 1 refused (including a candidate that
+# does not build), 2 usage or loading error, 3 empty without --allow-empty,
+# 4 the judging inputs changed, 5 the containment is unavailable or broken.
 set -euo pipefail
 
 # sha256 [FILE]: hex digest of FILE, or of standard input without one.
@@ -59,11 +73,21 @@ inputs_digest() {
   } | sha256
 }
 
+scratch=
+cleanup() {
+  if [[ -n "$scratch" ]]; then
+    rm -rf "$scratch"
+  fi
+}
+trap cleanup EXIT
+
 main() {
   local candidate=${1:?usage: judge/run.sh <candidate-checkout>}
   local judge_dir runner_dir runner digest status=0
   judge_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   runner_dir=$judge_dir/runner
+  # shellcheck source=judge/contain.sh
+  source "$judge_dir/contain.sh"
 
   if [[ ! -f "$judge_dir/table-rows.txt" || ! -d "$judge_dir/scenarios" ]]; then
     echo "judge: the judge has no table-rows.txt or scenarios/ at $judge_dir" >&2
@@ -88,8 +112,21 @@ main() {
   digest=$(inputs_digest "$runner" "$judge_dir")
   echo "judge: judging inputs sha256 $digest"
 
-  echo "judge: building candidate workspace"
-  (cd "$candidate" && cargo build --workspace --locked)
+  echo "judge: checking the containment"
+  if ! bash "$judge_dir/contain-selftest.sh" "$judge_dir"; then
+    echo "judge: the containment is unavailable or does not hold; refusing to judge" >&2
+    return 5
+  fi
+
+  scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/judge-scratch.XXXXXX")
+  echo "judge: fetching the candidate's locked dependencies"
+  (cd "$runner_dir" && CARGO_HOME="$scratch/cargo-home" cargo fetch --locked --manifest-path "$candidate/Cargo.toml")
+
+  echo "judge: building candidate workspace (contained)"
+  if ! contain "$scratch" "$candidate" cargo build --workspace --locked --offline; then
+    echo "judge: the candidate did not build; verdict: REFUSED" >&2
+    return 1
+  fi
 
   if [[ "$(inputs_digest "$runner" "$judge_dir")" != "$digest" ]]; then
     echo "judge: the judging inputs (runner, rows or scenarios) changed while the candidate was built; refusing" >&2

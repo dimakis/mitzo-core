@@ -66,6 +66,19 @@ jobs:
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
 
+      # The Judge builds the candidate in a bubblewrap sandbox. Ubuntu's
+      # AppArmor policy refuses unprivileged user namespaces by default, so
+      # this ephemeral runner allows them; the sandbox itself forbids creating
+      # another one inside it.
+      - name: Install the judge's sandbox
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Judge containment self-test
+        run: bash judge/contain-selftest.sh
+
       - name: Judge entry point
         run: bash .github/scripts/test-judge-run.sh
 
@@ -90,12 +103,8 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-      # The Judge runs on macOS, where judge/run.sh hashes with `shasum` and
-      # the test uses BSD tar and sed, so its entry point is tested here too.
-      # The runner's own fmt, clippy and unit tests are platform-independent
-      # and run on Linux only.
-      - name: Judge entry point
-        run: bash .github/scripts/test-judge-run.sh
+      # The Judge runs on Linux, so its entry point and containment are tested
+      # in the Linux job only.
 
   workflow-policy:
     name: Workflow policy

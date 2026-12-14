@@ -7,7 +7,9 @@ is a **protected path**: a change needs the owner's approval (see
 | Path | Contents |
 |---|---|
 | `JUDGING_REVISION` | The marker. Names the commit whose `judge/` tree judges pull requests. |
-| `run.sh` | Entry point the Judge workflow calls with the candidate checkout. Builds the runner and the candidate, then runs the scenarios. |
+| `run.sh` | Entry point the Judge workflow calls with the candidate checkout. Builds the runner, checks the containment, builds the candidate contained, then runs the scenarios. |
+| `contain.sh` | The sandbox the candidate runs in (bubblewrap, Linux). |
+| `contain-selftest.sh` | Proves the sandbox holds on the machine it runs on. |
 | `runner/` | The scenario runner (`mitzo-judge`), its own Rust workspace. See below. |
 | `table-rows.txt` | The transition-table row IDs scenarios may cite. Empty until the table is accepted. |
 | `scenarios/` | Conformance scenarios driven through the operation transition table. |
@@ -36,8 +38,26 @@ Pull requests from forks are refused before any of their code runs, because the
 Judge builds the candidate in the default branch's Actions scope. A maintainer
 pushes a reviewed fork change to a branch of this repository to have it judged.
 
-The candidate still runs on the same runner as the judge. The real judge must
-run it contained, so the code under test cannot change the verdict.
+The Judge runs on Linux (`ubuntu-latest`): the judging is host-neutral, since
+the kernel is pure logic. The candidate runs on the same runner as the judge,
+but contained, so the code under test cannot change the verdict:
+
+- `contain.sh` builds a bubblewrap sandbox: the filesystem is read-only apart
+  from a scratch directory, there is no network, no process outside the
+  sandbox can be seen or signalled, no further user namespace can be created,
+  and the job's environment is not passed in. `run.sh` builds the candidate in
+  it. The judge's runner is built, and the verdict computed, outside it.
+- `contain-selftest.sh` probes that sandbox on the machine it runs on: from
+  inside, it cannot write or replace a verdict file, write to the judge's tree
+  or the job's GitHub command files, see a secret from the environment, signal
+  the judge, or open a network connection, while positive controls show it can
+  read those paths and write its scratch directory. `run.sh` runs it before
+  any candidate code and refuses to judge (exit 5) if bubblewrap is missing or
+  any probe fails; CI runs it on every change.
+- The candidate's locked dependencies are fetched before the build by cargo
+  run from the runner's directory, so the candidate's cargo configuration is
+  not read and none of its code runs with the network.
+- A future adapter that runs the kernel must start it through `contain` too.
 
 ## The runner
 

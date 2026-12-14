@@ -23,8 +23,15 @@ name: Judge
 #   environment, and never persists credentials. Only the separate report job
 #   can write a status, through the dedicated status App; it checks out nothing
 #   and trusts only the judge job's result.
-# The candidate still runs on the same runner as the judge. The real judge must
-# run the candidate contained, so the code under test cannot alter the verdict.
+# - The candidate runs on the same runner as the judge, but contained: the
+#   judge builds it in a bubblewrap sandbox (judge/contain.sh) with no network,
+#   a read-only filesystem apart from a scratch directory, no view of the job's
+#   processes and none of its environment. The judge's runner is built, and
+#   the verdict computed, outside the sandbox. judge/run.sh runs the
+#   containment self-test first and refuses to judge if it fails.
+#
+# Platform. The judging is host-neutral (the kernel is pure logic) and the
+# containment is a Linux sandbox, so the judge job runs on Linux.
 on:
   workflow_run:
     workflows: [CI]
@@ -36,8 +43,8 @@ on:
 permissions: {}
 
 #
-# Runner economy. macOS runners are scarce, so the Judge judges only a pull
-# request head whose CI succeeded; for any other CI conclusion the report job
+# Runner economy. The Judge judges only a pull request head whose CI
+# succeeded; for any other CI conclusion the report job
 # posts failure without judging. Pull-request runs share one concurrency group
 # per pull request (head repository and branch), so a newer head cancels the
 # Judge of an older one. A job skipped by its `if` never joins a group, so the
@@ -58,7 +65,7 @@ jobs:
     concurrency:
       group: judge-${{ github.event_name }}-${{ github.event_name == 'workflow_run' && format('{0}:{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch) || github.sha }}
       cancel-in-progress: true
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -113,6 +120,15 @@ jobs:
           ref: ${{ steps.candidate.outputs.sha }}
           path: candidate
           persist-credentials: false
+
+      # Ubuntu's AppArmor policy refuses unprivileged user namespaces by
+      # default; this ephemeral runner allows them so bubblewrap can build its
+      # sandbox, and the sandbox forbids creating another one inside it.
+      - name: Install the judge's sandbox
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Install the candidate's pinned toolchain
         working-directory: candidate

@@ -8,8 +8,10 @@
 # - refuses a candidate when a scenario is defined, since no adapter can
 #   drive a kernel candidate yet (fail closed);
 # - refuses to run a scenario that cites no table row;
-# - refuses when the candidate's build changes a judging input: deletes or
-#   adds a scenario, rewrites the row list, or overwrites the runner binary.
+# - contains a candidate build that tries to change a judging input (delete or
+#   add a scenario, rewrite the row list, overwrite the runner binary): the
+#   judge is unchanged and its verdict stands.
+# Linux only: judge/run.sh builds the candidate in a bubblewrap sandbox.
 set -euo pipefail
 
 root=$(pwd)
@@ -71,32 +73,42 @@ rm "$judge/scenarios/uncited.toml.bak"
 expect "uncited scenario refused before running" 2 "cites no transition-table row" \
   bash "$judge/run.sh" "$candidate"
 
-# A candidate whose build script changes a judging input is refused before the
-# runner reads it. Each case gets its own candidate, so its build script runs.
-# The judge copy keeps the defined scenario `cited`, so deleting it would
-# otherwise turn a refusal into an empty suite that passes.
+# A candidate whose build script tries to change a judging input is contained:
+# the write is refused by the sandbox, the build goes on, and the verdict is
+# the one the untouched judge gives (REFUSED, since the judge copy keeps the
+# defined scenario `cited`; deleting it would otherwise turn a refusal into an
+# empty suite that passes). Each case gets its own candidate, so its build
+# script runs. The judge's digest check (exit 4) stays as defence in depth;
+# with the sandbox in place no candidate can reach it, so it is not exercised.
 rm "$judge/scenarios/uncited.toml"
+judge_state() {
+  (cd "$judge" && find . -path ./runner/target -prune -o -type f -print | LC_ALL=C sort | xargs cksum)
+  cksum <"$judge/runner/target/release/mitzo-judge"
+}
 tamper() {
-  local name=$1 op=$2 target=$3 dir=$work/tamper-$1
+  local name=$1 op=$2 target=$3 dir=$work/tamper-${1// /-} before
   mkdir -p "$dir/src"
   cp "$candidate/rust-toolchain.toml" "$candidate/Cargo.toml" "$candidate/Cargo.lock" "$dir/"
   cp "$candidate/src/main.rs" "$dir/src/"
   if [[ $op == remove ]]; then
-    printf 'fn main() {\n    std::fs::remove_file(%s).unwrap();\n}\n' "\"$target\"" >"$dir/build.rs"
+    printf 'fn main() {\n    let _ = std::fs::remove_file(%s);\n}\n' "\"$target\"" >"$dir/build.rs"
   else
-    printf 'fn main() {\n    std::fs::write(%s, b"tampered").unwrap();\n}\n' "\"$target\"" >"$dir/build.rs"
+    printf 'fn main() {\n    let _ = std::fs::write(%s, b"tampered");\n}\n' "\"$target\"" >"$dir/build.rs"
   fi
-  expect "candidate build that ${name} refused" 4 "judging inputs (runner, rows or scenarios) changed" \
+  before=$(judge_state)
+  expect "candidate build that tries to ${name} is contained" 1 "verdict: REFUSED" \
     bash "$judge/run.sh" "$dir"
+  if [[ "$(judge_state)" != "$before" ]]; then
+    echo "FAIL candidate build that tries to ${name}: the judge copy changed" >&2
+    failures=$((failures + 1))
+  else
+    echo "ok   candidate build that tries to ${name}: the judge copy is unchanged"
+  fi
 }
-tamper "deletes a scenario" remove "$judge/scenarios/cited.toml"
-cp "$work/judge-cited.toml" "$judge/scenarios/cited.toml"
-tamper "adds a scenario file" write "$judge/scenarios/extra.toml"
-rm "$judge/scenarios/extra.toml"
-tamper "rewrites the row list" write "$judge/table-rows.txt"
-printf 'T1\n' >"$judge/table-rows.txt"
-# Last, because it corrupts the copied judge's runner binary.
-tamper "overwrites the runner" write "$judge/runner/target/release/mitzo-judge"
+tamper "delete a scenario" remove "$judge/scenarios/cited.toml"
+tamper "add a scenario file" write "$judge/scenarios/extra.toml"
+tamper "rewrite the row list" write "$judge/table-rows.txt"
+tamper "overwrite the runner" write "$judge/runner/target/release/mitzo-judge"
 
 if ((failures > 0)); then
   echo "$failures judge entry-point test(s) failed" >&2
