@@ -970,3 +970,69 @@ fn subscribing_while_the_core_publishes_under_its_lock_does_not_deadlock() {
     subscriber.join().unwrap();
     publisher.join().unwrap();
 }
+
+#[test]
+fn a_failed_source_ends_subscriptions_after_what_they_have() {
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    seed(&src, &hub);
+    let all = src.all();
+    let mut live = hub
+        .subscribe(
+            &Reader::Owner,
+            &SubscribeRequest {
+                after: After::Start,
+                filter: Filter::all(),
+            },
+        )
+        .unwrap();
+    hub.fail(SourceError {
+        stage: "event_map",
+        detail: "test".into(),
+    });
+    // Everything before the failure is still delivered, then read_failed.
+    let mut got = Vec::new();
+    let err = loop {
+        match live.next(NOW) {
+            Ok(Some(Delivery::Events(e))) => got.extend(e),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(got, all);
+    assert_eq!(err.code(), "read_failed");
+    assert_eq!(live.next(NOW).unwrap_err().code(), "read_failed");
+
+    // A read short of the head still works; one that reaches it fails.
+    let page = hub
+        .read(
+            &Reader::Owner,
+            &ReadRequest {
+                after: After::Start,
+                filter: Filter::all(),
+                limit: Some(1),
+            },
+        )
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+    let refused = hub.read(
+        &Reader::Owner,
+        &ReadRequest {
+            after: After::Head,
+            filter: Filter::all(),
+            limit: None,
+        },
+    );
+    assert_eq!(refused.unwrap_err().code(), "read_failed");
+
+    // A subscription made afterwards ends the same way.
+    let mut late = hub
+        .subscribe(
+            &Reader::Owner,
+            &SubscribeRequest {
+                after: After::Head,
+                filter: Filter::all(),
+            },
+        )
+        .unwrap();
+    assert_eq!(late.next(NOW).unwrap_err().code(), "read_failed");
+}
