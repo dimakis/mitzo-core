@@ -305,7 +305,7 @@ impl Ledger {
                 session, instance, ..
             } => Payer::Launch(*session, *instance),
             SessionClosed { session }
-            | SessionAbandoned { session }
+            | SessionAbandoned { session, .. }
             | CloseRequested { session }
             | GrantRevoked { session, .. } => Payer::Session(*session),
             RestartRequested { .. }
@@ -435,7 +435,7 @@ impl Ledger {
                     }
                 }
             }
-            Record::SessionAbandoned { session } => {
+            Record::SessionAbandoned { session, .. } => {
                 self.launches.retain(|(s, _), _| s != session);
                 if let Some(left) = self.sessions.remove(session) {
                     self.kept.insert(*session, left.min(cfg.abandoned_keeps()));
@@ -535,6 +535,7 @@ mod tests {
             &cfg,
             &Record::SessionAbandoned {
                 session: SessionId(1),
+                marker_dir: None,
             },
             Some(InstanceNo(1)),
         );
@@ -557,6 +558,7 @@ mod tests {
             &cfg,
             &Record::SessionAbandoned {
                 session: SessionId(1),
+                marker_dir: None,
             },
             Some(InstanceNo(1)),
         );

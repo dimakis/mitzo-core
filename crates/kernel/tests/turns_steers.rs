@@ -710,6 +710,12 @@ fn row_t10_a_queued_steer_left_over_becomes_the_next_turn_in_the_same_step() {
     assert_eq!(rig.session(s).turn, Some(st), "its ID is the steer's");
     assert_eq!(rig.turn_state(st), TurnState::Running);
     let (_, last) = rig.events.steps().pop().unwrap();
+    // Section 3.12: the turn it becomes carries the steer's digest.
+    assert!(last.records.iter().any(|r| matches!(
+        r,
+        Record::TurnStarted { turn, digest, from_steer: true, .. }
+            if *turn == st && *digest == mitzo_kernel::record::Digest::of(b"next")
+    )));
     assert!(
         last.records
             .iter()

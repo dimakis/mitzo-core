@@ -1489,6 +1489,10 @@ impl<S: Storage> Kernel<S> {
             tool_call: call.to_owned(),
             args: args.clone(),
             digest,
+            // Section 3.12: what a client is shown in place of the
+            // arguments, encoded as the operation's digest encodes them.
+            args_digest: Digest::of(args.to_string().as_bytes()),
+            class: spec.effect(),
             policy: s.policy,
             held: Some(spec.held()),
         };

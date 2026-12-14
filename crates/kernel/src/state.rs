@@ -355,6 +355,8 @@ pub struct Turn {
     pub origin: Origin,
     /// Row T10: it began as the steer of the same ID.
     pub from_steer: bool,
+    /// Section 3.12: its input's digest, as recorded.
+    pub digest: Digest,
     /// When it started running (row T10a's steer deadline runs from it).
     pub started_at: u64,
     /// Its prompt, as recorded (rendered from the record, never redrawn).
@@ -652,9 +654,9 @@ impl State {
                     s.set_state(SessionState::Quiesced);
                 }
             }
-            SessionUnavailable { session, reason } => {
-                self.set(*session, SessionState::Unavailable(reason.clone()))
-            }
+            SessionUnavailable {
+                session, reason, ..
+            } => self.set(*session, SessionState::Unavailable(reason.clone())),
             SessionCleanup { session, instance } => {
                 if let Some(s) = self.sessions.get_mut(session)
                     && s.instance == *instance
@@ -668,7 +670,7 @@ impl State {
                     s.set_state(SessionState::Closed);
                 }
             }
-            SessionAbandoned { session } => self.set(*session, SessionState::Abandoned),
+            SessionAbandoned { session, .. } => self.set(*session, SessionState::Abandoned),
             CloseRequested { session } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.close_requested = true;
@@ -735,6 +737,7 @@ impl State {
                 digest,
                 policy,
                 held,
+                ..
             } => {
                 self.next_op = self.next_op.max(op.n + 1);
                 self.proposals
@@ -892,6 +895,7 @@ impl State {
                 session,
                 turn,
                 origin,
+                digest,
                 from_steer,
             } => {
                 if let Some(t) = self.turns.get_mut(turn) {
@@ -914,6 +918,7 @@ impl State {
                             state: TurnState::Running,
                             origin: origin.clone(),
                             from_steer: *from_steer,
+                            digest: *digest,
                             started_at: at,
                             prompt: None,
                             seed: None,
@@ -934,6 +939,7 @@ impl State {
                 session,
                 turn,
                 origin,
+                digest,
             } => {
                 let seed = self.sessions.get(session).and_then(|s| {
                     let l = s.launch_start.as_ref()?;
@@ -949,6 +955,7 @@ impl State {
                         state: TurnState::Waiting,
                         origin: origin.clone(),
                         from_steer: false,
+                        digest: *digest,
                         started_at: at,
                         prompt: None,
                         // Rule `START-kind`: the seed counts against the
