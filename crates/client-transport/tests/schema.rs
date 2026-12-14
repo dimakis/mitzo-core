@@ -444,7 +444,15 @@ fn identifier_forms_are_the_schemas() {
 fn the_schema_samples_decode_as_the_schema_says() {
     use mitzo_client_transport::wire::{AuthenticateParams, CommandParams};
 
-    let commands = schema("examples/commands.json");
+    // The samples write $TURN for a turn ID (see their "about"); one is made
+    // here, at run time, so no literal 32-hex string is committed.
+    let turn = TurnId(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef).to_string();
+    let commands: Value = serde_json::from_str(
+        &schema("examples/commands.json")
+            .to_string()
+            .replace("$TURN", &turn),
+    )
+    .unwrap();
     let valid = commands["valid"].as_array().unwrap();
     assert!(!valid.is_empty());
     for s in valid {
