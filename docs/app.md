@@ -1,8 +1,8 @@
 # The application: a new Mitzo on the kernel
 
 **Status: design. Nothing here is built.** It contains no implementation.
-The owner decided the questions of section 12 on 2026-12-11, and the design
-below follows his decisions. Section 13 lists what is still open.
+The owner decided the questions of section 12 on 2026-12-11, and changed
+decision 1 on 2026-12-14; the design below follows his decisions. Section 13 lists what is still open.
 
 ## 1. What this is
 
@@ -507,10 +507,28 @@ ends that device's login and offers both beside it.
 
 ### 3.9 Where the code lives
 
+**In this repository, under `apps/`.** The owner decided this on
+2026-12-14, as the seat that sequences this work relayed it. It replaces
+this document's earlier recommendation of a new repository (decision 1,
+section 12).
+
+- **`apps/gateway`** is a crate of this repository's Rust workspace. It
+  reuses the kernel's client library, the one the version 1 integration
+  builds for the kernel's transport, rather than a second client of its
+  own. That settles the gateway's language.
+- **`apps/client`** is the web client of section 4.10, built for the
+  phone first.
+- **The kernel never depends on `apps/`.** No crate outside `apps/` may
+  name one inside it, and a check fails the build if one does.
+- **A pull request that changes only `apps/` skips the macOS containment
+  jobs**, so the application does not spend the kernel's scarce macOS
+  runners. That is a change to CI under `.github/`, a protected path, so
+  it is made in a pull request of its own with the owner's approval.
+
 | Option | For | Against |
 |---|---|---|
-| **A new repository for the application, which takes the kernel's schemas at a pinned revision (recommended)** | The kernel repository keeps its narrow purpose, its protected paths and its scarce macOS runners; the application gets its own gates; nothing is inherited from today's app by accident | One more repository to provision |
-| In this repository | One place | A client and a server in a second language under a judge built for the kernel |
+| **In this repository, under `apps/`, with the gateway in the Rust workspace (decided)** | One place; the gateway reuses the kernel's client library and types directly, with no pinned copy of the schemas to keep in step | The kernel's gates and protected paths now sit beside application code, which is why the kernel never depends on `apps/` and application-only changes skip the macOS jobs |
+| A new repository, which takes the kernel's schemas at a pinned revision (this document's earlier recommendation) | The kernel repository keeps its narrow purpose | One more repository to provision, and a second client of the kernel to keep in step |
 | In today's app's repository | Reuse is one import away | So is every workaround in section 7; and one hand-kept file there is touched by more than a third of the open pull requests the survival map listed |
 
 Code from today's app that survives (section 7.2) is copied in deliberately,
@@ -1453,7 +1471,7 @@ fixtures, and no running kernel.
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 1 | **Skeleton**: the repository, the two processes, their two stores in PostgreSQL with a role each, the channel between them, the client shell, CI | Both processes start and report health. A check fails the build if the client calls the server outside its one package; if the services process can load the owner's kernel credential or his GitHub login, or its database role has any right on the gateway's schema; if the gateway's role can write the services' schema; if a schema migration is not versioned; or if a table is not owned, derived or a cache. The checks of each role's rights run against PostgreSQL in CI. The same tables and migrations run on PostgreSQL and on the single-file database used in tests, less the statements for schemas, roles and grants, which run on PostgreSQL only. |
+| 1 | **Skeleton**: `apps/gateway` and the services process, their two stores in PostgreSQL with a role each, the channel between them, the client shell in `apps/client`, CI | Both processes start and report health. A check fails the build if a crate outside `apps/` depends on one inside it; if the client calls the server outside its one package; if the services process can load the owner's kernel credential or his GitHub login, or its database role has any right on the gateway's schema; if the gateway's role can write the services' schema; if a schema migration is not versioned; or if a table is not owned, derived or a cache. The checks of each role's rights run against PostgreSQL in CI. The same tables and migrations run on PostgreSQL and on the single-file database used in tests, less the statements for schemas, roles and grants, which run on PostgreSQL only. |
 | 2 | **Sign-in and devices** | A request without a login is refused. A login that expires is refused and can be renewed. Removing a device ends its login and no other. The same request ID sent twice has one effect. No kernel is involved: a stand-in records what the gateway would forward. |
 | 3 | **Work tab**, against a stub of the work-item service's interface in CI, and against the service itself by hand | The tree, search and an item's page. An edit against a stale revision reloads and shows the change, and overwrites nothing. A change made by another writer appears here. An artifact larger than one read opens by range. |
 | 4 | **Pipelines tab**, against the orchestrator's commands and events | The orchestration proposal's own tests for its interface slice: every element is rendered from recorded events alone, and an unusable account is shown disabled with its reason. Its "needs the owner" items are shown on the pipeline list, and join the Needs-you list when slice 7 exists. |
@@ -1485,9 +1503,11 @@ wave waits only for the first.
    cites a row of the table, so each fixture traces back to it.
 3. **Later, if interactive tests need it: a scripted kernel.** A server that
    speaks the kernel's client interface, built on the Judge's reference
-   model at a pinned judging revision. It lives in the application's
-   repository, never under the judge's protected path or in the kernel's
-   workspace, because the candidate must never build or link its judge.
+   model at a pinned judging revision. It lives under `apps/`, never under
+   the judge's protected path, and no kernel crate depends on it, because
+   the candidate must never build or link its judge. How it takes the
+   reference model at a pinned revision, now that the application shares
+   this repository, is for that step to settle (section 13).
 
 No application slice asks for a change to the judge.
 
@@ -1596,11 +1616,12 @@ The owner decided all of these on 2026-12-11, as the seat that sequences
 this work relayed it. The last column records each decision. He added two
 requirements in the same message: the feature-parity criterion and the
 work items' migration (section 8.4), and a production database (section
-3.5).
+3.5). On 2026-12-14 he changed decision 1: the application lives in this
+repository (section 3.9).
 
 | # | Question | Options | Recommendation | Decided |
 |---|---|---|---|---|
-| 1 | Where does the application's code live? | (a) A new repository; (b) this repository; (c) today's app's repository | **(a)**. Section 3.9. | As recommended |
+| 1 | Where does the application's code live? | (a) A new repository; (b) this repository; (c) today's app's repository | **(a)**. Section 3.9. | **Changed on 2026-12-14: (b).** Under `apps/`: the gateway a crate of the Rust workspace reusing the kernel's client library, the client a phone-first web app. The kernel never depends on `apps/`, and changes only to `apps/` skip the macOS containment jobs. Section 3.9. |
 | 2 | One application process or two? | (a) A gateway that holds the owner's credentials, and services that do not, each with its own store; (b) one process and one store, with a rule in the code | **(a)**. Section 3.4. | As recommended |
 | 3 | What is the client? | (a) One web client for phone and desktop in a thin native shell; (b) a native phone application and a web client | **(a)**. Section 4.10. | As recommended |
 | 4 | Home and navigation. | (a) Four tabs, Needs you first, chats grouped by who they answer to; (b) one home list with what needs the owner pinned on top | **(a)**. Sections 4.1 and 4.4. | As recommended |
@@ -1717,6 +1738,14 @@ inbox does not need to read it.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.
+- **Where the code lives is decided; three things about it are not**
+  (section 3.9). Where the services process sits under `apps/`, and its
+  language, are not named; the decision names the gateway and the client.
+  The CI change that lets application-only pull requests skip the macOS
+  containment jobs is under `.github/`, so it waits for its own pull
+  request and the owner's approval. And how a scripted kernel built on the
+  Judge's reference model lives under `apps/` without the candidate
+  building its judge is not worked out (section 9, wave 1).
 - **The database's details are not chosen**: its version, how it is backed
   up, and when it moves off the owner's machine. Section 3.5 names
   PostgreSQL and the roles, and nothing has been measured.
