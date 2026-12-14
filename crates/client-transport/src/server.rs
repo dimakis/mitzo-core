@@ -266,7 +266,12 @@ impl Server {
             ));
         }
         let listener = UnixListener::bind(path)?;
-        if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        // The accept loop polls; a listener that cannot be made non-blocking
+        // would accept nothing, so that fails here, where the caller can act.
+        let ready = listener
+            .set_nonblocking(true)
+            .and_then(|()| std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)));
+        if let Err(e) = ready {
             if let Err(r) = std::fs::remove_file(path) {
                 self.inner
                     .report("listen", "socket_remove_failed", 0, r.to_string());
@@ -406,13 +411,10 @@ fn to_value(v: &impl Serialize) -> Value {
     serde_json::to_value(v).unwrap_or_else(|e| unreachable!("wire types encode: {e}"))
 }
 
-/// Accepts until the server stops. The listener does not block, so the loop
+/// Accepts until the server stops. The listener does not block (`listen`
+/// made it so), so the loop
 /// sees `stopping` within one poll, whatever happened to the socket file.
 fn accept_loop(inner: &Arc<Inner>, listener: &UnixListener) {
-    if let Err(e) = listener.set_nonblocking(true) {
-        inner.report("accept", "nonblocking_failed", 0, e.to_string());
-        return;
-    }
     while !inner.stopping.load(Ordering::SeqCst) {
         let stream = match listener.accept() {
             Ok((s, _)) => s,
