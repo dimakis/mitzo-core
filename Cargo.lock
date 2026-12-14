@@ -126,6 +126,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-client-events"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mitzo-containment"
 version = "0.0.0"
 dependencies = [
@@ -148,6 +156,7 @@ version = "0.0.0"
 name = "mitzo-kernel"
 version = "0.0.0"
 dependencies = [
+ "mitzo-harness",
  "mitzo-journal",
  "ring",
  "serde",
