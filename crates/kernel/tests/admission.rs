@@ -77,7 +77,7 @@ fn steps_4_and_5_a_duplicate_gets_its_receipt_and_a_mismatch_is_refused() {
     let s = rig.open_ready();
     let in_session = rig.raw(
         "same",
-        json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "auto"}),
+        json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "agent"}),
     );
     assert!(matches!(
         rig.kernel.command(&Caller::Owner, &in_session, 0),
@@ -111,7 +111,7 @@ fn step_7_no_effect_writes_nothing_and_a_retry_after_a_change_is_stale() {
     let s = rig.open_ready();
     let rev = rig.rev(s);
     let steps = rig.events.steps().len();
-    let same = json!({"method": "session.set_mode", "session": s, "expect": rev, "mode": "agent"});
+    let same = json!({"method": "session.set_mode", "session": s, "expect": rev, "mode": "auto"});
     let raw = rig.raw("m1", same);
     assert_eq!(
         rig.kernel.command(&Caller::Owner, &raw, 0),
@@ -138,7 +138,7 @@ fn a_mode_change_makes_a_new_policy_revision_and_not_a_new_session_revision() {
     let (rev, policy) = (rig.rev(s), rig.session(s).policy);
     receipt(
         rig.send(
-            json!({"method": "session.set_mode", "session": s, "expect": rev, "mode": "auto"}),
+            json!({"method": "session.set_mode", "session": s, "expect": rev, "mode": "agent"}),
         ),
     );
     assert_eq!(rig.rev(s), rev);
