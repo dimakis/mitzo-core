@@ -17,7 +17,7 @@ are here. The kernel that uses them is not yet.
 |---|---|
 | One fixed owner per installation | Multiple users and organisations |
 | macOS only | Linux and other platforms |
-| Claude Code only, over its stdio protocol | Other agent harnesses |
+| Claude Code, over its stdio protocol, as the release gate; Codex as a second harness, admitted as its own manifest when its suites pass | Further agent harnesses |
 | A fixed set of tool providers, configured at start | Providers registered at run time |
 | One grant per session, revocable | Narrower grants for sub-agents |
 | Ask, Agent and Auto permission modes | Further modes |
