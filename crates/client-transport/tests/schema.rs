@@ -135,29 +135,52 @@ fn kernel_commands() -> Vec<K> {
         },
         K::Acknowledge { session: s, op },
     ];
-    // Exhaustive, with no wildcard: a new kernel command fails to compile
-    // here until the schema and the wire types have it.
     for c in &all {
-        match c {
-            K::SessionOpen { .. }
-            | K::SetMode { .. }
-            | K::SetOverrides { .. }
-            | K::Close { .. }
-            | K::Revoke { .. }
-            | K::Restart { .. }
-            | K::RetryContainment { .. }
-            | K::Abandon { .. }
-            | K::SetDailyCap { .. }
-            | K::SetSessionBudget { .. }
-            | K::SubmitTurn { .. }
-            | K::SteerTurn { .. }
-            | K::CancelTurn { .. }
-            | K::Approve { .. }
-            | K::Reject { .. }
-            | K::Acknowledge { .. } => {}
-        }
+        assert!(on_the_wire(c), "{c:?}");
     }
     all
+}
+
+/// Whether a kernel command is on the client wire. Exhaustive, with no
+/// wildcard: a new kernel command fails to compile here until it is either
+/// in the schema and the wire types or listed below as kernel-only, with
+/// the reason.
+fn on_the_wire(c: &K) -> bool {
+    match c {
+        K::SessionOpen { .. }
+        | K::SetMode { .. }
+        | K::SetOverrides { .. }
+        | K::Close { .. }
+        | K::Revoke { .. }
+        | K::Restart { .. }
+        | K::RetryContainment { .. }
+        | K::Abandon { .. }
+        | K::SetDailyCap { .. }
+        | K::SetSessionBudget { .. }
+        | K::SubmitTurn { .. }
+        | K::SteerTurn { .. }
+        | K::CancelTurn { .. }
+        | K::Approve { .. }
+        | K::Reject { .. }
+        | K::Acknowledge { .. } => true,
+        // The kernel's interim `store.rotate` (section 3.10): kernel note
+        // r20 names no command for a rotation, and the kernel marks it a
+        // question for r21, so the client wire does not carry it yet.
+        K::Rotate {} => false,
+    }
+}
+
+#[test]
+fn kernel_only_commands_are_not_on_the_wire() {
+    let k = serde_json::to_value(K::Rotate {}).unwrap();
+    let method = k["method"].as_str().unwrap();
+    assert!(!on_the_wire(&K::Rotate {}));
+    assert!(!Command::METHODS.contains(&method));
+    let cmd = schema("command.schema.json");
+    assert!(
+        defs(&cmd).get(method).is_none(),
+        "{method} is in the schema now: move it to on_the_wire's true arm"
+    );
 }
 
 /// The same commands in this crate's wire types.
