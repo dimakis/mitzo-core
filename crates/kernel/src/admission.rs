@@ -68,6 +68,11 @@ pub enum Command {
     SessionOpen {
         /// The session's configuration.
         config: SessionConfig,
+        /// Section 3.5, rules 3 and 4: the operation a provider opens this
+        /// session for. Only a provider names it, and a provider always
+        /// does; the owner's open never carries it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opened_for: Option<OpId>,
     },
     /// A mode change (section 3.9).
     #[serde(rename = "session.set_mode")]
@@ -144,6 +149,11 @@ pub enum Command {
         /// The revision the caller expects.
         expect: SessionRevision,
     },
+    /// Section 3.10: rotate the log to a new generation. Interim, see r21
+    /// question: the note names no command; this one is the owner's, of
+    /// installation scope.
+    #[serde(rename = "store.rotate")]
+    Rotate {},
     /// Row B5: set, change or remove the installation's daily cap.
     #[serde(rename = "budget.set_cap")]
     SetDailyCap {
@@ -251,6 +261,7 @@ impl Command {
             Self::RetryContainment { .. } => Method::RetryContainment,
             Self::Abandon { .. } => Method::Abandon,
             Self::SetDailyCap { .. } => Method::SetDailyCap,
+            Self::Rotate {} => Method::Rotate,
             Self::SetSessionBudget { .. } => Method::SetSessionBudget,
             Self::SubmitTurn { .. } => Method::SubmitTurn,
             Self::CancelTurn { .. } => Method::CancelTurn,
@@ -264,7 +275,7 @@ impl Command {
     /// The session it is about.
     pub fn session_id(&self) -> Option<SessionId> {
         match self {
-            Self::SessionOpen { .. } | Self::SetDailyCap { .. } => None,
+            Self::SessionOpen { .. } | Self::SetDailyCap { .. } | Self::Rotate {} => None,
             Self::SetMode { session, .. }
             | Self::SetOverrides { session, .. }
             | Self::Close { session, .. }
@@ -348,6 +359,11 @@ impl Command {
             Self::SubmitTurn { start, seed, .. } => {
                 !(*start == Some(StartKind::Resume) && seed.is_some())
             }
+            // Section 4.6: write roots the policy can compare paths with.
+            Self::SessionOpen { config, .. } => config
+                .write_roots
+                .iter()
+                .all(|r| crate::policy::write_root_valid(r)),
             _ => true,
         }
     }
