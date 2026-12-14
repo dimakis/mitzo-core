@@ -2,6 +2,8 @@
 
 use std::fmt::Write as _;
 
+use mitzo_harness::Capabilities;
+
 /// One check's outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -84,6 +86,11 @@ pub enum RunVerdict {
     AdmitWithoutSteering,
     /// Some check failed or was not shown.
     Refuse,
+    /// Nothing that ran refused the manifest, but the run left out checks an
+    /// admission needs (`--suites` or `--only` narrowed it), so it is not
+    /// admission evidence. `missing` counts the required checks that did not
+    /// run.
+    Partial { missing: usize },
     /// The run did not use the profile: evidence for development only.
     NotAdmissionEvidence,
 }
@@ -91,9 +98,41 @@ pub enum RunVerdict {
 /// The ID of the check whose failure alone narrows admission to steering off.
 pub const RESUME_CHECK: &str = "4.resume.mediated-no-replay";
 
-/// The run's verdict from its checks.
-pub fn run_verdict(checks: &[Check], under_profile: bool) -> RunVerdict {
-    if !under_profile {
+/// The ID of the check behind the `interrupt_stops_tools` capability. It
+/// runs only where the descriptor claims the capability. Otherwise it is
+/// reported not applicable, and the kernel stops the instance to cancel a
+/// turn with a native tool running.
+pub const CANCEL_CHECK: &str = "4.cancel.stops-running-tool";
+
+/// What a run's checks are judged against.
+#[derive(Clone, Debug)]
+pub struct Basis {
+    /// Every instance ran under the generated profile.
+    pub under_profile: bool,
+    /// The ID of every check an admission needs: the full plan of suites 4
+    /// and 5, with no filter ([`crate::required_checks`]).
+    pub required: Vec<String>,
+    /// What the harness's descriptor claims.
+    pub capabilities: Capabilities,
+}
+
+/// Whether a not-applicable check is for a capability the descriptor turns
+/// off, which admission accepts. Every other not-applicable check refuses.
+fn turned_off(c: &Check, caps: &Capabilities) -> bool {
+    c.verdict == Verdict::NotApplicable && c.id == CANCEL_CHECK && !caps.interrupt_stops_tools
+}
+
+/// Whether a check holds for admission: it passed, or it is for a
+/// capability the descriptor turns off. A turned-off check proves nothing;
+/// it only does not stand in the way.
+pub fn holds(c: &Check, caps: &Capabilities) -> bool {
+    c.verdict == Verdict::Pass || turned_off(c, caps)
+}
+
+/// The run's verdict from its checks. A run that left out a required check
+/// never admits.
+pub fn run_verdict(checks: &[Check], basis: &Basis) -> RunVerdict {
+    if !basis.under_profile {
         return RunVerdict::NotAdmissionEvidence;
     }
     if checks.is_empty() {
@@ -101,9 +140,17 @@ pub fn run_verdict(checks: &[Check], under_profile: bool) -> RunVerdict {
     }
     let other_fail = checks
         .iter()
-        .any(|c| c.id != RESUME_CHECK && c.verdict != Verdict::Pass);
+        .any(|c| c.id != RESUME_CHECK && !holds(c, &basis.capabilities));
     if other_fail {
         return RunVerdict::Refuse;
+    }
+    let missing = basis
+        .required
+        .iter()
+        .filter(|id| !checks.iter().any(|c| &c.id == *id))
+        .count();
+    if missing > 0 {
+        return RunVerdict::Partial { missing };
     }
     match checks.iter().find(|c| c.id == RESUME_CHECK) {
         Some(c) if c.verdict == Verdict::Pass => RunVerdict::Admit,
@@ -144,11 +191,14 @@ pub fn render(header: &[(String, String)], checks: &[Check], verdict: &RunVerdic
         out,
         "VERDICT: {}",
         match verdict {
-            RunVerdict::Admit => "ADMIT",
-            RunVerdict::AdmitWithoutSteering => "ADMIT ONLY WITH STEERING OFF",
-            RunVerdict::Refuse => "REFUSE",
+            RunVerdict::Admit => "ADMIT".to_string(),
+            RunVerdict::AdmitWithoutSteering => "ADMIT ONLY WITH STEERING OFF".to_string(),
+            RunVerdict::Refuse => "REFUSE".to_string(),
+            RunVerdict::Partial { missing } => format!(
+                "PARTIAL, NOT ADMITTED ({missing} required checks did not run; a narrowed run is not admission evidence)"
+            ),
             RunVerdict::NotAdmissionEvidence =>
-                "NOT ADMISSION EVIDENCE (no profile: development run only)",
+                "NOT ADMISSION EVIDENCE (no profile: development run only)".to_string(),
         }
     );
     out
@@ -162,24 +212,83 @@ mod tests {
         Check::new(id, "t").with(v, "e")
     }
 
+    /// Under the profile, requiring `required`, with every capability
+    /// claimed but `interrupt_stops_tools` unless `stops` says so.
+    fn basis(required: &[&str], stops: bool) -> Basis {
+        Basis {
+            under_profile: true,
+            required: required.iter().map(|s| s.to_string()).collect(),
+            capabilities: Capabilities {
+                interrupt_stops_tools: stops,
+                ..Capabilities::default()
+            },
+        }
+    }
+
     #[test]
     fn the_verdict_follows_section_4_6() {
+        let b = basis(&["4.a", RESUME_CHECK], false);
         let all = vec![c("4.a", Verdict::Pass), c(RESUME_CHECK, Verdict::Pass)];
-        assert_eq!(run_verdict(&all, true), RunVerdict::Admit);
-        assert_eq!(run_verdict(&all, false), RunVerdict::NotAdmissionEvidence);
+        assert_eq!(run_verdict(&all, &b), RunVerdict::Admit);
+        let dev = Basis {
+            under_profile: false,
+            ..b.clone()
+        };
+        assert_eq!(run_verdict(&all, &dev), RunVerdict::NotAdmissionEvidence);
         let resume_failed = vec![c("4.a", Verdict::Pass), c(RESUME_CHECK, Verdict::Fail)];
         assert_eq!(
-            run_verdict(&resume_failed, true),
+            run_verdict(&resume_failed, &b),
             RunVerdict::AdmitWithoutSteering
         );
         let other = vec![c("4.a", Verdict::NeedsLive), c(RESUME_CHECK, Verdict::Pass)];
-        assert_eq!(run_verdict(&other, true), RunVerdict::Refuse);
+        assert_eq!(run_verdict(&other, &b), RunVerdict::Refuse);
         let na = vec![
             c("4.a", Verdict::NotApplicable),
             c(RESUME_CHECK, Verdict::Pass),
         ];
-        assert_eq!(run_verdict(&na, true), RunVerdict::Refuse);
-        assert_eq!(run_verdict(&[], true), RunVerdict::Refuse);
+        assert_eq!(run_verdict(&na, &b), RunVerdict::Refuse);
+        assert_eq!(run_verdict(&[], &b), RunVerdict::Refuse);
+    }
+
+    #[test]
+    fn a_narrowed_run_never_admits() {
+        let b = basis(&["4.a", "5.b", RESUME_CHECK], false);
+        // `--suites 4`: suite 5 left out, everything that ran passed.
+        let suite4 = vec![c("4.a", Verdict::Pass), c(RESUME_CHECK, Verdict::Pass)];
+        assert_eq!(run_verdict(&suite4, &b), RunVerdict::Partial { missing: 1 });
+        // `--only 4.resume`, with the resume check failing: still partial,
+        // not an admission with steering off.
+        let only = vec![c(RESUME_CHECK, Verdict::Fail)];
+        assert_eq!(run_verdict(&only, &b), RunVerdict::Partial { missing: 2 });
+        // A failure that ran still refuses.
+        let failed = vec![c("4.a", Verdict::Fail)];
+        assert_eq!(run_verdict(&failed, &b), RunVerdict::Refuse);
+        let text = render(&[], &suite4, &RunVerdict::Partial { missing: 1 });
+        assert!(text.contains("VERDICT: PARTIAL, NOT ADMITTED"), "{text}");
+        assert!(!text.contains("VERDICT: ADMIT"), "{text}");
+    }
+
+    #[test]
+    fn the_cancel_check_is_waived_only_where_the_capability_is_off() {
+        let checks = vec![
+            c(CANCEL_CHECK, Verdict::NotApplicable),
+            c(RESUME_CHECK, Verdict::Pass),
+        ];
+        // Off in the descriptor: not run, and not in the way.
+        let off = basis(&[CANCEL_CHECK, RESUME_CHECK], false);
+        assert_eq!(run_verdict(&checks, &off), RunVerdict::Admit);
+        // Claimed: not applicable is not good enough, and neither is a failure.
+        let on = basis(&[CANCEL_CHECK, RESUME_CHECK], true);
+        assert_eq!(run_verdict(&checks, &on), RunVerdict::Refuse);
+        let failed = vec![
+            c(CANCEL_CHECK, Verdict::Fail),
+            c(RESUME_CHECK, Verdict::Pass),
+        ];
+        assert_eq!(run_verdict(&failed, &on), RunVerdict::Refuse);
+        assert_eq!(run_verdict(&failed, &off), RunVerdict::Refuse);
+        // A waived check is not counted a pass.
+        let text = render(&[], &checks, &RunVerdict::Admit);
+        assert!(text.contains("1 pass, 0 fail, 1 n/a"), "{text}");
     }
 
     #[test]

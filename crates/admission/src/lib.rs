@@ -14,7 +14,8 @@
 //! Run them with the `mitzo-admission` binary. Its output names every check
 //! PASS, FAIL, N/A or NEEDS-LIVE, and ends with the manifest's verdict:
 //! ADMIT, ADMIT ONLY WITH STEERING OFF (the resume check failed), REFUSE,
-//! or NOT ADMISSION EVIDENCE for a development run without the profile.
+//! PARTIAL, NOT ADMITTED for a run narrowed by `--suites` or `--only`, or
+//! NOT ADMISSION EVIDENCE for a development run without the profile.
 
 pub mod claude;
 pub mod drive;
@@ -28,7 +29,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use fixture::{Fixture, Isolation};
-pub use report::{Check, RunVerdict, Verdict};
+pub use report::{Basis, Check, RunVerdict, Verdict};
 pub use suite4::{Planned, Timing};
 pub use under_test::HarnessUnderTest;
 
@@ -47,6 +48,16 @@ pub fn plan(suites: &[u8], only: &[String]) -> Result<Vec<Planned>, String> {
         v.retain(|p| only.iter().any(|o| p.id.starts_with(o.as_str())));
     }
     Ok(v)
+}
+
+/// The ID of every check an admission needs: suites 4 and 5 in full. A run
+/// that leaves any of them out is partial and never admits.
+pub fn required_checks() -> Vec<String> {
+    suite4::checks()
+        .into_iter()
+        .chain(suite5::checks())
+        .map(|p| p.id)
+        .collect()
 }
 
 /// Run `checks` on `jobs` workers. Results come back in plan order. A check
@@ -86,4 +97,28 @@ pub fn run(fx: &Fixture, timing: &Timing, checks: Vec<Planned>, jobs: usize) -> 
             r.unwrap_or_else(|| Check::new(&id, "no result").fail("the check did not run"))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(suites: &[u8], only: &[&str]) -> Vec<String> {
+        let only: Vec<String> = only.iter().map(|s| s.to_string()).collect();
+        plan(suites, &only)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect()
+    }
+
+    #[test]
+    fn only_the_full_plan_is_complete() {
+        let required = required_checks();
+        assert_eq!(ids(&[4, 5], &[]), required);
+        for narrowed in [ids(&[4], &[]), ids(&[5], &[]), ids(&[4, 5], &["4.resume"])] {
+            assert!(narrowed.len() < required.len());
+            assert!(narrowed.iter().all(|i| required.contains(i)));
+        }
+    }
 }

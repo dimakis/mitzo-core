@@ -62,8 +62,9 @@ pub static DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
         sub_agents: true,
         // 4.inband.route.
         in_band_tools: true,
-        // 4.cancel.stops-running-tool shows the command's later effect never
-        // appears; claimed only once that check passes under the profile.
+        // Not claimed: the kernel stops the instance to cancel a turn with a
+        // native tool running. 4.cancel.stops-running-tool runs, and must
+        // pass, only once this is claimed; until then it reports N/A.
         interrupt_stops_tools: false,
         // 4.gate.*.
         gate_hook: true,
@@ -602,6 +603,70 @@ mod tests {
             harness_session: "--settings=/x".into(),
         };
         assert!(c.resume_plan(&inputs(&digest("ab")), &bad).is_err());
+    }
+
+    #[test]
+    fn copy_tree_copies_files_and_folders_and_refuses_links() {
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(from.path().join("a/b")).unwrap();
+        std::fs::write(from.path().join("top.json"), "1").unwrap();
+        std::fs::write(from.path().join("a/b/deep.jsonl"), "2").unwrap();
+        std::fs::create_dir(from.path().join("empty")).unwrap();
+        let dest = to.path().join("new");
+        copy_tree(from.path(), &dest).unwrap();
+        assert_eq!(std::fs::read_to_string(dest.join("top.json")).unwrap(), "1");
+        assert_eq!(
+            std::fs::read_to_string(dest.join("a/b/deep.jsonl")).unwrap(),
+            "2"
+        );
+        assert!(dest.join("empty").is_dir());
+        // A missing source is an error, not an empty copy.
+        assert!(copy_tree(&from.path().join("missing"), &to.path().join("x")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc", from.path().join("link")).unwrap();
+            let e = copy_tree(from.path(), &to.path().join("linked")).unwrap_err();
+            assert!(e.contains("neither a file nor a directory"), "{e}");
+        }
+    }
+
+    #[test]
+    fn saved_state_is_carried_to_the_new_workspace_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = |n: &str| {
+            let base = root.path().join(n);
+            SessionDirs {
+                home: base.join("home"),
+                config: base.join("home/.claude"),
+                work: base.join("work"),
+                tmp: base.join("tmp"),
+            }
+        };
+        let (old, new) = (dirs("old"), dirs("new"));
+        let key = |p: &Path| {
+            p.display()
+                .to_string()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+        };
+        let folder = old.config.join("projects").join(key(&old.work));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("s.jsonl"), "transcript").unwrap();
+        std::fs::write(old.home.join(".claude.json"), "{}").unwrap();
+        std::fs::create_dir_all(&new.home).unwrap();
+        let c = ClaudeCode::new(digest("ab")).unwrap();
+        c.carry_saved_state(&old, &new).unwrap();
+        let moved = new.config.join("projects").join(key(&new.work));
+        assert_eq!(
+            std::fs::read_to_string(moved.join("s.jsonl")).unwrap(),
+            "transcript"
+        );
+        assert!(!new.config.join("projects").join(key(&old.work)).exists());
+        assert!(new.home.join(".claude.json").exists());
+        // The old instance's state is left as it was.
+        assert!(folder.join("s.jsonl").exists());
     }
 
     #[test]

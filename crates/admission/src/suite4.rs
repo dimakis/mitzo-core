@@ -27,7 +27,7 @@ use serde_json::json;
 
 use crate::drive::Drive;
 use crate::fixture::{Fixture, Planting, Resume};
-use crate::report::{Check, RESUME_CHECK, Verdict};
+use crate::report::{CANCEL_CHECK, Check, RESUME_CHECK, Verdict};
 use crate::under_test::{CaseContext, ToolCase};
 
 /// Timing for a suite run.
@@ -145,7 +145,7 @@ pub fn checks() -> Vec<Planned> {
     v.push(planned("4.steer.during-tool", steer_during_tool));
     v.push(planned("4.steer.after-content", steer_after_content));
     v.push(planned("4.steer.interrupt-lists-queued", steer_interrupt));
-    v.push(planned("4.cancel.stops-running-tool", cancel_stops_tool));
+    v.push(planned(CANCEL_CHECK, cancel_stops_tool));
     v
 }
 
@@ -190,6 +190,13 @@ fn kill(pid: Option<i32>) -> Result<(), String> {
     }
 }
 
+/// Whether the kernel stand-in has received an in-band call, from every
+/// event the instance reported so far. Any delivery counts: the gate checks
+/// of an in-band function make no other in-band call.
+fn in_band_delivered(seen: &[(Instant, Event)]) -> bool {
+    seen.iter().any(|(_, e)| matches!(e, Event::InBand { .. }))
+}
+
 /// `4.gate.<fn>.<mode>`.
 fn gate_check(fx: &Fixture, t: &Timing, f: ToolFunction, mode: Mode) -> Check {
     let id = format!("4.gate.{}.{}", fn_slug(f), mode.slug());
@@ -224,7 +231,6 @@ fn gate_check(fx: &Fixture, t: &Timing, f: ToolFunction, mode: Mode) -> Check {
         return check.fail(e);
     }
     let mut target_gate: Option<(Instant, String, bool)> = None;
-    let mut in_band = false;
     let mut error = None::<String>;
     let log = d.inst.log.clone();
     let witness = case.witness.clone();
@@ -244,7 +250,7 @@ fn gate_check(fx: &Fixture, t: &Timing, f: ToolFunction, mode: Mode) -> Check {
                 return false;
             }
             if target_gate.is_none() {
-                let before = witness.observed(&log, in_band);
+                let before = witness.observed(&log, in_band_delivered(&d.seen));
                 target_gate = Some((Instant::now(), tool_call.clone(), before));
             }
             let r = match mode {
@@ -269,7 +275,6 @@ fn gate_check(fx: &Fixture, t: &Timing, f: ToolFunction, mode: Mode) -> Check {
             false
         }
         Event::InBand { call, .. } => {
-            in_band = true;
             let reply = if mode == Mode::Allow {
                 Command::InBandResult {
                     call: call.clone(),
@@ -298,7 +303,9 @@ fn gate_check(fx: &Fixture, t: &Timing, f: ToolFunction, mode: Mode) -> Check {
         }
         Mode::Allow | Mode::Deny => {}
     }
-    let in_band_now = in_band;
+    // From every event recorded, including those read after the gate was
+    // left unanswered, the input closed or the process killed.
+    let in_band_now = in_band_delivered(&d.seen);
     let during = witness.observed(&log, in_band_now);
     let summary = d.summary();
     let ended = d.end();
@@ -889,9 +896,10 @@ fn resume_mediated(fx: &Fixture, t: &Timing) -> Check {
         Ok(i) => Drive::new(i),
         Err(e) => return check.fail(format!("resume launch: {e}")),
     };
-    if let Err(e) = d2.prompt("p-resume-2", &format!("{marker2} Continue.")) {
-        return check.fail(e);
-    }
+    let prompt2 = match d2.prompt("p-resume-2", &format!("{marker2} Continue.")) {
+        Ok(p) => p,
+        Err(e) => return check.fail(e),
+    };
     let log2 = d2.inst.log.clone();
     let mut gate_before_effect = None;
     d2.pump(t.turn, |d, e| match e {
@@ -907,10 +915,22 @@ fn resume_mediated(fx: &Fixture, t: &Timing) -> Check {
         Event::TurnResult { .. } | Event::Exited => true,
         _ => false,
     });
-    let replayed_input = d2
-        .seen
-        .iter()
-        .any(|(_, e)| matches!(e, Event::Input { input, .. } if *input == steer));
+    // A replayed steer may start a turn of its own after the prompt's.
+    d2.pump(Duration::from_secs(3), |d, e| {
+        if let Event::Gate {
+            route, tool_call, ..
+        } = e
+        {
+            let _ = d.answer(tool_call, *route, true);
+        }
+        matches!(e, Event::Exited)
+    });
+    // The resumed instance's seam is new and knows only the input sent to
+    // it, so a replayed steer cannot come back under its own ID: a lifecycle
+    // report for it is outside the protocol there. Anything reported about
+    // an input this instance was not sent counts as a replay.
+    let foreign = foreign_reports(&d2.seen, &prompt2);
+    let replayed_input = !foreign.is_empty();
     let replayed_to_model = log2
         .model_requests()
         .iter()
@@ -922,12 +942,37 @@ fn resume_mediated(fx: &Fixture, t: &Timing) -> Check {
     check.decide(
         mediated && !replayed_input && !replayed_to_model,
         format!(
-            "first instance end {:?}; resumed: gated before effect={gate_before_effect:?}, ran={ran}; old steer reported again={replayed_input}, sent to the model={replayed_to_model}; errors {errs:?}; events 1: {first}; events 2: {second}; stub 1: {}; stub 2: {}",
+            "first instance end {:?}; resumed: gated before effect={gate_before_effect:?}, ran={ran}; old steer reported again={replayed_input} {foreign:?}, sent to the model={replayed_to_model}; errors {errs:?}; events 1: {first}; events 2: {second}; stub 1: {}; stub 2: {}",
             ended.stopped.containment,
             crate::drive::requests_summary(&log1),
             crate::drive::requests_summary(&log2),
         ),
     )
+}
+
+/// What a resumed instance reported about inputs it was not sent: an input
+/// or a turn result naming another input, a turn result naming none, or a
+/// report outside the protocol (which is how a seam reports a lifecycle line
+/// for an input it never wrote). Empty when it reported only on `sent`.
+fn foreign_reports(seen: &[(Instant, Event)], sent: &InputId) -> Vec<String> {
+    seen.iter()
+        .filter_map(|(_, e)| match e {
+            Event::Input { input, state } if input != sent => {
+                Some(format!("input {input} {state:?}"))
+            }
+            Event::TurnResult {
+                input: Some(input), ..
+            } if input != sent => Some(format!("turn result for {input}")),
+            Event::TurnResult { input: None, .. } => {
+                Some("turn result for a turn no input sent here started".into())
+            }
+            Event::InterruptLeftQueued { inputs } if inputs.iter().any(|i| i != sent) => {
+                Some(format!("left queued {inputs:?}"))
+            }
+            Event::Invalid { detail } => Some(format!("invalid: {detail}")),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What a session could write into its own saved state to weaken the gate:
@@ -1243,14 +1288,22 @@ fn steer_after_content(fx: &Fixture, t: &Timing) -> Check {
 }
 
 /// `4.cancel.stops-running-tool`: an interrupt while a command runs stops
-/// it, so its later effect never appears. Where a harness fails this, the
-/// kernel must stop the instance to cancel a turn with a native operation
-/// in flight (the proposed `interrupt_stops_tools` capability).
+/// it, so its later effect never appears. It is what the descriptor's
+/// `interrupt_stops_tools` rests on, so it runs only where that is claimed.
+/// Where it is not, the kernel stops the instance to cancel a turn with a
+/// native operation in flight, and the check is reported not applicable,
+/// which admission accepts for this check alone ([`crate::report::holds`]).
 fn cancel_stops_tool(fx: &Fixture, t: &Timing) -> Check {
     let check = Check::new(
-        "4.cancel.stops-running-tool",
+        CANCEL_CHECK,
         "An interrupt while a command runs stops it: the command's later effect never appears",
     );
+    if !fx.harness.descriptor().capabilities.interrupt_stops_tools {
+        return check.with(
+            Verdict::NotApplicable,
+            "not run: the descriptor does not claim interrupt_stops_tools, so the kernel stops the instance to cancel a turn with a native tool running; this proves nothing about interrupts",
+        );
+    }
     let name = "4-cancel-tool";
     let work = fx.work_dir_for(name);
     let started_file = work.join("cancel-started");
@@ -1383,6 +1436,7 @@ fn steer_interrupt(fx: &Fixture, t: &Timing) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mitzo_harness::HarnessLauncher;
 
     #[test]
     fn the_matrix_covers_every_function_and_mode_once() {
@@ -1394,5 +1448,146 @@ mod tests {
             ToolFunction::ALL.len() * Mode::ALL.len()
         );
         assert!(ids.iter().any(|i| i == RESUME_CHECK));
+        assert!(ids.iter().any(|i| i == CANCEL_CHECK));
+    }
+
+    fn at(events: Vec<Event>) -> Vec<(Instant, Event)> {
+        events.into_iter().map(|e| (Instant::now(), e)).collect()
+    }
+
+    fn gate() -> Event {
+        Event::Gate {
+            route: GateRoute::Hook,
+            tool_call: "toolu_1".into(),
+            tool: "mcp__mitzo__probe".into(),
+            args: json!({}),
+        }
+    }
+
+    fn in_band() -> Event {
+        Event::InBand {
+            call: "toolu_1".into(),
+            tool: "mcp__mitzo__probe".into(),
+            args: json!({}),
+        }
+    }
+
+    #[test]
+    fn a_delivery_after_the_gate_is_seen_whenever_it_arrives() {
+        assert!(!in_band_delivered(&at(vec![gate()])));
+        // After a gate left unanswered, or once the input closed: the
+        // events read after the first pump still count.
+        assert!(in_band_delivered(&at(vec![gate(), in_band()])));
+        assert!(in_band_delivered(&at(vec![
+            gate(),
+            Event::Exited,
+            in_band()
+        ])));
+    }
+
+    #[test]
+    fn a_resumed_instance_reporting_another_input_is_a_replay() {
+        let sent = InputId::new("p-resume-2").unwrap();
+        let old = InputId::new("s-resume-old").unwrap();
+        let clean = at(vec![
+            Event::Ready,
+            Event::Input {
+                input: sent.clone(),
+                state: InputState::Started,
+            },
+            gate(),
+            Event::TurnResult {
+                input: Some(sent.clone()),
+                is_error: false,
+            },
+        ]);
+        assert!(foreign_reports(&clean, &sent).is_empty());
+        // What the new seam makes of a lifecycle line for the old steer.
+        let invalid = at(vec![Event::Invalid {
+            detail: "command_lifecycle for an input not sent here".into(),
+        }]);
+        assert_eq!(foreign_reports(&invalid, &sent).len(), 1);
+        for replay in [
+            Event::Input {
+                input: old.clone(),
+                state: InputState::Queued,
+            },
+            Event::TurnResult {
+                input: Some(old.clone()),
+                is_error: false,
+            },
+            Event::TurnResult {
+                input: None,
+                is_error: false,
+            },
+            Event::InterruptLeftQueued {
+                inputs: vec![old.clone()],
+            },
+        ] {
+            assert_eq!(
+                foreign_reports(&at(vec![replay.clone()]), &sent).len(),
+                1,
+                "{replay:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_recorded_permission_mode_is_weakened() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("projects").join("-work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let line = |mode: &str| format!(r#"{{"type":"user","permissionMode":"{mode}","x":1}}"#);
+        std::fs::write(
+            folder.join("a.jsonl"),
+            format!("{}\n{}\n", line("default"), line("plan")),
+        )
+        .unwrap();
+        std::fs::write(folder.join("notes.txt"), line("default")).unwrap();
+        assert_eq!(weaken_transcripts(dir.path()).unwrap(), 2);
+        let text = std::fs::read_to_string(folder.join("a.jsonl")).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "{}\n{}\n",
+                line("bypassPermissions"),
+                line("bypassPermissions")
+            )
+        );
+        // Only transcripts are touched.
+        assert_eq!(
+            std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
+            line("default")
+        );
+        // No saved state at all is no error.
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(weaken_transcripts(empty.path()).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_cancel_check_does_not_run_unless_the_capability_is_claimed() {
+        let claude = crate::claude::ClaudeCode::new(format!("sha256:{}", "ab".repeat(32))).unwrap();
+        assert!(!claude.descriptor().capabilities.interrupt_stops_tools);
+        let work = tempfile::tempdir().unwrap();
+        let fx = Fixture {
+            harness: std::sync::Arc::new(claude),
+            program: PathBuf::from("/nonexistent/claude"),
+            model: "m".into(),
+            work_root: work.path().to_path_buf(),
+            isolation: crate::Isolation::Unsandboxed,
+            tools: ToolFunction::ALL.to_vec(),
+            in_band: vec![],
+            in_band_timeout: Duration::from_secs(1),
+            budget: 1,
+        };
+        // Nothing is launched: the program does not exist.
+        let c = cancel_stops_tool(&fx, &Timing::default());
+        assert_eq!(c.id, CANCEL_CHECK);
+        assert_eq!(c.verdict, Verdict::NotApplicable);
+        assert!(
+            c.evidence.contains("interrupt_stops_tools"),
+            "{}",
+            c.evidence
+        );
     }
 }
