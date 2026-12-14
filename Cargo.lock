@@ -123,6 +123,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-client-transport"
+version = "0.0.0"
+dependencies = [
+ "mitzo-client-events",
+ "mitzo-kernel",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "mitzo-containment"
 version = "0.0.0"
 dependencies = [
