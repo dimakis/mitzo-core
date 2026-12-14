@@ -127,12 +127,18 @@ pub struct Session {
 impl Session {
     /// Section 3.10: an abandoned session carried into a new generation.
     /// Only what the carried list holds is known; it is never opened again.
-    fn carried(id: SessionId, instance: InstanceNo, launch: LaunchParams) -> Self {
+    fn carried(
+        id: SessionId,
+        instance: InstanceNo,
+        launch: LaunchParams,
+        revision: SessionRevision,
+        policy: PolicyRevision,
+    ) -> Self {
         Self {
             id,
             state: SessionState::Abandoned,
-            revision: SessionRevision(1),
-            policy: PolicyRevision(1),
+            revision,
+            policy,
             mode: Mode::Ask,
             overrides: BTreeSet::new(),
             revoked: true,
@@ -1072,10 +1078,12 @@ impl State {
                 session,
                 instance,
                 launch,
+                revision,
+                policy,
             } => {
                 self.sessions.insert(
                     *session,
-                    Session::carried(*session, *instance, launch.clone()),
+                    Session::carried(*session, *instance, launch.clone(), *revision, *policy),
                 );
             }
             CarriedBudget {

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{
     CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, ProviderName, SessionId,
-    ToolName, TurnId,
+    SessionRevision, ToolName, TurnId,
 };
 use crate::op::{
     ApprovalId, BoundedResult, CancelCause, DenyReason, DiscardCause, EffectClass, OpId, OpKind,
@@ -610,6 +610,12 @@ pub enum Record {
         instance: InstanceNo,
         /// That launch's parameters, as the backend rendered them.
         launch: LaunchParams,
+        /// Its session revision, so revisions a client has seen never go
+        /// back across a rotation (CEN-9B4CE78DA399). Interim, see r21
+        /// question: the note's carried list names neither revision.
+        revision: SessionRevision,
+        /// Its policy revision, for the same reason.
+        policy: PolicyRevision,
     },
     /// Section 3.10's carried list: the daily cap in force, the accounting
     /// day and the requests charged to it (section 4.3).
