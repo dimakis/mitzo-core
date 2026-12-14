@@ -34,9 +34,15 @@ the layout and the protected-path rule.
 
 ## Crates
 
-Each crate lives in `crates/<name>/`, inherits `[workspace.package]` and
+Each kernel crate lives in `crates/<name>/`, inherits `[workspace.package]` and
 `[lints] workspace = true`, and is named `mitzo-<name>`. The workspace picks up
-new crates automatically (`members = ["crates/*"]`).
+new kernel crates automatically (`members = ["crates/*", …]`).
+
+The application built on the kernel lives in `apps/`: `apps/gateway` (a Rust
+crate, listed in `members` by name) and `apps/client` (the web client, not a
+crate). An application crate may depend on kernel crates; no kernel crate may
+depend on anything in `apps/`, in any kind of dependency.
+`apps/gateway/tests/dependency_direction.rs` enforces this.
 
 ## Merging
 

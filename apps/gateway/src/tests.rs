@@ -27,12 +27,12 @@ use mitzo_client_transport::wire::{
     Admitted, CallerName, Command, CommandParams, CommandRefusal, CommandRefusalCode,
     CommandResult, Receipt,
 };
-use mitzo_client_transport::{Authenticated, Client, CredentialKey, Server, ServerConfig, Service};
+use mitzo_client_transport::{Authenticated, CredentialKey, Server, ServerConfig, Service};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::http::{App, router};
-use crate::kernel::{Kernel, Pump};
+use crate::kernel::{Kernel, Pump, Timing};
 use crate::logins::Logins;
 use crate::logins::memory::MemoryLogins;
 use crate::passphrase::PassphraseHash;
@@ -42,6 +42,10 @@ const OWNER_SECRET: &str = "owner-secret";
 const SERVICE_SECRET: &str = "service-secret";
 const PASSPHRASE: &str = "correct horse battery";
 const WAIT: Duration = Duration::from_secs(5);
+const TIMING: Timing = Timing {
+    retry: Duration::from_millis(20),
+    deadline: Duration::from_millis(500),
+};
 
 /// A command service with the kernel's once-only rule and nothing else. It
 /// records every command it is handed.
@@ -50,6 +54,9 @@ struct FakeService {
     admitted: Mutex<HashMap<String, (Value, Receipt)>>,
     received: Mutex<Vec<CommandParams>>,
     effects: AtomicU64,
+    /// If set, the next command waits on it before answering: a kernel that
+    /// accepts and then does not answer.
+    hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl FakeService {
@@ -78,6 +85,10 @@ impl Service for FakeService {
         params: CommandParams,
     ) -> Result<CommandResult, CommandRefusal> {
         self.received.lock().unwrap().push(params.clone());
+        let held = self.hold.lock().unwrap().take();
+        if let Some(release) = held {
+            let _ = release.recv();
+        }
         if *caller != CallerName::Owner {
             return Err(CommandRefusal::new(CommandRefusalCode::Forbidden));
         }
@@ -134,15 +145,15 @@ impl Rig {
         let d = diags.clone();
         let diag: DiagnosticSink = Arc::new(move |x| d.lock().unwrap().push(x));
         let s = server.clone();
-        let kernel = Kernel::with_retry(
+        let kernel = Kernel::with_timing(
             Arc::new(move || {
                 let (ours, theirs) = UnixStream::pair()?;
                 s.attach(theirs)?;
-                Client::from_stream(ours)
+                Ok(ours)
             }),
             credential.to_owned(),
             diag.clone(),
-            Duration::from_millis(20),
+            TIMING,
         );
         let pump = kernel.start_subscription().unwrap();
         let mut app = App::new(
@@ -512,11 +523,11 @@ async fn the_wrong_kernel_credential_refuses_every_command() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreachable_kernel_is_said_so() {
     let diag: DiagnosticSink = Arc::new(|_| {});
-    let kernel = Kernel::with_retry(
+    let kernel = Kernel::with_timing(
         Arc::new(|| Err(std::io::Error::other("no socket"))),
         OWNER_SECRET.into(),
         diag.clone(),
-        Duration::from_millis(20),
+        TIMING,
     );
     let app = Arc::new(App::new(
         kernel,
@@ -678,4 +689,141 @@ async fn signing_out_ends_only_that_login() {
     let (s, _) = rig.command(Some(&laptop), &close_cmd("c1", 1)).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(rig.service.received().len(), 1);
+}
+
+fn from_peer(mut req: Request<Body>, ip: [u8; 4]) -> Request<Body> {
+    let addr = std::net::SocketAddr::from((ip, 50_000));
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(addr));
+    req
+}
+
+/// One device's wrong passphrases never lock out another.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sign_in_throttle_is_per_peer() {
+    let rig = Rig::new();
+    let wrong = json!({"passphrase": "not the passphrase", "device": "stranger"});
+    let right = json!({"passphrase": PASSPHRASE, "device": "phone"});
+    let (s, _, _) = rig
+        .call(from_peer(
+            post("/api/sign-in", None, wrong),
+            [100, 64, 0, 9],
+        ))
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _, b) = rig
+        .call(from_peer(
+            post("/api/sign-in", None, right.clone()),
+            [100, 64, 0, 9],
+        ))
+        .await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::TOO_MANY_REQUESTS, "sign_in_throttled")
+    );
+    let (s, _, _) = rig
+        .call(from_peer(
+            post("/api/sign-in", None, right),
+            [100, 64, 0, 2],
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+/// While the kernel cannot be read, a sign-out elsewhere still ends the
+/// device's stream within the recheck interval.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_ends_a_stream_while_the_kernel_is_down() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    rig.server.shutdown(Duration::from_millis(100));
+    let mut stream = rig.events(Some(&cookie), "start", None).await;
+    assert_eq!(stream.status, StatusCode::OK);
+    let req = Request::post("/api/sign-out")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let (s, _, _) = rig.call(req).await;
+    assert_eq!(s, StatusCode::OK);
+    let end = stream.end().await;
+    assert_eq!(
+        (end.event.as_str(), end.data.as_str()),
+        ("login", r#"{"code":"not_signed_in"}"#)
+    );
+}
+
+/// A kernel that takes a command and never answers holds no request past the
+/// deadline: the answer is `outcome_unknown` (resend with the same ID), and
+/// the next command gets a fresh connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kernel_that_does_not_answer_is_cut_off_at_the_deadline() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    let (release, held) = std::sync::mpsc::channel();
+    *rig.service.hold.lock().unwrap() = Some(held);
+    let started = std::time::Instant::now();
+    let (s, b) = rig.command(Some(&cookie), &close_cmd("c1", 1)).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "outcome_unknown")
+    );
+    assert!(started.elapsed() < WAIT, "{:?}", started.elapsed());
+    assert!(
+        rig.diags
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|d| d.code == "kernel_deadline")
+    );
+    release.send(()).unwrap();
+    // The resent command, on a new connection: the kernel's once-only rule
+    // answers with the original receipt.
+    let (s, b) = rig.command(Some(&cookie), &close_cmd("c1", 1)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["result"]["answer"], "duplicate", "{b}");
+    assert_eq!(rig.service.effects.load(Ordering::SeqCst), 1);
+}
+
+/// The kernel status follows the live connection: after a reconnect, it is
+/// `connected` again, whatever order the old connection's loss was seen in.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_is_connected_again_after_a_reconnect() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    let me = |rig: &Rig, cookie: String| {
+        let app = rig.app.clone();
+        async move {
+            let r = router(app)
+                .oneshot(
+                    Request::get("/api/me")
+                        .header(header::COOKIE, cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let b: Value =
+                serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+            b["kernel"]["state"].as_str().unwrap().to_owned()
+        }
+    };
+    let (s, _) = rig.command(Some(&cookie), &close_cmd("c1", 1)).await;
+    assert_eq!(s, StatusCode::OK);
+    // Every connection drops, as on a kernel restart; a command reconnects
+    // at once, possibly before the subscription sees its loss.
+    rig.server.revoke_credential(CredentialKey(1));
+    let (s, _) = rig.command(Some(&cookie), &close_cmd("c2", 1)).await;
+    assert!(s == StatusCode::OK || s == StatusCode::SERVICE_UNAVAILABLE);
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let (s, _) = rig.command(Some(&cookie), &close_cmd("c3", 1)).await;
+        if s == StatusCode::OK && me(&rig, cookie.clone()).await == "connected" {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "status stuck");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Stays connected once the subscription has settled.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(me(&rig, cookie.clone()).await, "connected");
 }

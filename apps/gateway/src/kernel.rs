@@ -11,10 +11,16 @@
 //!   its own cursor, so that nothing is missed between the two.
 //!
 //! The client library is blocking; every call here runs on a blocking
-//! thread.
+//! thread. Each call to the kernel (authenticate, command, read, subscribe)
+//! has a deadline: past it, the gateway shuts its socket, which ends the call
+//! as a lost connection, so a kernel that accepts but never answers holds no
+//! thread and no lock for longer than the deadline.
 
 use std::io;
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -31,7 +37,25 @@ use tokio::sync::{broadcast, watch};
 use crate::{Diagnostic, DiagnosticSink};
 
 /// Makes a new connection to the kernel's socket.
-pub type Connector = Arc<dyn Fn() -> io::Result<Client> + Send + Sync>;
+pub type Connector = Arc<dyn Fn() -> io::Result<UnixStream> + Send + Sync>;
+
+/// How the gateway paces its kernel connection.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// The wait between reconnection attempts.
+    pub retry: Duration,
+    /// The longest one call to the kernel may take.
+    pub deadline: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            retry: Duration::from_secs(1),
+            deadline: Duration::from_secs(30),
+        }
+    }
+}
 
 /// How many live messages a slow device stream may fall behind before it
 /// reads from its cursor instead.
@@ -137,6 +161,19 @@ pub enum ReadError {
 
 struct Conn {
     client: Client,
+    /// A second handle on the socket, to shut it when a call overruns.
+    socket: UnixStream,
+    owner: String,
+    generation: u64,
+}
+
+impl Conn {
+    fn connected(&self) -> Status {
+        Status::Connected {
+            owner: self.owner.clone(),
+            generation: self.generation,
+        }
+    }
 }
 
 struct Inner {
@@ -147,7 +184,7 @@ struct Inner {
     status: watch::Sender<Status>,
     diag: DiagnosticSink,
     stop: AtomicBool,
-    retry: Duration,
+    timing: Timing,
 }
 
 /// The kernel, as the gateway uses it. Cheap to clone.
@@ -203,15 +240,15 @@ impl Kernel {
     /// A kernel reached through `connect`, authenticating as the owner with
     /// `credential`. Connects on first use.
     pub fn new(connect: Connector, credential: String, diag: DiagnosticSink) -> Self {
-        Self::with_retry(connect, credential, diag, Duration::from_secs(1))
+        Self::with_timing(connect, credential, diag, Timing::default())
     }
 
-    /// As [`Kernel::new`], waiting `retry` between reconnection attempts.
-    pub fn with_retry(
+    /// As [`Kernel::new`], with chosen timing.
+    pub fn with_timing(
         connect: Connector,
         credential: String,
         diag: DiagnosticSink,
-        retry: Duration,
+        timing: Timing,
     ) -> Self {
         let (live, _) = broadcast::channel(LIVE_BUFFER);
         let (status, _) = watch::channel(Status::Connecting);
@@ -224,7 +261,7 @@ impl Kernel {
                 status,
                 diag,
                 stop: AtomicBool::new(false),
-                retry,
+                timing,
             }),
         }
     }
@@ -270,79 +307,151 @@ impl Kernel {
         });
     }
 
-    fn unreachable(&self, code: GatewayCode) {
-        self.set_status(Status::Unreachable { code });
+    /// Runs `f`, a blocking call on `socket`'s connection, shutting the
+    /// socket if it outlasts the deadline: the call then ends as a lost
+    /// connection. Returns `f`'s answer and whether the deadline fired.
+    fn guarded<T>(&self, socket: &UnixStream, f: impl FnOnce() -> T) -> (T, bool) {
+        let deadline = self.inner.timing.deadline;
+        let (done, wait) = mpsc::channel::<()>();
+        let watchdog = socket.try_clone().and_then(|s| {
+            std::thread::Builder::new()
+                .name("gateway-deadline".into())
+                .spawn(move || match wait.recv_timeout(deadline) {
+                    Err(RecvTimeoutError::Timeout) => {
+                        // Ending the call is the point; a socket already
+                        // closed needs nothing more.
+                        let _ = s.shutdown(Shutdown::Both);
+                        true
+                    }
+                    _ => false,
+                })
+        });
+        let watchdog = match watchdog {
+            Ok(w) => Some(w),
+            Err(e) => {
+                self.report("kernel_deadline", "watchdog_unavailable", e.to_string());
+                None
+            }
+        };
+        let out = f();
+        drop(done);
+        let fired = watchdog.is_some_and(|w| w.join().unwrap_or(false));
+        if fired {
+            self.report(
+                "kernel_deadline",
+                "kernel_deadline",
+                format!("a kernel call took longer than {deadline:?}"),
+            );
+        }
+        (out, fired)
     }
 
-    /// The current connection, or a new one, authenticated as the owner.
+    /// The current connection, or a new one, authenticated as the owner. The
+    /// slot's lock is not held while connecting.
     fn conn(&self) -> Result<Arc<Conn>, GatewayCode> {
-        let mut slot = lock(&self.inner.conn);
-        if let Some(c) = slot.as_ref()
+        if let Some(c) = lock(&self.inner.conn).as_ref()
             && !c.client.is_closed()
         {
             return Ok(c.clone());
         }
-        *slot = None;
-        let client = (self.inner.connect)().map_err(|e| {
-            self.report("kernel_connect", "kernel_unreachable", e.to_string());
-            self.unreachable(GatewayCode::KernelUnreachable);
-            GatewayCode::KernelUnreachable
+        let fail = |code: GatewayCode, stage: &'static str, detail: String| {
+            self.report(stage, code_str(code), detail);
+            self.set_status(Status::Unreachable { code });
+            code
+        };
+        let socket = (self.inner.connect)().map_err(|e| {
+            fail(
+                GatewayCode::KernelUnreachable,
+                "kernel_connect",
+                e.to_string(),
+            )
         })?;
-        let auth = client
-            .authenticate(CallerName::Owner, self.inner.credential.as_str())
+        let client = socket
+            .try_clone()
+            .and_then(Client::from_stream)
             .map_err(|e| {
-                let code = match e {
-                    ClientError::Caller(_) => GatewayCode::KernelCredentialRefused,
-                    ClientError::Io(_) | ClientError::Disconnected => {
-                        GatewayCode::KernelUnreachable
-                    }
-                    _ => GatewayCode::KernelProtocol,
-                };
-                self.report("kernel_authenticate", code_str(code), e.to_string());
-                self.unreachable(code);
-                code
+                fail(
+                    GatewayCode::KernelUnreachable,
+                    "kernel_connect",
+                    e.to_string(),
+                )
             })?;
+        let (auth, _) = self.guarded(&socket, || {
+            client.authenticate(CallerName::Owner, self.inner.credential.as_str())
+        });
+        let auth = auth.map_err(|e| {
+            let code = match e {
+                ClientError::Caller(_) => GatewayCode::KernelCredentialRefused,
+                ClientError::Io(_) | ClientError::Disconnected => GatewayCode::KernelUnreachable,
+                _ => GatewayCode::KernelProtocol,
+            };
+            fail(code, "kernel_authenticate", e.to_string())
+        })?;
         if auth.caller != CallerName::Owner {
-            self.report(
+            return Err(fail(
+                GatewayCode::KernelWrongRole,
                 "kernel_authenticate",
-                "kernel_wrong_role",
                 "the kernel did not authenticate the gateway as the owner".into(),
-            );
-            self.unreachable(GatewayCode::KernelWrongRole);
-            return Err(GatewayCode::KernelWrongRole);
+            ));
         }
-        self.set_status(Status::Connected {
+        let fresh = Arc::new(Conn {
+            client,
+            socket,
             owner: auth.owner.as_str().to_owned(),
             generation: auth.generation,
         });
-        let c = Arc::new(Conn { client });
-        *slot = Some(c.clone());
-        Ok(c)
+        let mut slot = lock(&self.inner.conn);
+        if let Some(c) = slot.as_ref()
+            && !c.client.is_closed()
+        {
+            // Another caller connected meanwhile; use its connection. Ours
+            // closes when dropped and changes nothing at the kernel.
+            return Ok(c.clone());
+        }
+        *slot = Some(fresh.clone());
+        self.set_status(fresh.connected());
+        Ok(fresh)
     }
 
-    /// Forgets `c` if it is still the current connection.
-    fn drop_conn(&self, c: &Arc<Conn>) {
+    /// Forgets `c` if it is still the current connection; `true` if it was.
+    /// Only then does its loss say anything about the kernel now.
+    fn drop_conn(&self, c: &Arc<Conn>) -> bool {
         let mut slot = lock(&self.inner.conn);
         if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, c)) {
             *slot = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Drops `c` and, if it was current, reports the kernel as `code`.
+    fn lost(&self, c: &Arc<Conn>, code: GatewayCode) {
+        if self.drop_conn(c) {
+            self.set_status(Status::Unreachable { code });
         }
     }
 
     /// Forwards one command as the device made it. Blocking.
     pub fn command(&self, params: &CommandParams) -> Result<CommandResult, CommandError> {
         let conn = self.conn().map_err(CommandError::Gateway)?;
-        conn.client.command(params).map_err(|e| match e {
+        let (answer, overran) = self.guarded(&conn.socket, || conn.client.command(params));
+        answer.map_err(|e| match e {
             ClientError::Command(r) => CommandError::Refused(r),
             ClientError::Caller(_) => {
-                self.drop_conn(&conn);
-                self.unreachable(GatewayCode::KernelCredentialRefused);
+                self.lost(&conn, GatewayCode::KernelCredentialRefused);
                 CommandError::Gateway(GatewayCode::KernelCredentialRefused)
             }
             other => {
-                // A write failure, a lost connection or an answer that did
-                // not fit the wire: the command may have been admitted.
+                // A write failure, a lost connection, an overrun or an answer
+                // that did not fit the wire: the command may have been
+                // admitted. The device resends it with the same ID.
                 self.report("kernel_command", "outcome_unknown", other.to_string());
-                self.drop_conn(&conn);
+                if overran {
+                    self.lost(&conn, GatewayCode::KernelUnreachable);
+                } else {
+                    self.drop_conn(&conn);
+                }
                 CommandError::Gateway(GatewayCode::OutcomeUnknown)
             }
         })
@@ -351,10 +460,11 @@ impl Kernel {
     /// Reads the log for a device. Blocking.
     pub fn read(&self, params: &ReadParams) -> Result<ReadResult, ReadError> {
         let conn = self.conn().map_err(ReadError::Gateway)?;
-        conn.client.read(params).map_err(|e| match e {
+        let (answer, overran) = self.guarded(&conn.socket, || conn.client.read(params));
+        answer.map_err(|e| match e {
             ClientError::Read(r) => ReadError::Refused(r),
             ClientError::Caller(_) => {
-                self.drop_conn(&conn);
+                self.lost(&conn, GatewayCode::KernelCredentialRefused);
                 ReadError::Gateway(GatewayCode::KernelCredentialRefused)
             }
             ClientError::Protocol(why) => {
@@ -362,21 +472,22 @@ impl Kernel {
                 ReadError::Gateway(GatewayCode::KernelProtocol)
             }
             other => {
-                self.drop_conn(&conn);
-                ReadError::Gateway(match other {
-                    ClientError::Io(_) | ClientError::Disconnected => {
-                        GatewayCode::KernelUnreachable
-                    }
-                    _ => GatewayCode::KernelProtocol,
-                })
+                self.report("kernel_read", "kernel_unreachable", other.to_string());
+                if overran {
+                    self.lost(&conn, GatewayCode::KernelUnreachable);
+                } else {
+                    self.drop_conn(&conn);
+                }
+                ReadError::Gateway(GatewayCode::KernelUnreachable)
             }
         })
     }
 
     fn sleep_unless_stopped(&self) {
-        let step = Duration::from_millis(20).min(self.inner.retry);
+        let retry = self.inner.timing.retry;
+        let step = Duration::from_millis(20).min(retry);
         let mut waited = Duration::ZERO;
-        while waited < self.inner.retry && !self.inner.stop.load(Ordering::SeqCst) {
+        while waited < retry && !self.inner.stop.load(Ordering::SeqCst) {
             std::thread::sleep(step);
             waited += step;
         }
@@ -390,10 +501,12 @@ impl Kernel {
                 self.sleep_unless_stopped();
                 continue;
             };
-            let sub = match conn.client.subscribe(&SubscribeParams {
+            let params = SubscribeParams {
                 after,
                 filter: None,
-            }) {
+            };
+            let (sub, _) = self.guarded(&conn.socket, || conn.client.subscribe(&params));
+            let sub = match sub {
                 Ok(s) => s,
                 Err(ClientError::Read(r)) => {
                     self.report(
@@ -411,13 +524,22 @@ impl Kernel {
                 }
                 Err(e) => {
                     self.report("kernel_subscribe", "subscribe_failed", e.to_string());
-                    self.drop_conn(&conn);
+                    self.lost(&conn, GatewayCode::KernelUnreachable);
                     self.sleep_unless_stopped();
                     continue;
                 }
             };
             if after == After::Head {
                 after = after_cursor(&sub.head);
+            }
+            // Subscribed on a live connection: the kernel is reachable, even
+            // if an older connection's loss was reported after this one
+            // connected.
+            if lock(&self.inner.conn)
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, &conn))
+            {
+                self.set_status(conn.connected());
             }
             // Ignored when no device is listening.
             let _ = self.inner.live.send(Live::Resubscribed);
@@ -440,8 +562,9 @@ impl Kernel {
                     Some(
                         SubscriptionMessage::KernelFailing | SubscriptionMessage::Disconnected,
                     ) => {
-                        self.drop_conn(&conn);
-                        self.unreachable(GatewayCode::KernelUnreachable);
+                        // Reported only if this was still the current
+                        // connection: a newer one may already be live.
+                        self.lost(&conn, GatewayCode::KernelUnreachable);
                         self.sleep_unless_stopped();
                         break;
                     }
