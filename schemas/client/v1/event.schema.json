@@ -23,10 +23,14 @@
       "$ref": "common.schema.json#/$defs/millis"
     },
     "session": {
-      "$ref": "common.schema.json#/$defs/id"
+      "$ref": "common.schema.json#/$defs/session_id"
     },
     "session_revision": {
       "$ref": "common.schema.json#/$defs/u64"
+    },
+    "command_id": {
+      "$ref": "common.schema.json#/$defs/id",
+      "description": "The ID of the command whose step wrote this event, if a command did. It does not name the sender: command IDs are unique per caller, not across callers, so it alone does not tell a caller that its own command was admitted. A caller that lost the kernel's answer sends the same command again with the same ID and gets the original receipt if it was admitted."
     },
     "type": {
       "enum": [
@@ -135,7 +139,7 @@
                 "$ref": "common.schema.json#/$defs/principal"
               },
               "opened_for": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "start_kind": {
                 "$ref": "common.schema.json#/$defs/start_kind"
@@ -623,7 +627,7 @@
             "additionalProperties": false,
             "properties": {
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "origin": {
                 "$ref": "common.schema.json#/$defs/origin"
@@ -684,13 +688,13 @@
             "additionalProperties": false,
             "properties": {
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "origin": {
                 "$ref": "common.schema.json#/$defs/origin"
               },
               "from_steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "input_digest": {
                 "$ref": "common.schema.json#/$defs/digest"
@@ -748,7 +752,7 @@
             "additionalProperties": false,
             "properties": {
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "cause": {
                 "$ref": "common.schema.json#/$defs/cancel_cause"
@@ -793,7 +797,7 @@
             "additionalProperties": false,
             "properties": {
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "reason": {
                 "$ref": "common.schema.json#/$defs/turn_end_reason"
@@ -834,10 +838,10 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "origin": {
                 "$ref": "common.schema.json#/$defs/origin"
@@ -896,10 +900,10 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               }
             },
             "required": [
@@ -937,10 +941,10 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               }
             },
             "required": [
@@ -978,13 +982,13 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "new_turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               }
             },
             "required": [
@@ -1023,13 +1027,17 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
+              },
+              "cause": {
+                "$ref": "common.schema.json#/$defs/discard_cause"
               }
             },
             "required": [
+              "cause",
               "steer",
               "turn"
             ]
@@ -1064,10 +1072,10 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               }
             },
             "required": [
@@ -1105,10 +1113,10 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               }
             },
             "required": [
@@ -1146,10 +1154,10 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "instance": {
                 "$ref": "common.schema.json#/$defs/u32"
@@ -1226,10 +1234,10 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "approval": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/approval_id"
               },
               "expires_at": {
                 "$ref": "common.schema.json#/$defs/millis"
@@ -1237,7 +1245,7 @@
               "shown": {
                 "type": "array",
                 "items": {
-                  "$ref": "common.schema.json#/$defs/id"
+                  "$ref": "common.schema.json#/$defs/op_id"
                 }
               }
             },
@@ -1278,7 +1286,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "policy_revision": {
                 "$ref": "common.schema.json#/$defs/u64"
@@ -1312,7 +1320,7 @@
                 ]
               },
               "approval": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/approval_id"
               },
               "deadline": {
                 "$ref": "common.schema.json#/$defs/millis"
@@ -1354,7 +1362,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "result": {
                 "type": "object",
@@ -1423,7 +1431,11 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
+              },
+              "not_applied": {
+                "type": "boolean",
+                "description": "The provider never applied it, on a durable no-apply record (row 12)."
               },
               "result": {
                 "type": "object",
@@ -1458,6 +1470,7 @@
               }
             },
             "required": [
+              "not_applied",
               "op",
               "result"
             ]
@@ -1492,7 +1505,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "reason": {
                 "$ref": "common.schema.json#/$defs/deny_reason"
@@ -1536,19 +1549,52 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
+              },
+              "not_sent": {
+                "type": "boolean"
               },
               "reason": {
                 "$ref": "common.schema.json#/$defs/cancelled_reason"
               },
-              "not_sent": {
-                "type": "boolean"
+              "cause": {
+                "$ref": "common.schema.json#/$defs/not_sent_cause"
               }
             },
             "required": [
               "not_sent",
-              "op",
-              "reason"
+              "op"
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "not_sent": {
+                      "const": true
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "cause"
+                  ],
+                  "not": {
+                    "required": [
+                      "reason"
+                    ]
+                  }
+                },
+                "else": {
+                  "required": [
+                    "reason"
+                  ],
+                  "not": {
+                    "required": [
+                      "cause"
+                    ]
+                  }
+                }
+              }
             ]
           }
         },
@@ -1581,7 +1627,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               }
             },
             "required": [
@@ -1618,7 +1664,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "reason": {
                 "$ref": "common.schema.json#/$defs/unknown_reason"
@@ -1631,6 +1677,42 @@
               "locality",
               "op",
               "reason"
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "locality": {
+                      "const": "external"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "timeout",
+                        "provider_protocol",
+                        "kernel_restart"
+                      ]
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "no_result",
+                        "harness_lost",
+                        "revoked",
+                        "protocol_violation",
+                        "session_stopped",
+                        "kernel_restart"
+                      ]
+                    }
+                  }
+                }
+              }
             ]
           }
         },
@@ -1663,7 +1745,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               }
             },
             "required": [
@@ -1700,13 +1782,17 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "outcome": {
                 "$ref": "common.schema.json#/$defs/outcome"
               },
               "late": {
                 "type": "boolean"
+              },
+              "not_applied": {
+                "type": "boolean",
+                "description": "The provider never applied it, on a durable no-apply record (row 18). Only with failed."
               },
               "result": {
                 "type": "object",
@@ -1742,9 +1828,28 @@
             },
             "required": [
               "late",
+              "not_applied",
               "op",
               "outcome",
               "result"
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "not_applied": {
+                      "const": true
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "outcome": {
+                      "const": "failed"
+                    }
+                  }
+                }
+              }
             ]
           }
         },
@@ -1777,7 +1882,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "answer": {
                 "$ref": "common.schema.json#/$defs/query_answer"
@@ -1905,10 +2010,34 @@
             "properties": {
               "reason": {
                 "$ref": "common.schema.json#/$defs/upstream_refusal"
+              },
+              "resets_at": {
+                "$ref": "common.schema.json#/$defs/millis",
+                "description": "When the usage limit resets. Only with limit_reached, when the provider gave it."
               }
             },
             "required": [
               "reason"
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "reason": {
+                      "not": {
+                        "const": "limit_reached"
+                      }
+                    }
+                  }
+                },
+                "then": {
+                  "not": {
+                    "required": [
+                      "resets_at"
+                    ]
+                  }
+                }
+              }
             ]
           }
         },
@@ -2063,7 +2192,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "up_to": {
                 "$ref": "common.schema.json#/$defs/cursor"
@@ -2104,13 +2233,13 @@
             "additionalProperties": false,
             "properties": {
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "kind": {
                 "$ref": "common.schema.json#/$defs/content_kind"
               },
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "content": {
                 "type": "object",

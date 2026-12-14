@@ -1,0 +1,623 @@
+{
+  "about": "Samples of command.schema.json#/$defs/command.params: every one in valid is accepted, every one in invalid is refused, for the reason given. The string $TURN stands for a turn ID (32 lower-case hex digits): replace it with one before validating. A literal one would trip the public-safety scan, which treats any 32-hex string as a private identifier.",
+  "valid": [
+    {
+      "id": "c-1",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.open",
+        "config": {
+          "harness": "claude-code",
+          "account": "acct-a",
+          "model": "model-a",
+          "instructions": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "mode": "agent",
+          "budget": 100
+        }
+      }
+    },
+    {
+      "id": "c-2",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.open",
+        "config": {
+          "harness": "claude-code",
+          "account": "acct-a",
+          "model": "model-a",
+          "instructions": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "mode": "ask",
+          "budget": 100,
+          "overrides": [
+            "publish"
+          ],
+          "grant_expiry": 5,
+          "write_roots": [
+            "/workspace"
+          ]
+        }
+      }
+    },
+    {
+      "id": "c-3",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.open",
+        "config": {
+          "harness": "claude-code",
+          "account": "acct-a",
+          "model": "model-a",
+          "instructions": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "mode": "agent",
+          "budget": 100
+        },
+        "opened_for": "g1.2"
+      }
+    },
+    {
+      "id": "c-4",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.set_mode",
+        "session": "1",
+        "expect": 3,
+        "mode": "auto"
+      }
+    },
+    {
+      "id": "c-5",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.set_overrides",
+        "session": "1",
+        "expect": 3,
+        "tools": []
+      }
+    },
+    {
+      "id": "c-6",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.close",
+        "session": "1",
+        "expect": 3
+      }
+    },
+    {
+      "id": "c-7",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.revoke",
+        "session": "1",
+        "expect": 3
+      }
+    },
+    {
+      "id": "c-8",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.restart",
+        "session": "1",
+        "expect": 3
+      }
+    },
+    {
+      "id": "c-9",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.restart",
+        "session": "1",
+        "instance": 2
+      }
+    },
+    {
+      "id": "c-10",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.restart",
+        "session": "1",
+        "expect": 3,
+        "start": "fresh",
+        "seed": "s"
+      }
+    },
+    {
+      "id": "c-11",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.restart",
+        "session": "1",
+        "expect": 3,
+        "start": "resume"
+      }
+    },
+    {
+      "id": "c-12",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.restart",
+        "session": "1",
+        "expect": 3,
+        "account": "acct-b"
+      }
+    },
+    {
+      "id": "c-13",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.retry_containment",
+        "session": "1",
+        "expect": 3
+      }
+    },
+    {
+      "id": "c-14",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.abandon",
+        "session": "1",
+        "expect": 3
+      }
+    },
+    {
+      "id": "c-15",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "budget.set_cap",
+        "value": null
+      }
+    },
+    {
+      "id": "c-16",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "budget.set_cap",
+        "value": 100
+      }
+    },
+    {
+      "id": "c-17",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "budget.set_session",
+        "session": "1",
+        "expect": 3,
+        "value": 5
+      }
+    },
+    {
+      "id": "c-18",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "turn.submit",
+        "session": "1",
+        "expect": 3,
+        "prompt": "hi"
+      }
+    },
+    {
+      "id": "c-19",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "turn.submit",
+        "session": "1",
+        "expect": 3,
+        "prompt": "hi",
+        "start": "fresh",
+        "seed": "s",
+        "operation": "g1.2"
+      }
+    },
+    {
+      "id": "c-20",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "turn.steer",
+        "session": "1",
+        "turn": "$TURN",
+        "instance": 1,
+        "text": "t"
+      }
+    },
+    {
+      "id": "c-21",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "turn.cancel",
+        "session": "1",
+        "turn": "$TURN"
+      }
+    },
+    {
+      "id": "c-22",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "op.approve",
+        "session": "1",
+        "op": "g1.2",
+        "approval": "4"
+      }
+    },
+    {
+      "id": "c-23",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "op.reject",
+        "session": "1",
+        "op": "g1.2",
+        "approval": "4"
+      }
+    },
+    {
+      "id": "c-24",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "op.acknowledge",
+        "session": "1",
+        "op": "g1.2"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "why": "a restart that only stops names expect or instance",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.restart",
+          "session": "1"
+        }
+      }
+    },
+    {
+      "why": "a restart that only stops names one of expect and instance, not both",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.restart",
+          "session": "1",
+          "expect": 3,
+          "instance": 2
+        }
+      }
+    },
+    {
+      "why": "a restart that sets anything names expect, not instance",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.restart",
+          "session": "1",
+          "instance": 2,
+          "start": "fresh"
+        }
+      }
+    },
+    {
+      "why": "resume with a seed",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.restart",
+          "session": "1",
+          "expect": 3,
+          "start": "resume",
+          "seed": "s"
+        }
+      }
+    },
+    {
+      "why": "resume with a seed",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "turn.submit",
+          "session": "1",
+          "expect": 3,
+          "prompt": "hi",
+          "start": "resume",
+          "seed": "s"
+        }
+      }
+    },
+    {
+      "why": "a submit names the session revision",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "turn.submit",
+          "session": "1",
+          "prompt": "hi"
+        }
+      }
+    },
+    {
+      "why": "budget.set_cap's value is required, null for none",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "budget.set_cap"
+        }
+      }
+    },
+    {
+      "why": "a cancel names the turn, not a revision",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "turn.cancel",
+          "session": "1",
+          "turn": "$TURN",
+          "expect": 3
+        }
+      }
+    },
+    {
+      "why": "a revision is not negative",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.close",
+          "session": "1",
+          "expect": -1
+        }
+      }
+    },
+    {
+      "why": "an approval answer names the approval",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "op.approve",
+          "session": "1",
+          "op": "g1.2"
+        }
+      }
+    },
+    {
+      "why": "the list of methods is closed",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.delete",
+          "session": "1",
+          "expect": 1
+        }
+      }
+    },
+    {
+      "why": "a digest is sha256: and 64 hex digits",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.open",
+          "config": {
+            "harness": "claude-code",
+            "account": "acct-a",
+            "model": "model-a",
+            "instructions": "0000000000000000000000000000000000000000000000000000000000000000",
+            "mode": "agent",
+            "budget": 100
+          }
+        }
+      }
+    },
+    {
+      "why": "opened_for is a member of the open, not of its config",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.open",
+          "config": {
+            "harness": "claude-code",
+            "account": "acct-a",
+            "model": "model-a",
+            "instructions": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "mode": "agent",
+            "budget": 100,
+            "opened_for": "g1.2"
+          }
+        }
+      }
+    },
+    {
+      "why": "an operation is g<generation>.<n>",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.open",
+          "config": {
+            "harness": "claude-code",
+            "account": "acct-a",
+            "model": "model-a",
+            "instructions": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "mode": "agent",
+            "budget": 100
+          },
+          "opened_for": "op-1"
+        }
+      }
+    },
+    {
+      "why": "write roots are unique",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.open",
+          "config": {
+            "harness": "claude-code",
+            "account": "acct-a",
+            "model": "model-a",
+            "instructions": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "mode": "agent",
+            "budget": 100,
+            "write_roots": [
+              "/w",
+              "/w"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "why": "a session is decimal",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.close",
+          "session": "s-1",
+          "expect": 3
+        }
+      }
+    },
+    {
+      "why": "a session has no leading zero",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.close",
+          "session": "01",
+          "expect": 3
+        }
+      }
+    },
+    {
+      "why": "an operation is g<generation>.<n>",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "op.acknowledge",
+          "session": "1",
+          "op": "1.2"
+        }
+      }
+    },
+    {
+      "why": "an operation's numbers have no leading zero",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "op.acknowledge",
+          "session": "1",
+          "op": "g01.2"
+        }
+      }
+    },
+    {
+      "why": "an approval is decimal",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "op.approve",
+          "session": "1",
+          "op": "g1.2",
+          "approval": "a4"
+        }
+      }
+    },
+    {
+      "why": "a turn is lower-case hex",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "turn.cancel",
+          "session": "1",
+          "turn": "0123456789ABCDEF0123456789ABCDEF"
+        }
+      }
+    },
+    {
+      "why": "a turn is 32 hex digits",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "turn.cancel",
+          "session": "1",
+          "turn": "0123456789abcdef0123456789abcde"
+        }
+      }
+    },
+    {
+      "why": "unknown members are refused",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.close",
+          "session": "1",
+          "expect": 3,
+          "extra": true
+        }
+      }
+    }
+  ]
+}

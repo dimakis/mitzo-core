@@ -8,6 +8,26 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
       "description": "A kernel identifier."
     },
+    "session_id": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "description": "A session's identifier: the kernel's number for it, in decimal. Readers also refuse a value above 18446744073709551615 (2^64 - 1)."
+    },
+    "op_id": {
+      "type": "string",
+      "pattern": "^g(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,19})$",
+      "description": "An operation's identifier: g<generation>.<n>, the store generation it was created in and its number in the installation, in decimal (section 3.10). Readers also refuse either number above 18446744073709551615 (2^64 - 1)."
+    },
+    "approval_id": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "description": "An approval's identifier: the kernel's number for it, in decimal. Readers also refuse a value above 18446744073709551615 (2^64 - 1)."
+    },
+    "turn_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "The identifier of a turn's or a steer's input (section 2, rule INPUT-ID): 128 random bits as 32 lower-case hex digits, big-endian."
+    },
     "name": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
@@ -82,7 +102,7 @@
       "additionalProperties": false,
       "properties": {
         "session": {
-          "$ref": "#/$defs/id"
+          "$ref": "#/$defs/session_id"
         },
         "groups": {
           "type": "array",
@@ -120,6 +140,7 @@
         "grant_expired",
         "cancel_deadline",
         "steer_unresolved",
+        "interrupt_cannot_stop",
         "protocol_violation",
         "harness_lost",
         "relay_failed",
@@ -188,11 +209,19 @@
       ]
     },
     "cancelled_reason": {
-      "description": "Why an operation was cancelled (rows 10 and 29).",
+      "description": "Why an operation was cancelled before dispatch (row 10).",
       "enum": [
         "turn_cancelled",
         "turn_ended",
         "session_stopped",
+        "withdrawn"
+      ]
+    },
+    "not_sent_cause": {
+      "description": "Why the send gate took back a dispatched action before it left (row 29). gate_closed whenever the gate closed, whatever closed it.",
+      "enum": [
+        "turn_cancelled",
+        "turn_ended",
         "withdrawn",
         "in_band_cancelled",
         "deadline",
@@ -201,8 +230,17 @@
         "result_before_send"
       ]
     },
+    "discard_cause": {
+      "description": "Why a written steer was discarded (section 3.5; row T9b; step R5).",
+      "enum": [
+        "left_over",
+        "stopped",
+        "kernel_restart",
+        "refused"
+      ]
+    },
     "unknown_reason": {
-      "description": "Why an operation's outcome is unknown.",
+      "description": "Why an operation's outcome is unknown. External (K): timeout, provider_protocol, kernel_restart. Local (N): the rest and kernel_restart.",
       "enum": [
         "timeout",
         "provider_protocol",
@@ -251,10 +289,12 @@
       ]
     },
     "upstream_refusal": {
-      "description": "Why the upstream refused the model credential (row B3).",
+      "description": "Why the model credential could not be used (row B3).",
       "enum": [
-        "credential_rejected",
-        "credential_expired"
+        "credential_refused",
+        "permission_refused",
+        "credential_expired",
+        "limit_reached"
       ]
     },
     "group": {
