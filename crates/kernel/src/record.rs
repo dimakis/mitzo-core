@@ -233,6 +233,10 @@ pub enum RefusalScope {
     Launch(InstanceNo),
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 /// The unit a budget counts in (section 4.3). Version 1 has one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -680,6 +684,11 @@ pub enum Record {
         digest: Digest,
         /// The policy revision it is decided under.
         policy: PolicyRevision,
+        /// Section 5: whether its tool is effectful for the recovery hold,
+        /// by the manifest in force when it was proposed, so a later
+        /// manifest cannot change whether it can be at risk.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held: Option<bool>,
     },
     /// Rows 3 and 3a.
     #[serde(rename = "op.awaiting_approval")]
@@ -692,9 +701,14 @@ pub enum Record {
         approval: ApprovalId,
         /// When it expires (row 9).
         expiry: u64,
-        /// The at-risk operations shown with it (row 3a; section 5).
+        /// The at-risk operations shown with it (row 3a; section 5): the
+        /// newest that fit the record bound.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         shown: Vec<OpId>,
+        /// Row 3a: how many more at-risk operations are not yet covered than
+        /// are shown. An approval releases them all (section 5).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: u64,
     },
     /// Rows 4 and 6: the durable dispatch record.
     #[serde(rename = "op.dispatching")]
