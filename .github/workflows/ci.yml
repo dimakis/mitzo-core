@@ -39,6 +39,21 @@ jobs:
     # Linux keeps the portable crates portable; macOS-only code is cfg-gated.
     name: Rust (ubuntu-latest)
     runs-on: ubuntu-latest
+    # The application's gateway keeps its logins in PostgreSQL. Its store's
+    # tests are `#[ignore]`d without a database and run below against this
+    # service, which holds nothing but test rows and is gone after the job.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,6 +70,13 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+      # Skipped until the gateway crate exists on the head being tested.
+      - name: Gateway login store (PostgreSQL)
+        if: hashFiles('apps/gateway/Cargo.toml') != ''
+        env:
+          MITZO_GATEWAY_TEST_DATABASE: host=localhost port=5432 user=postgres dbname=postgres
+        run: cargo test -p mitzo-gateway --locked -- --ignored
 
       # The judge's runner is its own workspace under the protected judge/
       # path, so the workspace steps above do not cover it.
@@ -79,15 +101,42 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # The pull request's merge commit and its first parent (the base),
+          # so the next step can list what the pull request changes.
+          fetch-depth: 2
+
+      # A pull request that changes only files under apps/ (the application,
+      # which no kernel crate may depend on) changes nothing macOS-specific,
+      # and Linux has built and tested it. The job still runs and succeeds, so
+      # the required check is reported; only its build steps are skipped. Any
+      # other path, a push to main, or a diff that cannot be computed runs
+      # everything. Cargo.toml and Cargo.lock are outside apps/, so a change
+      # to the workspace's dependencies always runs here.
+      - name: Scope
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          kernel=true
+          if [[ "$EVENT" == "pull_request" ]] && changed=$(git diff --name-only HEAD^1 HEAD) \
+            && [[ -n "$changed" ]] && ! grep -qv '^apps/' <<< "$changed"; then
+            kernel=false
+            echo "Only apps/ changed; the macOS build and tests are not needed:"
+            echo "$changed"
+          fi
+          echo "kernel=$kernel" >> "$GITHUB_OUTPUT"
 
       - name: Install the pinned toolchain
+        if: steps.scope.outputs.kernel == 'true'
         run: rustup toolchain install
 
       # Formatting does not depend on the platform; Linux has checked it.
       - name: Clippy
+        if: steps.scope.outputs.kernel == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
+        if: steps.scope.outputs.kernel == 'true'
         run: cargo test --workspace --locked
 
       # The Judge runs on macOS, where judge/run.sh hashes with `shasum` and
@@ -95,6 +144,7 @@ jobs:
       # The runner's own fmt, clippy and unit tests are platform-independent
       # and run on Linux only.
       - name: Judge entry point
+        if: steps.scope.outputs.kernel == 'true'
         run: bash .github/scripts/test-judge-run.sh
 
   workflow-policy:
