@@ -121,22 +121,11 @@ jobs:
           path: candidate
           persist-credentials: false
 
-      # Ubuntu's AppArmor policy refuses unprivileged user namespaces by
-      # default; this ephemeral runner allows them so bubblewrap can build its
-      # sandbox, and the sandbox forbids creating another one inside it.
-      # Docker is stopped before any candidate code runs. The sandbox mounts
-      # no /run or /var, so its socket is unreachable anyway; this is defence
-      # in depth, since the runner user may use Docker as root.
+      # From the trusted checkout, before any candidate code: installs
+      # bubblewrap, allows unprivileged user namespaces on this ephemeral
+      # runner, and stops Docker (see the script). CI runs the same script.
       - name: Install the judge's sandbox
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo systemctl stop docker.socket docker.service containerd.service || true
-          if [[ -S /var/run/docker.sock || -S /run/docker.sock ]]; then
-            echo "::error::Docker's socket is still present after stopping Docker"
-            exit 1
-          fi
+        run: bash trusted/.github/scripts/prepare-judge-sandbox.sh
 
       - name: Install the candidate's pinned toolchain
         working-directory: candidate

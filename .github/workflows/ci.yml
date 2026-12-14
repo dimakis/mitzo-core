@@ -66,15 +66,13 @@ jobs:
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
 
-      # The Judge builds the candidate in a bubblewrap sandbox. Ubuntu's
-      # AppArmor policy refuses unprivileged user namespaces by default, so
-      # this ephemeral runner allows them; the sandbox itself forbids creating
-      # another one inside it.
+      # The Judge builds the candidate in a bubblewrap sandbox. This runs the
+      # same preparation the Judge workflow runs (bubblewrap, user namespaces,
+      # Docker stopped), so a fault in it shows here before it can block the
+      # required Judge check. It comes after every step above, none of which
+      # needs Docker.
       - name: Install the judge's sandbox
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        run: bash .github/scripts/prepare-judge-sandbox.sh
 
       - name: Judge containment self-test
         run: bash judge/contain-selftest.sh
