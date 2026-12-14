@@ -7,16 +7,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use mitzo_journal::FailStop;
 use mitzo_journal::sim::SimStorage;
 use mitzo_kernel::fake::{
-    FakeBackend, FakeHandle, FakePolicy, FakeRandom, FakeTransport, Recorder, TransportHandle,
+    FakeBackend, FakeHandle, FakeRandom, FakeTransport, Recorder, TransportHandle,
 };
 use mitzo_kernel::ids::{
     Generation, InstanceNo, OwnerId, ProviderName, SessionId, SessionRevision, ToolName, TurnId,
 };
 use mitzo_kernel::log::DataDirLock;
-use mitzo_kernel::op::{ConnectionId, EffectClass, OpId, OpKind, OpState, TurnState};
+use mitzo_kernel::op::{ConnectionId, OpId, OpState, TurnState};
+use mitzo_kernel::policy::{Mark, ToolSpec};
 use mitzo_kernel::ports::{
     Account, Capabilities, Dest, HarnessAction, HarnessEvent, Manifest, Outbound, ProviderAction,
-    ProviderMsg, ToolSpec,
+    ProviderMsg,
 };
 use mitzo_kernel::record::{Digest, Mode, Receipt, SessionConfig};
 use mitzo_kernel::reserve::ReserveConfig;
@@ -25,6 +26,8 @@ use serde_json::{Value, json};
 
 pub const OWNER: &str = "owner";
 
+/// The digest of the rest of the test manifest, which the kernel does not
+/// read.
 pub fn manifest() -> Digest {
     Digest::of(b"manifest")
 }
@@ -68,7 +71,6 @@ pub fn config(capacity: u64) -> Config {
         services: BTreeMap::from([(ProviderName::new(SERVICE), BTreeSet::from([SessionId(1)]))]),
         max_id_draws: 4,
         launch_deadline_ms: 10_000,
-        tools: tools(),
         providers: BTreeSet::from([ProviderName::new(PROVIDER)]),
         provider_deadline_ms: PROVIDER_DEADLINE,
         native_deadline_ms: NATIVE_DEADLINE,
@@ -94,58 +96,76 @@ pub const MODEL: &str = "model-a";
 /// on to exercise the ordinary row T4, and the tests of the stopping cancel
 /// turn it off.
 pub fn test_manifest(interrupt_stops_tools: bool) -> Manifest {
-    Manifest {
-        digest: manifest(),
-        accounts: BTreeMap::from([(ACCOUNT_KIND.to_owned(), BTreeSet::from([MODEL.to_owned()]))]),
-        capabilities: Capabilities {
-            interrupt_stops_tools,
-            steering: false,
-            resume_across_accounts: false,
-        },
-    }
+    manifest_with(Capabilities {
+        interrupt_stops_tools,
+        steering: false,
+        resume_across_accounts: false,
+    })
+}
+
+/// The test manifest with these capabilities. Its digest covers them.
+pub fn manifest_with(capabilities: Capabilities) -> Manifest {
+    Manifest::new(
+        manifest(),
+        BTreeMap::from([(ACCOUNT_KIND.to_owned(), BTreeSet::from([MODEL.to_owned()]))]),
+        capabilities,
+        tools(),
+    )
 }
 
 /// A valid open's configuration, as JSON.
 pub fn open_config() -> Value {
     json!({"harness": HARNESS, "account": ACCOUNT, "model": MODEL,
-        "instructions": Digest::of(b"instructions"), "mode": "agent", "budget": 1000})
+        "instructions": Digest::of(b"instructions"), "mode": "auto", "budget": 1000,
+        "write_roots": [WORKSPACE]})
 }
 pub const PROVIDER_DEADLINE: u64 = 5_000;
 pub const NATIVE_DEADLINE: u64 = 10_000;
 pub const CANCEL_DEADLINE: u64 = 3_000;
 pub const APPROVAL_EXPIRY: u64 = 60_000;
 
-fn spec(kind: OpKind, class: EffectClass, provider: bool, subagent: bool) -> ToolSpec {
-    ToolSpec {
-        kind,
-        class,
-        provider: provider.then(|| ProviderName::new(PROVIDER)),
-        subagent_start: subagent,
-        always_asks: false,
-    }
-}
+/// The session's workspace, its one write root in the tests.
+pub const WORKSPACE: &str = "/work/s";
 
+/// The test manifest's tool table: one tool of every class of section 3.11.
 pub fn tools() -> BTreeMap<ToolName, ToolSpec> {
+    let provider = || ProviderName::new(PROVIDER);
     BTreeMap::from([
+        (ToolName::new("Bash"), ToolSpec::NativeShell),
+        (ToolName::new("Read"), ToolSpec::NativeRead),
         (
-            ToolName::new("Bash"),
-            spec(OpKind::N, EffectClass::Effectful, false, false),
+            ToolName::new("Edit"),
+            ToolSpec::NativeEdit {
+                path: "file_path".to_owned(),
+            },
         ),
-        (
-            ToolName::new("Read"),
-            spec(OpKind::N, EffectClass::ReadOnly, false, false),
-        ),
-        (
-            ToolName::new("Task"),
-            spec(OpKind::N, EffectClass::Effectful, false, true),
-        ),
+        (ToolName::new("Task"), ToolSpec::NativeSubagentStart),
         (
             ToolName::new("search"),
-            spec(OpKind::K, EffectClass::ReadOnly, true, false),
+            ToolSpec::MitzoReadOnly {
+                provider: provider(),
+            },
         ),
         (
             ToolName::new("post"),
-            spec(OpKind::K, EffectClass::Effectful, true, false),
+            ToolSpec::MitzoEffectful {
+                provider: provider(),
+                mark: Mark::None,
+            },
+        ),
+        (
+            ToolName::new("publish"),
+            ToolSpec::MitzoEffectful {
+                provider: provider(),
+                mark: Mark::AlwaysAsks,
+            },
+        ),
+        (
+            ToolName::new("open_session"),
+            ToolSpec::MitzoEffectful {
+                provider: provider(),
+                mark: Mark::OpensSession,
+            },
         ),
     ])
 }
@@ -156,12 +176,15 @@ pub struct Rig {
     pub backend: FakeHandle,
     pub events: Recorder,
     pub transport: TransportHandle,
-    pub policy: FakePolicy,
     pub random: FakeRandom,
     pub now: u64,
     pub kernel: Kernel<SimStorage>,
     pub report: StartReport,
     pub capacity: u64,
+    /// The mode [`Rig::open`] opens sessions in. Auto by default, where every
+    /// tool of the test table but `publish`, `open_session` and an edit
+    /// outside the workspace is allowed (section 3.11).
+    pub open_mode: Mode,
     next_id: u64,
 }
 
@@ -184,7 +207,6 @@ impl Rig {
     ) -> Result<Self, StartError> {
         let events = Recorder::default();
         let (transport, transport_handle) = FakeTransport::new();
-        let policy = FakePolicy::default();
         let random = FakeRandom::default();
         let (kernel, report) = Kernel::start(
             storage.clone(),
@@ -195,7 +217,6 @@ impl Rig {
                 backend: Box::new(backend),
                 observer: Box::new(events.clone()),
                 transport: Box::new(transport),
-                policy: Box::new(policy.clone()),
                 random: Box::new(random.clone()),
             },
             1_000,
@@ -205,12 +226,12 @@ impl Rig {
             backend: handle,
             events,
             transport: transport_handle,
-            policy,
             random,
             now: 2_000,
             kernel,
             report,
             capacity,
+            open_mode: Mode::Auto,
             next_id: 0,
         })
     }
@@ -267,10 +288,11 @@ impl Rig {
             account: ACCOUNT.to_owned(),
             model: MODEL.to_owned(),
             instructions: Digest::of(b"instructions"),
-            mode: Mode::Agent,
+            mode: self.open_mode,
             overrides: BTreeSet::new(),
             budget: 1000,
             grant_expiry: None,
+            write_roots: BTreeSet::from([WORKSPACE.to_owned()]),
         };
         match self.send(json!({"method": "session.open", "config": cfg})) {
             Ok(Answer::Admitted(Receipt {
@@ -279,6 +301,16 @@ impl Rig {
             })) => session,
             other => panic!("open: {other:?}"),
         }
+    }
+
+    /// A mode change (section 3.9), which must be admitted.
+    pub fn set_mode(&mut self, s: SessionId, mode: Mode) {
+        let rev = self.rev(s);
+        let r = self.send(
+            json!({"method": "session.set_mode", "session": s, "expect": rev,
+            "mode": mode}),
+        );
+        assert!(matches!(r, Ok(Answer::Admitted(_))), "set_mode: {r:?}");
     }
 
     pub fn open_ready(&mut self) -> SessionId {
@@ -531,7 +563,6 @@ impl Rig {
     pub fn start_with_config(storage: SimStorage, f: impl FnOnce(&mut Config)) -> Self {
         let events = Recorder::default();
         let (transport, transport_handle) = FakeTransport::new();
-        let policy = FakePolicy::default();
         let random = FakeRandom::default();
         let (backend, handle) = FakeBackend::new();
         let mut cfg = config(ROOMY);
@@ -545,7 +576,6 @@ impl Rig {
                 backend: Box::new(backend),
                 observer: Box::new(events.clone()),
                 transport: Box::new(transport),
-                policy: Box::new(policy.clone()),
                 random: Box::new(random.clone()),
             },
             1_000,
@@ -556,12 +586,12 @@ impl Rig {
             backend: handle,
             events,
             transport: transport_handle,
-            policy,
             random,
             now: 2_000,
             kernel,
             report,
             capacity: ROOMY,
+            open_mode: Mode::Auto,
             next_id: 0,
         }
     }

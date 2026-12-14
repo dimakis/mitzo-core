@@ -124,8 +124,8 @@ fn finished_sessions_follow_the_command_table() {
         .unwrap();
     let rev = rig.rev(closed);
     for cmd in [
-        json!({"method": "session.set_mode", "session": closed, "expect": rev, "mode": "auto"}),
-        json!({"method": "session.set_overrides", "session": closed, "expect": rev, "tools": ["x"]}),
+        json!({"method": "session.set_mode", "session": closed, "expect": rev, "mode": "agent"}),
+        json!({"method": "session.set_overrides", "session": closed, "expect": rev, "tools": ["search"]}),
         json!({"method": "budget.set_session", "session": closed, "expect": rev, "value": 1}),
         json!({"method": "session.restart", "session": closed, "expect": rev}),
     ] {
@@ -371,7 +371,6 @@ fn a_long_owner_is_charged_in_every_record_so_f6_still_holds() {
             backend: Box::new(backend),
             observer: Box::new(mitzo_kernel::fake::Recorder::default()),
             transport: Box::new(mitzo_kernel::fake::FakeTransport::new().0),
-            policy: Box::new(mitzo_kernel::fake::FakePolicy::default()),
             random: Box::new(mitzo_kernel::fake::FakeRandom::default()),
         },
         0,
