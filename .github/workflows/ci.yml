@@ -71,9 +71,10 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-      # Skipped until the gateway crate exists on the head being tested.
+      # Runs once the application exists (apps/). A renamed or missing
+      # gateway then fails here instead of passing with nothing run.
       - name: Gateway login store (PostgreSQL)
-        if: hashFiles('apps/gateway/Cargo.toml') != ''
+        if: hashFiles('apps/**') != ''
         env:
           MITZO_GATEWAY_TEST_DATABASE: host=localhost port=5432 user=postgres dbname=postgres
         run: cargo test -p mitzo-gateway --locked -- --ignored
@@ -105,26 +106,21 @@ jobs:
           # so the next step can list what the pull request changes.
           fetch-depth: 2
 
-      # A pull request that changes only files under apps/ (the application,
-      # which no kernel crate may depend on) changes nothing macOS-specific,
-      # and Linux has built and tested it. The job still runs and succeeds, so
-      # the required check is reported; only its build steps are skipped. Any
-      # other path, a push to main, or a diff that cannot be computed runs
-      # everything. Cargo.toml and Cargo.lock are outside apps/, so a change
-      # to the workspace's dependencies always runs here.
+      # This job builds the kernel's crates only: the application's crates
+      # (apps/, which no kernel crate may depend on) are excluded here and
+      # built and tested on Linux, so application code never fails a kernel
+      # pull request's macOS job (check-app-excludes.py keeps the excludes
+      # complete). A pull request that changes only files under apps/
+      # therefore needs nothing here. The job still runs and succeeds, so the
+      # required check is reported; only its build steps are skipped.
+      # ci-scope.sh fails closed: a push to main, any path outside apps/
+      # (Cargo.toml and Cargo.lock included, on either side of a move), or a
+      # diff that cannot be computed runs everything.
       - name: Scope
         id: scope
         env:
           EVENT: ${{ github.event_name }}
-        run: |
-          kernel=true
-          if [[ "$EVENT" == "pull_request" ]] && changed=$(git diff --name-only HEAD^1 HEAD) \
-            && [[ -n "$changed" ]] && ! grep -qv '^apps/' <<< "$changed"; then
-            kernel=false
-            echo "Only apps/ changed; the macOS build and tests are not needed:"
-            echo "$changed"
-          fi
-          echo "kernel=$kernel" >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/ci-scope.sh "$EVENT" >> "$GITHUB_OUTPUT"
 
       - name: Install the pinned toolchain
         if: steps.scope.outputs.kernel == 'true'
@@ -133,11 +129,11 @@ jobs:
       # Formatting does not depend on the platform; Linux has checked it.
       - name: Clippy
         if: steps.scope.outputs.kernel == 'true'
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude mitzo-gateway --all-targets --locked -- -D warnings
 
       - name: Test
         if: steps.scope.outputs.kernel == 'true'
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --exclude mitzo-gateway --locked
 
       # The Judge runs on macOS, where judge/run.sh hashes with `shasum` and
       # the test uses BSD tar and sed, so its entry point is tested here too.
@@ -172,6 +168,13 @@ jobs:
         run: |
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-runner-economy.py .
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/test-runner-economy.py
+
+      - name: The application is built on Linux, and apps-only changes skip macOS fail-closed
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-app-excludes.py .
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -q -p no:cacheprovider \
+            .github/scripts/test_check_app_excludes.py
+          bash .github/scripts/test-ci-scope.sh
 
       # Both run the workflow scripts as written: the Centaur writer under Node
       # against offline GitHub fixtures, the Judge report step with a fake gh.
