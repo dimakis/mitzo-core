@@ -1,10 +1,16 @@
 //! The `mitzo-relay` binary: enrolment only over a pipe, fail-closed
-//! refusals, and no secret in its output or files. No request here reaches an
-//! upstream: every one is refused before forwarding.
+//! refusals, the control channel on its standard input and output, and no
+//! secret in its output or files. No request here reaches an upstream: every
+//! one is refused before forwarding, and the host here never answers yes in
+//! time.
 
+use mitzo_relay::control::LocalBudget;
+use mitzo_relay::control::wire::{self, AnswerFrame, AnswerSink, HostEnd, RelayFrame};
+use mitzo_relay::control::{Answer, Ask, NoReason, NotForwarded, Outcome, Report, Route};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_mitzo-relay");
@@ -23,14 +29,37 @@ fn enrolment(kind: &str, expires: &str, stand_in: &str, credential: &str) -> Str
     )
 }
 
+/// Longest any one relay process may live in these tests. A watchdog kills
+/// it then, so a test blocked reading its output fails instead of hanging.
+const WATCHDOG: Duration = Duration::from_secs(60);
+
 fn spawn(args: &[&str]) -> Child {
-    Command::new(BIN)
+    let child = Command::new(BIN)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap()
+        .unwrap();
+    let pid = child.id().to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(WATCHDOG);
+        // Kill only a process that is still this test's child: a relay that
+        // exited and was reaped may have had its process ID reused.
+        let parent = Command::new("ps")
+            .args(["-o", "ppid=", "-p", &pid])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<u32>().ok());
+        if parent == Some(std::process::id()) {
+            let _ = Command::new("kill")
+                .args(["-9", &pid])
+                .stderr(Stdio::null())
+                .status();
+        }
+    });
+    child
 }
 
 fn wait(mut child: Child, limit: Duration) -> (i32, String, String) {
@@ -39,12 +68,10 @@ fn wait(mut child: Child, limit: Duration) -> (i32, String, String) {
         if let Some(status) = child.try_wait().unwrap() {
             let mut out = String::new();
             let mut err = String::new();
-            child
-                .stdout
-                .take()
-                .unwrap()
-                .read_to_string(&mut out)
-                .unwrap();
+            // A caller that reads standard output itself has taken it.
+            if let Some(mut o) = child.stdout.take() {
+                o.read_to_string(&mut out).unwrap();
+            }
             child
                 .stderr
                 .take()
@@ -71,14 +98,17 @@ fn refused_with(args: &[&str], input: &str) -> (i32, String, String) {
     wait(child, Duration::from_secs(10))
 }
 
-const ARGS: &[&str] = &[
-    "--name",
-    "bin-test",
-    "--budget",
-    "3",
-    "--model",
-    "test-model-a",
-];
+/// Read the relay's first frame, which must be `ready`: (port, the line).
+fn read_ready(stdout: &mut impl BufRead) -> (u16, String) {
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    match wire::decode_relay(line.trim_end()) {
+        Ok(RelayFrame::Ready { port }) => (port, line),
+        other => panic!("expected a ready frame, got {other:?}"),
+    }
+}
+
+const ARGS: &[&str] = &["--name", "bin-test", "--model", "test-model-a"];
 
 #[test]
 fn serves_after_a_piped_enrolment_and_stops_when_the_pipe_closes() {
@@ -91,17 +121,12 @@ fn serves_after_a_piped_enrolment_and_stops_when_the_pipe_closes() {
     let mut child = spawn(&args);
     let mut stdin = child.stdin.take().unwrap();
     stdin
-        .write_all(enrolment("oauth-bearer", "none", &si, SECRET).as_bytes())
+        .write_all(enrolment("anthropic-oauth", "none", &si, SECRET).as_bytes())
         .unwrap();
     stdin.flush().unwrap();
 
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut ready = String::new();
-    stdout.read_line(&mut ready).unwrap();
-    let port: u16 = ready
-        .strip_prefix("READY ")
-        .and_then(|p| p.trim().parse().ok())
-        .expect("READY <port>");
+    let (port, ready) = read_ready(&mut stdout);
 
     let send = |req: String| -> String {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -151,6 +176,11 @@ fn serves_after_a_piped_enrolment_and_stops_when_the_pipe_closes() {
     assert_eq!(status.code(), Some(0));
     let mut rest = String::new();
     stdout.read_to_string(&mut rest).unwrap();
+    // Every request was refused before asking, so the host was asked nothing.
+    match wire::decode_relay(rest.trim_end()) {
+        Ok(RelayFrame::Final(f)) => assert_eq!(f.asks, 0, "{rest}"),
+        other => panic!("expected only the final frame, got {other:?}"),
+    }
     let mut err = String::new();
     child
         .stderr
@@ -172,11 +202,11 @@ fn refuses_invalid_enrolments_without_echoing_them() {
     let si = stand_in();
     let cases: Vec<(String, &str)> = vec![
         (
-            enrolment("oauth-bearer", "none", &si, ""),
+            enrolment("anthropic-oauth", "none", &si, ""),
             "credential_empty",
         ),
         (
-            enrolment("oauth-bearer", "none", &si, " "),
+            enrolment("anthropic-oauth", "none", &si, " "),
             "credential_malformed",
         ),
         (
@@ -184,28 +214,33 @@ fn refuses_invalid_enrolments_without_echoing_them() {
             "credential_kind_unknown",
         ),
         (
-            enrolment("api-key", "none", &si, "sk-ant-oat01-mispasted-value-zz"),
+            enrolment(
+                "anthropic-api-key",
+                "none",
+                &si,
+                "sk-ant-oat01-mispasted-value-zz",
+            ),
             "credential_kind_mismatch",
         ),
         (
-            enrolment("oauth-bearer", "1000", &si, SECRET),
+            enrolment("anthropic-oauth", "1000", &si, SECRET),
             "credential_expired",
         ),
         (
-            enrolment("oauth-bearer", "soon", &si, SECRET),
+            enrolment("anthropic-oauth", "soon", &si, SECRET),
             "enrolment_syntax",
         ),
         // Too far in the future to represent: refused, not a panic.
         (
-            enrolment("oauth-bearer", &u64::MAX.to_string(), &si, SECRET),
+            enrolment("anthropic-oauth", &u64::MAX.to_string(), &si, SECRET),
             "enrolment_syntax",
         ),
         (
-            enrolment("oauth-bearer", "99999999999999999999", &si, SECRET),
+            enrolment("anthropic-oauth", "99999999999999999999", &si, SECRET),
             "enrolment_syntax",
         ),
         (
-            enrolment("oauth-bearer", "none", "not-a-stand-in", SECRET),
+            enrolment("anthropic-oauth", "none", "not-a-stand-in", SECRET),
             "stand_in_invalid",
         ),
         (
@@ -216,7 +251,7 @@ fn refuses_invalid_enrolments_without_echoing_them() {
         ),
         (
             format!(
-                "mitzo-relay-enrolment 1\nkind api-key\nexpires-at none\nstand-in {si}\ncredential {SECRET}\n"
+                "mitzo-relay-enrolment 1\nkind anthropic-api-key\nexpires-at none\nstand-in {si}\ncredential {SECRET}\n"
             ),
             "enrolment_syntax",
         ),
@@ -235,7 +270,11 @@ fn refuses_invalid_enrolments_without_echoing_them() {
 fn refuses_an_enrolment_that_is_not_on_a_pipe() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("enrolment");
-    std::fs::write(&path, enrolment("api-key", "none", &stand_in(), SECRET)).unwrap();
+    std::fs::write(
+        &path,
+        enrolment("anthropic-api-key", "none", &stand_in(), SECRET),
+    )
+    .unwrap();
     let child = Command::new(BIN)
         .args(ARGS)
         .stdin(std::fs::File::open(&path).unwrap())
@@ -251,29 +290,17 @@ fn refuses_an_enrolment_that_is_not_on_a_pipe() {
 
 #[test]
 fn takes_no_credential_in_arguments_and_requires_a_model_allowlist() {
-    let (exit, _, err) = refused_with(
-        &[
-            "--name",
-            "x",
-            "--budget",
-            "1",
-            "--model",
-            "m",
-            "--credential",
-            SECRET,
-        ],
-        "",
-    );
+    let (exit, _, err) = refused_with(&["--name", "x", "--model", "m", "--credential", SECRET], "");
     assert_eq!(exit, 2);
     assert!(
         err.contains("usage_unknown_argument") && !err.contains(SECRET),
         "{err}"
     );
     // There is no "any model" mode: at least one model must be listed.
-    let (exit, _, err) = refused_with(&["--name", "x", "--budget", "1"], "");
+    let (exit, _, err) = refused_with(&["--name", "x"], "");
     assert_eq!(exit, 2);
     assert!(err.contains("usage_model_missing"), "{err}");
-    let (exit, _, err) = refused_with(&["--name", "x", "--budget", "1", "--any-model"], "");
+    let (exit, _, err) = refused_with(&["--name", "x", "--any-model"], "");
     assert_eq!(exit, 2);
     assert!(err.contains("usage_unknown_argument"), "{err}");
 }
@@ -291,17 +318,10 @@ fn only_a_named_profile_widens_the_default_deny_policy() {
         let mut child = spawn(&args);
         let mut stdin = child.stdin.take().unwrap();
         stdin
-            .write_all(enrolment("api-key", "none", &si, SECRET).as_bytes())
+            .write_all(enrolment("anthropic-api-key", "none", &si, SECRET).as_bytes())
             .unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut ready = String::new();
-        stdout.read_line(&mut ready).unwrap();
-        let port: u16 = ready
-            .trim()
-            .strip_prefix("READY ")
-            .unwrap()
-            .parse()
-            .unwrap();
+        let (port, _) = read_ready(&mut stdout);
         let body = r#"{"model":"other","messages":[]}"#;
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -340,36 +360,380 @@ fn only_a_named_profile_widens_the_default_deny_policy() {
         ("--anthropic-header", "anthropic-workspace-id"),
         ("--header", "x-anything"),
     ] {
-        let (exit, _, err) = refused_with(
-            &["--name", "x", "--budget", "1", "--model", "m", flag, value],
-            "",
-        );
+        let (exit, _, err) = refused_with(&["--name", "x", "--model", "m", flag, value], "");
         assert_eq!(exit, 2, "{flag}");
         assert!(err.contains("usage_unknown_argument"), "{flag}: {err}");
     }
     // One profile per session.
     let (exit, _, err) = refused_with(
         &[
-            "--name", "x", "--budget", "1", "--model", "m", PROFILE[0], PROFILE[1], PROFILE[0],
-            PROFILE[1],
+            "--name", "x", "--model", "m", PROFILE[0], PROFILE[1], PROFILE[0], PROFILE[1],
         ],
         "",
     );
     assert_eq!(exit, 2);
     assert!(err.contains("usage_profile_repeated"), "{err}");
     let (exit, _, err) = refused_with(
-        &[
-            "--name",
-            "x",
-            "--budget",
-            "1",
-            "--model",
-            "m",
-            "--profile",
-            "claude-code",
-        ],
+        &["--name", "x", "--model", "m", "--profile", "claude-code"],
         "",
     );
     assert_eq!(exit, 2);
     assert!(err.contains("usage_profile_unknown"), "{err}");
+}
+
+/// Send a request that passes every local check, on its own thread,
+/// because it waits for the host's answer.
+fn request(port: u16, si: String) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let body = r#"{"model":"test-model-a","messages":[]}"#;
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        write!(
+            s,
+            "POST /v1/messages HTTP/1.1\r\nx-api-key: {si}\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    })
+}
+
+/// A relay started with an enrolment, its port, and its control pipes.
+struct Running {
+    child: Child,
+    stdin: Option<std::process::ChildStdin>,
+    stdout: BufReader<std::process::ChildStdout>,
+    port: u16,
+    stand_in: String,
+}
+
+impl Running {
+    fn start(extra: &[&str]) -> Running {
+        let mut args = ARGS.to_vec();
+        args.extend_from_slice(extra);
+        Self::start_with(&args, "anthropic-api-key", SECRET)
+    }
+
+    /// Start with exactly these arguments and an enrolment of this kind.
+    fn start_with(args: &[&str], kind: &str, secret: &str) -> Running {
+        let si = stand_in();
+        let mut child = spawn(args);
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(enrolment(kind, "none", &si, secret).as_bytes())
+            .unwrap();
+        stdin.flush().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (port, _) = read_ready(&mut stdout);
+        Running {
+            child,
+            stdin: Some(stdin),
+            stdout,
+            port,
+            stand_in: si,
+        }
+    }
+
+    /// Send a request that passes every local check, on its own thread,
+    /// because it waits for the host's answer.
+    fn request(&self) -> std::thread::JoinHandle<String> {
+        request(self.port, self.stand_in.clone())
+    }
+
+    fn frame(&mut self) -> RelayFrame {
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        assert!(
+            !line.contains(SECRET) && !line.contains(&self.stand_in),
+            "{line}"
+        );
+        wire::decode_relay(line.trim_end()).unwrap_or_else(|e| panic!("{e}: {line}"))
+    }
+
+    fn answer(&mut self, id: u64, answer: Answer) {
+        self.send_raw(&wire::encode_answer(&AnswerFrame { id, answer }));
+    }
+
+    fn send_raw(&mut self, text: &str) {
+        let stdin = self.stdin.as_mut().unwrap();
+        stdin.write_all(text.as_bytes()).unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// Close the relay's input and return (exit code, rest of stdout, stderr).
+    fn stop(mut self) -> (i32, String, String) {
+        drop(self.stdin.take());
+        let mut rest = String::new();
+        self.stdout.read_to_string(&mut rest).unwrap();
+        let (code, _, err) = wait(self.child, Duration::from_secs(10));
+        (code, rest, err)
+    }
+}
+
+fn final_frame(rest: &str) -> mitzo_relay::control::FinalReport {
+    match wire::decode_relay(rest.trim_end()) {
+        Ok(RelayFrame::Final(f)) => f,
+        other => panic!("expected the final frame, got {other:?}: {rest}"),
+    }
+}
+
+#[test]
+fn a_no_is_refused_with_its_reason_and_nothing_is_forwarded() {
+    let mut r = Running::start(&[]);
+    for (id, reason, status) in [(1, NoReason::DailyCap, 429), (2, NoReason::GateClosed, 503)] {
+        let req = r.request();
+        assert_eq!(
+            r.frame(),
+            RelayFrame::Ask(Ask::request(id, Route::Messages))
+        );
+        r.answer(id, Answer::No(reason));
+        let resp = req.join().unwrap();
+        assert!(resp.starts_with(&format!("HTTP/1.1 {status}")), "{resp}");
+        assert!(resp.contains(reason.code()), "{resp}");
+        assert!(resp.contains("x-should-retry: false"), "{resp}");
+    }
+    let (code, rest, err) = r.stop();
+    assert_eq!(code, 0, "{err}");
+    let f = final_frame(&rest);
+    assert_eq!((f.asks, f.yes, f.no, f.unanswered), (2, 0, 2, 0));
+}
+
+#[test]
+fn an_unanswered_ask_is_refused_and_a_late_yes_is_reported_not_forwarded() {
+    let mut r = Running::start(&["--answer-timeout", "1"]);
+    let req = r.request();
+    assert_eq!(r.frame(), RelayFrame::Ask(Ask::request(1, Route::Messages)));
+    let resp = req.join().unwrap();
+    assert!(resp.starts_with("HTTP/1.1 503"), "{resp}");
+    assert!(resp.contains("host_unanswered"), "{resp}");
+    // The yes arrives after the relay refused: it is reported, not acted on.
+    r.answer(1, Answer::Yes);
+    assert_eq!(
+        r.frame(),
+        RelayFrame::Report(Report::request(
+            1,
+            Outcome::NotForwarded {
+                reason: NotForwarded::AnswerLate
+            }
+        ))
+    );
+    let (code, rest, err) = r.stop();
+    assert_eq!(code, 0, "{err}");
+    let f = final_frame(&rest);
+    assert_eq!(
+        (f.asks, f.yes, f.unanswered, f.late_yes, f.reported),
+        (1, 0, 1, 1, 0)
+    );
+}
+
+#[test]
+fn a_host_that_breaks_the_protocol_stops_the_relay() {
+    for (text, code) in [
+        ("not json\n", "control_not_json"),
+        (
+            "{\"v\":1,\"type\":\"answer\",\"id\":5,\"answer\":\"yes\"}\n",
+            "control_answer_unknown_id",
+        ),
+        (
+            "{\"v\":2,\"type\":\"answer\",\"id\":1,\"answer\":\"yes\"}\n",
+            "control_version",
+        ),
+    ] {
+        let mut r = Running::start(&[]);
+        r.send_raw(text);
+        let (exit, rest, err) = r.stop();
+        assert_eq!(exit, 4, "{code}: {err}");
+        assert!(err.contains(code), "expected {code}, got {err}");
+        // It still sends its final frame.
+        final_frame(&rest);
+    }
+}
+
+#[test]
+fn concurrent_asks_reach_the_host_in_order_through_host_end() {
+    // The host's driver refuses any ask whose ID is not above the last one,
+    // so this fails if two connections' asks are written out of order. The
+    // host says no to all, so nothing is forwarded.
+    // The host reads the relay's whole output through HostEnd, from `ready`.
+    let si = stand_in();
+    let mut child = spawn(ARGS);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(enrolment("anthropic-api-key", "none", &si, SECRET).as_bytes())
+        .unwrap();
+    stdin.flush().unwrap();
+    let sink = AnswerSink::new(stdin);
+    let mut end = HostEnd::new(BufReader::new(child.stdout.take().unwrap()), sink.clone());
+    let port = end.wait_ready().unwrap();
+    let host = Arc::new(LocalBudget::new(0));
+    let serving = {
+        let host = host.clone();
+        std::thread::spawn(move || end.serve(&*host))
+    };
+    let requests: Vec<_> = (0..16).map(|_| request(port, si.clone())).collect();
+    for t in requests {
+        let resp = t.join().unwrap();
+        assert!(resp.starts_with("HTTP/1.1 429"), "{resp}");
+        assert!(resp.contains("session_budget"), "{resp}");
+    }
+    drop(sink.close());
+    let last = serving
+        .join()
+        .unwrap()
+        .expect("the relay kept the protocol");
+    assert_eq!((last.asks, last.no, last.yes), (16, 16, 0));
+    let ids: Vec<u64> = host.state().asks.iter().map(|a| a.id).collect();
+    assert_eq!(ids, (1..=16).collect::<Vec<_>>());
+    let (code, _, err) = wait(child, Duration::from_secs(10));
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn a_pending_ask_is_refused_when_the_host_closes_the_channel() {
+    let mut r = Running::start(&[]);
+    let req = r.request();
+    assert_eq!(r.frame(), RelayFrame::Ask(Ask::request(1, Route::Messages)));
+    let (code, rest, _) = r.stop();
+    assert_eq!(code, 0);
+    let resp = req.join().unwrap();
+    assert!(resp.starts_with("HTTP/1.1 503"), "{resp}");
+    assert!(resp.contains("host_unavailable"), "{resp}");
+    let f = final_frame(&rest);
+    assert_eq!((f.asks, f.yes, f.unanswered), (1, 0, 1));
+}
+
+#[test]
+fn the_budget_is_not_the_relays_and_the_answer_timeout_is_bounded() {
+    let (exit, _, err) = refused_with(&["--name", "x", "--model", "m", "--budget", "3"], "");
+    assert_eq!(exit, 2);
+    assert!(err.contains("usage_unknown_argument"), "{err}");
+    for value in ["0", "601", "x", "-1"] {
+        let (exit, _, err) = refused_with(
+            &["--name", "x", "--model", "m", "--answer-timeout", value],
+            "",
+        );
+        assert_eq!(exit, 2, "{value}");
+        assert!(
+            err.contains("usage_answer_timeout_invalid"),
+            "{value}: {err}"
+        );
+    }
+    let (exit, _, err) = refused_with(
+        &[
+            "--name",
+            "x",
+            "--model",
+            "m",
+            "--answer-timeout",
+            "1",
+            "--answer-timeout",
+            "2",
+        ],
+        "",
+    );
+    assert_eq!(exit, 2);
+    assert!(err.contains("usage_answer_timeout_repeated"), "{err}");
+}
+
+#[test]
+fn the_provider_and_its_base_url_are_checked_start_settings() {
+    let base = ["--name", "x", "--model", "m"];
+    // Built at run time: the literal form reads as an address to the
+    // repository's public-safety check.
+    let with_userinfo = format!("https://u:p{}gw.example.com", '@');
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        (vec!["--provider", "OpenAI"], "usage_provider_unknown"),
+        // The provider names its wire API; there is no bare "openai".
+        (vec!["--provider", "openai"], "usage_provider_unknown"),
+        (vec!["--provider", "anthropic"], "usage_provider_unknown"),
+        (vec!["--provider", "vertex"], "usage_provider_unknown"),
+        (
+            vec!["--provider", "openai-chat", "--provider", "openai-chat"],
+            "usage_provider_repeated",
+        ),
+        (
+            vec!["--provider", "openai-chat", "--model", "m2"],
+            "usage_model_not_one",
+        ),
+        (
+            vec![
+                "--provider",
+                "openai-chat",
+                "--profile",
+                "claude-code-2.1.322",
+            ],
+            "usage_profile_provider_mismatch",
+        ),
+        (
+            vec!["--base-url", "http://api.openai.com"],
+            "base_url_scheme",
+        ),
+        (vec!["--base-url", &with_userinfo], "base_url_userinfo"),
+        (
+            vec!["--base-url", "https://gw.example.com/a?b=c"],
+            "base_url_path",
+        ),
+        (
+            vec![
+                "--base-url",
+                "https://a.example.com",
+                "--base-url",
+                "https://b.example.com",
+            ],
+            "usage_base_url_repeated",
+        ),
+    ];
+    for (extra, code) in cases {
+        let mut args = base.to_vec();
+        args.extend(extra.iter().copied());
+        let (exit, out, err) = refused_with(&args, "");
+        assert_eq!(exit, 2, "{extra:?}: {err}");
+        assert!(err.contains(code), "{extra:?}: expected {code}, got {err}");
+        assert!(out.is_empty());
+    }
+    // An OpenAI relay with one model and a gateway address starts; nothing is
+    // asked, so nothing is forwarded.
+    let r = Running::start_with(
+        &[
+            "--name",
+            "oa",
+            "--provider",
+            "openai-chat",
+            "--base-url",
+            "https://gateway.example.com/openai",
+            "--model",
+            "gpt-test",
+        ],
+        "openai-api-key",
+        "relay-test-openai-key-EEEE-zz",
+    );
+    let (code, rest, err) = r.stop();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(final_frame(&rest).asks, 0);
+}
+
+#[test]
+fn a_kind_the_provider_does_not_take_will_not_start() {
+    let si = stand_in();
+    for (provider, kind, model) in [
+        ("openai-chat", "anthropic-api-key", "gpt-test"),
+        ("openai-chat", "anthropic-oauth", "gpt-test"),
+        ("anthropic-messages", "openai-api-key", "m"),
+    ] {
+        let (exit, out, err) = refused_with(
+            &["--name", "x", "--provider", provider, "--model", model],
+            &enrolment(kind, "none", &si, "relay-test-credential-value-KKKK-zz"),
+        );
+        assert_eq!(exit, 3, "{provider} {kind}: {err}");
+        assert!(err.contains("credential_kind_not_supported"), "{err}");
+        assert!(out.is_empty());
+    }
+    // The old spellings are gone, not aliased.
+    for kind in ["api-key", "oauth-bearer"] {
+        let (exit, _, err) = refused_with(ARGS, &enrolment(kind, "none", &si, SECRET));
+        assert_eq!(exit, 2, "{kind}");
+        assert!(err.contains("credential_kind_unknown"), "{kind}: {err}");
+    }
 }
