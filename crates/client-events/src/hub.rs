@@ -354,8 +354,9 @@ impl Hub {
     /// The source cannot go on past what it holds (for example, the kernel
     /// could not map a durable step to events). Every subscription is given
     /// what it already has, then ends with `read_failed`; one made
-    /// afterwards ends the same way once it has caught up; and a read that
-    /// reaches the head is refused `read_failed` rather than told there is
+    /// afterwards ends the same way once it has caught up; and a read is
+    /// given every event before the failure, then a read that finds nothing
+    /// more at the head is refused `read_failed` rather than told there is
     /// nothing more yet. The first failure is the one reported.
     pub fn fail(&self, error: SourceError) {
         let mut reg = lock(&self.inner.registry);
@@ -522,8 +523,11 @@ impl Hub {
         let start = Self::resolve(req.after, head)?;
         let (events, next) = self.scan(reader, &rules, &req.filter, start, head, limit)?;
         // After a failure, nothing more will come: a read that reaches the
-        // head is not told "nothing more yet".
-        if next == head
+        // head with nothing left to give is not told "nothing more yet".
+        // Events it did find are returned first; the next read, from the
+        // head, is the one refused.
+        if events.is_empty()
+            && next == head
             && let Some(e) = self.failure()
         {
             return Err(ReadRefusal::ReadFailed(e));

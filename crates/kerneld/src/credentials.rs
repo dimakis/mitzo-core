@@ -109,6 +109,21 @@ impl Store {
         }
     }
 
+    /// Holds the store's write lock until dropped. Every change (load,
+    /// modify, save) runs under it, so two `credential` commands at once
+    /// neither hand out one number twice nor write over each other's file.
+    /// Readers need no lock: the file is replaced by a rename.
+    fn write_lock(&self) -> Result<fs::File, StoreError> {
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(self.path.with_extension("lock"))?;
+        f.lock()?;
+        Ok(f)
+    }
+
     fn load(&self) -> Result<File, StoreError> {
         match fs::read(&self.path) {
             Ok(bytes) => {
@@ -154,6 +169,7 @@ impl Store {
             .fill(&mut raw)
             .map_err(|_| StoreError::Random)?;
         let secret = hex(&raw);
+        let _locked = self.write_lock()?;
         let mut file = self.load()?;
         file.next += 1;
         let id = file.next;
@@ -168,6 +184,7 @@ impl Store {
 
     /// Removes credential `id`.
     pub fn remove(&self, id: u64) -> Result<Entry, StoreError> {
+        let _locked = self.write_lock()?;
         let mut file = self.load()?;
         let at = file
             .entries

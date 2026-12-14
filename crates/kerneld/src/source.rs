@@ -3,9 +3,12 @@
 //! made from every durable step of the current log.
 //!
 //! The events are held in memory, rebuilt at each start from the steps the
-//! kernel replays. Version 1 serves the current generation only: after a
-//! rotation nothing from before it is replayed (the seat's provisional
-//! decision, pending the owner).
+//! kernel replays. Version 1 serves the current generation only (the seat's
+//! decision B): after a rotation nothing from before it is replayed, and a
+//! cursor from an earlier generation is refused. The wire has no
+//! `history_rotated` code yet (kernel note r21 proposes it), so the refusal
+//! is `read_failed`; the kernel's diagnostic has stage `history_rotated`
+//! and names the first cursor held. A client can read again from the start.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -65,7 +68,25 @@ impl EventSource for EventStore {
         let st = lock(&self.st);
         let from = match after {
             Cursor::Start => 0,
-            Cursor::At(p) => st.events.partition_point(|e| e.position <= p),
+            Cursor::At(p) => {
+                // Positions run on across a rotation, so a cursor before a
+                // rotated log's first event is from an earlier generation.
+                // Its events are not held: resuming at the rotation would
+                // skip them unseen, so the read is refused.
+                if let Some(first) = st.events.first()
+                    && matches!(first.event, Event::StoreRotated(_))
+                    && p < first.position
+                {
+                    return Err(SourceError {
+                        stage: "history_rotated",
+                        detail: format!(
+                            "cursor {p} is from an earlier log generation; the first cursor held is {}",
+                            first.position
+                        ),
+                    });
+                }
+                st.events.partition_point(|e| e.position <= p)
+            }
         };
         Ok(st.events[from..].iter().take(limit).cloned().collect())
     }

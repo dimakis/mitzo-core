@@ -143,11 +143,18 @@ fn serve(dir: PathBuf) -> Result<(), String> {
         daemon.report().epoch,
         daemon.socket().display()
     );
-    // Runs until the kernel latches fail-stop; launchd stops it otherwise.
-    while !daemon.failing() {
+    // Runs until the kernel latches fail-stop or its thread ends any other
+    // way (a panic); launchd stops it otherwise, and restarts it after
+    // either exit.
+    loop {
+        if daemon.failing() {
+            return Err("the kernel latched fail-stop on a failed durable write".into());
+        }
+        if daemon.kernel_ended() {
+            return Err("the kernel's thread ended; exiting so the daemon is restarted".into());
+        }
         std::thread::sleep(Duration::from_millis(200));
     }
-    Err("the kernel latched fail-stop on a failed durable write".into())
 }
 
 fn credential(args: &[String], dir: PathBuf) -> Result<(), String> {

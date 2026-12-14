@@ -1002,7 +1002,7 @@ fn a_failed_source_ends_subscriptions_after_what_they_have() {
     assert_eq!(err.code(), "read_failed");
     assert_eq!(live.next(NOW).unwrap_err().code(), "read_failed");
 
-    // A read short of the head still works; one that reaches it fails.
+    // A read short of the head still works.
     let page = hub
         .read(
             &Reader::Owner,
@@ -1014,6 +1014,42 @@ fn a_failed_source_ends_subscriptions_after_what_they_have() {
         )
         .unwrap();
     assert_eq!(page.events.len(), 1);
+
+    // A read is given every event before the failure, the head's included,
+    // and the read after it, from the head, is the one refused.
+    let mut read = Vec::new();
+    let mut after = After::Start;
+    let refusal = loop {
+        match hub.read(
+            &Reader::Owner,
+            &ReadRequest {
+                after,
+                filter: Filter::all(),
+                limit: Some(1),
+            },
+        ) {
+            Ok(page) => {
+                assert!(!page.events.is_empty(), "an empty page before the head");
+                read.extend(page.events);
+                after = After::Cursor(read.last().unwrap().position);
+            }
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(read, all);
+    assert_eq!(refusal.code(), "read_failed");
+    let whole = hub
+        .read(
+            &Reader::Owner,
+            &ReadRequest {
+                after: After::Start,
+                filter: Filter::all(),
+                limit: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(whole.events, all);
+
     let refused = hub.read(
         &Reader::Owner,
         &ReadRequest {

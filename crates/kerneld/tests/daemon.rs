@@ -95,6 +95,15 @@ fn start(dir: &Path, script: impl FnOnce(&FakeHandle)) -> Run {
 }
 
 fn start_with(dir: &Path, kernel: Config, script: impl FnOnce(&FakeHandle)) -> Run {
+    start_polling(dir, kernel, Duration::from_millis(40), script)
+}
+
+fn start_polling(
+    dir: &Path,
+    kernel: Config,
+    credential_poll: Duration,
+    script: impl FnOnce(&FakeHandle),
+) -> Run {
     let (backend, handle) = FakeBackend::new();
     script(&handle);
     let diags = Arc::new(Mutex::new(Vec::new()));
@@ -108,7 +117,7 @@ fn start_with(dir: &Path, kernel: Config, script: impl FnOnce(&FakeHandle)) -> R
             ..ServerConfig::default()
         },
         tick: Duration::from_millis(20),
-        credential_poll: Duration::from_millis(40),
+        credential_poll,
         latch: FailStop::isolated(),
         clock: system_clock(),
         diagnostics: Arc::new(move |x| d.lock().unwrap().push(x)),
@@ -463,6 +472,93 @@ fn removing_a_credential_closes_its_connections() {
     ));
 }
 
+/// A credential added, used and removed between two of the watch's polls
+/// still has its connections closed: the watch compares what connections
+/// authenticated with against what is valid, not two polls of the store.
+#[test]
+fn a_credential_removed_within_one_poll_still_closes_its_connections() {
+    let (dir, _) = data_dir();
+    let run = start_polling(dir.path(), config(), Duration::from_millis(500), |_| {});
+    let store = Store::new(dir.path());
+    let (id, secret) = store.add("owner").unwrap();
+    let (c, _) = run.owner(&secret);
+    store.remove(id).unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    while !c.is_closed() {
+        assert!(std::time::Instant::now() < deadline, "still open");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A receipt is returned only once its step's events can be read: the
+/// head a client reads right after the receipt includes the step.
+#[test]
+fn a_commands_events_are_readable_when_its_receipt_returns() {
+    let (dir, secret) = data_dir();
+    let run = start(dir.path(), |_| {});
+    let (c, generation) = run.owner(&secret);
+    for n in 0..50 {
+        let r = c
+            .command(&CommandParams {
+                command: Command::SetDailyCap { value: Some(n + 1) },
+                ..open_cmd(&format!("cap-{n}"), generation)
+            })
+            .unwrap();
+        let CommandResult::Admitted { receipt } = r else {
+            panic!("{r:?}")
+        };
+        let page = c
+            .read(&ReadParams {
+                after: After::Head,
+                filter: None,
+                limit: None,
+            })
+            .unwrap();
+        let Cursor::At(head) = page.head else {
+            panic!("no head after a receipt")
+        };
+        assert!(head.seq >= receipt.step, "{head} before {}", receipt.step);
+    }
+}
+
+/// Deadlines apply on time while requests keep arriving faster than the
+/// tick: here a launch that never reports ready, under steady traffic.
+#[test]
+fn deadlines_apply_under_steady_traffic() {
+    let (dir, secret) = data_dir();
+    let mut cfg = config();
+    cfg.launch_deadline_ms = 100;
+    let run = start_with(dir.path(), cfg, |_| {});
+    let (c, generation) = run.owner(&secret);
+    let opened = c.command(&open_cmd("open-1", generation)).unwrap();
+    let CommandResult::Admitted { receipt } = opened else {
+        panic!("{opened:?}")
+    };
+    let Admitted::Opened { session } = receipt.admitted else {
+        panic!("{receipt:?}")
+    };
+    let sid = SessionId(session.0);
+    // A request every 5 ms, four times as often as the 20 ms tick.
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let (tx, rx) = std::sync::mpsc::channel();
+        run.daemon
+            .kernel()
+            .drive(Box::new(move |k, _| {
+                let _unheard = tx.send(k.state().sessions[&sid].state.clone());
+            }))
+            .unwrap();
+        if rx.recv().unwrap() != SessionState::Opening {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the launch deadline was never applied"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn one_kernel_per_data_directory() {
     let (dir, _) = data_dir();
@@ -550,10 +646,21 @@ fn store_rotate_is_local_and_needs_the_daemon_stopped() {
 
     // An empty log rotates to a new generation, and the daemon starts on it.
     let (empty, secret) = data_dir();
-    let before = {
+    let (before, old_head) = {
         let run = start(empty.path(), |_| {});
-        let (_, g) = run.owner(&secret);
-        g
+        let (c, g) = run.owner(&secret);
+        let head = c
+            .read(&ReadParams {
+                after: After::Head,
+                filter: None,
+                limit: None,
+            })
+            .unwrap()
+            .head;
+        (g, head)
+    };
+    let Cursor::At(old_head) = old_head else {
+        panic!("an empty log after a start")
     };
     let Rotated::To(after) = rotate(
         empty.path(),
@@ -567,6 +674,24 @@ fn store_rotate_is_local_and_needs_the_daemon_stopped() {
     };
     assert!(after > before, "{after} after {before}");
     let run = start(empty.path(), |_| {});
-    let (_, g) = run.owner(&secret);
+    let (c, g) = run.owner(&secret);
     assert_eq!(g, after);
+
+    // Decision B: the current generation only. Its first event is the
+    // rotation, and a cursor from the earlier generation is refused rather
+    // than resumed at the rotation with the rest skipped unseen.
+    let current = read_all(&c, After::Start);
+    assert_eq!(
+        types(&current).first().map(String::as_str),
+        Some("store.rotated")
+    );
+    assert!(current[0].position > old_head);
+    match c.read(&ReadParams {
+        after: Cursor::At(old_head).into(),
+        filter: None,
+        limit: None,
+    }) {
+        Err(ClientError::Read(r)) => assert_eq!(r.code, ReadRefusalCode::ReadFailed),
+        other => panic!("an earlier generation's cursor: {other:?}"),
+    }
 }

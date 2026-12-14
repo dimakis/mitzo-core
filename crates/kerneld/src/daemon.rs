@@ -8,8 +8,11 @@
 //!   state of its own beyond memory rebuilt from the log at each start: the
 //!   events are mapped from the steps the kernel replays, then from each
 //!   step as it becomes durable.
-//! - **A receipt is returned only once its record is durable**: the kernel
-//!   answers a command after its step's flush.
+//! - **A receipt is returned only once its record is durable** and its
+//!   events can be read: the kernel answers a command after its step's
+//!   flush and after the publisher has the step.
+//! - **Deadlines and expiries are applied every tick**, however many
+//!   requests arrive meanwhile.
 //! - **Nothing is re-run after a restart**: a start is the kernel's own
 //!   steps R0 to R5a; the daemon sends nothing on anyone's behalf.
 //! - **A disconnection changes no session**: the transport never composes a
@@ -24,11 +27,11 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mitzo_client_events::{Hub, HubConfig, ReadRules, SourceError};
 use mitzo_client_transport::ids::GeneralId;
@@ -186,7 +189,6 @@ enum Req {
         raw: Vec<u8>,
         reply: Sender<Result<Answer, Refusal>>,
     },
-    Generation(Sender<u64>),
     Drive(Drive),
     Stop,
 }
@@ -199,13 +201,13 @@ pub struct KernelGone;
 #[derive(Debug, Clone)]
 pub struct KernelHandle {
     tx: Sender<Req>,
+    generation: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for Req {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Command { .. } => "Command",
-            Self::Generation(_) => "Generation",
             Self::Drive(_) => "Drive",
             Self::Stop => "Stop",
         })
@@ -227,13 +229,12 @@ impl KernelHandle {
         rx.recv().map_err(|_| KernelGone)
     }
 
-    /// The current store generation.
-    pub fn generation(&self) -> Result<u64, KernelGone> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(Req::Generation(reply))
-            .map_err(|_| KernelGone)?;
-        rx.recv().map_err(|_| KernelGone)
+    /// The current store generation, as of the kernel's last step. Read
+    /// without the kernel's thread: authentication runs under the
+    /// transport's connection lock, and the kernel's thread waits for the
+    /// publisher, which takes that lock to tell clients of a fail-stop.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     /// Runs `f` on the kernel's thread with the clock's time: a backend's
@@ -297,7 +298,26 @@ struct KernelService {
     kernel: KernelHandle,
     creds: credentials::Store,
     owner: GeneralId,
+    issued: Issued,
     diag: DiagnosticSink,
+}
+
+/// The credentials connections have authenticated with: the watch closes
+/// those no longer in the store.
+type Issued = Arc<Mutex<BTreeSet<u64>>>;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Sets its flag when dropped: when the kernel's thread ends, however it
+/// ends.
+struct Ended(Arc<AtomicBool>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Service for KernelService {
@@ -315,7 +335,11 @@ impl Service for KernelService {
                 return None;
             }
         };
-        let generation = self.kernel.generation().ok()?;
+        let generation = self.kernel.generation();
+        // Recorded before the transport records the connection's key, both
+        // under the transport's connection lock: a removal the watch sees
+        // after this closes the connection.
+        lock(&self.issued).insert(key.0);
         Some(Authenticated {
             credential: key,
             owner: self.owner.clone(),
@@ -347,6 +371,7 @@ pub struct Daemon {
     report: StartReport,
     stop: Arc<AtomicBool>,
     failing: Arc<AtomicBool>,
+    kernel_ended: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
     socket: PathBuf,
 }
@@ -436,16 +461,22 @@ impl Daemon {
         let store = Arc::new(EventStore::new());
         let hub = Hub::new(store.clone(), ReadRules::default(), opts.hub);
         let (req_tx, req_rx) = mpsc::channel::<Req>();
-        let kernel = KernelHandle { tx: req_tx };
+        let generation = Arc::new(AtomicU64::new(0));
+        let kernel = KernelHandle {
+            tx: req_tx,
+            generation: Arc::clone(&generation),
+        };
         let owner: GeneralId = opts.kernel.owner.0.parse().map_err(|_| {
             DaemonError::Start(StartError::Untrusted(
                 "the configured owner is not a wire identifier".into(),
             ))
         })?;
+        let issued: Issued = Arc::default();
         let service = Arc::new(KernelService {
             kernel: kernel.clone(),
             creds: credentials::Store::new(&opts.data_dir),
             owner,
+            issued: Arc::clone(&issued),
             diag: Arc::clone(&diag),
         });
         let tdiag = Arc::clone(&diag);
@@ -466,6 +497,7 @@ impl Daemon {
 
         let stop = Arc::new(AtomicBool::new(false));
         let failing = Arc::new(AtomicBool::new(false));
+        let kernel_ended = Arc::new(AtomicBool::new(false));
         let mut threads = Vec::new();
 
         // The publisher.
@@ -492,11 +524,15 @@ impl Daemon {
                 tx: note_tx.clone(),
                 diag: Arc::clone(&diag),
             };
+            let notes = note_tx.clone();
             let journal = FileStorage::new(opts.data_dir.join(JOURNAL));
             let (cfg, latch, clock) = (opts.kernel.clone(), opts.latch.clone(), opts.clock.clone());
             let (diag, failing) = (Arc::clone(&diag), Arc::clone(&failing));
+            let ended = Arc::clone(&kernel_ended);
             let tick = opts.tick;
             threads.push(spawn("kerneld-kernel", move || {
+                // Set however the thread ends, a panic included.
+                let _ended = Ended(ended);
                 let effects = effects();
                 let ports = Ports {
                     backend: effects.backend,
@@ -507,6 +543,7 @@ impl Daemon {
                 let started = Kernel::start(journal, lock, latch, cfg, ports, clock());
                 let mut k = match started {
                     Ok((k, report)) => {
+                        generation.store(k.generation().0, Ordering::SeqCst);
                         if started_tx.send(Ok(report)).is_err() {
                             return;
                         }
@@ -518,7 +555,7 @@ impl Daemon {
                         return;
                     }
                 };
-                run_kernel(&mut k, &req_rx, tick, &clock, &diag);
+                run_kernel(&mut k, &req_rx, &notes, &generation, tick, &clock, &diag);
                 if let Some(why) = k.failed() {
                     failing.store(true, Ordering::SeqCst);
                     diag(Diagnostic {
@@ -558,7 +595,7 @@ impl Daemon {
             let creds = credentials::Store::new(&opts.data_dir);
             let (poll, diag) = (opts.credential_poll, Arc::clone(&diag));
             threads.push(spawn("kerneld-credentials", move || {
-                watch_credentials(&creds, &server, &stop, poll, &diag);
+                watch_credentials(&creds, &issued, &server, &stop, poll, &diag);
             })?);
         }
 
@@ -570,6 +607,7 @@ impl Daemon {
             report,
             stop,
             failing,
+            kernel_ended,
             threads,
             socket,
         })
@@ -608,6 +646,13 @@ impl Daemon {
     /// Whether the kernel latched fail-stop. The daemon must then exit.
     pub fn failing(&self) -> bool {
         self.failing.load(Ordering::SeqCst)
+    }
+
+    /// Whether the kernel's thread has ended, however it ended (a panic
+    /// included). Unless the daemon is shutting down, it must then exit:
+    /// nothing more can be admitted.
+    pub fn kernel_ended(&self) -> bool {
+        self.kernel_ended.load(Ordering::SeqCst)
     }
 
     /// Stops: subscriptions end with `event.end {shutdown}`, connections
@@ -651,41 +696,64 @@ fn join_all(threads: Vec<JoinHandle<()>>, diag: &DiagnosticSink) {
     }
 }
 
+/// Waits until the publisher has every step noted before this call, so a
+/// receipt is never returned before its events can be read. A publisher
+/// that has ended answers nothing; there is nothing left to wait for.
+fn published(notes: &Sender<Note>) {
+    let (done, rx) = mpsc::channel();
+    if notes.send(Note::Barrier(done)).is_ok() {
+        let _gone = rx.recv();
+    }
+}
+
 fn run_kernel(
     k: &mut Kernel<FileStorage>,
     rx: &Receiver<Req>,
+    notes: &Sender<Note>,
+    generation: &AtomicU64,
     tick: Duration,
     clock: &Clock,
     diag: &DiagnosticSink,
 ) {
+    let mut last_tick = Instant::now();
     loop {
         if k.failed().is_some() {
             return;
         }
-        match rx.recv_timeout(tick) {
+        let wait = tick.saturating_sub(last_tick.elapsed());
+        match rx.recv_timeout(wait) {
             Ok(Req::Command { caller, raw, reply }) => {
                 let answer = k.command(&caller, &raw, clock());
+                generation.store(k.generation().0, Ordering::SeqCst);
+                published(notes);
                 // The caller may have gone; the answer is in the log.
                 let _unheard = reply.send(answer);
             }
-            Ok(Req::Generation(reply)) => {
-                let _unheard = reply.send(k.generation().0);
+            Ok(Req::Drive(f)) => {
+                f(k, clock());
+                generation.store(k.generation().0, Ordering::SeqCst);
+                published(notes);
             }
-            Ok(Req::Drive(f)) => f(k, clock()),
             Ok(Req::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => {
-                // Rule CLOCK-first: due deadlines and expiries.
-                if let Err(r) = k.tick(clock())
-                    && r != Refusal::StorageFailed
-                {
-                    diag(Diagnostic {
-                        stage: "tick",
-                        code: "tick_refused",
-                        session: None,
-                        step: None,
-                        detail: format!("{r:?}"),
-                    });
-                }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        // Rule CLOCK-first: due deadlines and expiries, on time whether or
+        // not requests keep arriving.
+        if last_tick.elapsed() >= tick {
+            last_tick = Instant::now();
+            if k.failed().is_some() {
+                return;
+            }
+            if let Err(r) = k.tick(clock())
+                && r != Refusal::StorageFailed
+            {
+                diag(Diagnostic {
+                    stage: "tick",
+                    code: "tick_refused",
+                    session: None,
+                    step: None,
+                    detail: format!("{r:?}"),
+                });
             }
         }
     }
@@ -745,27 +813,19 @@ fn publish(
     }
 }
 
+/// Closes the connections of every credential a connection authenticated
+/// with that is no longer in the store. It compares what was issued with
+/// what is valid now, so a credential added, used and removed between two
+/// polls is still closed. An unreadable store is reported and read again at
+/// the next poll; no credential is forgotten meanwhile.
 fn watch_credentials(
     creds: &credentials::Store,
+    issued: &Issued,
     server: &Server,
     stop: &AtomicBool,
     poll: Duration,
     diag: &DiagnosticSink,
 ) {
-    let read = || match creds.ids() {
-        Ok(ids) => Some(ids.into_iter().collect::<BTreeSet<u64>>()),
-        Err(e) => {
-            diag(Diagnostic {
-                stage: "credentials",
-                code: "store_unreadable",
-                session: None,
-                step: None,
-                detail: e.to_string(),
-            });
-            None
-        }
-    };
-    let mut known = read().unwrap_or_default();
     let step = Duration::from_millis(20).min(poll);
     let mut waited = Duration::ZERO;
     while !stop.load(Ordering::SeqCst) {
@@ -775,10 +835,40 @@ fn watch_credentials(
             continue;
         }
         waited = Duration::ZERO;
-        let Some(now) = read() else { continue };
-        for removed in known.difference(&now) {
-            server.revoke_credential(mitzo_client_transport::CredentialKey(*removed));
+        revoke_removed(creds, issued, server, diag);
+    }
+}
+
+fn revoke_removed(
+    creds: &credentials::Store,
+    issued: &Issued,
+    server: &Server,
+    diag: &DiagnosticSink,
+) {
+    // The issued set is read before the store: a key issued after this read
+    // was checked against a store at least as new as the one read below,
+    // and is looked at again at the next poll.
+    let seen: Vec<u64> = lock(issued).iter().copied().collect();
+    if seen.is_empty() {
+        return;
+    }
+    let valid: BTreeSet<u64> = match creds.ids() {
+        Ok(ids) => ids.into_iter().collect(),
+        Err(e) => {
+            diag(Diagnostic {
+                stage: "credentials",
+                code: "store_unreadable",
+                session: None,
+                step: None,
+                detail: e.to_string(),
+            });
+            return;
         }
-        known = now;
+    };
+    for id in seen.into_iter().filter(|id| !valid.contains(id)) {
+        // Credential numbers are never reused, and a removed one is refused
+        // from now on, so once its connections are closed it is done with.
+        server.revoke_credential(mitzo_client_transport::CredentialKey(id));
+        lock(issued).remove(&id);
     }
 }
