@@ -70,6 +70,14 @@ struct Launch {
     finished: bool,
 }
 
+/// A session state in which its launch allowance is live.
+fn live_state(state: &SessionState) -> bool {
+    matches!(
+        state,
+        SessionState::Opening | SessionState::Open | SessionState::Stopping
+    )
+}
+
 /// The time, in milliseconds since the Unix epoch, for a [`RelayLink`]'s
 /// calls: the kernel reads no clock of its own.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -109,11 +117,31 @@ impl<S: Storage> RelayLink<S> {
         }
     }
 
+    /// The kernel, locked. A poisoned lock means a call panicked while
+    /// holding it, perhaps between a commit and the in-memory updates that
+    /// follow it, so memory may no longer match the log (CEN-AB49964E4CB5).
+    /// The kernel then fail-stops (section 3.10): every gate closes, every
+    /// process ends, clients are told, and every later call is answered no
+    /// and records nothing. A restart replays the log. Interim, see r21
+    /// question: the note's only fail-stop is storage's, so a panic is
+    /// reported as one, with its own diagnostic.
     fn kernel(&self) -> MutexGuard<'_, Kernel<S>> {
-        // A poisoned lock means a call panicked; the kernel's state is the
-        // log's projection and each call commits whole steps, so it is still
-        // the state of the last durable step.
-        self.kernel.lock().unwrap_or_else(|p| p.into_inner())
+        match self.kernel.lock() {
+            Ok(k) => k,
+            Err(poisoned) => {
+                let mut k = poisoned.into_inner();
+                if k.failed.is_none() {
+                    k.diagnose(Diagnostic {
+                        stage: "relay",
+                        code: "lock_poisoned",
+                        session: Some(self.session),
+                        detail: format!("instance {}", self.instance),
+                    });
+                    k.fail_stop("a call panicked while holding the kernel's lock".to_owned());
+                }
+                k
+            }
+        }
     }
 }
 
@@ -222,7 +250,7 @@ impl<S: Storage> Kernel<S> {
         if self.live().is_err() || self.clock(now).is_err() {
             return Answer::No(NoReason::GateClosed);
         }
-        if !self.current_launch(session, instance, "ask") {
+        if !self.current_launch(session, instance, "ask") || !self.launch_live(session, "ask") {
             return Answer::No(NoReason::GateClosed);
         }
         let launch = self.budget.launches.entry((session, instance)).or_default();
@@ -327,7 +355,8 @@ impl<S: Storage> Kernel<S> {
         if self.live().is_err() || self.clock(now).is_err() {
             return;
         }
-        if !self.current_launch(session, instance, "report") {
+        if !self.current_launch(session, instance, "report") || !self.launch_live(session, "report")
+        {
             return;
         }
         let launch = self.budget.launches.entry((session, instance)).or_default();
@@ -372,7 +401,9 @@ impl<S: Storage> Kernel<S> {
         if self.live().is_err() || self.clock(now).is_err() {
             return;
         }
-        if !self.current_launch(session, instance, "refused_locally") {
+        if !self.current_launch(session, instance, "refused_locally")
+            || !self.launch_live(session, "refused_locally")
+        {
             return;
         }
         match refusal.reason {
@@ -398,9 +429,14 @@ impl<S: Storage> Kernel<S> {
         last: &FinalReport,
         _now: u64,
     ) {
-        let launch = self.budget.launches.entry((session, instance)).or_default();
-        launch.finished = true;
-        launch.unreported.clear();
+        // Validated as the other calls are (CEN-3B4935F84DA7): a stale or
+        // ended launch gets no entry. A relay usually finishes after its
+        // session has stopped, so an ended launch is not diagnosed.
+        if self.current_launch(session, instance, "finish") && self.allowance_live(session) {
+            let launch = self.budget.launches.entry((session, instance)).or_default();
+            launch.finished = true;
+            launch.unreported.clear();
+        }
         if last.in_flight > 0 || last.unanswered > 0 || last.late_yes > 0 {
             self.relay_diagnostic(
                 session,
@@ -446,6 +482,48 @@ impl<S: Storage> Kernel<S> {
             );
         }
         current
+    }
+
+    /// Whether `session`'s launch allowance is still live: it is opening,
+    /// open or stopping. Once it is quiesced, unavailable, closed or
+    /// abandoned, its launch's allowance is gone or held for clean-up, so a
+    /// relay call is answered no and records nothing, and section 3.10's
+    /// rule that a correct kernel never overdraws holds (CEN-BCFEE1802FF6).
+    fn allowance_live(&self, session: SessionId) -> bool {
+        self.state
+            .sessions
+            .get(&session)
+            .is_some_and(|s| live_state(&s.state))
+    }
+
+    /// [`Self::allowance_live`], with a diagnostic when it is not.
+    fn launch_live(&mut self, session: SessionId, what: &str) -> bool {
+        let live = self.allowance_live(session);
+        if !live {
+            self.relay_diagnostic(session, "launch_ended", what.to_owned());
+        }
+        live
+    }
+
+    /// Forget the channel state of every launch that is no longer its
+    /// session's current, live one, after each durable step, so the
+    /// kernel's tracking stays bounded by its live launches
+    /// (CEN-3B4935F84DA7).
+    pub(super) fn prune_launches(&mut self) {
+        if self.budget.launches.is_empty() {
+            return;
+        }
+        let sessions = &self.state.sessions;
+        self.budget.launches.retain(|(sid, instance), _| {
+            sessions
+                .get(sid)
+                .is_some_and(|s| s.instance == *instance && live_state(&s.state))
+        });
+    }
+
+    /// The number of relay launches whose channel state is kept.
+    pub fn relay_launches(&self) -> usize {
+        self.budget.launches.len()
     }
 
     /// Rows B2 and B3: what a refusal is deduplicated by. "Once for each

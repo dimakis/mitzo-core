@@ -1437,6 +1437,7 @@ impl<S: Storage> Kernel<S> {
                 self.state.apply_step(&self.cfg.reserve, pos, &step);
                 self.observer.durable(pos, &step);
                 self.forget_finished(&step);
+                self.prune_launches();
                 Ok(pos)
             }
             Err(CommitError::Capacity) => Err(Refusal::Capacity),

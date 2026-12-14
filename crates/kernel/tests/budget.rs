@@ -645,3 +645,149 @@ fn history_two_asks_at_once_with_one_request_left_get_one_yes() {
         Answer::No(NoReason::GateClosed)
     );
 }
+
+// ---- A relay call after its launch has ended (CEN-BCFEE1802FF6) ----------
+
+/// Every relay call on `relay`'s launch, which has ended: an ask, the
+/// report of `unreported` (a yes from before the end) as refused upstream,
+/// and a local refusal. Each is answered no or ignored, nothing is
+/// recorded, and nothing is overdrawn.
+fn calls_on_an_ended_launch(rig: &mut Rig, relay: &mut Relay, unreported: u64) {
+    let before = rig.events.steps().len();
+    assert_eq!(relay.ask(rig), Answer::No(NoReason::GateClosed));
+    relay.report(
+        rig,
+        unreported,
+        Outcome::UpstreamRefused {
+            reason: UpstreamRefusal::CredentialRefused,
+            upstream_status: 401,
+        },
+    );
+    relay.expired(rig);
+    assert_eq!(rig.events.steps().len(), before, "nothing is recorded");
+    assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
+    assert!(
+        rig.kernel
+            .diagnostic_counts()
+            .get(&("relay", "launch_ended"))
+            .is_some_and(|n| *n >= 3)
+    );
+    // Its channel state is not kept, and a finish adds none.
+    assert_eq!(rig.kernel.relay_launches(), 0);
+    rig.kernel.relay_finish(
+        relay.session,
+        relay.instance,
+        &FinalReport::default(),
+        rig.now,
+    );
+    assert_eq!(rig.kernel.relay_launches(), 0);
+}
+
+#[test]
+fn b2_b3_a_relay_call_after_its_session_quiesced_records_nothing() {
+    let (mut rig, s, t) = ready(100);
+    let mut relay = Relay::of(&rig, s);
+    assert_eq!(relay.ask(&mut rig), Answer::Yes);
+    assert_eq!(rig.kernel.relay_launches(), 1);
+    receipt(rig.send(json!({"method": "session.restart", "session": s, "expect": rig.rev(s)})));
+    rig.turn_result(s, t, true);
+    rig.kernel
+        .containment_returned(
+            s,
+            relay.instance,
+            mitzo_kernel::ports::ContainOutcome::Quiesced,
+            rig.now,
+        )
+        .expect("quiesced");
+    assert_eq!(rig.session(s).state, SessionState::Quiesced);
+    calls_on_an_ended_launch(&mut rig, &mut relay, 1);
+}
+
+#[test]
+fn b2_b3_a_relay_call_after_its_session_closed_records_nothing() {
+    let (mut rig, s, t) = ready(100);
+    let mut relay = Relay::of(&rig, s);
+    assert_eq!(relay.ask(&mut rig), Answer::Yes);
+    rig.turn_result(s, t, false);
+    receipt(rig.send(json!({"method": "session.close", "session": s, "expect": rig.rev(s)})));
+    rig.kernel
+        .containment_returned(
+            s,
+            relay.instance,
+            mitzo_kernel::ports::ContainOutcome::Quiesced,
+            rig.now,
+        )
+        .expect("quiesced");
+    assert_eq!(rig.session(s).state, SessionState::Closed);
+    calls_on_an_ended_launch(&mut rig, &mut relay, 1);
+}
+
+#[test]
+fn b2_b3_a_relay_call_after_its_session_was_abandoned_records_nothing() {
+    let (mut rig, s, t) = ready(100);
+    let mut relay = Relay::of(&rig, s);
+    assert_eq!(relay.ask(&mut rig), Answer::Yes);
+    rig.turn_result(s, t, false);
+    receipt(rig.send(json!({"method": "session.close", "session": s, "expect": rig.rev(s)})));
+    rig.kernel
+        .containment_returned(
+            s,
+            relay.instance,
+            mitzo_kernel::ports::ContainOutcome::Unavailable("scan".into()),
+            rig.now,
+        )
+        .expect("unavailable");
+    receipt(rig.send(json!({"method": "session.abandon", "session": s, "expect": rig.rev(s)})));
+    assert_eq!(rig.session(s).state, SessionState::Abandoned);
+    calls_on_an_ended_launch(&mut rig, &mut relay, 1);
+}
+
+#[test]
+fn a_finish_from_an_earlier_launch_keeps_no_channel_state() {
+    let (mut rig, s, _) = ready(100);
+    let i = rig.instance(s);
+    rig.kernel
+        .relay_finish(s, InstanceNo(i.0 + 7), &FinalReport::default(), rig.now);
+    assert_eq!(rig.kernel.relay_launches(), 0);
+    assert!(
+        rig.kernel
+            .diagnostic_counts()
+            .contains_key(&("relay", "stale_launch"))
+    );
+}
+
+// ---- A poisoned lock (CEN-AB49964E4CB5) ------------------------------------
+
+#[test]
+fn a_poisoned_lock_fail_stops_the_kernel_visibly() {
+    let (rig, s, _) = ready(100);
+    let instance = rig.instance(s);
+    let now = rig.now;
+    let Rig { kernel, .. } = rig;
+    let kernel = Arc::new(Mutex::new(kernel));
+    let clock: Clock = Arc::new(move || now);
+    let link = RelayLink::new(kernel.clone(), s, instance, clock);
+    let poisoner = kernel.clone();
+    let panicked = std::thread::spawn(move || {
+        let _held = poisoner.lock().expect("locks");
+        panic!("a call panics while holding the kernel");
+    })
+    .join();
+    assert!(panicked.is_err());
+    assert_eq!(
+        link.ask(&Ask::request(1, Route::Messages)),
+        Answer::No(NoReason::GateClosed)
+    );
+    // Later calls are answered no too, and the failure is reported once.
+    assert_eq!(
+        link.ask(&Ask::request(2, Route::Messages)),
+        Answer::No(NoReason::GateClosed)
+    );
+    let k = kernel.lock().unwrap_or_else(|p| p.into_inner());
+    assert!(k.failed().is_some());
+    assert_eq!(
+        k.diagnostic_counts().get(&("relay", "lock_poisoned")),
+        Some(&1)
+    );
+    assert_eq!(k.session_count(s), 0);
+}
