@@ -19,8 +19,8 @@ use crate::ids::{
     ToolName, TurnId,
 };
 use crate::op::{
-    ApprovalId, BoundedResult, CancelCause, DenyReason, DiscardCause, OpId, OpKind, Origin,
-    QueryAnswer, TurnCancelCause, TurnEndReason, UnknownReason,
+    ApprovalId, BoundedResult, CancelCause, DenyReason, DiscardCause, EffectClass, OpId, OpKind,
+    Origin, QueryAnswer, TurnCancelCause, TurnEndReason, UnknownReason,
 };
 use crate::reserve::ReserveConfig;
 
@@ -272,6 +272,10 @@ pub struct LaunchParams {
     pub values: BTreeMap<String, String>,
     /// The backend's reservation (on macOS: the relay's port).
     pub reservation: Option<String>,
+    /// The launch's marker directory, which rows S6 and S11 name to the
+    /// owner (on macOS: the marker pair's directory).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker_dir: Option<String>,
 }
 
 /// Why a session is stopping (rows S3, S4 and S7).
@@ -442,6 +446,10 @@ pub enum Record {
         session: SessionId,
         /// Why.
         reason: UnavailableReason,
+        /// Row S6 and section 3.12: its marker directory, from its launch's
+        /// parameters, if the backend named one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marker_dir: Option<String>,
     },
     /// Row S5: the backend's clean-up for an instance (on macOS: its markers
     /// removed).
@@ -463,6 +471,10 @@ pub enum Record {
     SessionAbandoned {
         /// The session.
         session: SessionId,
+        /// Row S11: the marker directory the owner keeps being told of,
+        /// from its launch's parameters, if the backend named one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marker_dir: Option<String>,
     },
     /// A close was admitted (section 3.5): it is never lost.
     #[serde(rename = "session.close_requested")]
@@ -680,8 +692,15 @@ pub enum Record {
         tool_call: String,
         /// The canonical arguments.
         args: serde_json::Value,
-        /// The canonical operation's digest (section 2).
+        /// The canonical operation's digest (section 2), over its tool and
+        /// its arguments.
         digest: Digest,
+        /// Section 3.12: the digest of its canonical arguments alone, which
+        /// a client is shown in place of the arguments.
+        args_digest: Digest,
+        /// Section 3.12: its tool's effect class, by the manifest in force
+        /// when it was proposed.
+        class: EffectClass,
         /// The policy revision it is decided under.
         policy: PolicyRevision,
         /// Section 5: whether its tool is effectful for the recovery hold,
@@ -886,6 +905,9 @@ pub enum Record {
         turn: TurnId,
         /// Where its input came from.
         origin: Origin,
+        /// Section 3.12: its input's digest (for a steer that became this
+        /// turn, the steer's).
+        digest: Digest,
         /// Row T10: its input is the steer of the same ID.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_steer: bool,
@@ -900,6 +922,8 @@ pub enum Record {
         turn: TurnId,
         /// Where its prompt came from.
         origin: Origin,
+        /// Section 3.12: its prompt's digest.
+        digest: Digest,
     },
     /// Row T9: a steer is accepted.
     #[serde(rename = "turn.steer")]
@@ -1228,7 +1252,7 @@ impl Record {
             | SessionUnavailable { session, .. }
             | SessionCleanup { session, .. }
             | SessionClosed { session }
-            | SessionAbandoned { session }
+            | SessionAbandoned { session, .. }
             | CloseRequested { session }
             | RestartRequested { session, .. }
             | ContentSeed { session, .. }
