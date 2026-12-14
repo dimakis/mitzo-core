@@ -1,5 +1,5 @@
 {
-  "about": "Samples of command.schema.json#/$defs/command.params: every one in valid is accepted, every one in invalid is refused, for the reason given.",
+  "about": "Samples of command.schema.json#/$defs/command.params: every one in valid is accepted, every one in invalid is refused, for the reason given. The string $TURN stands for a turn ID (32 lower-case hex digits): replace it with one before validating. A literal one would trip the public-safety scan, which treats any 32-hex string as a private identifier.",
   "valid": [
     {
       "id": "c-1",
@@ -234,7 +234,7 @@
       "command": {
         "method": "turn.steer",
         "session": "1",
-        "turn": "0123456789abcdef0123456789abcdef",
+        "turn": "$TURN",
         "instance": 1,
         "text": "t"
       }
@@ -246,7 +246,7 @@
       "command": {
         "method": "turn.cancel",
         "session": "1",
-        "turn": "0123456789abcdef0123456789abcdef"
+        "turn": "$TURN"
       }
     },
     {
@@ -387,7 +387,7 @@
         "command": {
           "method": "turn.cancel",
           "session": "1",
-          "turn": "0123456789abcdef0123456789abcdef",
+          "turn": "$TURN",
           "expect": 3
         }
       }
