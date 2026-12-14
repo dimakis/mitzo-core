@@ -645,13 +645,6 @@ impl<S: Storage> Kernel<S> {
         if !crate::record::command_id_valid(&env.id.0) || !env.command.validate() {
             return Err(Refusal::Invalid);
         }
-        // Section 3.11 (`POL-override`): an override list that names a tool
-        // the manifest's table does not let an override name does not fit
-        // the schema for a grant. Interim, see r21 question: the note gives
-        // no code of its own for it.
-        if !self.overrides_fit(&env.command) {
-            return Err(Refusal::Invalid);
-        }
         // Step 3 (rule `ROLE-send`).
         if env.owner != self.cfg.owner {
             return Err(Refusal::Forbidden);
@@ -699,6 +692,16 @@ impl<S: Storage> Kernel<S> {
             if env.command.instance().is_some_and(|i| i != s.instance) {
                 return Err(Refusal::Stale);
             }
+        }
+        // Section 3.11 (`POL-override`): an override list that names a tool
+        // the manifest's table does not let an override name does not fit a
+        // grant. It reads the session's manifest, so it is decided only after
+        // the caller's authority and the session's revision (steps 3 to 6),
+        // and tells nothing about a session to a caller that may not name it
+        // (CEN-61413530DDD7). Interim, see r21 question: the note gives no
+        // code of its own for it; it is `invalid`.
+        if !self.overrides_fit(&env.command) {
+            return Err(Refusal::Invalid);
         }
         // Rule `EV-command-id`: from here every step this command writes
         // carries its ID.
