@@ -30,7 +30,7 @@
     },
     "command_id": {
       "$ref": "common.schema.json#/$defs/id",
-      "description": "The ID of the command whose step wrote this event, if a command did. A caller that lost the kernel's answer learns from it whether its command was admitted, without sending it again."
+      "description": "The ID of the command whose step wrote this event, if a command did. It does not name the sender: command IDs are unique per caller, not across callers, so it alone does not tell a caller that its own command was admitted. A caller that lost the kernel's answer sends the same command again with the same ID and gets the original receipt if it was admitted."
     },
     "type": {
       "enum": [

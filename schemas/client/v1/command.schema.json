@@ -10,7 +10,7 @@
       "properties": {
         "id": {
           "$ref": "common.schema.json#/$defs/id",
-          "description": "The command ID, chosen by the caller. Unique within its scope: the session, for a command about a session; the installation, for session.open and budget.set_cap (section 3.6). The same ID with the same payload gets the original receipt; with another payload it is refused mismatch."
+          "description": "The command ID, chosen by the caller. Unique for that caller within its scope: the session, for a command about a session; the installation, for session.open and budget.set_cap (section 3.6). Two callers' IDs never collide. The same caller, ID and payload get the original receipt; the same caller and ID with another payload is refused mismatch."
         },
         "owner": {
           "$ref": "common.schema.json#/$defs/id",
