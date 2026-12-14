@@ -72,7 +72,7 @@ impl Default for ReserveConfig {
             query_answers: 3,
             containment_retries: 3,
             budget_reasons: 4,
-            upstream_reasons: 2,
+            upstream_reasons: 4,
             further_starts: 2,
             providers: 1,
             recovery_pass: 4,
@@ -259,6 +259,10 @@ impl Ledger {
             | OpReconciled { op, .. }
             | OpAcknowledged { op, .. }
             | OpQueryAnswer { op, .. } => Payer::Op(*op),
+            // Section 5: a hold release is written with the dispatch of the
+            // approved operation, from that operation's allowance (its
+            // "one hold release").
+            RecoveryReleased { op, .. } => Payer::Op(*op),
             // One per instance, paid by its launch; one per provider in an
             // epoch, paid by the start's share.
             AdapterViolation {
@@ -310,6 +314,23 @@ impl Ledger {
             | OverridesChanged { .. }
             | BudgetCap { .. }
             | BudgetSession { .. } => Payer::Admission,
+            // Section 3.10: a budget count, and the day's record with the
+            // first of a day, are paid for when due, from free space (row
+            // B1 refuses `capacity` if they cannot be); a count step R1
+            // resumes is paid for by the start's share.
+            BudgetCount { resumed: true, .. } => Payer::Start,
+            BudgetCount { .. } | BudgetDay { .. } => Payer::Admission,
+            // A refusal in a turn is paid for by the turn's allowance, and
+            // outside a turn by the launch's: one for each reason.
+            BudgetRefused { turn: Some(t), .. } | UpstreamRefused { turn: Some(t), .. } => {
+                Payer::Turn(*t)
+            }
+            BudgetRefused {
+                session, instance, ..
+            }
+            | UpstreamRefused {
+                session, instance, ..
+            } => Payer::Launch(*session, *instance),
         }
     }
 

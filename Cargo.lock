@@ -128,7 +128,6 @@ dependencies = [
  "mitzo-relay",
  "mitzo-session-harness",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -174,6 +173,7 @@ version = "0.0.0"
 dependencies = [
  "mitzo-harness",
  "mitzo-journal",
+ "mitzo-relay-control",
  "ring",
  "serde",
  "serde_json",

@@ -15,7 +15,7 @@
 #
 # Rows (each prints PASS or FAIL with what it saw):
 #   - a turn through the relay, then end of input: exit 0, quiesced;
-#   - an interrupt while `sleep 30` runs: the call is reported uncertain, the
+#   - an interrupt while `sleep 20` runs: the call is reported uncertain, the
 #     turn interrupted, and the same process runs the next prompt;
 #   - a steer while `sleep 3` runs: the steer reaches the model; the row says
 #     whether Claude Code folded it into the turn or started another.

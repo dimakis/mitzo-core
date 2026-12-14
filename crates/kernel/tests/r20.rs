@@ -14,10 +14,10 @@ use mitzo_kernel::fake::BackendCall;
 use mitzo_kernel::ids::{InstanceNo, ProviderName, SessionId, TurnId};
 use mitzo_kernel::op::{CancelCause, OpState, Origin, TurnEndReason, TurnState, UnknownReason};
 use mitzo_kernel::ports::{
-    ContainOutcome, Decision, DenyCode, Dest, HarnessAction, HarnessEvent, ProviderMsg,
+    ContainOutcome, DenyCode, Dest, HarnessAction, HarnessEvent, ProviderMsg,
 };
 use mitzo_kernel::record::{
-    Digest, PendingLaunch, PendingSeed, Setter, StartKind, StopCause, UnavailableReason,
+    Digest, Mode, PendingLaunch, PendingSeed, Setter, StartKind, StopCause, UnavailableReason,
 };
 use mitzo_kernel::state::SessionState;
 use mitzo_kernel::{Answer, Caller, Record, Refusal};
@@ -734,7 +734,7 @@ fn row_1a_no_running_turn_comes_before_unknown_tool_and_the_approval_limit_needs
         }
     )));
     rig.turn(s, "x");
-    rig.policy.set("Bash", Decision::Ask);
+    rig.set_mode(s, Mode::Agent);
     for i in 0..4 {
         rig.hook(s, &format!("c{}", i + 1), "Bash");
     }
@@ -772,9 +772,8 @@ fn row_t4_with_interrupt_stops_tools_off_a_cancel_with_a_tool_in_flight_stops_th
     let s = rig.open_ready();
     rig.connect();
     let t = rig.turn(s, "x");
-    rig.policy.set("Read", Decision::Ask);
     rig.hook(s, "c1", "Bash");
-    rig.hook(s, "pending", "Read");
+    rig.inband(s, "pending", "publish");
     rig.transport.clear();
     receipt(rig.cancel(s, t));
     // One step: turn.cancelling with session.stopping {interrupt_cannot_stop}.
@@ -866,8 +865,7 @@ fn containment_that_cannot_tell_membership_records_membership_unknown() {
 #[test]
 fn every_cancelled_operation_carries_a_value_from_its_own_list() {
     let (mut rig, s, t) = ready();
-    rig.policy.set("Read", Decision::Ask);
-    rig.hook(s, "pending", "Read");
+    rig.inband(s, "pending", "publish");
     rig.full(Dest::Harness, true);
     rig.hook(s, "queued", "Bash");
     receipt(rig.cancel(s, t));

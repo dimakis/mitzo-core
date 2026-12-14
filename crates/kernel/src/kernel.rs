@@ -6,6 +6,9 @@
 //! a port. A failed commit acts on nothing.
 
 mod flow;
+mod relay;
+
+pub use relay::{Clock, RelayLink};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
@@ -22,8 +25,8 @@ use crate::op::{
     ConnectionId, OpId, OpKind, OpState, ReportKind, TurnEndReason, TurnState, UnknownReason,
 };
 use crate::ports::{
-    Account, Backend, ContainOutcome, Manifest, Policy, RandomSource, SelfTestReport, StepObserver,
-    ToolSpec, Transport,
+    Account, Backend, ContainOutcome, Manifest, RandomSource, SelfTestReport, StepObserver,
+    Transport,
 };
 use crate::record::{
     Admitted, Digest, Opener, Receipt, Record, Step, StopCause, UnavailableReason, Unit,
@@ -55,9 +58,6 @@ pub struct Config {
     pub max_id_draws: u32,
     /// Row S3: how long a launch may take, in milliseconds.
     pub launch_deadline_ms: u64,
-    /// The launch manifest's tool table: every tool's kind and class
-    /// (sections 3.11 and 4.6). A tool it does not name is refused (row 1a).
-    pub tools: BTreeMap<ToolName, ToolSpec>,
     /// The fixed set of providers (section 1).
     pub providers: BTreeSet<ProviderName>,
     /// Rows 12 and 13: how long a provider has, in milliseconds.
@@ -77,20 +77,25 @@ pub struct Config {
     /// Section 3.8: how long a turn begun by row T10 may take to be reported
     /// started for its steer (row T10a), in milliseconds.
     pub steer_deadline_ms: u64,
+    /// Section 4.3 (rows B1 and R1): a count is written each time it
+    /// reaches a multiple of this many requests, and resumes this many past
+    /// its last written value after a start. At least 1.
+    pub budget_interval: u64,
+    /// Section 4.3: the installation's time zone, as minutes east of UTC.
+    /// The accounting day is a calendar day there.
+    pub utc_offset_minutes: i32,
 }
 
 /// The ports a kernel is started with.
 pub struct Ports {
     /// Runs and contains sessions.
-    pub backend: Box<dyn Backend>,
+    pub backend: Box<dyn Backend + Send>,
     /// Told of every durable step.
-    pub observer: Box<dyn StepObserver>,
+    pub observer: Box<dyn StepObserver + Send>,
     /// Carries actions out of the send gates.
-    pub transport: Box<dyn Transport>,
-    /// The policy table.
-    pub policy: Box<dyn Policy>,
+    pub transport: Box<dyn Transport + Send>,
     /// Draws input identifiers (section 2, "Turn ID").
-    pub random: Box<dyn RandomSource>,
+    pub random: Box<dyn RandomSource + Send>,
 }
 
 impl fmt::Debug for Ports {
@@ -187,11 +192,10 @@ pub struct Kernel<S: Storage> {
     log: KernelLog<S>,
     state: State,
     epoch: Epoch,
-    backend: Box<dyn Backend>,
-    observer: Box<dyn StepObserver>,
-    transport: Box<dyn Transport>,
-    policy: Box<dyn Policy>,
-    random: Box<dyn RandomSource>,
+    backend: Box<dyn Backend + Send>,
+    observer: Box<dyn StepObserver + Send>,
+    transport: Box<dyn Transport + Send>,
+    random: Box<dyn RandomSource + Send>,
     /// The clock of the newest step, for records written as an action
     /// leaves the gate (`steer.written`).
     last_now: u64,
@@ -229,6 +233,9 @@ pub struct Kernel<S: Storage> {
     connected: BTreeMap<ProviderName, ConnectionId>,
     /// The connection each invoke left on (row 13).
     sent_on: BTreeMap<OpId, ConnectionId>,
+    /// Section 4.3: the budget counts, kept in memory and written every
+    /// `budget_interval` requests.
+    budget: relay::Counts,
     _lock: DataDirLock,
 }
 
@@ -256,7 +263,6 @@ impl<S: Storage + Clone> Kernel<S> {
             mut backend,
             observer,
             transport,
-            policy,
             random,
         } = ports;
         // Section 3.10: every charge includes a step's framing for this owner.
@@ -292,7 +298,6 @@ impl<S: Storage + Clone> Kernel<S> {
             backend,
             observer,
             transport,
-            policy,
             random,
             command_id: None,
             last_now: now,
@@ -310,6 +315,7 @@ impl<S: Storage + Clone> Kernel<S> {
             last_started: BTreeMap::new(),
             started_inputs: BTreeMap::new(),
             sent_on: BTreeMap::new(),
+            budget: relay::Counts::default(),
             _lock: lock,
         };
         for d in start {
@@ -329,7 +335,10 @@ impl<S: Storage + Clone> Kernel<S> {
         if let Err(e) = kernel.commit(vec![Record::KernelStarted { epoch }], now) {
             return Err(StartError::StorageFailed(format!("epoch write: {e:?}")));
         }
-        let self_test = match kernel.recover_sessions(now) {
+        let recovered = kernel
+            .recover_sessions(now)
+            .and_then(|report| kernel.resume_counts(now).map(|()| report));
+        let self_test = match recovered {
             Ok(report) => report,
             Err(Refusal::StorageFailed) => {
                 return Err(StartError::StorageFailed(
@@ -684,6 +693,16 @@ impl<S: Storage> Kernel<S> {
                 return Err(Refusal::Stale);
             }
         }
+        // Section 3.11 (`POL-override`): an override list that names a tool
+        // the manifest's table does not let an override name does not fit a
+        // grant. It reads the session's manifest, so it is decided only after
+        // the caller's authority and the session's revision (steps 3 to 6),
+        // and tells nothing about a session to a caller that may not name it
+        // (CEN-61413530DDD7). Interim, see r21 question: the note gives no
+        // code of its own for it; it is `invalid`.
+        if !self.overrides_fit(&env.command) {
+            return Err(Refusal::Invalid);
+        }
         // Rule `EV-command-id`: from here every step this command writes
         // carries its ID.
         self.command_id = Some(env.id.clone());
@@ -704,8 +723,8 @@ impl<S: Storage> Kernel<S> {
             subject,
         };
         let plan = match &env.command {
-            Command::SessionOpen { config } => {
-                return self.open_session(config, admitted, now);
+            Command::SessionOpen { config, opened_for } => {
+                return self.open_session(caller, config, *opened_for, admitted, now);
             }
             Command::SubmitTurn { .. }
             | Command::SteerTurn { .. }
@@ -764,7 +783,24 @@ impl<S: Storage> Kernel<S> {
                     operation: Some(_), ..
                 },
             ) => Err(Refusal::Invalid),
+            // Section 3.5, rule 4: the owner's open never carries
+            // `opened_for` (`invalid`); a provider opens a session only for
+            // an operation it serves (rules 3 and 4).
+            (
+                Caller::Owner,
+                Command::SessionOpen {
+                    opened_for: Some(_),
+                    ..
+                },
+            ) => Err(Refusal::Invalid),
             (Caller::Owner, _) => Ok(()),
+            (
+                Caller::Provider(_),
+                Command::SessionOpen {
+                    opened_for: Some(_),
+                    ..
+                },
+            ) => Ok(()),
             // Row T9 and rule `ROLE-send`: a service steers as itself, and
             // never names an operation; a provider may.
             (
@@ -824,7 +860,7 @@ impl<S: Storage> Kernel<S> {
             }
             // Everything else from a service or a provider, including a
             // provider's `session.open` with no `opened_for` (rule
-            // `OPEN-provider-only-for`; `opened_for` is not built yet).
+            // `OPEN-provider-only-for`).
             _ => Err(Refusal::Forbidden),
         }
     }
@@ -839,13 +875,55 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// Row S1, with revision 20's open: a harness kind, an account and a
-    /// model, and a budget that is always a number.
+    /// model, and a budget that is always a number. A provider's open for an
+    /// operation it serves is section 3.5's rules 3 and 5 (`OPEN-*`).
     fn open_session(
         &mut self,
+        caller: &Caller,
         config: &crate::record::SessionConfig,
+        opened_for: Option<OpId>,
         admitted: impl Fn(Admitted) -> Record,
         now: u64,
     ) -> Result<Answer, Refusal> {
+        // Rule 3 (`OPEN-one-child`): a repeat of an open that already opened
+        // its child, with the same configuration, is answered with the first
+        // open's receipt, whatever its command ID, and nothing is written.
+        // Interim, see r21 question: this is answered before step 7's state
+        // codes, as a duplicate is (steps 4 and 5).
+        if let Some(op) = opened_for
+            && let Some(child) = self.state.children.get(&op)
+        {
+            // Only the provider the operation was dispatched to opened it, so
+            // only that provider's repeat is the same open.
+            let same_provider = matches!(
+                (caller, self.state.sessions.get(&child.session).map(|c| &c.opener)),
+                (Caller::Provider(name), Some(Opener::Provider { name: by, .. })) if name == by
+            );
+            return if same_provider && child.config == config.digest() {
+                Ok(Answer::Duplicate(child.receipt.clone()))
+            } else {
+                Err(Refusal::NotApproved)
+            };
+        }
+        // The provider's authority for this open comes first, as a service's
+        // or a provider's reach does at step 3 (CEN-C65A3205285A): an open
+        // that does not match an operation it serves is `not_approved` (the
+        // code table's code, rule 3) before any other state is told. Interim,
+        // see r21 question: the note decides `not_approved` at step 7 and
+        // does not order it among step 7's codes.
+        let opener = match (caller, opened_for) {
+            (Caller::Provider(name), Some(op)) => {
+                self.check_opened_for(name, op, config)?;
+                Some((
+                    op,
+                    Opener::Provider {
+                        name: name.clone(),
+                        operation: op,
+                    },
+                ))
+            }
+            _ => None,
+        };
         // Step 7, in the code table's order (rule `CMD-codes`).
         if self.state.self_test != Some((self.epoch, true)) {
             return Err(Refusal::SelfTest);
@@ -854,10 +932,18 @@ impl<S: Storage> Kernel<S> {
             return Err(Refusal::HarnessNotAdmitted);
         };
         self.check_account(&manifest, &config.account, &config.model)?;
-        // Step 9: budget, reservation, capacity, in that order.
-        // Interim, see r21 question: the daily cap's room is the budget
-        // slice's; a session budget of zero has no room.
-        if config.budget == 0 {
+        // Step 8, rule 5 (`OPEN-grant`): the opening operation's session must
+        // still hold its grant.
+        let opener = match opener {
+            Some((op, opener)) => {
+                self.check_parent_grant(op, now)?;
+                opener
+            }
+            None => Opener::Owner,
+        };
+        // Step 9: budget, reservation, capacity, in that order. Row S1: the
+        // session's budget and the daily cap have room (section 4.3).
+        if config.budget == 0 || !self.cap_has_room(now) {
             return Err(Refusal::Budget);
         }
         let session = self.state.next_session();
@@ -867,10 +953,10 @@ impl<S: Storage> Kernel<S> {
             session,
             instance,
             backend: backend.clone(),
-            manifest: manifest.digest,
+            manifest: manifest.digest(),
             launch,
             instructions: config.instructions,
-            opener: Some(Opener::Owner),
+            opener: Some(opener.clone()),
             config: Some(Box::new(config.clone())),
             launched: None,
         };
@@ -911,6 +997,90 @@ impl<S: Storage> Kernel<S> {
         Ok(Answer::Admitted(receipt))
     }
 
+    /// Section 3.5, rule 3: a provider's open names an operation of a tool
+    /// marked "opens a session" (`OPEN-always-asks`), that the owner
+    /// approved, that was dispatched to this provider and is still in flight,
+    /// whose arguments are this open's configuration (`OPEN-config`), and
+    /// that has opened no session yet (`OPEN-one-child`); anything else is
+    /// `not_approved`. Rule 5 is [`check_parent_grant`](Self::check_parent_grant).
+    fn check_opened_for(
+        &self,
+        provider: &ProviderName,
+        op: OpId,
+        config: &crate::record::SessionConfig,
+    ) -> Result<(), Refusal> {
+        let o = self.state.ops.get(&op).ok_or(Refusal::NotApproved)?;
+        let opens = self
+            .tool_spec(o.session, &o.tool)
+            .is_some_and(|t| t.opens_session());
+        let matches = opens
+            && o.approved
+            && o.state == OpState::Dispatching
+            && o.provider.as_ref() == Some(provider)
+            && crate::record::SessionConfig::digest_of_args(&o.args) == Some(config.digest())
+            && !self.state.children.contains_key(&op);
+        if !matches {
+            return Err(Refusal::NotApproved);
+        }
+        Ok(())
+    }
+
+    /// Section 3.5, rule 5 (`OPEN-grant`, step 8): the session of the
+    /// operation an open is for must still hold its grant.
+    fn check_parent_grant(&self, op: OpId, now: u64) -> Result<(), Refusal> {
+        let parent = self
+            .state
+            .ops
+            .get(&op)
+            .and_then(|o| self.state.sessions.get(&o.session))
+            .ok_or(Refusal::NotApproved)?;
+        if parent.revoked || parent.grant_expiry.is_some_and(|e| now >= e) {
+            return Err(Refusal::Revoked);
+        }
+        Ok(())
+    }
+
+    /// The admitted manifest a session was launched under: the one for its
+    /// harness kind whose digest its `session.opening` recorded. A session
+    /// whose manifest is no longer admitted has none, and so no tools and no
+    /// capabilities.
+    pub(crate) fn manifest_of(&self, sid: SessionId) -> Option<&Manifest> {
+        let s = self.state.sessions.get(&sid)?;
+        self.cfg
+            .manifests
+            .get(&s.harness)
+            .filter(|m| m.digest() == s.manifest)
+    }
+
+    /// A tool's entry in a session's manifest (row 1a: none is
+    /// `unknown_tool`).
+    pub(crate) fn tool_spec(
+        &self,
+        sid: SessionId,
+        tool: &ToolName,
+    ) -> Option<crate::policy::ToolSpec> {
+        self.manifest_of(sid)?.tools().get(tool).cloned()
+    }
+
+    /// Step 2 for a grant's overrides (section 3.11, `POL-override`): named
+    /// Mitzo tools of the manifest's table, never native and never marked
+    /// "always asks". An open's manifest is the one its harness kind
+    /// selects; when there is none, step 7 refuses it.
+    fn overrides_fit(&self, cmd: &Command) -> bool {
+        match cmd {
+            Command::SessionOpen { config, .. } => self
+                .cfg
+                .manifests
+                .get(&config.harness)
+                .is_none_or(|m| crate::policy::overrides_valid(m.tools(), &config.overrides)),
+            Command::SetOverrides { session, tools, .. } => match self.manifest_of(*session) {
+                Some(m) => crate::policy::overrides_valid(m.tools(), tools),
+                None => tools.is_empty(),
+            },
+            _ => true,
+        }
+    }
+
     /// Revision 20, "What an open names": the account must be enrolled and
     /// unexpired, of a kind the manifest allows, and the model on that
     /// kind's list.
@@ -926,7 +1096,7 @@ impl<S: Storage> Kernel<S> {
         if a.expired {
             return Err(Refusal::AccountExpired);
         }
-        let Some(models) = manifest.accounts.get(&a.kind) else {
+        let Some(models) = manifest.accounts().get(&a.kind) else {
             return Err(Refusal::AccountKindNotAllowed);
         };
         if !models.contains(model) {
@@ -1265,6 +1435,7 @@ impl<S: Storage> Kernel<S> {
                 self.state.apply_step(&self.cfg.reserve, pos, &step);
                 self.observer.durable(pos, &step);
                 self.forget_finished(&step);
+                self.prune_launches();
                 Ok(pos)
             }
             Err(CommitError::Capacity) => Err(Refusal::Capacity),

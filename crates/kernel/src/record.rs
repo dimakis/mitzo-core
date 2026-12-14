@@ -208,6 +208,35 @@ impl ContentKind {
     }
 }
 
+/// Row B3 and section 3.12: why `relay.upstream_refused` was written. A
+/// closed list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpstreamReason {
+    /// The upstream answered that the credential is not valid (HTTP 401).
+    CredentialRefused,
+    /// Valid, and not allowed this (HTTP 403).
+    PermissionRefused,
+    /// The account's usage limit, with when it resets if the upstream said.
+    LimitReached,
+    /// The relay's own expiry check; nothing was sent. Once in a launch.
+    CredentialExpired,
+}
+
+/// Rows B2 and B3: what a refusal record is deduplicated by: the turn that
+/// was running, or, outside a turn, the launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RefusalScope {
+    /// Once for each reason in this turn.
+    Turn(TurnId),
+    /// Once for each reason in this launch.
+    Launch(InstanceNo),
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 /// The unit a budget counts in (section 4.3). Version 1 has one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -222,12 +251,14 @@ pub enum Unit {
 pub enum Opener {
     /// The owner, directly.
     Owner,
-    /// A provider serving an approved operation (section 3.5, rule 3).
+    /// A provider serving an approved operation (section 3.5, rule 3): the
+    /// opener, and the operation it was opened for (`opened_for`), which
+    /// records the child against the operation.
     Provider {
         /// The provider's configured name.
         name: ProviderName,
         /// The operation it was opened for.
-        operation: String,
+        operation: OpId,
     },
 }
 
@@ -483,7 +514,8 @@ pub enum Record {
         policy: PolicyRevision,
     },
     /// The session's grant was revoked, by the owner or by its own expiry.
-    #[serde(rename = "session.grant_revoked")]
+    /// Named as section 3.12's event list names it.
+    #[serde(rename = "grant.revoked")]
     GrantRevoked {
         /// The session.
         session: SessionId,
@@ -510,6 +542,76 @@ pub enum Record {
         /// Its unit.
         unit: Unit,
     },
+    /// Row B1 and step R1: a written budget count. Row B1 writes one, for a
+    /// session, when the session's or the day's count reaches a multiple of
+    /// the configured interval; step R1 writes each resumed count, the
+    /// day's with no session. Interim, see r21 question: one record type for
+    /// both counts, and the day's resumed count as a `budget.count` with no
+    /// session.
+    #[serde(rename = "budget.count")]
+    BudgetCount {
+        /// The session, for a session's count.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        /// The accounting day, `YYYY-MM-DD`.
+        day: String,
+        /// The session's count.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_count: Option<u64>,
+        /// The day's count.
+        day_count: u64,
+        /// Its unit.
+        unit: Unit,
+        /// Step R1: a resumed count, paid for by the start's reserve.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resumed: bool,
+    },
+    /// Row B4: a new accounting day, with the day before's last count.
+    #[serde(rename = "budget.day")]
+    BudgetDay {
+        /// The new day, `YYYY-MM-DD`.
+        day: String,
+        /// The day before's last count.
+        previous_count: u64,
+        /// Its unit.
+        unit: Unit,
+    },
+    /// Row B2: a relay request refused, once for each reason in a turn, and
+    /// outside a turn once for each reason in a launch.
+    #[serde(rename = "budget.refused")]
+    BudgetRefused {
+        /// The session.
+        session: SessionId,
+        /// The launch whose relay asked.
+        instance: InstanceNo,
+        /// The turn running when it asked, if one was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<TurnId>,
+        /// Why.
+        reason: mitzo_relay_control::NoReason,
+        /// Its unit.
+        unit: Unit,
+    },
+    /// Row B3: the upstream refused the model credential, the account's
+    /// limit was reached, or the relay found the credential expired. Once
+    /// for each reason in a turn, and outside a turn once for each reason
+    /// in a launch; `credential_expired` once in a launch.
+    #[serde(rename = "relay.upstream_refused")]
+    UpstreamRefused {
+        /// The session.
+        session: SessionId,
+        /// The launch whose relay reported it.
+        instance: InstanceNo,
+        /// The turn running when it was reported, if one was and the reason
+        /// is counted by turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<TurnId>,
+        /// Why.
+        reason: UpstreamReason,
+        /// Section 3.12: when the limit resets, only with `limit_reached`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
+    },
 
     /// Row 1: a proposal was recorded.
     #[serde(rename = "op.proposed")]
@@ -534,6 +636,11 @@ pub enum Record {
         digest: Digest,
         /// The policy revision it is decided under.
         policy: PolicyRevision,
+        /// Section 5: whether its tool is effectful for the recovery hold,
+        /// by the manifest in force when it was proposed, so a later
+        /// manifest cannot change whether it can be at risk.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held: Option<bool>,
     },
     /// Rows 3 and 3a.
     #[serde(rename = "op.awaiting_approval")]
@@ -546,9 +653,14 @@ pub enum Record {
         approval: ApprovalId,
         /// When it expires (row 9).
         expiry: u64,
-        /// The at-risk operations shown with it (row 3a; section 5).
+        /// The at-risk operations shown with it (row 3a; section 5): the
+        /// newest that fit the record bound.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         shown: Vec<OpId>,
+        /// Row 3a: how many more at-risk operations are not yet covered than
+        /// are shown. An approval releases them all (section 5).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: u64,
     },
     /// Rows 4 and 6: the durable dispatch record.
     #[serde(rename = "op.dispatching")]
@@ -604,6 +716,11 @@ pub enum Record {
         session: SessionId,
         /// The result, bounded.
         result: BoundedResult,
+        /// Row 12: the result was returned on the calling instance's open
+        /// in-band call. Without it the result was recorded only, and was
+        /// never delivered to the harness (section 5, case (d)).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        returned: bool,
     },
     /// Rows 12 and 15.
     #[serde(rename = "op.failed")]
@@ -614,6 +731,9 @@ pub enum Record {
         session: SessionId,
         /// The result, bounded.
         result: BoundedResult,
+        /// Row 12: as for `op.completed`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        returned: bool,
         /// Row 12 (revision 20): the provider said it never applied the
         /// operation, on the strength of a durable no-apply record.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -674,6 +794,20 @@ pub enum Record {
         session: SessionId,
         /// The provider's answer.
         answer: QueryAnswer,
+    },
+    /// Section 5 and row 6: a release of the recovery hold, written in the
+    /// same durable step as the dispatch of the approved operation. It covers
+    /// every at-risk operation whose at-risk position is at or before
+    /// `up_to`, the position the approval was raised at (section 3.12,
+    /// `session.recovery_released {op, up_to}`).
+    #[serde(rename = "session.recovery_released")]
+    RecoveryReleased {
+        /// The session.
+        session: SessionId,
+        /// The operation whose approval released it.
+        op: OpId,
+        /// The position the approval was raised at.
+        up_to: Position,
     },
     /// Section 3.7: a harness instance broke the protocol. Once per
     /// instance; later ones are counted in memory.
@@ -873,6 +1007,32 @@ pub struct SessionConfig {
     /// The grant's own expiry, in milliseconds since the Unix epoch.
     #[serde(default)]
     pub grant_expiry: Option<u64>,
+    /// The grant's write roots, resolved (section 4.6, "Roots"): a file edit
+    /// inside them is `POL-N-edit-inside`, outside them `POL-N-edit-outside`
+    /// (section 3.11). None means every edit is outside.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub write_roots: BTreeSet<String>,
+}
+
+impl SessionConfig {
+    /// Section 3.5, rule 3: the digest of a configuration, from its
+    /// canonical encoding, so that an open and the arguments of the
+    /// operation it was opened for compare equal exactly when they name the
+    /// same configuration.
+    pub fn digest(&self) -> Digest {
+        let value =
+            serde_json::to_value(self).unwrap_or_else(|e| unreachable!("a config encodes: {e}"));
+        Digest::of(value.to_string().as_bytes())
+    }
+
+    /// Rule 1: an operation's arguments, read as the configuration they
+    /// are. Arguments that are not a configuration have no digest, and match
+    /// no open.
+    pub fn digest_of_args(args: &serde_json::Value) -> Option<Digest> {
+        serde_json::from_value::<Self>(args.clone())
+            .ok()
+            .map(|c| c.digest())
+    }
 }
 
 /// Rule `START-kind`: how the next instance starts.
@@ -1000,7 +1160,9 @@ impl Record {
             KernelStarted { .. }
             | SelfTest { .. }
             | BudgetCap { .. }
+            | BudgetDay { .. }
             | ProviderViolation { .. } => None,
+            BudgetCount { session, .. } => *session,
             CommandAdmitted { scope, .. } => match scope {
                 Scope::Installation => None,
                 Scope::Session(s) => Some(*s),
@@ -1020,6 +1182,8 @@ impl Record {
             | OverridesChanged { session, .. }
             | GrantRevoked { session, .. }
             | BudgetSession { session, .. }
+            | BudgetRefused { session, .. }
+            | UpstreamRefused { session, .. }
             | OpProposed { session, .. }
             | OpAwaitingApproval { session, .. }
             | OpDispatching { session, .. }
@@ -1032,6 +1196,7 @@ impl Record {
             | OpReconciled { session, .. }
             | OpAcknowledged { session, .. }
             | OpQueryAnswer { session, .. }
+            | RecoveryReleased { session, .. }
             | AdapterViolation { session, .. }
             | TurnStarted { session, .. }
             | TurnCancelling { session, .. }

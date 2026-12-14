@@ -149,7 +149,7 @@ impl<S: Storage> Kernel<S> {
         let manifest = self.cfg.manifests.get(&s.harness).cloned();
         let across = manifest
             .as_ref()
-            .is_some_and(|m| m.capabilities.resume_across_accounts);
+            .is_some_and(|m| m.capabilities().resume_across_accounts);
         let kind = match &pending.start {
             Some((k, _)) => *k,
             // A changed account with no start kind named is a fresh start.
@@ -208,7 +208,9 @@ impl<S: Storage> Kernel<S> {
         if content > self.cfg.reserve.content_limit {
             return Err(Refusal::Limit);
         }
-        if s.budget == 0 {
+        // Row S8: the session's budget and the daily cap have room (section
+        // 4.3).
+        if self.budget.session(sid) >= s.budget || !self.cap_has_room(now) {
             return Err(Refusal::Budget);
         }
         // Step 10: one value for the whole input, drawn at its last part, the
@@ -246,7 +248,7 @@ impl<S: Storage> Kernel<S> {
             session: sid,
             instance,
             backend: self.backend.kind().to_owned(),
-            manifest: manifest.digest,
+            manifest: manifest.digest(),
             launch: launch.clone(),
             instructions: s.instructions,
             opener: None,
