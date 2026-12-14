@@ -39,6 +39,7 @@
 //! follow in later slices. Row S10 is reserved by the note and is not built.
 
 pub mod admission;
+pub mod budget;
 pub mod fake;
 pub mod gate;
 pub mod ids;
@@ -53,7 +54,7 @@ pub mod state;
 
 pub use admission::{Answer, Caller, Command, CommandEnvelope, Refusal};
 pub use kernel::{
-    ANSWERED_BOUND, Config, DIAGNOSTICS_BOUND, Diagnostic, Kernel, Ports, REASON_BOUND, StartError,
-    StartReport,
+    ANSWERED_BOUND, Clock, Config, DIAGNOSTICS_BOUND, Diagnostic, Kernel, Ports, REASON_BOUND,
+    RelayLink, StartError, StartReport,
 };
 pub use record::{Record, Scope, Step};

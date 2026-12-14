@@ -72,7 +72,7 @@ fn deny_code(r: DenyReason) -> DenyCode {
 impl<S: Storage> Kernel<S> {
     // ---- The send gate ---------------------------------------------------
 
-    fn gate_open(&self, sid: SessionId) -> bool {
+    pub(super) fn gate_open(&self, sid: SessionId) -> bool {
         self.gates.get(&sid).is_some_and(|g| g.is_open())
     }
 
