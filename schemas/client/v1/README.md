@@ -14,12 +14,19 @@ background services (timers, pull-request triggers, pipelines).
 | `event-methods.schema.json` | `event.read`, `event.subscribe` and `event.unsubscribe`: params, results, the notifications `event.batch`, `event.end` and `kernel.failing`, and the refusal carried as a JSON-RPC error's data |
 | `caller.schema.json` | `caller.authenticate`, the first request on a connection: params, result, and the caller refusal |
 | `command.schema.json` | `command`: the envelope and the closed list of sixteen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
+| `examples/` | Accepted and refused samples of every command (`commands.json`) and of `caller.authenticate` (`caller.json`), each refused one with its reason |
 
-The Rust crate `crates/client-events` implements the same wire; it is
-proposed in its own pull request. Until a test that reads these files lands
-with it, nothing in CI checks the two against each other. The lists here
-were checked by hand, by validating the crate's recorded events against
-these schemas.
+**What implements this, and what checks it.** The Rust crate
+`crates/client-events` implements the event half as revision 19 and #35
+stated it. It does not yet follow this directory's revision 20 changes or
+its identifier forms (for example, it still emits `credential_rejected`, no
+`not_applied`, no `steer.discarded` cause, and identifiers such as `t-1`).
+A pull request that brings it into line follows this one. Until then, the
+crate's events do not all validate against these schemas.
+`examples/` holds accepted and refused samples of every command and of
+caller authentication. They were validated against these schemas with a
+draft 2020-12 validator, and the transport crate's tests decode each one
+(`crates/client-transport`).
 
 ## An event
 
@@ -44,10 +51,14 @@ these schemas.
 - `session` and `session_revision` are present exactly on session-scoped
   events. The revision is the session's revision after the step. A command
   about the session names the revision it expects.
-- `command_id` is on every event that a command's step wrote. A caller that
-  lost the kernel's answer learns from it whether its command was admitted,
-  without sending the command again. Sending it again would admit it if the
-  first attempt never arrived.
+- `command_id` is on every event that a command's step wrote. It names the
+  command but not who sent it. Command IDs are unique per caller, not across
+  callers (the kernel keys them by caller, scope and ID). So the owner and a
+  service may each use `x1` in the same session, and an event's `command_id`
+  alone does not tell one caller that its own command was admitted. A caller
+  that lost the kernel's answer sends the same command again with the same
+  ID. If the first attempt was admitted, the kernel returns its original
+  receipt; if it never arrived, this attempt is decided now.
 - An event is delivered only after its record is durable.
 
 ## Identifiers
@@ -108,9 +119,13 @@ text of prompts, steers and `fresh` seeds. It lives **only** in a
 | `provider:<name>` | Nothing. A read or subscribe is refused `forbidden`. |
 | An agent session | Nothing. It has no client connection. |
 
-- **One name, one caller.** A configured name is one caller, which may
-  hold both roles: `service:x` and `provider:x` are the same caller `x`.
-  That is why a service serves the sessions its own provider side opened.
+- **One name, two roles.** Services and providers share one namespace of
+  configured names, and a name may hold both roles. For reading, the name
+  decides: `service:x` serves the sessions that `provider:x` opened. For
+  everything else, the role is part of who is calling. `service:x` and
+  `provider:x` each have their own credential and connection, and each has
+  its own command IDs, because the kernel keys IDs by caller and role
+  (`caller.schema.json`).
 - **Scope decides, not group.** Who may read an event follows its scope in
   `x-mitzo-event-table`. `adapter.protocol_violation` is in the
   `installation` group but has session scope: it names a harness instance,
@@ -251,9 +266,10 @@ closed list of sixteen, each with its own members:
   one up.
 - **Which role may send what** is section 3.5's role table. Anything else
   from a role is refused `forbidden`.
-- **The command ID** is the caller's, unique in its scope: the session, for
-  a command about a session; the installation, for `session.open` and
-  `budget.set_cap`. The kernel never forgets one in version 1.
+- **The command ID** is the caller's, unique for that caller in its scope:
+  the session, for a command about a session; the installation, for
+  `session.open` and `budget.set_cap`. Two callers' IDs never collide, so
+  each caller keeps its own. The kernel never forgets one in version 1.
 - **The result** is `{answer: "admitted", receipt}` the first time,
   `{answer: "duplicate", receipt}` with the original receipt for the same
   ID and payload again, and `{answer: "no_effect"}` when the command would
@@ -274,7 +290,7 @@ closed list of sixteen, each with its own members:
 Revision 20 states every list in section 3.12's table of reasons. Revision 19
 named only some of them. This schema enumerated the rest from the transition
 table's rows, and revision 20 adopted them after checking each value against
-the row that writes it. Revision 20 also changed five things, all of which
+the row that writes it. Revision 20 also made these changes, all of which
 this schema follows:
 
 - `relay.upstream_refused` has four reasons: `credential_refused`,
@@ -297,9 +313,6 @@ revision 20 adopts them: `session.mode_changed`,
 `kernel.started`, `kernel.self_test`, `storage.threshold`,
 `store.rotated`, `provider.protocol_violation` and `turn.content`. The
 recovery event uses section 5's record name, `session.recovery_released`.
-
-Command refusal codes (revision 20, section 3.5) belong with the client
-command schemas, which are not in this directory yet.
 
 The command lists follow kernel note revision 20, which spells them out: the
 refusal codes are section 3.5's code table, in its order, and the methods and
