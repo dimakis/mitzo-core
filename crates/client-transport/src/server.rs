@@ -138,16 +138,25 @@ struct SubHandle {
     stop: Arc<AtomicBool>,
 }
 
+/// A connection's revocation gate. [`Server::revoke_credential`] sets
+/// `revoked` first, then takes `running`'s write side, which waits for a
+/// request in progress. A request takes `running`'s read side and only then
+/// reads `revoked`, so a request that starts after a revocation began is
+/// refused, and one already running finishes before the revocation returns.
+#[derive(Debug, Default)]
+struct Gate {
+    revoked: AtomicBool,
+    running: RwLock<()>,
+}
+
 #[derive(Debug)]
 struct Conn {
     /// A clone used to close the connection from outside its thread.
     control: UnixStream,
     writer: Arc<Writer>,
     credential: Option<CredentialKey>,
-    /// Set by [`Server::revoke_credential`]. A request holds the read side
-    /// while it runs, so once the revocation holds the write side no
-    /// request of this connection is running or can start.
-    revoked: Arc<RwLock<bool>>,
+    /// The connection's revocation gate.
+    revoked: Arc<Gate>,
     subs: HashMap<GeneralId, SubHandle>,
     next_sub: u64,
 }
@@ -257,7 +266,12 @@ impl Server {
             ));
         }
         let listener = UnixListener::bind(path)?;
-        if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        // The accept loop polls; a listener that cannot be made non-blocking
+        // would accept nothing, so that fails here, where the caller can act.
+        let ready = listener
+            .set_nonblocking(true)
+            .and_then(|()| std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)));
+        if let Err(e) = ready {
             if let Err(r) = std::fs::remove_file(path) {
                 self.inner
                     .report("listen", "socket_remove_failed", 0, r.to_string());
@@ -307,26 +321,30 @@ impl Server {
     /// none can start: a request still buffered or queued on the socket is
     /// refused `unauthenticated`, never handed to the service.
     pub fn revoke_credential(&self, key: CredentialKey) {
-        let hit: Vec<(u64, Arc<RwLock<bool>>, UnixStream)> = {
+        let hit: Vec<(u64, Arc<Gate>, UnixStream)> = {
             let conns = lock(&self.inner.conns);
             conns
                 .iter()
                 .filter(|(_, c)| c.credential == Some(key))
-                .filter_map(|(id, c)| match c.control.try_clone() {
-                    Ok(s) => Some((*id, Arc::clone(&c.revoked), s)),
-                    Err(e) => {
-                        // Still revoked below through the gate; only the
-                        // close is lost, and the next read ends it anyway.
-                        self.inner
-                            .report("revoke", "control_clone_failed", *id, e.to_string());
-                        None
+                .filter_map(|(id, c)| {
+                    // Refused from now on, before waiting for what runs.
+                    c.revoked.revoked.store(true, Ordering::SeqCst);
+                    match c.control.try_clone() {
+                        Ok(s) => Some((*id, Arc::clone(&c.revoked), s)),
+                        Err(e) => {
+                            // Still revoked below through the gate; only the
+                            // close is lost, and the next read ends it anyway.
+                            self.inner
+                                .report("revoke", "control_clone_failed", *id, e.to_string());
+                            None
+                        }
                     }
                 })
                 .collect()
         };
         for (id, gate, control) in hit {
             // Waits for a running request of this connection to finish.
-            *gate.write().unwrap_or_else(PoisonError::into_inner) = true;
+            drop(gate.running.write().unwrap_or_else(PoisonError::into_inner));
             close_stream(&self.inner, id, &control);
         }
     }
@@ -393,13 +411,10 @@ fn to_value(v: &impl Serialize) -> Value {
     serde_json::to_value(v).unwrap_or_else(|e| unreachable!("wire types encode: {e}"))
 }
 
-/// Accepts until the server stops. The listener does not block, so the loop
+/// Accepts until the server stops. The listener does not block (`listen`
+/// made it so), so the loop
 /// sees `stopping` within one poll, whatever happened to the socket file.
 fn accept_loop(inner: &Arc<Inner>, listener: &UnixListener) {
-    if let Err(e) = listener.set_nonblocking(true) {
-        inner.report("accept", "nonblocking_failed", 0, e.to_string());
-        return;
-    }
     while !inner.stopping.load(Ordering::SeqCst) {
         let stream = match listener.accept() {
             Ok((s, _)) => s,
@@ -433,7 +448,7 @@ fn start_conn(inner: &Arc<Inner>, id: u64, stream: UnixStream) -> io::Result<()>
     let writer = Arc::new(Writer {
         stream: Mutex::new(stream.try_clone()?),
     });
-    let revoked = Arc::new(RwLock::new(false));
+    let revoked = Arc::new(Gate::default());
     // Checked, registered and spawned under the connections lock: shutdown
     // sets `stopping` and then closes every registered connection under the
     // same lock, so a connection either is refused here or is closed there,
@@ -493,8 +508,8 @@ fn end_conn(inner: &Inner, id: u64) {
 struct Session {
     id: u64,
     caller: Option<CallerName>,
-    /// The connection.s revocation gate (see [`Conn`]).
-    revoked: Arc<RwLock<bool>>,
+    /// The connection's revocation gate (see [`Gate`]).
+    revoked: Arc<Gate>,
 }
 
 fn run_conn(
@@ -502,7 +517,7 @@ fn run_conn(
     id: u64,
     stream: UnixStream,
     writer: &Arc<Writer>,
-    revoked: Arc<RwLock<bool>>,
+    revoked: Arc<Gate>,
 ) {
     let mut reader = BufReader::new(stream);
     let mut session = Session {
@@ -592,8 +607,8 @@ fn dispatch(
     // Held for the whole request: a revocation waits for it, and one that
     // has happened refuses it, even if it was already buffered.
     let gate = Arc::clone(&session.revoked);
-    let revoked = gate.read().unwrap_or_else(PoisonError::into_inner);
-    if *revoked {
+    let _running = gate.running.read().unwrap_or_else(PoisonError::into_inner);
+    if gate.revoked.load(Ordering::SeqCst) {
         return Some(caller_refusal(rid, CallerRefusalCode::Unauthenticated));
     }
     Some(match req.method.as_str() {
