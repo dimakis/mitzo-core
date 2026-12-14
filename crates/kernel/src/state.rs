@@ -1103,11 +1103,15 @@ impl State {
                 day_count,
                 ..
             } => {
-                if let (Some(sid), Some(n)) = (session, session_count)
-                    && let Some(s) = self.sessions.get_mut(sid)
-                {
-                    s.count_written = *n;
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.count_written = *session_count;
                 }
+                if let Some(d) = crate::budget::parse_day(day) {
+                    self.day = self.day.max(Some(d));
+                }
+                self.day_written = *day_count;
+            }
+            BudgetDayCount { day, day_count, .. } => {
                 if let Some(d) = crate::budget::parse_day(day) {
                     self.day = self.day.max(Some(d));
                 }

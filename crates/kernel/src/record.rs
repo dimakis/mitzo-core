@@ -554,22 +554,19 @@ pub enum Record {
         /// Its unit.
         unit: Unit,
     },
-    /// Row B1 and step R1: a written budget count. Row B1 writes one, for a
-    /// session, when the session's or the day's count reaches a multiple of
-    /// the configured interval; step R1 writes each resumed count, the
-    /// day's with no session. Interim, see r21 question: one record type for
-    /// both counts, and the day's resumed count as a `budget.count` with no
-    /// session.
+    /// Row B1 and step R1: a session's written budget count, with the day's
+    /// count as of the same step; the client event `budget.count`. Row B1
+    /// writes one when the session's or the day's count reaches a multiple
+    /// of the configured interval; step R1 writes each session's resumed
+    /// count.
     #[serde(rename = "budget.count")]
     BudgetCount {
-        /// The session, for a session's count.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session: Option<SessionId>,
+        /// The session.
+        session: SessionId,
         /// The accounting day, `YYYY-MM-DD`.
         day: String,
         /// The session's count.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        session_count: Option<u64>,
+        session_count: u64,
         /// The day's count.
         day_count: u64,
         /// Its unit.
@@ -577,6 +574,20 @@ pub enum Record {
         /// Step R1: a resumed count, paid for by the start's reserve.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         resumed: bool,
+    },
+    /// Step R1: the accounting day's resumed count for the installation,
+    /// written before any ask is answered, in the same step as each
+    /// session's resumed `budget.count`. Kernel-internal: it is not a
+    /// client event (a client sees the day's count on each session's
+    /// `budget.count`). Interim, see r21 question.
+    #[serde(rename = "budget.day_count")]
+    BudgetDayCount {
+        /// The accounting day, `YYYY-MM-DD`.
+        day: String,
+        /// The day's resumed count.
+        day_count: u64,
+        /// Its unit.
+        unit: Unit,
     },
     /// Section 3.10: the new generation's first record, and an
     /// installation event (section 3.12): the chain from the old generation.
@@ -1241,12 +1252,13 @@ impl Record {
             | SelfTest { .. }
             | BudgetCap { .. }
             | BudgetDay { .. }
+            | BudgetDayCount { .. }
             | StoreRotated { .. }
             | CarriedEpoch { .. }
             | CarriedBudget { .. }
             | ProviderViolation { .. } => None,
             CarriedAbandoned { session, .. } => Some(*session),
-            BudgetCount { session, .. } => *session,
+            BudgetCount { session, .. } => Some(*session),
             CommandAdmitted { scope, .. } => match scope {
                 Scope::Installation => None,
                 Scope::Session(s) => Some(*s),
