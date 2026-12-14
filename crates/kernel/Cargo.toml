@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+mitzo-harness = { path = "../harness" }
 mitzo-journal = { path = "../journal" }
 # SHA-256 for canonical payload digests. Already in the lockfile through the
 # relay's TLS stack, so this adds no new package.

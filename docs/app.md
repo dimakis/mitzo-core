@@ -80,9 +80,12 @@ property and not an intention.
    is still listed.*
 5. **Only a signed-in device makes the owner's commands.** A command in the
    owner's name, to the kernel or to GitHub, is forwarded as the device made
-   it, at once or not at all. There is one exception, the text of a message:
-   the gateway may hold it until the session can take it, and then chooses
-   only whether it goes as a turn or as a steer. No tool handler, service or
+   it, at once or not at all. There are two exceptions, and both only
+   delay. The text of a message: the gateway may hold it until the session
+   can take it, and then chooses only whether it goes as a turn or as a
+   steer. And a stop's commands: they wait for services to confirm the
+   hold, for no longer than a short configured time (section 4.5). No tool
+   handler, service or
    stored row of anyone else's can cause an owner's command or change one.
    *Test: drive every tool and every inbox path with hostile input, and fill
    the services' store with forged rows (an owner's message, an answer, a
@@ -108,6 +111,7 @@ phone, web ──► gateway ───(owner's role)───► kernel ◄─�
 gateway ──► orchestrator        (pipeline events by cursor; his commands)
 gateway ──► work-item service   (the owner's own reads and edits)
 gateway ──► GitHub              (the owner's merge, with his own login)
+orchestrator ──► services       (a pipeline's last stage hands one wake to the inbox)
 ```
 
 Each process has its own store. The gateway reads the services' store and
@@ -116,9 +120,9 @@ never writes it. Services never open the gateway's store (section 3.4).
 | Piece | Owns | Holds | Restarting it |
 |---|---|---|---|
 | Kernel | Sessions, turns, operations, approvals, content, budgets, the log | The model credentials, in its relay | Ends every running turn. Nothing is re-run. Not gentle, by design. |
-| Orchestrator | Pipelines, triggers, the run ledger | No login and no credential | Does not touch a session. |
+| Orchestrator | Pipelines, triggers, the run ledger | No login and no model credential. A credential of its own that names it to the application's services, for its hand-overs (section 3.4). | Does not touch a session. |
 | Work-item service | Work items, briefs, artifacts, revisions | Nothing of the kernel's | Does not touch a session. |
-| Gateway | Sign-in, devices, the relay of commands and events, the owner's messages that are waiting to be sent, derived indexes | The owner's role at the kernel; the owner's GitHub login, used only for his own merge | Stops no turn. Devices reconnect and read from their cursors. |
+| Gateway | Sign-in, devices, the relay of commands and events, the owner's messages that are waiting to be sent, derived indexes | The owner's role at the kernel; the owner's GitHub login, used only for his own merge | Stops no turn. Devices reconnect and read from their cursors. While it is down the inbox delivers nothing (section 3.4). |
 | Services | Tool providers, the session inbox, pull-request watch, the rooms module | A provider's role and a service's role at the kernel; a read-only GitHub credential of its own for the pull-request watch | Stops no turn. A Mitzo tool call already sent waits for it to return, up to the call's deadline. |
 | Client | What is on screen, and an outbox | A device login | Nothing. |
 
@@ -134,9 +138,11 @@ The application sends the kernel's commands and adds none of its own.
   names the session revision it expects. The gateway forwards it unchanged
   under the owner's role and returns the kernel's receipt. A retry is the
   same command with the same ID, from the device's outbox, so a phone that
-  loses its connection mid-send cannot send twice. The one thing the
-  gateway may hold is a message the session cannot take yet; its text is
-  sent later, unchanged (rule 5 and section 4.5).
+  loses its connection mid-send cannot send twice. Two things are
+  delayed and nothing else is: a message the session cannot take yet,
+  whose text is sent later, unchanged; and a stop's commands, which wait a
+  short configured time at most for services to confirm the hold (rule 5
+  and section 4.5).
 - **What the owner can send:** open, close and restart a session; revoke its
   grant; change its mode, its named-tool overrides and its budget; set the
   daily cap; submit, steer and cancel a turn; answer an approval; acknowledge
@@ -236,14 +242,41 @@ stores as well:
   cancelling of an inbox row, and his own post in a room, for the room's
   record. It also carries his holds on sessions' inboxes: the whole current
   set whenever services connect, and each change after that. None of these
-  is a command to the kernel.
+  is a command to the kernel. Each message on the channel carries the
+  identifier of the device's request that caused it, the gateway repeats it
+  until services answer, and services apply it once for that identifier.
 - **Stopping an agent never depends on services.** A hold is the owner's
-  decision, so its home is the gateway's store, and the gateway's command
-  to the kernel does not wait on services (section 4.5). Services keep no
-  record of holds: after a start they deliver nothing until the gateway has
-  sent them the current set. The other things the channel carries can wait:
-  if services are down, a seat edit or a row's cancelling fails and says
-  so.
+  decision, so its home is the gateway's store. The gateway waits for
+  services to confirm a hold before it sends a stop's commands to the
+  kernel, and it waits no longer than a short configured time: if services
+  do not answer, the commands go anyway (section 4.5).
+- **Everything else on the channel stays pending until services answer.**
+  If services are down, a seat edit, the cancelling of a row or a post in
+  a room is not lost and has not failed. It is shown as pending, and it
+  takes effect when services answer. The owner is never told that a
+  request failed when it can still happen.
+- **Every caller of services is authenticated.** There are two: the
+  gateway, on its channel, and the orchestrator, on the interface by which
+  a pipeline hands over, reads by key, lists its undelivered rows,
+  cancels and removes (section 5.1). Each is a named caller with a
+  credential of its own, kept in the operating system's keychain like the
+  others. Services accept from the orchestrator only those five requests,
+  and only for groups that are pipelines; they
+  accept nothing of the gateway's kind from it. How the two credentials
+  are made and replaced is not specified here (section 13).
+- **The inbox hands nothing over that the gateway might have stopped.**
+  Services keep no record of holds of their own. Three rules, all on their
+  side. Before each hand-over they apply everything the gateway has sent.
+  While the channel to the gateway is down, the inbox hands nothing over.
+  When the channel comes up, at a start or after a break, services first
+  take from the gateway the current holds and every message it still has
+  for them, and no hand-over happens until that exchange is complete. A
+  stop made while services were down is in the gateway's store and has not
+  been received, so "apply what was received" would not be enough.
+- **What that costs.** While the gateway is down or cannot be reached,
+  input from agents and services is not delivered. Running turns are not
+  affected, and delivery resumes when the exchange completes. The owner's
+  own messages are the gateway's to send in any case.
 - **From services to the gateway there is only what the gateway chooses to
   read and show.** The gateway never turns a row it read from the services'
   store into a command or a message in the owner's name. A question's text
@@ -356,11 +389,17 @@ asks the owner to sign in again; every session, turn and pending approval is
 unchanged, and after signing in the same owner answers the same approval.
 
 Signing out does not stop any agent. Stopping agents is its own control,
-in two strengths. **Stop all agents** holds every inbox and then restarts
-every instance, so that containment ends every process a session started;
-it can be undone, because a session reopens when the owner next writes to
-it. The restarts go to the kernel whether or not services answer (section
-4.5). **Revoke all** revokes every grant; under the kernel that is final, and
+in two strengths. **Stop all agents** holds every inbox and sends one
+restart for each session, so that containment ends every process a session
+started. It is a recorded batch and not a fence: each session has its own
+answer and its own observed outcome (section 4.5), and some cannot be
+stopped at once. A session that is still opening, one that could not be
+shown stopped, and a restart refused for lack of capacity each stay "stop
+incomplete", and a turn that was waiting can still start. The screen lists
+every session that is not yet stopped, and why. It can be undone, because a
+session reopens when the owner next writes to it. The restarts go to the
+kernel once services confirm the holds, or after the short configured
+wait if they do not (section 4.5). **Revoke all** revokes every grant; under the kernel that is final, and
 those sessions can then only be closed. Each says
 how many sessions it will affect before it acts. Removing a lost device
 ends that device's login and offers both beside it.
@@ -441,7 +480,7 @@ application adds no timer and holds no pending card in memory.
 |---|---|---|
 | Two minutes, as today | Nothing waits long | The cause of the phone study's first problem |
 | Fifteen minutes | Covers a short absence | A card raised in the evening is dead by morning |
-| **Twenty-four hours, set as the kernel's policy value (recommended)** | A card raised at night is live in the morning; a forgotten session still ends its wait | A turn can sit waiting for a day, and says so in the chat list |
+| **Twenty-four hours, set as the kernel's policy value (recommended)** | A card raised at night is live in the morning; a forgotten session still ends its wait | A turn can sit waiting for a day, and says so in the chat list. The kernel's admission would have to hold an approval for as long, so admitting a manifest takes a day (section 10). |
 | No limit while the session is open | Never expires | A forgotten approval holds a turn for ever |
 
 **A question** is a tool call that does not wait. The agent calls it, gets
@@ -482,8 +521,8 @@ a reply, because prose cannot be listed.
   any time), the context in use, and Stop.
 - **One rule for the owner's messages.** The gateway sends his next waiting
   message as soon as the session can take one: as a new turn if the session
-  is idle, and as a steer if a turn is running and no earlier steer is still
-  unread. Otherwise the message waits at the gateway, in order, and says
+  is idle, and as a steer if a turn is running, its harness can be steered
+  and no earlier steer is still unread. Otherwise the message waits at the gateway, in order, and says
   what it is waiting behind. So his first message during a turn is a steer,
   and a second one follows when the first has been read or the turn has
   ended.
@@ -521,16 +560,87 @@ a reply, because prose cannot be listed.
   is sent once when the connection returns.
 - **Stop** cancels the turn and holds the session's inbox, so that a message
   from another agent or a service does not start it again behind the
-  owner's back. The hold is shown, and it lifts when the owner next writes
-  or lifts it.
+  owner's back. A stop also keeps back the owner's own messages that were
+  waiting for that session: they stay listed, unsent, until he sends or
+  discards them. The hold is shown, and it lifts when the owner next
+  writes or lifts it.
 - **Stop works when services do not.** The gateway records the hold in its
-  own store, passes it to services, and sends the cancel to the kernel. It
-  waits for services' answer only briefly, and sends the cancel whatever
-  the answer is, including none. If services did not confirm the hold, the
-  chat says so. While services are down they deliver nothing, and when
-  they return they are given the current holds before they deliver
-  anything, so the hold is in force by the time it matters. The same order
-  applies to "Stop everything" and to "Stop all agents" (section 3.8).
+  own store and passes it to services. In the ordinary case services
+  confirm, and the gateway then sends the cancel or the restarts to the
+  kernel. If services do not confirm within a short, configured time, the
+  gateway sends them anyway, and the stop shows "stop incomplete: services
+  have not confirmed the hold" until they do. Services hand nothing over
+  until they have taken from the gateway everything it holds for them
+  (section 3.4), so a stop made while services were down is in force
+  before a stored attempt can leave. The same order applies to "Stop
+  everything" and to "Stop all agents" (section 3.8).
+- **A stop is one recorded request.** The device makes it whole: the hold
+  and, for "Stop everything" or "Stop all agents", one restart command for
+  each session. The gateway records the request and passes the hold to
+  services. When services confirm, or the configured wait runs out, it
+  forwards each restart and records each receipt. That is the one order
+  for every stop. A
+  restart can go unadmitted: the gateway may stop part-way, or the kernel
+  may refuse the command, for example as stale because the session moved
+  on, or because the session is still opening (section 10). That
+  session is then shown as "stop incomplete". Its hold is in force, it is
+  an item in the first group of Needs you, and the owner completes it from
+  a device. The gateway does not send the remainder later by itself
+  (rule 5), and services send no part of a stop.
+- **A plain Stop is complete when the turn has ended and the hold is
+  confirmed.** It cancels a turn and restarts nothing, so the instance
+  stays open and the session is not quiesced; that is what "stop talking"
+  means. It is complete when the kernel records the turn ended and
+  services have confirmed the hold, and until both it says which is
+  missing. What follows is for the stops that restart: "Stop everything"
+  and "Stop all agents".
+- **A stop that restarts is complete when the kernel shows it, whatever
+  the commands answered.** For each session the stop's record keeps three
+  things apart.
+  - *The restart's answer*: admitted, no effect, refused, or none. A
+    restart of a session that is already stopping, or has no instance, has
+    no effect, and the kernel keeps no receipt for that. So a receipt
+    cannot be what "complete" means; on "no effect" the gateway reads the
+    session's current state.
+  - *Commands still out*: any command that was handed over before the stop
+    and has no answer (section 5.1), from either deliverer. It could still
+    be admitted after the stop, until its fence has passed: for a turn,
+    when the session is seen at another revision; for a steer, when its
+    turn has ended or its instance is gone.
+  - *Containment*: the kernel's record that the session is quiesced, or
+    that it could not be shown stopped.
+
+  A session is "stopping" until the kernel records it quiesced, which can
+  wait on a turn that is still cancelling. It is "stopped" only from that
+  record, with no command still out. A session that is quiesced while a
+  turn that was handed over, and has no answer, still names its current
+  revision is shown as "quiesced, stop unconfirmed": that turn could still
+  be admitted and reopen it. That lasts until its answer arrives or the
+  session is seen at another revision. A steer cannot do this: its
+  instance is gone, so it can only be refused. If the kernel records
+  that it could
+  not be shown stopped, the session says so and is the kernel's own item in
+  Needs you, where retrying or abandoning is the owner's act. If a command
+  that was out is admitted afterwards and starts a turn, the stop is
+  incomplete again and says so. A stop is complete when every session in
+  it is stopped, and the screen says how many are not.
+- **What a stop's restart meets, by the session's state**, as the note's
+  proposed next revision has it:
+
+  | The session is | The restart is | What the owner sees, and can do |
+  |---|---|---|
+  | Open | Admitted: the turn is cancelled and the instance ends within the cancel's deadline | Stopping, then stopped |
+  | Opening | Refused as busy. The launch goes on, and a turn that was waiting would start. | Not stopped. Cancel the waiting turn and stop again once the session is open, or close it. |
+  | Stopping | No effect, and no further command is needed | Stopping. It can still end as not shown stopped, so it is "stopped" only when the kernel records it quiesced. |
+  | Quiesced: no instance | No effect | Stopped, read from the session's state |
+  | Not shown stopped | Refused. Its processes may still be running. | Not stopped. Retry containment, or abandon. |
+  | Any, with the store at its bound | Refused for capacity | Not stopped. Cancel the turn, which always succeeds, or revoke. |
+
+  In that revision a restart that only stops names the instance it ends,
+  in place of the session revision, so a busy session cannot outrun it.
+  Nothing in the kernel stops a new input arriving between a stop and its
+  answers. The application's holds do that: for input that is not the
+  owner's, and for the owner's own waiting messages.
 - **Stop is "stop talking", and says so.** Under the kernel an ordinary
   cancel leaves the instance open, and processes that an interrupted tool
   started may still be running. The stopped chat says that, and offers
@@ -614,17 +724,56 @@ failure still pauses it. What is missing until then is the screen.
 ### 4.9 Accounts and models
 
 One picker, used when opening a chat, configuring a seat and binding a
-pipeline.
+pipeline. It shows what the kernel reports and decides nothing itself.
 
-- It lists every enrolled model account, of every provider, by name.
-- An account that cannot be used where the picker is open is shown,
-  disabled, with the reason. In version 1 of the kernel a chat runs Claude
-  Code only, and a credential is not refreshed, so a login-style credential
-  that has expired says so.
-- **For a chat, the account and model are chosen when it is opened.**
-  Version 1 of the kernel does not change the model mid-session, and this
-  design does not change the account either. "Continue in a new chat on
-  another account" opens a new session seeded from the old one's handover.
+Revision 19 of the kernel design note has a chat run Claude Code only. A
+second harness, Codex, and four kinds of model account (an API key and a
+personal account, for each of two providers) are planned for version 1 in
+the note's next revision. Their design is the harness and accounts proposal
+(`docs/harnesses.md`, pull request 42), which is a proposal and has not
+been reviewed. This section follows it and invents none of it: what is
+below is what the application does with that proposal as its author
+reported it, and where the proposal changes, this section changes with it.
+
+- **One list, for chats and pipelines.** Every enrolled account, by name,
+  with its kind and its state. A session's relay and a pipeline's model
+  stage draw on the same list.
+- **An account that cannot be used where the picker is open is shown,
+  disabled, with the reason.** The valid combinations of harness, account
+  kind and model come from the kernel's admitted manifest, not from a list
+  in the application and not from a live call to a provider. A kind that
+  is planned and not yet available is shown as such.
+- **Nothing renews a model account in version 1.** An expired personal
+  account is its own state with its own reason, and the picker says "sign
+  in again" on that account.
+- **Signing in a personal account works from the phone.** The application
+  shows the steps of the kernel's enrolment (started; the link or code the
+  owner needs; completed; failed, with a reason) and never holds the
+  secret. An API key is entered at the owner's machine and does not pass
+  through the application.
+- **For a chat, the harness, the account and the model are chosen when it
+  is opened.** Version 1 of the kernel does not change the model
+  mid-session.
+- **"Continue on another account" stays in the same chat.** A restart may
+  name another account that the session's manifest allows. The new instance
+  starts with a fresh context, seeded as section 4.6 seeds one, and the
+  launch record names the account. Resuming the harness's saved state under
+  another account is offered only if the manifest says it can be.
+- **What a harness cannot do, the client does not offer.** A session
+  carries its harness's capabilities from a closed list: steering, native
+  resume, sub-agents, in-band tools, reporting usage, reporting compaction,
+  and whether an interrupt ends a tool that is already running. The client
+  disables a control whose capability is absent and says why. A chat on a
+  harness that cannot steer holds the owner's message for the next turn,
+  by the one rule of section 4.5. Changing mode and starting a fresh
+  context are the kernel's own and are never disabled for a harness.
+- **Two costs of the second harness that the owner will meet on the
+  phone**, as the harness proposal states them. Codex reads files through
+  its shell, so every read asks, in Ask and in Agent. And stopping a Codex
+  command that is running ends the instance and leaves that command's
+  outcome unknown, so Stop there costs one acknowledgement before the
+  next turn. The chat says both where they apply: on the approval card,
+  and on Stop.
 - **Usage** is shown from the kernel's budget events: requests today for
   each account, each session's budget, and the daily cap, which the owner
   sets, changes or removes here. A spent budget or a refused credential is
@@ -676,12 +825,81 @@ delivers it. The owner's own waiting messages have the same shape and obey
 the same rules, and the gateway delivers them (section 4.5), because only
 the gateway holds his credential (rule 5).
 
+Rows come from four places: the application's own tools (a message between
+agents, a wake an agent sets), the pull-request watch, rooms, and the
+orchestrator, whose pipelines can end by waking a session. However a row
+arrives, it is handed over the same way:
+
+- **By key, and in a group.** The creator gives the hand-over a key of its
+  own (a pipeline uses its run and stage) and a group it chose, such as a
+  pipeline or a room. A hand-over repeated with the same key returns the
+  same row, also after either side has restarted. It never makes a second
+  row.
+- **Accepted durably, or refused with a reason.** The answer comes only
+  once the row is stored. If the inbox will not take it, for example
+  because the session is closed or does not exist, it says why, and the
+  creator decides what that means. A pipeline's stage fails.
+- **A limit, if the creator asks for one.** A hand-over can say: at most so
+  many undelivered rows for this group and this session. The inbox applies
+  it in the same write that stores the row, and refuses over the limit
+  with that reason. A row whose delivery is unknown counts as undelivered
+  until it is settled. A pipeline asks for a limit of one, so its wakes do
+  not pile up behind a session the owner has stopped.
+- **Conditions, for a creator outside the services process.** A creator
+  inside services can attach a check that the inbox asks before every
+  attempt (below). A creator outside it, such as the orchestrator, cannot
+  be called inside the inbox's one write. It declares conditions, and the
+  inbox evaluates them itself: when it accepts the row, where a condition
+  not met refuses the row with a reason; and again before every attempt,
+  where a condition not met holds the row, shown with that reason, until it
+  is met or the row is withdrawn. A pipeline's conditions are that its
+  group's generation is current, its key is not cancelled and its limit
+  holds. The inbox evaluates each from current state every time, and never
+  from a value remembered from an earlier check.
+- **What a woken session may spend is the session's own budget.** Every
+  session has a request budget. It is always a number, the owner set it
+  when he opened the session, and he can change it. So the inbox tests
+  nothing about it: a wake for a session whose budget is spent is refused
+  by the kernel, and the row shows that reason. Section 12.1 says what
+  that budget is not.
+- **After that it is the inbox's.** The creator does not wait for the
+  session and owns nothing in it: it cannot cancel a turn, stop the
+  session or answer an approval.
+- **What the creator can still do.** Read by key: the answer says whether
+  there is a row for that key at all, and if so its state. A creator that
+  lost the answer to a hand-over uses this to learn whether the row exists
+  without creating it. List its own undelivered rows by group.
+- **Cancel a key.** The cancel is recorded whether or not a row exists for
+  that key, and a hand-over that arrives afterwards for a cancelled key is
+  refused and stores nothing. The answer is one of three: *prevented* (no
+  row for this key was or will be delivered); *already delivered* (with
+  the turn or steer it produced); or *delivery unknown* (an attempt was
+  handed over and has no answer). A cancel repeated for the same key
+  returns the same answer.
+- **Remove a group.** A group has a generation, which a creator learns
+  when the group is first made and names in every hand-over. Removing the
+  group advances it, and a hand-over that names an older generation is
+  refused. So nothing handed over late on behalf of a removed pipeline can
+  make a row. The answer lists what became of each of the group's rows, in
+  the same three words, and a removal repeated returns the same answer.
+- **Unknown stays visible.** A row whose delivery is unknown is shown as
+  unresolved until its answer arrives or its fence has passed, which is
+  the settlement described below. A creator that was
+  told "delivery unknown" reads the row again to learn how it ended.
+- **One order.** Accepting a row, cancelling a key, advancing a group's
+  generation and handing an attempt over are all writes in the services'
+  store. Each sees every one before it, so a cancel and a hand-over for
+  the same key cannot both succeed.
+
 - **Delivery is the kernel's.** A row is delivered with `turn.submit`, or
   with `turn.steer` if the session is running, the row allows it and no
   earlier steer in that turn is still unread. A row
   from an agent names the tool operation that created it, and the kernel
-  sets the origin to that agent's session. Any other row carries the
-  service's name. The application writes no provenance into the text.
+  sets the origin to that agent's session. Any other row carries the name
+  of the service that delivered it, which is the kernel's to set from the
+  caller. Which pipeline, pull request or room a row came from is on the
+  row, and the chat shows it beside the kernel's origin. The application
+  writes no provenance into the text.
 - **Delivery is driven by events, not a tick.** A row is tried when it is
   created, when its time arrives, and when the kernel reports that the
   recipient's turn ended or its session changed state. While nothing
@@ -691,15 +909,68 @@ the gateway holds his credential (rule 5).
   in the same step. So the deliverer reads the session's current state,
   expects that the kernel may still answer busy, and waits for the next
   event.
+- **A check before every attempt.** The module that created a row may
+  attach a check to it. Before the inbox stores any attempt for the row, a
+  retry included, it asks that check, which answers go, wait or drop. The
+  answer and the stored command are written in one step in the services'
+  store, so no attempt exists without a "go" that was current when the
+  attempt was made. A row with no check is always "go". The creator can ask
+  the inbox to try a row again when its own state changes. This is how a
+  rule is applied at the moment of delivery and not at the moment a row was
+  written: a room's rules, and anything else that can change while a row
+  waits.
 - **Once, by attempt.** An ID alone does not make a retry safe: the kernel
   returns the original receipt only for the same command, which includes
   the session revision it expects. So each attempt is a whole command with
   its own ID, made from the row's ID and an attempt number, and it is
-  stored before it is sent. After a lost answer the deliverer repeats
-  exactly that stored command. After a definitive refusal, such as busy or
+  stored before it is sent. After a definitive refusal, such as busy or
   stale, the next attempt is a new command with a new number. The row
   records the turn or steer that the admitted attempt produced. The
-  gateway's held messages follow the same rule.
+  gateway's held messages follow the same rule. A turn names the session
+  revision it expects, and a steer names its turn and its instance,
+  whoever sends them. The inbox learns those from the state events it may
+  read, or from the gateway forwarding them (section 10). The settlement
+  of a lost answer, below, rests on the revision the command names: a
+  command that named none could be admitted whenever it was repeated.
+- **An attempt has three recorded moments, and the creator can tell them
+  apart.** *Stored*: the command exists and has not left. *Handed over*:
+  the inbox records this before it gives the command to its connection to
+  the kernel, so from here the command may have arrived. *Answered*: the
+  kernel's receipt or refusal is recorded. The creator's check is told
+  which case it is being asked about: a new attempt, or the recovery of an
+  attempt that already exists.
+- **Handing over is a step of its own, and it checks again.** The step
+  that records "handed over" does not run while the channel to the
+  gateway is down, and first applies everything the gateway has sent,
+  holds included (section 3.4). It then reads the row again, asks the
+  creator's check or evaluates its conditions again, and refuses if the
+  row is held, or was withdrawn, cancelled or dropped.
+  Withdrawing a stored attempt and handing one over are both writes in the
+  services' store, so one comes first and the other sees it. Without this,
+  a command stored before a stop could be sent after it, and reopen a
+  session the owner had just stopped.
+- **Recovery depends on which moment was reached.** An attempt that was
+  stored and never handed over certainly did not leave: on "drop" it is
+  cancelled, and nothing is unknown. An attempt whose hand-over was
+  recorded and has no answer may have arrived, even if the write itself
+  never happened. The inbox asks the check again. On "go" it repeats
+  exactly the stored command, which returns the original receipt if the
+  kernel had admitted it. On "drop" it sends nothing, and the row says
+  "delivery unknown". That ends in exactly two ways: the answer arrives; or
+  the fence the command names is seen to have passed, after which
+  repeating the stored command can only return its original receipt or be
+  refused. The fence is not the same for the two kinds of command. A turn
+  names the session revision, so its fence has passed when the session is
+  seen at another revision. A steer names its turn and its instance, so
+  its fence has passed when that turn is seen to have ended or that
+  instance to be gone. A session revision that moves while the named turn
+  is still running, after a mode change for example, settles nothing for a
+  steer: it could still be admitted into that turn. The kernel's events
+  cannot
+  settle it under revision 19, because a turn's start records who it is
+  from and not which command started it. The note's proposed next revision
+  puts the command's ID on those events, which settles it at once
+  (section 10).
 - **The kernel's states replace "live".** A session that has no running
   instance takes a submit and starts one, under its own grant. A closed
   session refuses, and the sender is told. A session the owner stopped holds
@@ -707,7 +978,7 @@ the gateway holds his credential (rule 5).
   gateway's to keep; services act on the set the gateway last sent them.
 - **Rows are visible, and can be taken back.** A chat shows what is waiting
   for it. The owner can cancel a row: the gateway asks services to (section
-  3.4). Whoever created a row can withdraw it before it is delivered.
+  3.4). Whoever created a row can cancel its key before it is delivered.
 - **Delivered is not applied.** The sender learns that its message was
   recorded and written. Nothing claims the recipient acted on it.
 
@@ -723,8 +994,9 @@ A wake is an inbox row, and its optional time is a single due time. If it
 ever needs to repeat, it is no longer a wake. A pipeline belongs to the
 orchestrator: anything recurring, anything with more than one stage,
 anything that runs a program or a brokered model call. A pipeline's agent
-stage that delivers a turn calls the kernel itself, under its own service
-role, and does not pass through the inbox.
+stage produces a wake and hands it to the same inbox, so there is one
+deliverer too. The orchestrator never submits a turn itself: two deliverers
+would each need the rules of section 5.1, and would race on them.
 
 So "wake me at three", set by an agent, is a wake, and so is a pull-request
 event for the session that owns the pull request. "Every weekday at seven,
@@ -785,10 +1057,20 @@ state the same boundary:
   other, and stopping or closing it from its own view is allowed.
 
 With two processes (section 3.4), the room's tools and routing run in
-services, and its tables are in the services' store. The owner's own post
-goes through the gateway like any other input of his: the gateway sends it
-to the member's session under his role, and passes it to services over the
-channel so that the room records it.
+services, and its tables are in the services' store. An agent's mention is
+an inbox row, and the room's rules are that row's check (section 5.1).
+
+The owner's own post has one identity. The device gives it one identifier.
+The gateway stores the post, with its text and the members it mentions,
+before doing anything else. Two effects follow, each repeated until it is
+answered: services record the post once for that identifier, over the
+channel; and each mentioned member is sent the message by the owner's
+message path of section 4.5. The room shows each member's outcome from the
+kernel's records, and a post that reached one of two members says so.
+
+A room's stop is a stop as section 4.5 defines it: one recorded request
+from a device, with "stop incomplete" shown for any member whose restart
+was not admitted.
 
 ## 6. Side by side with today's app
 
@@ -856,21 +1138,23 @@ nowhere else.
 
 The kernel design note sets its own gate: no release carries real sessions
 until its launch manifest has passed every admission suite, and the suite
-for network work from inside a session is not designed in full. Before that
-gate the kernel has a prototype milestone, with no network writes. This
-document assumes the application's prototype chats run on that milestone,
-on the owner's own machine, as a prototype and not a release. So:
+for network work from inside a session is not designed in full. **As the
+note stands, that means no real chat before the gate.** Whether the owner's
+own chats may run earlier, on his own machine and with no network, is a
+question before him. The note's proposed next revision recommends yes, once
+every admission suite but the network one has passed. So:
 
 - **Pipelines and work items need no kernel.** They can be used as soon as
   they are built.
 - **Chats need the kernel's core, its event interface and its model relay,
-  at the prototype milestone.** Until the network suite passes, a chat can
-  read, think, edit and commit in its own working copy, and cannot fetch,
-  push or install.
+  and then either the release gate or the owner's yes to that question.**
+  A chat that runs before the network suite passes can read, think, edit
+  and commit in its own working copy, and cannot fetch, push or install.
 - **Daily coding, with pull requests, needs the kernel's network relay and
   the agents' own GitHub principal.**
 - **Chats on another harness, and review by another model family, need a
-  second harness in the kernel.** That is a later version of the kernel.
+  second harness in the kernel.** Revision 19 of the note defers it. It is
+  now planned for version 1, in the note's next revision.
 
 **So the date today's app can be retired is set by the kernel, not by
 application work.** The application can be ready early; it cannot retire
@@ -891,6 +1175,12 @@ The smallest application the owner can use every day beside today's app:
 It leaves out seats, messages between agents, pull requests, a second
 account, outside services and rooms. Each is in the order below.
 
+Item 4 and the Work tab of item 3 need no kernel. The other half of item 3,
+agents reading and updating work items, needs tool providers in the
+kernel's core. Items 1 and 2 on a real model wait for the gate, or for the
+owner's answer in section 8.1. Until then they run against a stub model,
+which is enough to build and test them and not to use them.
+
 ### 8.3 The order
 
 The owner's daily flows are inferred here from the three studies, not
@@ -900,7 +1190,7 @@ measured. Decision 8 asks him to correct the list.
 |---|---|---|---|
 | 1 | Check and control background runs | The Pipelines tab works against the orchestrator | The orchestrator's commands and events |
 | 2 | Read and update work | The Work tab, then the work-item tools | Nothing; then tool providers in the kernel's core |
-| 3 | See what needs me and answer it from the phone | Needs you, approvals, notifications | Kernel core and event interface |
+| 3 | See what needs me and answer it from the phone | Needs you, approvals, notifications | Kernel core and event interface; real sessions as section 8.1 says |
 | 4 | Thinking, design and research chats | Chats, with knowledge in the instructions | The same, and the model relay |
 | 5 | Two or more model accounts, with usage | The picker and the accounts page | The relay reporting to the kernel |
 | 6 | A seat with workers on local work | Seats, the open-worker card, the inbox, questions | Tool providers; the fresh start kind |
@@ -909,7 +1199,7 @@ measured. Decision 8 asks him to correct the list.
 | 9 | Rooms | The rooms design | Its own slices |
 | 10 | Capturing notes into the knowledge store | A drafting tool | Tool providers |
 | 11 | The owner's terminal, voice, previews of generated pages, search of old chats | Each its own small design | Nothing in the kernel |
-| 12 | Chats on another harness; review by another model family | Not by application work | A second harness in the kernel |
+| 12 | Chats on another harness; review by another model family | Not by application work | A second harness in the kernel, planned for version 1 in the note's next revision |
 
 ### 8.4 Retirement
 
@@ -920,7 +1210,7 @@ anything else.
 
 | The bar for row 12 | For | Against |
 |---|---|---|
-| **Today's app stays until the kernel has a second harness (recommended)** | Nothing the owner uses is lost | Two applications for longer |
+| **Today's app stays until the kernel carries chats on a second harness (recommended)** | Nothing the owner uses is lost. If the note's next revision puts that harness in version 1, as planned, this adds no wait of its own. | Two applications for longer, if that harness slips to a later version |
 | Retire without it | One application sooner | No chats on the other harness, and no independent review by another model family from a chat, until the kernel catches up |
 | Keep today's app for that alone, with no end date | Nothing lost, nothing blocked | The thing being retired is never retired |
 
@@ -980,7 +1270,7 @@ No application slice asks for a change to the judge.
 | 7 | **Needs you, kernel rows** | One fixture for each row of the kernel's table of what needs the owner gives exactly one item, with the command that resolves it. The count equals the list. A source that fails shows "couldn't check" with its name. Dropping the derived index and rebuilding gives the same list. With the sources at different cursors, each item shows each source as of its own cursor, and two devices that have caught up on every feed show the same list. |
 | 8 | **Approval cards** | An approval answered after thirty minutes works. Answered on one device, it leaves a second on the next event. An expired approval stays listed; "Ask again" submits one standard turn. A late answer shows the kernel's receipt. "Switch to Auto" sends a mode change and the waiting approval resolves by the kernel's rule. The gateway restarting with an approval pending changes nothing. |
 | 9 | **Chat transcript** | A recorded session renders to a stable result. A long chat opens at its end and pages backwards. Content is rendered and never interpreted: a fixture whose content imitates an approval card produces no card. |
-| 10 | **Writing, steering and stopping** | Each steer outcome shows its sentence and its action. A message sent offline is delivered once on return. A second message sent while a steer is unread is held, and is sent when that steer is read or the turn ends; at no point are two of the owner's steers unread in one turn. A held message can be taken back. A steer the kernel records as not delivered goes as the next turn with the same text; one recorded as discarded or unknown is not sent again without the owner. A cancel naming a turn that has ended says so and cancels nothing. A waiting message names the operation in flight. A stopped chat says that processes may still be running; "Stop everything" restarts the instance and shows "stopping" until containment reports. With services down, Stop still cancels the turn, "Stop everything" and "Stop all agents" still restart, and the chat says the hold is not confirmed. |
+| 10 | **Writing, steering and stopping** | Each steer outcome shows its sentence and its action. A message sent offline is delivered once on return. A second message sent while a steer is unread is held, and is sent when that steer is read or the turn ends; at no point are two of the owner's steers unread in one turn. A held message can be taken back. A steer the kernel records as not delivered goes as the next turn with the same text; one recorded as discarded or unknown is not sent again without the owner. A cancel naming a turn that has ended says so and cancels nothing. A waiting message names the operation in flight. A stopped chat says that processes may still be running; "Stop everything" restarts the instance and shows "stopping" until containment reports. With services down, Stop still cancels the turn, "Stop everything" and "Stop all agents" still restart after the configured wait, and the stop shows "stop incomplete" with that reason until services confirm the hold. With services up, no cancel or restart reaches the kernel before services have confirmed the hold. A plain Stop is shown complete when the turn has ended and the hold is confirmed, with the instance still open. A seat edit or a row's cancelling made while services are down is shown as pending, and takes effect when they return; it is never shown as failed. A session quiesced with a handed-over, unanswered command at its current revision shows "quiesced, stop unconfirmed". A stop whose restart is refused as stale, or whose gateway stops part-way, shows "stop incomplete" for that session, keeps its hold, and sends nothing more until a device completes it. A session whose restart was admitted shows "stopping" until the kernel records it quiesced, including while its turn is still cancelling, and "could not be shown stopped" if the kernel records that. A restart that has no effect, because the session already had no instance, shows "stopped" from the session's state and not from a receipt. A command handed over before a stop and admitted after it makes the stop incomplete again. "Stop all agents" with one session opening, one that cannot be shown stopped and one refused for capacity lists those three as not stopped, each with its reason. |
 | 11 | **Chat list and names** | No row in any fixture is untitled. Chats that need the owner sort first. Each kernel session state has its own wording, and "waiting for you" is never shown as working. A chat opened by another is nested under it. |
 
 **Wave 2. When the kernel's core and event interface run a session against
@@ -989,7 +1279,7 @@ a stub model.**
 | # | Slice | Acceptance tests |
 |---|---|---|
 | 12 | **The real kernel**: slices 5 to 11 against it | Their tests pass unchanged. And the kernel design note's two: every client connection is closed in the middle of a turn, and on return the turn is still running or ended as the harness reported, with every event since the cursor present; a login expires in the middle of a turn and nothing but the device is affected. |
-| 13 | **Opening a chat**: the sheet, the picker, the working copy | An unusable account is disabled with its reason. An open that the kernel refuses shows the reason. Two chats on one repository get separate working copies. After a session has opened, no application process runs Git in its working copy: a hook planted there never runs. Names are shown, identifiers only under "Details". |
+| 13 | **Opening a chat**: the sheet, the picker, the working copy | An unusable account is disabled with its reason. The choices offered are exactly the manifest's. A control whose capability the session's harness lacks is disabled and says why. An open that the kernel refuses shows the reason. Two chats on one repository get separate working copies. After a session has opened, no application process runs Git in its working copy: a hook planted there never runs. Names are shown, identifiers only under "Details". |
 | 14 | **Notifications** | An approval that starts waiting produces one notification, and answering it withdraws it. A notification carries the item's type and its chat's name and no content. Tapping it opens the item. |
 
 **Wave 3. When the kernel's core dispatches Mitzo tools to a provider.**
@@ -999,7 +1289,7 @@ a stub model.**
 | 15 | **Services as a provider**: the tool table with each tool's class and marks; idempotency by operation ID | A handler killed after its effect and called again has one effect. While services are down, a tool call is denied as the kernel specifies and the turn goes on. A tool missing from the table cannot be called. |
 | 16 | **Work-item tools** | A change against a stale revision returns a typed conflict. A write made by today's app in between is never overwritten. A result over the bound is cut, and a ranged read returns the rest. Neither process opens the service's store. |
 | 17 | **Knowledge** | The digest in the launch record equals the digest of the compiled instructions. A new publication reaches the next instance and not a running one. With no verified publication, opening says so. The read tool names the revision it answered from. |
-| 18 | **The session inbox** | A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A row withdrawn by its creator is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. After a start, services deliver nothing until the gateway has sent the current holds, so a hold placed while services were down is in force before the first delivery. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
+| 18 | **The session inbox** | A hand-over, read, list, cancel or removal from a caller that is not authenticated is refused, and the orchestrator can make those five requests and no other; the orchestrator's credential is refused on the gateway's channel, and the gateway's on the orchestrator's interface. A hand-over repeated with the same key returns the same row, also after a restart of either side. A hand-over the inbox will not take is refused with its reason and stores nothing. A hand-over over its creator's limit for a group and a session is refused with that reason, also when two arrive together. A read by key answers "no such row" for a key never handed over, and the row's state otherwise. A cancel of a key with no row is recorded, and a later hand-over for that key is refused. A cancel answers prevented, already delivered or delivery unknown, and the same again when repeated. Removing a group refuses every later hand-over that names the old generation and lists what became of each row. A cancel and a hand-over for one key, raced, never both succeed. A row with unknown delivery counts against its creator's limit until it settles. A wake for a session whose budget is spent is refused by the kernel and the row shows that reason; the inbox makes no budget test of its own. A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. An attempt paused between being stored and being handed over, while a stop drops its row and restarts a recipient that had no instance, is refused at the hand-over and never sent. One killed after its hand-over was recorded is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until its answer arrives, or its fence has passed and the repeat returns the original receipt or a refusal. For a turn the fence is the session revision. For a steer it is its turn: with the session revision moved by a mode change and the named turn still running, a dropped steer stays "delivery unknown" and is not repeated; it settles when that turn ends. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A key cancelled with the answer "prevented" is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. Services restart and the inbox is ready before the gateway has reconnected: nothing is handed over until the exchange with the gateway completes, the stop made meanwhile is applied first, and the stored attempt does not leave. With the channel to the gateway down, nothing is handed over, and running turns go on. No row is steered while an earlier steer in that turn is unread. With nothing changing, services make no call to the kernel for an hour of test time. |
 | 19 | **Messages between agents** | A recipient with no running instance is started. A running recipient is steered when the row allows it. The recipient's input shows the sender's session as its origin. The sender's result says recorded or written, and nothing more. |
 | 20 | **Questions to the owner** | The tool returns at once. The question is in the second group of Needs you and survives restarts of both processes. The same question asked again replaces the first. The answer is kept in the gateway's store and reaches the session as the owner's input. An answer that cannot be delivered says why and can be sent again. |
 | 21 | **Seats and the seat card** | The card's counts come from kernel events alone. A worker waiting on an approval counts under "needs you". An address resolves to the seat's session. The seat's name appears once. An edit to a seat reaches services only through the gateway's channel. |
@@ -1011,7 +1301,7 @@ network relay exists.**
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 24 | **Accounts and usage** (needs the model relay reporting to the kernel) | A spent budget and a refused credential each appear in Needs you with their own reason. Setting, changing and removing the daily cap are owner commands with receipts. Usage shown equals the kernel's count. |
+| 24 | **Accounts and usage** (needs the model relay reporting to the kernel) | A spent budget and a refused credential each appear in Needs you with their own reason. An expired personal account says "sign in again", and its sign-in can be completed from the phone without the secret reaching the application. "Continue on another account" restarts the same session with a fresh context and the launch record names the new account. Setting, changing and removing the daily cap are owner commands with receipts. Usage shown equals the kernel's count. |
 | 25 | **Pull-request watch** (useful once the network relay lets a session open a pull request) | One change on GitHub makes one wake for the session that owns the pull request. A repository is watched exactly while the working copy of a session that is not closed names it. The watch reads with its own read-only credential. When GitHub cannot be read, the list shows the last reading with its age and says it could not check. |
 | 26 | **The merge view** | It is a join made when read: deleting the owner's notes leaves every pull request's state intact. Merge is offered only when the gate is green on the exact head, is made on a signed-in device and is sent by the gateway with the owner's own login. The services process cannot reach that login, and no merge is sent without a device's request. |
 
@@ -1022,24 +1312,31 @@ Outside services, rooms, note capture and the smaller surfaces of section
 
 None of these is agreed unless its row says so.
 
-**Of the kernel.**
+**Of the kernel.** The states below are as the author of the kernel design
+note's next revision reported them. That revision is proposed and not
+accepted, and revision 19 governs until it is.
 
-| Ask | Why | State |
+| Ask | Why | State in the proposed revision |
 |---|---|---|
-| The application's service may read the events, without content, of **every** session | The inbox delivers to any session, and a room's members are opened by the owner. The wording accepted so far lets a service read the sessions it opened and those the installation's configuration names. | Open. Either configuration can name all sessions for a service, or the gateway forwards state events to services. The first is simpler. |
-| A filter on reading and subscribing, by session and by group of event | Section 3.3 | Being added |
-| A read of each session's current state, with the cursor it is as of | Section 3.3 | Planned with the client commands |
-| How the gateway's owner credential and the services' credentials are provisioned | The note leaves provisioning open | Open. One process holding a provider's role and a service's is allowed. |
-| The fresh start kind built, and a rule for which roles may restart a session with a seed | Section 4.6. Until a service may, each fresh context is one tap by the owner. | Open |
-| A steer refused while an earlier steer in the same turn is unread | The gateway and the services each hold back a second steer (sections 4.5 and 5.1), and the two can still race. One refusal in the kernel would replace both rules. | Open; a suggestion |
-| Budget and credential refusals visible in the log | Section 4.9. The note says the relay cannot report them yet. | Being built with the relay |
-| Compaction decoded | The context figure in sections 4.5 and 4.6 | Open |
-| An approval held for its whole policy time, checked on the pinned harness | The admission suite checks minutes; section 4.3 recommends a day | Open |
-| A statement of whether the owner's own chats may run on the prototype milestone, before the release gate | Section 8.1 assumes they may | Open |
+| The application's service may read the events, without content, of **every** session | The inbox delivers to any session, and a room's members are opened by the owner | Before the owner, recommended yes. Until he answers, configuration names the sessions a service may read one by one. The other route is that the gateway forwards state events to services. The inbox already stops while the gateway cannot be reached (section 3.4), so that route adds traffic on the channel and no new dependency. |
+| A filter on reading and subscribing, by session and by group of event | Section 3.3 | In the proposed client schemas |
+| A read of each session's current state, with the cursor it is as of | Section 3.3. | Named, not yet specified |
+| How the gateway's owner credential and the services' credentials are provisioned | Revision 19 leaves provisioning open | Stated as requirements: one credential for each caller, made at the owner's machine by a local kernel command, and replaced by adding the new one before removing the old. The gateway's owner credential is not a device's login. |
+| The fresh start kind built, and a rule for which roles may restart a session with a seed | Section 4.6 | The fresh start kind is completed. Only an owner's command chooses the start kind or the seed; a service's submit that names either is refused. Before the owner: one exact authority, that a named service may send a restart that sets a fresh start and a seed, only for sessions configured for it and only when no turn is running, cancelling or waiting. Until then each fresh context is one tap. Which build implements it first is not set. |
+| A steer refused while an earlier steer in the same turn is unread | The gateway and the services each hold back a second steer (sections 4.5 and 5.1), and the two can race | Adopted: the kernel refuses a steer while an earlier steer of the turn is pending, which is from its acceptance to its first outcome. The two holders then only wait, and send the next message on any outcome of the first or at the turn's end. |
+| Budget and credential refusals visible in the log | Section 4.9. Revision 19 says the relay cannot report them. | Adopted: events the owner's client reads, with reasons for a refused, forbidden or expired credential and for a limit reached, with its reset time when the provider gives one |
+| Compaction decoded | The context figure in sections 4.5 and 4.6 | Defined as content the harness reports. Decoding it is codec work that is not yet scheduled. |
+| An approval held for its whole policy time, checked on the pinned harness | Section 4.3 recommends a day | Answered: the admission suite holds an approval for the manifest's full expiry, and a manifest admitted on a shorter hold has its expiry capped at that hold. So a day's expiry needs a day's hold at admission. |
+| A statement of whether the owner's own chats may run before the release gate | Section 8.1 | Before the owner. As the note stands, no. Recommended yes once every admission suite but the network one passes, with no network. |
+| A way to learn whether a command was admitted without sending it again | Section 5.1: a row left "delivery unknown" | Adopted: every event that a command's step wrote carries the command's ID |
+| One owner command that stops every session | Sections 3.8 and 4.5: a restart names a revision that a busy session outruns, and there is no single act that stops everything | No single command; that is listed as needing its own decision. A restart that only stops may name the instance it ends in place of the session revision, so a busy session cannot outrun it. "Stop all agents" is a batch of those, one for each session, each with its own answer: best effort, and not a fence (section 4.5). |
 
 **Of the orchestrator.** Its commands and events reachable by the gateway;
-its "needs the owner" items as events; and the one line on wakes in section
-5.2.
+its "needs the owner" items as events; the one line on wakes in section
+5.2; and that a pipeline's agent stage hands its wake to the inbox by run
+and stage, as section 5.1 describes, and submits no turn itself. The
+hand-over, cancel and removal wording of section 5.1 is agreed with the
+orchestration proposal's author.
 
 **Of the work-item service.** Nothing new now. To be lifted out of today's
 app before retirement (section 3.6).
@@ -1068,23 +1365,71 @@ study's mockups are the starting point for sections 4.2, 4.5 and 4.6.
 | 7 | Timers and wakes. | (a) One-shot wakes are inbox rows in the application, everything recurring is a pipeline, and seats drop their check-in on a clock; (b) the same, and seats keep a recurring check-in as a pipeline; (c) every wake is a pipeline | **(a)**. Section 5.2. The line between a wake and a pipeline is already agreed between the two documents; what is asked is the check-in. |
 | 8 | The prototype and the order of flows. | (a) Needs you, chats, work items and pipelines first, with the Pipelines tab built once and here, then the order in section 8.3; (b) a different first set or order | **(a)**, and he corrects the list of flows. Sections 4.8 and 8. |
 | 9 | Where does the work-item service run? | (a) Inside today's app while both run, lifted out before retirement; (b) lifted out first | **(a)**. Section 3.6. |
-| 10 | When is today's app retired, given chats on another harness? | (a) When the kernel has a second harness; (b) without it; (c) kept for that alone, with no end date | **(a)**. Section 8.4. |
+| 10 | When is today's app retired, given chats on another harness? | (a) When the kernel carries chats on a second harness, which the note's next revision plans for version 1; (b) without it; (c) kept for that alone, with no end date | **(a)**. Section 8.4. |
 
 Three things are recommended and not asked, because each is easy to reverse:
 the owner's first message during a turn is a steer and later ones wait for
 it (4.5); a chat's name is computed and not written by a model (4.4); and
 Stop holds a session's inbox (4.5).
 
+### 12.1 Two decisions that moved here from the orchestration proposal
+
+The hand-over of a pipeline's wake to the inbox is specified in one place,
+section 5.1 of this document. So the two decisions that turn on it are
+asked here and not in the orchestration proposal, which points to this
+section. They are that proposal's questions, rehomed, and are lettered so
+that they are not counted among the ten above.
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| A | When is a pipeline's agent stage finished? | (a) When the inbox has durably accepted its message; the run does not wait for the agent. (b) When the agent's turn ends; the run waits for it. | **(a)**. What (a) means is listed below. With (b) a run would wait behind anything the session waits behind, including the owner's stop, and the orchestrator would need the kernel's turn state and recovery, which makes it a second owner of the turn. |
+| B | What bounds what a woken session spends? | (a) The session's own request budget: the number the owner set when he opened the session, and can change. Every session has one, so the inbox adds no test of its own, and the pipeline's own budgets do not cap the session. (b) As (a), and a separate allowance for what one pipeline's wakes may spend in a session, which does not exist today and would have to be designed. | **(a)**. The agent stage is not offered until the inbox's limit of section 5.1 is built and passes slice 18's tests. |
+
+What follows from A(a), so that it is chosen knowingly:
+
+- A run's success means the message was accepted. It does not mean the
+  agent did the work.
+- A turn that later fails does not fail the run, and does not count
+  towards the pause after three failed runs.
+- Cancelling a run or pausing a pipeline does not take back a message that
+  the run knows was accepted. Removing the pipeline withdraws its messages
+  not yet delivered. There is one other case: a run stopped while the
+  answer to its hand-over is lost cancels that key (section 5.1), which
+  can prevent a message whose acceptance the run never learned of.
+- At most one message from a pipeline can be waiting for a session.
+
+What B(a) is not, so that it is chosen knowingly:
+
+- **A budget existing is not room left in it.** A session whose budget is
+  spent refuses the turn, and the wake waits or is refused with that
+  reason.
+- **It is not a fixed ceiling.** The owner can change a session's budget at
+  any time. A change applies from the next request, and a turn already
+  submitted is not recalled.
+- **It is not an allowance for a pipeline.** It bounds the session, whoever
+  woke it. Nothing bounds what one pipeline's wakes spend within it. That
+  is option (b).
+- **It does not bound many sessions together.** Only the installation's
+  daily cap does that, and the cap is off until the owner sets one.
+
+A service can read a session's budget only for the sessions it serves. The
+inbox does not need to read it.
+
 ## 13. Not decided here, and not verified
 
 - **Nothing in this document has been run.** It was written from the kernel
   design note, the orchestration proposal, the three studies and this
   repository.
-- **The kernel design note is a proposal and is not accepted.** This
-  document read its sections on what version 1 is, turns and sessions,
-  admitting a command, the policy, events and clients, and the launch
-  manifest. It did not read the note's experiments or its network section
-  in full.
+- **This document was written against revision 19 of the kernel design
+  note**, which the owner accepted on 2026-12-11, and was checked against
+  the accepted text afterwards. It read the note's sections on what
+  version 1 is, turns and sessions, admitting a command, the policy, events
+  and clients, and the launch manifest. It did not read the note's
+  experiments or its network section in full.
+- **One change of scope is decided as direction and is not yet in the
+  note:** a second harness and further kinds of credential in version 1.
+  Sections 4.9 and 8 say where it applies. Their wording will follow the
+  note's next revision.
 - **The kernel's client schemas are proposed and not merged** (pull request
   35, with the crate that types them in pull request 32), and the Judge's
   reference model is being built one section of the table at a time. The
@@ -1098,13 +1443,38 @@ Stop holds a session's inbox (4.5).
   the owner and to the seat that sequences the work: whether seats keep a
   check-in on a clock (decision 7), and where the Pipelines tab is built
   first (section 4.8).
+- **Six points await the owner's answer, and this document will be changed
+  to match each.**
+  1. *How a public document may refer to the kernel design note*, which is
+     not public. This document cites it by section number and quotes none
+     of it. [Awaiting the owner.]
+  2. *Whether the application's service may read state events, without
+     content, for every session* (section 10, first row), or the gateway
+     forwards them. [Awaiting the owner.]
+  3. *Where the Pipelines tab is built first* (section 4.8). [Awaiting the
+     owner.]
+  4. *Whether seats keep a check-in on a clock* (section 5.2 and
+     decision 7). [Awaiting the owner.]
+  5. *Whether the owner's own chats may run before the kernel's release
+     gate* (section 8.1). [Awaiting the owner.]
+  6. *Whether a service may restart a session with a fresh seed* (section
+     4.6), so that a fresh context needs no tap. [Awaiting the owner.]
+- **Three rules came from independent reviews of the rooms design** and
+  were taken here because they are the inbox's and the gateway's to keep:
+  a check before every delivery attempt, one identity for the owner's post
+  in a room, and a stop as one recorded request (sections 4.5, 5.1 and
+  5.4). The same review refined two of them: an attempt's three recorded
+  moments, with a hand-over that checks again; and a stop that is complete
+  only when the kernel reports each session quiesced, whatever its
+  commands answered. This document's author has those refinements from the
+  rooms design's author and has not read the review itself.
 - **Holding the owner's second message until his first steer is read** is
   this document's own rule (section 4.5). It rests on the note's account of
   what the kernel does with steers left unread, which was captured against
   a stub model and not the real one.
-- **That the owner's own chats may run on the kernel's prototype milestone,
-  before its release gate, is an assumption** (section 8.1). It is the
-  owner's call and the kernel's.
+- **The states in section 10 were reported by the author of the kernel
+  design note's proposed next revision.** This document's author has not
+  read that revision, and it is not accepted.
 - **The work-item service's interface was not read.** This document relies
   on the statement, in the kernel design note, that every change names an
   expected revision and carries a request ID.
@@ -1118,8 +1488,15 @@ Stop holds a session's inbox (4.5).
   Section 4.3's recommendation depends on it.
 - **Whether the application can restart a session without the owner** is
   open (section 10). Until it is answered, a fresh context is one tap.
-- **The channel from the gateway to services is named, not specified**
-  (section 3.4): what it carries is listed, and how it is authenticated is
-  left to slice 1.
+- **That every session has a request budget, always a number**, is stated
+  by the kernel design note for the owner's command that changes one, and
+  was checked against the accepted revision by the proposed revision's
+  independent reviewer, not by this document's author. Decision B and
+  section 5.1 rest on it.
+- **The two ways into services are named, not specified** (section 3.4):
+  the gateway's channel and the orchestrator's hand-over interface. What
+  each carries is listed, and each caller is authenticated. How the two
+  credentials are made, stored and replaced is left to slice 1 for the
+  gateway and slice 18 for the orchestrator.
 - **Sizes are not estimated**: the two stores, the derived indexes, and how
   many devices one gateway serves.

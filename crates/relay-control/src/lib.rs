@@ -58,6 +58,8 @@ pub enum Route {
     ModelsList,
     /// `GET /v1/models/{id}`.
     ModelGet,
+    /// OpenAI `POST /v1/chat/completions`.
+    ChatCompletions,
 }
 
 /// The relay asks to forward one request.

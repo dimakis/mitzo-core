@@ -1,9 +1,17 @@
 //! `mitzo-relay`: run one session's relay as a child of the kernel.
 //!
 //! ```text
-//! mitzo-relay --name NAME --model ID [--model ID ...] [--profile NAME]
+//! mitzo-relay --name NAME [--provider anthropic-messages|openai-chat] [--base-url URL]
+//!     --model ID [--model ID ...] [--profile NAME]
 //!     [--answer-timeout SECONDS] [--access-log PATH]
 //! ```
+//!
+//! The provider (default `anthropic-messages`) fixes the routes, body rules and
+//! credential form. The base URL (default the provider's public address) is
+//! `https://host[:port][/prefix]`, with no user information, query or
+//! fragment; the kernel passes it from the account's custodian, never from
+//! the session. An `openai-chat` relay takes exactly one `--model` and no
+//! profile.
 //!
 //! The relay keeps no budget: it asks its host before every forward, over
 //! its standard input and output (`mitzo_relay::control::wire`).
@@ -20,7 +28,7 @@
 //!
 //! ```text
 //! mitzo-relay-enrolment 1
-//! kind oauth-bearer|api-key
+//! kind anthropic-api-key|anthropic-oauth|openai-api-key
 //! expires-at UNIX-SECONDS|none
 //! stand-in 64-LOWER-HEX
 //! credential VALUE
@@ -40,8 +48,9 @@
 //! codes; they never contain an enrolled value.
 
 use mitzo_relay::{
-    Credential, CredentialKind, DEFAULT_ANSWER_TIMEOUT, EnrolError, HostLink, JsonLinesLog,
-    PipeHost, Relay, RelayConfig, RequestPolicy, StandIn, SystemClock, Upstream,
+    BaseUrl, Credential, CredentialKind, DEFAULT_ANSWER_TIMEOUT, EnrolError, HostLink,
+    JsonLinesLog, PipeHost, Provider, Relay, RelayConfig, RequestPolicy, StandIn, SystemClock,
+    Upstream,
 };
 use std::io::{self, BufRead, Read};
 use std::os::fd::AsFd;
@@ -59,12 +68,13 @@ const MAX_ANSWER_TIMEOUT: u64 = 600;
 struct Args {
     name: String,
     answer_timeout: Duration,
+    base_url: BaseUrl,
     policy: RequestPolicy,
     access_log: Option<String>,
 }
 
-const USAGE: &str = "mitzo-relay --name NAME --model ID [--model ID ...] [--profile NAME] \
-[--answer-timeout SECONDS] [--access-log PATH]";
+const USAGE: &str = "mitzo-relay --name NAME [--provider anthropic-messages|openai-chat] [--base-url URL] \
+--model ID [--model ID ...] [--profile NAME] [--answer-timeout SECONDS] [--access-log PATH]";
 
 fn usage(code: &str) -> ExitCode {
     eprintln!("mitzo-relay: refused ({code}). Usage: {USAGE}");
@@ -74,6 +84,7 @@ fn usage(code: &str) -> ExitCode {
 fn parse_args() -> Result<Args, &'static str> {
     let mut it = std::env::args().skip(1);
     let (mut name, mut answer_timeout, mut access_log) = (None, None, None);
+    let (mut provider, mut base_url) = (None, None);
     let mut policy = RequestPolicy::new(&[]);
     let mut profile_set = false;
     while let Some(a) = it.next() {
@@ -101,6 +112,18 @@ fn parse_args() -> Result<Args, &'static str> {
                 let w = mitzo_relay::policy::profile(&value()?).ok_or("usage_profile_unknown")?;
                 policy = policy.clone().apply(w);
             }
+            "--provider" => {
+                if provider.is_some() {
+                    return Err("usage_provider_repeated");
+                }
+                provider = Some(Provider::parse(&value()?).ok_or("usage_provider_unknown")?);
+            }
+            "--base-url" => {
+                if base_url.is_some() {
+                    return Err("usage_base_url_repeated");
+                }
+                base_url = Some(BaseUrl::parse(&value()?).map_err(|e| e.code())?);
+            }
             "--access-log" => access_log = Some(value()?),
             // Unknown flags are refused: any attempt to pass a credential, the
             // former free-form widening flags (--beta, --tool-type, --field,
@@ -109,12 +132,24 @@ fn parse_args() -> Result<Args, &'static str> {
             _ => return Err("usage_unknown_argument"),
         }
     }
+    let provider = provider.unwrap_or(Provider::AnthropicMessages);
+    policy.provider = provider;
     if policy.models.is_empty() {
         return Err("usage_model_missing");
+    }
+    if provider == Provider::OpenAiChat {
+        // The compiled profiles record what a harness sends to Anthropic.
+        if profile_set {
+            return Err("usage_profile_provider_mismatch");
+        }
+        if policy.models.len() != 1 {
+            return Err("usage_model_not_one");
+        }
     }
     Ok(Args {
         name: name.ok_or("usage_name_missing")?,
         answer_timeout: answer_timeout.unwrap_or(DEFAULT_ANSWER_TIMEOUT),
+        base_url: base_url.unwrap_or_else(|| provider.public_base_url()),
         policy,
         access_log,
     })
@@ -225,12 +260,19 @@ fn main() -> ExitCode {
         },
         None => Arc::new(StderrLog),
     };
+    let upstream = match Upstream::public(&args.base_url) {
+        Ok(u) => u,
+        Err(_) => {
+            eprintln!("mitzo-relay: could not start (upstream_invalid)");
+            return ExitCode::from(3);
+        }
+    };
     let pipe = PipeHost::new(Box::new(io::stdout()), args.answer_timeout);
     let mut config = RelayConfig::with_host(
         &args.name,
         stand_in,
         credential,
-        Upstream::anthropic(),
+        upstream,
         HostLink::pipe(pipe.clone()),
         args.policy,
     );

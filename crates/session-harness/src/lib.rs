@@ -320,7 +320,7 @@ impl Plumbing {
         let stand_in = StandIn::generate()
             .map_err(|_| HarnessError::Setup("stand-in", "random generation failed".into()))?;
         let credential = Credential::enrol(
-            CredentialKind::ApiKey,
+            CredentialKind::AnthropicApiKey,
             STUB_CREDENTIAL.as_bytes(),
             None,
             std::time::SystemTime::now(),
