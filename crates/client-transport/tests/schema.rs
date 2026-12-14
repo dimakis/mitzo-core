@@ -437,3 +437,43 @@ fn identifier_forms_are_the_schemas() {
     let t = mitzo_kernel::ids::TurnId(0xabc);
     assert_eq!(TurnId(t.0).to_string(), t.hex());
 }
+
+/// The schemas' own samples (`schemas/client/v1/examples`): the wire types
+/// accept every accepted sample, unchanged, and refuse every refused one.
+#[test]
+fn the_schema_samples_decode_as_the_schema_says() {
+    use mitzo_client_transport::wire::{AuthenticateParams, CommandParams};
+
+    let commands = schema("examples/commands.json");
+    let valid = commands["valid"].as_array().unwrap();
+    assert!(!valid.is_empty());
+    for s in valid {
+        let p: CommandParams = serde_json::from_value(s.clone())
+            .unwrap_or_else(|e| panic!("accepted sample refused: {e}: {s}"));
+        p.check()
+            .unwrap_or_else(|e| panic!("accepted sample refused: {e}: {s}"));
+        assert_eq!(&serde_json::to_value(&p).unwrap(), s, "round trip");
+    }
+    for s in commands["invalid"].as_array().unwrap() {
+        let params = &s["params"];
+        let refused = match serde_json::from_value::<CommandParams>(params.clone()) {
+            Err(_) => true,
+            Ok(p) => p.check().is_err(),
+        };
+        assert!(refused, "refused sample accepted ({}): {params}", s["why"]);
+    }
+
+    let caller = schema("examples/caller.json");
+    for s in caller["valid"].as_array().unwrap() {
+        let p: AuthenticateParams = serde_json::from_value(s.clone()).unwrap();
+        assert!(p.check(), "{s}");
+    }
+    for s in caller["invalid"].as_array().unwrap() {
+        let params = &s["params"];
+        let refused = match serde_json::from_value::<AuthenticateParams>(params.clone()) {
+            Err(_) => true,
+            Ok(p) => !p.check(),
+        };
+        assert!(refused, "refused sample accepted ({}): {params}", s["why"]);
+    }
+}
