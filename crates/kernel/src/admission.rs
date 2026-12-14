@@ -149,6 +149,11 @@ pub enum Command {
         /// The revision the caller expects.
         expect: SessionRevision,
     },
+    /// Section 3.10: rotate the log to a new generation. Interim, see r21
+    /// question: the note names no command; this one is the owner's, of
+    /// installation scope.
+    #[serde(rename = "store.rotate")]
+    Rotate {},
     /// Row B5: set, change or remove the installation's daily cap.
     #[serde(rename = "budget.set_cap")]
     SetDailyCap {
@@ -256,6 +261,7 @@ impl Command {
             Self::RetryContainment { .. } => Method::RetryContainment,
             Self::Abandon { .. } => Method::Abandon,
             Self::SetDailyCap { .. } => Method::SetDailyCap,
+            Self::Rotate {} => Method::Rotate,
             Self::SetSessionBudget { .. } => Method::SetSessionBudget,
             Self::SubmitTurn { .. } => Method::SubmitTurn,
             Self::CancelTurn { .. } => Method::CancelTurn,
@@ -269,7 +275,7 @@ impl Command {
     /// The session it is about.
     pub fn session_id(&self) -> Option<SessionId> {
         match self {
-            Self::SessionOpen { .. } | Self::SetDailyCap { .. } => None,
+            Self::SessionOpen { .. } | Self::SetDailyCap { .. } | Self::Rotate {} => None,
             Self::SetMode { session, .. }
             | Self::SetOverrides { session, .. }
             | Self::Close { session, .. }
