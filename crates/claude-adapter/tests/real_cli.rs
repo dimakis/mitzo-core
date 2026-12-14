@@ -18,7 +18,8 @@
 //!   another.
 //!
 //! Stub markers, read from the last user text of each request: `[stub:sleep]`
-//! asks for `sleep 30`, `[stub:steer]` for `sleep 3`; after a tool result the
+//! asks for `sleep 20` (2.1.322 refuses a leading sleep of 25 seconds or
+//! more), `[stub:steer]` for `sleep 3`; after a tool result the
 //! stub answers `stub-saw-steer` if any request text holds `STEER-MARKER`,
 //! else `stub-tool-done`; anything else gets `stub-reply-ok`.
 
@@ -52,6 +53,28 @@ mod mac {
     const MODEL: &str = "claude-haiku-5-5";
     const STEER: &str = "STEER-MARKER";
     const ROW: Duration = Duration::from_secs(90);
+    /// The command the interrupt row's tool is still running when the
+    /// interrupt lands. Claude Code 2.1.322 refuses, before running it, a
+    /// Bash command whose first part is `sleep N` with N of 25 or more,
+    /// alone or chained (`Blocked: sleep 30 followed by: ...`), so the sleep
+    /// stays under 25 seconds. This is the form the codec's
+    /// `interrupt_running_tool` capture ran.
+    const LONG_COMMAND: &str = "sleep 20 && echo slept";
+    /// The 2.1.322 threshold, in seconds, above which a leading `sleep` is
+    /// refused.
+    const SLEEP_GUARD_SECS: f64 = 25.0;
+
+    /// Whether 2.1.322's sleep guard would refuse `command`: its first part,
+    /// up to `&&`, `||`, `;` or `|`, is `sleep N` with N at the threshold or
+    /// above.
+    fn sleep_guard_refuses(command: &str) -> bool {
+        let first = command.split(['&', '|', ';']).next().unwrap_or("").trim();
+        let mut words = first.split_whitespace();
+        match (words.next(), words.next(), words.next()) {
+            (Some("sleep"), Some(n), None) => n.parse::<f64>().is_ok_and(|n| n >= SLEEP_GUARD_SECS),
+            _ => false,
+        }
+    }
 
     type Outcome = Result<String, String>;
 
@@ -209,7 +232,7 @@ mod mac {
                 Reply::Text("stub-tool-done")
             }
         } else if text.contains("[stub:sleep]") {
-            Reply::Bash("sleep 30 && echo slept")
+            Reply::Bash(LONG_COMMAND)
         } else if text.contains("[stub:steer]") {
             Reply::Bash("sleep 3 && echo done")
         } else if text.contains(STEER) {
@@ -307,8 +330,20 @@ mod mac {
                 ]})),
             );
             let text = String::from_utf8_lossy(&r.body).into_owned();
-            if !(text.contains("tool_use") && text.contains("sleep 30")) {
+            if !(text.contains("tool_use") && text.contains("sleep 20")) {
                 return Err(format!("stream={stream}: no Bash call in {text}"));
+            }
+        }
+        // The stub's commands must be ones 2.1.322 runs: a refused command
+        // runs nothing, so there is nothing for the interrupt to land on.
+        for refused in ["sleep 30", "sleep 25 && echo x", "sleep 30;echo x"] {
+            if !sleep_guard_refuses(refused) {
+                return Err(format!("the sleep-guard model accepts {refused:?}"));
+            }
+        }
+        for command in [LONG_COMMAND, "sleep 3 && echo done"] {
+            if sleep_guard_refuses(command) {
+                return Err(format!("2.1.322 would refuse the stub's {command:?}"));
             }
         }
         let r = respond(
@@ -600,7 +635,17 @@ mod mac {
             })
             .collect();
         if !matches!(&tools[..], [ToolOutcome::Uncertain(_)]) {
-            return Err(format!("tool not reported uncertain: {}", brief(&ev)));
+            // Say so when Claude Code refused the command before running it.
+            let blocked = ev.iter().any(|e| {
+                matches!(e, Event::ToolFinished { result, .. }
+                    if serde_json::to_string(&result.content).is_ok_and(|t| t.contains("Blocked:")))
+            });
+            let why = if blocked {
+                "Claude Code refused the command before it ran (Blocked:); "
+            } else {
+                ""
+            };
+            return Err(format!("tool not reported uncertain: {why}{}", brief(&ev)));
         }
         if outcome(&ev) != Some(TurnOutcome::Interrupted) {
             return Err(format!("turn not interrupted: {}", brief(&ev)));
