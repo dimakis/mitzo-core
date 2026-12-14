@@ -95,6 +95,16 @@ impl<S: Storage> Kernel<S> {
         // The self-test's result holds for this epoch; it is recorded in the
         // old generation and is not carried, and the next start runs it again.
         state.self_test = self_test;
+        // Section 3.7: one violation record for each provider in an epoch.
+        // The epoch continues across the rotation, so its violations do too
+        // (CEN-43138A4F408C).
+        state.provider_violations = self
+            .state
+            .provider_violations
+            .iter()
+            .filter(|(_, epoch)| *epoch == self.epoch)
+            .cloned()
+            .collect();
         self.state = state;
         self.forget_generation();
         for (i, step) in carried.iter().enumerate() {
@@ -127,6 +137,8 @@ impl<S: Storage> Kernel<S> {
                     session: s.id,
                     instance: s.instance,
                     launch: s.launch.clone(),
+                    revision: s.revision,
+                    policy: s.policy,
                 });
             }
         }

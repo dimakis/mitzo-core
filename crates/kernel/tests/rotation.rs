@@ -5,6 +5,7 @@
 mod common;
 
 use common::{BUDGET_INTERVAL, Rig, provider, receipt};
+use mitzo_journal::sim::{NameFault, PowerCut};
 use mitzo_kernel::fake::BackendCall;
 use mitzo_kernel::ids::{InstanceNo, SessionId};
 use mitzo_kernel::op::OpState;
@@ -277,7 +278,108 @@ fn a_late_result_for_an_operation_of_the_old_generation_is_dropped_and_counted()
         .filter(|d| d.code == "other_generation")
         .count();
     assert_eq!(counted, 2);
-    let _ = provider();
+}
+
+// ---- What the epoch keeps across a rotation -------------------------------
+
+#[test]
+fn a_providers_violation_is_recorded_once_in_an_epoch_across_a_rotation() {
+    // CEN-43138A4F408C: section 3.7's one violation record for a provider
+    // in an epoch holds across a rotation in that epoch.
+    let mut rig = Rig::new();
+    rig.connect();
+    let invalid = |detail: &str| ProviderMsg::Invalid {
+        op: None,
+        detail: detail.into(),
+    };
+    rig.provider_msg(invalid("garbage")).unwrap();
+    assert_eq!(rig.transport.dropped(), vec![(provider(), common::CONN)]);
+    receipt(rotate(&mut rig));
+    rig.connect();
+    rig.provider_msg(invalid("again")).unwrap();
+    let violations = rig
+        .kinds()
+        .iter()
+        .filter(|k| *k == "provider.protocol_violation")
+        .count();
+    assert_eq!(violations, 1);
+    assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
+    // A new epoch records it again (the rig's recorder sees this start's
+    // steps only).
+    let mut rig = rig.restart().expect("restarts");
+    rig.connect();
+    rig.provider_msg(invalid("later")).unwrap();
+    let violations = rig
+        .kinds()
+        .iter()
+        .filter(|k| *k == "provider.protocol_violation")
+        .count();
+    assert_eq!(violations, 1);
+}
+
+#[test]
+fn an_abandoned_sessions_revisions_do_not_go_back_across_a_rotation() {
+    // CEN-9B4CE78DA399.
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    abandon(&mut rig, s);
+    let (revision, policy) = (rig.session(s).revision, rig.session(s).policy);
+    assert!(revision.0 > 1);
+    receipt(rotate(&mut rig));
+    assert_eq!(rig.session(s).revision, revision);
+    assert_eq!(rig.session(s).policy, policy);
+    let rig = rig.restart().expect("restarts");
+    assert_eq!(rig.session(s).revision, revision);
+    assert_eq!(rig.session(s).policy, policy);
+}
+
+// ---- A storage failure during the rotation (CEN-1A8F7543938F) ---------------
+
+/// A rotation whose namespace sync fails with `fault`, then a power cut
+/// that keeps only what was made durable: the kernel fail-stops, and the
+/// next start settles which generation is the log.
+fn rotation_fails(fault: NameFault) -> (Rig, u64) {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    abandon(&mut rig, s);
+    let before = rig.generation().0;
+    rig.storage.fail_next(fault);
+    assert_eq!(rotate(&mut rig), Err(Refusal::StorageFailed));
+    assert!(rig.kernel.failed().is_some());
+    // A failing kernel answers nothing but storage_failed.
+    assert_eq!(rotate(&mut rig), Err(Refusal::StorageFailed));
+    rig.storage.power_cut(
+        0,
+        PowerCut {
+            keep_writes: usize::MAX,
+            tear_bytes: 0,
+        },
+    );
+    let rig = rig.restart().expect("restarts");
+    // Whichever generation the start reads, the abandoned session and its
+    // owed clean-up are there, and nothing is overdrawn.
+    assert_eq!(rig.session(s).state, SessionState::Abandoned);
+    assert!(!rig.session(s).cleaned);
+    assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
+    (rig, before)
+}
+
+#[test]
+fn history_a_rotation_whose_handoff_is_not_made_durable_leaves_the_old_generation() {
+    let (mut rig, before) = rotation_fails(NameFault::SyncBeforePersist);
+    assert_eq!(rig.generation().0, before);
+    // The rotation can be asked for again, and succeeds.
+    receipt(rotate(&mut rig));
+    assert_eq!(rig.generation().0, before + 1);
+}
+
+#[test]
+fn history_a_rotation_made_durable_before_its_error_is_the_new_generation() {
+    let (mut rig, before) = rotation_fails(NameFault::SyncAfterPersist);
+    assert_eq!(rig.generation().0, before + 1);
+    // The new generation is in force: a further rotation starts the next.
+    receipt(rotate(&mut rig));
+    assert_eq!(rig.generation().0, before + 2);
 }
 
 // ---- The reserve -------------------------------------------------------
