@@ -91,6 +91,7 @@ impl<S: Storage> Kernel<S> {
                     session: sid,
                     turn,
                     origin,
+                    digest: Digest::of(prompt.as_bytes()),
                     from_steer: false,
                 },
                 Record::ContentInput {
@@ -263,6 +264,7 @@ impl<S: Storage> Kernel<S> {
             session: sid,
             turn,
             origin,
+            digest: Digest::of(prompt.as_bytes()),
         });
         records.push(Record::ContentInput {
             session: sid,
@@ -296,22 +298,23 @@ impl<S: Storage> Kernel<S> {
             .and_then(|s| s.turn)
             .and_then(|t| self.state.turns.get(&t))
             .filter(|t| t.state == TurnState::Waiting)
-            .map(|t| (t.id, t.origin.clone()));
+            .map(|t| (t.id, t.origin.clone(), t.digest));
         let mut records = vec![Record::SessionOpen {
             session: sid,
             instance,
         }];
-        if let Some((turn, origin)) = &waiting {
+        if let Some((turn, origin, digest)) = &waiting {
             records.push(Record::TurnStarted {
                 session: sid,
                 turn: *turn,
                 origin: origin.clone(),
+                digest: *digest,
                 from_steer: false,
             });
         }
         self.commit(records, now)?;
         self.gates.entry(sid).or_default().open();
-        if let Some((turn, _)) = waiting {
+        if let Some((turn, ..)) = waiting {
             self.write_prompt(sid, turn);
         }
         Ok(())
@@ -612,6 +615,8 @@ impl<S: Storage> Kernel<S> {
                 session: sid,
                 turn: one,
                 origin: st.origin,
+                // The steer's digest, as its `turn.steer` record has it.
+                digest: Digest::of(st.text.as_bytes()),
                 from_steer: true,
             });
             records.push(Record::SteerBecameTurn {

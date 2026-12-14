@@ -478,6 +478,7 @@ impl<S: Storage> Kernel<S> {
                         (false, _) => Record::SessionUnavailable {
                             session: id,
                             reason: UnavailableReason::SelfTest,
+                            marker_dir: s.launch.marker_dir.clone(),
                         },
                         // R1/R5a: shown quiesced.
                         (true, ContainOutcome::Quiesced) => Record::SessionQuiesced {
@@ -489,16 +490,19 @@ impl<S: Storage> Kernel<S> {
                         (true, ContainOutcome::Rebooted) => Record::SessionUnavailable {
                             session: id,
                             reason: UnavailableReason::NotQuiesced,
+                            marker_dir: s.launch.marker_dir.clone(),
                         },
                         (true, ContainOutcome::MembershipUnknown(_)) => {
                             Record::SessionUnavailable {
                                 session: id,
                                 reason: UnavailableReason::MembershipUnknown,
+                                marker_dir: s.launch.marker_dir.clone(),
                             }
                         }
                         (true, ContainOutcome::Unavailable(_)) => Record::SessionUnavailable {
                             session: id,
                             reason: UnavailableReason::NotQuiesced,
+                            marker_dir: s.launch.marker_dir.clone(),
                         },
                     };
                     let quiesced = matches!(record, Record::SessionQuiesced { .. });
@@ -1224,7 +1228,10 @@ impl<S: Storage> Kernel<S> {
             // Row S11.
             Command::Abandon { .. } => match &s.state {
                 St::Unavailable(_) => with(
-                    vec![Record::SessionAbandoned { session: sid }],
+                    vec![Record::SessionAbandoned {
+                        session: sid,
+                        marker_dir: s.launch.marker_dir.clone(),
+                    }],
                     Then::Nothing,
                 ),
                 St::Closed | St::Abandoned => Plan::NoEffect,
@@ -1347,7 +1354,19 @@ impl<S: Storage> Kernel<S> {
             detail: bounded(why),
         });
         // Row S6: the clean-up is not done and the reservation stays.
-        self.commit(vec![Record::SessionUnavailable { session, reason }], now)?;
+        let marker_dir = self
+            .state
+            .sessions
+            .get(&session)
+            .and_then(|s| s.launch.marker_dir.clone());
+        self.commit(
+            vec![Record::SessionUnavailable {
+                session,
+                reason,
+                marker_dir,
+            }],
+            now,
+        )?;
         Ok(())
     }
 
