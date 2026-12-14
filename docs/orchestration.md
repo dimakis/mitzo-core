@@ -360,8 +360,10 @@ pipeline requires of it.
   `inbox_refused`.
 - **An authenticated caller.** The application's services accept a
   pipeline's requests only from the orchestrator, named by a credential of
-  its own (section 5.1), and only the four a pipeline makes: hand over,
-  read, cancel and remove.
+  its own (section 5.1), and only the requests the application spec lists
+  for the orchestrator (`docs/app.md`, section 3.4): today hand over, read
+  by key, list its undelivered rows, cancel and remove. That list is the
+  authority; this document does not restate a count.
 - **An unknown hand-over is settled with the inbox, by the key.** If one
   was sent and its answer lost, the orchestrator repeats it. If the run
   has a stop intent it cancels the key instead, and records which of the
@@ -584,7 +586,8 @@ A run may do what its binding says and nothing else.
   says. Once pipelines have agent
   stages it holds one credential, in the operating system's keychain: the
   one that names it to the application's services (section 3). That
-  credential lets it make a pipeline's four requests and nothing else.
+  credential lets it make a pipeline's requests to the inbox, as listed
+  in the application spec (`docs/app.md`, section 3.4), and nothing else.
   Its whole authority is the set of enabled bindings. Each
   was approved by the owner under a login at the time, and each is also
   recorded with the custodian, which releases a key only against that
