@@ -39,6 +39,7 @@ fn gate_exit(pid: Pid) -> Option<GateExit> {
 use crate::host::{Host, HostError, Pid, Verdict};
 use crate::journal::{EndRecord, JournalError, JournalRecord, LaunchJournal, ProcessIdentity};
 use crate::markers::{MarkerError, MarkerPair, MarkerStore};
+use crate::ports::RelayPorts;
 use crate::profile::{AgentProfile, ProfileError, SetidScanError};
 use crate::session::SessionId;
 use crate::terminate::{EndOutcome, EndPolicy, terminate};
@@ -181,6 +182,10 @@ pub enum LaunchFailure {
     /// presented, or its lock was not taken ([`Containment::admit`]). Nothing
     /// was created or spawned.
     NotAdmitted,
+    /// The profile's relay port is quarantined: a process of a launch not
+    /// shown finished may still dial it ([`Containment::ports`]). Nothing was
+    /// created or spawned.
+    PortQuarantined(u16),
 }
 
 /// Why [`Containment::admit`] refused.
@@ -302,6 +307,7 @@ pub struct Containment<J: LaunchJournal> {
     policy: EndPolicy,
     failpoint: Option<Failpoint>,
     admission: Option<Admission>,
+    ports: RelayPorts,
 }
 
 impl<J: LaunchJournal + fmt::Debug> fmt::Debug for Containment<J> {
@@ -595,7 +601,21 @@ impl<J: LaunchJournal> Containment<J> {
             policy,
             failpoint: None,
             admission: None,
+            ports: RelayPorts::new(),
         }
+    }
+
+    /// The relay ports held for the quarantine. The kernel rebinds its
+    /// quarantined ports here at start, before the self-test and admission
+    /// (step R1), reserves each relay's port here (rows S1 and S8), and
+    /// releases one when its launch is recorded quiesced (row S5).
+    pub fn ports(&self) -> &RelayPorts {
+        &self.ports
+    }
+
+    /// See [`ports`](Self::ports).
+    pub fn ports_mut(&mut self) -> &mut RelayPorts {
+        &mut self.ports
     }
 
     /// Admit this instance: from now on it may launch sessions. Needs the
@@ -698,12 +718,20 @@ impl<J: LaunchJournal> Containment<J> {
     /// attempt started has been ended (see [`LaunchError::cleanup`]). Refused,
     /// with nothing created, unless the instance was admitted.
     pub fn launch(&self, req: LaunchRequest) -> Result<Session, LaunchError> {
-        if self.admission.is_none() {
-            return Err(LaunchError {
+        let refuse = |failure| {
+            Err(LaunchError {
                 stage: None,
-                failure: LaunchFailure::NotAdmitted,
+                failure,
                 cleanup: None,
-            });
+            })
+        };
+        if self.admission.is_none() {
+            return refuse(LaunchFailure::NotAdmitted);
+        }
+        if let Some(p) = req.profile.relay_port
+            && self.ports.is_quarantined(p)
+        {
+            return refuse(LaunchFailure::PortQuarantined(p));
         }
         self.launch_unadmitted(req)
     }
