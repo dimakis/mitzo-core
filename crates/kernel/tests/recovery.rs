@@ -7,7 +7,7 @@ use common::{Rig, receipt};
 use mitzo_journal::sim::{FlushFault, PowerCut, WriteFault};
 use mitzo_kernel::fake::{BackendCall, FakeBackend};
 use mitzo_kernel::ids::{Epoch, InstanceNo};
-use mitzo_kernel::ports::ContainOutcome;
+use mitzo_kernel::ports::{ContainOutcome, HarnessEvent};
 use mitzo_kernel::record::UnavailableReason;
 use mitzo_kernel::state::SessionState;
 use mitzo_kernel::{Answer, Caller, Refusal, StartError};
@@ -102,7 +102,7 @@ fn a_failed_write_is_fail_stop_and_not_an_absent_record() {
         Err(Refusal::StorageFailed)
     );
     assert_eq!(
-        rig.kernel.launch_ready(s, InstanceNo(1), 0),
+        rig.kernel.harness(s, InstanceNo(1), HarnessEvent::Ready, 0),
         Err(Refusal::StorageFailed)
     );
     // At the next start the whole record is followed, whatever the caller was
@@ -148,8 +148,7 @@ fn step_r1_a_failed_self_test_makes_every_unquiesced_session_unavailable() {
             .contains(&BackendCall::Recover(s, InstanceNo(1)))
     );
     // Row S1: no local session starts.
-    let cfg = json!({"manifest": common::manifest(),
-        "instructions": mitzo_kernel::record::Digest::of(b"i"), "mode": "ask"});
+    let cfg = common::open_config();
     assert_eq!(
         rig.send(json!({"method": "session.open", "config": cfg})),
         Err(Refusal::SelfTest)
@@ -178,7 +177,7 @@ fn replay_rebuilds_the_same_state() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
     receipt(rig.send(
-        json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "auto"}),
+        json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "agent"}),
     ));
     receipt(rig.send(json!({"method": "budget.set_cap", "value": 5})));
     receipt(rig.send(json!({"method": "session.close", "session": s, "expect": rig.rev(s)})));
@@ -215,23 +214,29 @@ fn trace_f6_at_the_bound_revoke_and_close_still_succeed() {
     }
     assert!(rig.kernel.free() >= rig.kernel.held());
     // Creating work is refused.
-    let cfg = json!({"manifest": common::manifest(),
-        "instructions": mitzo_kernel::record::Digest::of(b"i"), "mode": "ask"});
+    let cfg = common::open_config();
     assert_eq!(
         rig.send(json!({"method": "session.open", "config": cfg})),
         Err(Refusal::Capacity)
     );
     assert_eq!(
-        rig.send(json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "auto"})),
+        rig.send(json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "agent"})),
         Err(Refusal::Capacity)
     );
-    assert!(
-        rig.backend
-            .calls()
-            .iter()
-            .filter(|c| matches!(c, BackendCall::Reserve(..)))
-            .count()
-            == 1,
+    // Revision 20's code table puts `reservation` above `capacity` in step
+    // 9, so the reservation is tried first; a refused open gives it back.
+    let calls = rig.backend.calls();
+    let reserved = calls
+        .iter()
+        .filter(|c| matches!(c, BackendCall::Reserve(..)))
+        .count();
+    let unreserved = calls
+        .iter()
+        .filter(|c| matches!(c, BackendCall::Unreserve(..)))
+        .count();
+    assert_eq!(
+        (reserved, unreserved),
+        (2, 1),
         "a refused open binds nothing"
     );
     // Step 4 before step 9.

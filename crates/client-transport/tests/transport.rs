@@ -1,0 +1,894 @@
+//! The transport end to end: a real Unix socket, the server, the client
+//! library, a hub over the client-events fake source, and a fake command
+//! service with the kernel's once-only rule (section 3.6, steps 4 and 5).
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mitzo_client_events::event::{Event, Mode, SessionOpen, SessionOpening, StartKind};
+use mitzo_client_events::fake::FakeSource;
+use mitzo_client_events::{
+    After, Cursor, Digest, Hub, HubConfig, Principal, ReadRules, SessionId as EvSessionId,
+};
+use mitzo_client_transport::ids::{GeneralId, SessionId};
+use mitzo_client_transport::wire::{
+    Admitted, CallerName, CallerRefusalCode, Command, CommandParams, CommandRefusal,
+    CommandRefusalCode, CommandResult, EndReason, ReadParams, ReadRefusalCode, Receipt,
+    SubscribeParams,
+};
+use mitzo_client_transport::{
+    Authenticated, Client, ClientError, CredentialKey, Diagnostic, Server, ServerConfig, Service,
+    SubscriptionMessage,
+};
+use serde_json::{Value, json};
+
+const OWNER_SECRET: &str = "owner-secret";
+const SERVICE_SECRET: &str = "service-secret";
+const WAIT: Duration = Duration::from_secs(5);
+
+/// A command service with the kernel's once-only rule and nothing else.
+#[derive(Default)]
+struct FakeService {
+    admitted: Mutex<HashMap<String, (Value, Receipt)>>,
+    effects: AtomicU64,
+    calls: AtomicU64,
+    next_step: AtomicU64,
+    revoked: Mutex<Vec<CredentialKey>>,
+    /// If set, the next command signals the first sender when it starts,
+    /// then waits on the receiver before it answers.
+    hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+}
+
+impl Service for FakeService {
+    fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
+        let key = match (caller, credential) {
+            (CallerName::Owner, OWNER_SECRET) => CredentialKey(1),
+            (CallerName::Service(n), SERVICE_SECRET) if n.as_str() == "gate" => CredentialKey(2),
+            (CallerName::Provider(n), SERVICE_SECRET) if n.as_str() == "gate" => CredentialKey(3),
+            _ => return None,
+        };
+        if self.revoked.lock().unwrap().contains(&key) {
+            return None;
+        }
+        Some(Authenticated {
+            credential: key,
+            owner: "o".parse().unwrap(),
+            generation: 1,
+        })
+    }
+
+    fn command(
+        &self,
+        caller: &CallerName,
+        params: CommandParams,
+    ) -> Result<CommandResult, CommandRefusal> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some((entered, release)) = self.hold.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        if *caller != CallerName::Owner {
+            return Err(CommandRefusal::new(CommandRefusalCode::Forbidden));
+        }
+        let canonical = serde_json::to_value(&params.command).unwrap();
+        let mut admitted = self.admitted.lock().unwrap();
+        if let Some((payload, receipt)) = admitted.get(params.id.as_str()) {
+            if *payload == canonical {
+                return Ok(CommandResult::Duplicate {
+                    receipt: receipt.clone(),
+                });
+            }
+            return Err(CommandRefusal::new(CommandRefusalCode::Mismatch));
+        }
+        self.effects.fetch_add(1, Ordering::SeqCst);
+        let receipt = Receipt {
+            command: params.id.clone(),
+            step: self.next_step.fetch_add(1, Ordering::SeqCst) + 1,
+            admitted: match params.command {
+                Command::SessionOpen { .. } => Admitted::Opened {
+                    session: SessionId(7),
+                },
+                _ => Admitted::Applied,
+            },
+        };
+        admitted.insert(params.id.to_string(), (canonical, receipt.clone()));
+        Ok(CommandResult::Admitted { receipt })
+    }
+}
+
+struct Rig {
+    server: Server,
+    service: Arc<FakeService>,
+    source: Arc<FakeSource>,
+    hub: Hub,
+    diags: Arc<Mutex<Vec<Diagnostic>>>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self::with(HubConfig::default(), ServerConfig::default())
+    }
+
+    fn with(hub_config: HubConfig, config: ServerConfig) -> Self {
+        let source = Arc::new(FakeSource::new(1, 1_000));
+        let hub = Hub::new(source.clone(), ReadRules::default(), hub_config);
+        let service = Arc::new(FakeService::default());
+        let diags = Arc::new(Mutex::new(Vec::new()));
+        let d = diags.clone();
+        let server = Server::new(
+            service.clone(),
+            hub.clone(),
+            ServerConfig {
+                poll: Duration::from_millis(20),
+                ..config
+            },
+            Arc::new(move |x| d.lock().unwrap().push(x)),
+        );
+        Self {
+            server,
+            service,
+            source,
+            hub,
+            diags,
+        }
+    }
+
+    /// A connected stream, served by the server: a socket pair, so the
+    /// tests need no socket file (see `real_socket` below for one).
+    fn stream(&self) -> UnixStream {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        self.server.attach(theirs).unwrap();
+        ours
+    }
+
+    fn client(&self) -> Client {
+        Client::from_stream(self.stream()).unwrap()
+    }
+
+    fn owner(&self) -> Client {
+        let c = self.client();
+        c.authenticate(CallerName::Owner, OWNER_SECRET).unwrap();
+        c
+    }
+
+    /// Opens session `s` as the owner: one step.
+    fn open_session(&self, s: &str) {
+        self.source.commit(&self.hub, vec![opening(s)]).unwrap();
+    }
+
+    fn session_open(&self, s: &str) {
+        let sid = EvSessionId::new(s).unwrap();
+        self.source
+            .commit(
+                &self.hub,
+                vec![(Some(sid), Event::SessionOpen(SessionOpen { instance: 1 }))],
+            )
+            .unwrap();
+    }
+}
+
+/// Session `s`'s `session.opening`, opened by the owner.
+fn opening(s: &str) -> (Option<EvSessionId>, Event) {
+    {
+        let sid = EvSessionId::new(s).unwrap();
+        let opening = Event::SessionOpening(SessionOpening {
+            instance: 1,
+            backend: "macos-local".into(),
+            manifest_digest: digest(1),
+            launch_digest: digest(2),
+            instructions_digest: None,
+            mode: Mode::Agent,
+            overrides: vec![],
+            opened_by: Principal::Owner,
+            opened_for: None,
+            start_kind: StartKind::Resume,
+        });
+        (Some(sid), opening)
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.server.shutdown(Duration::from_millis(200));
+    }
+}
+
+fn digest(b: u8) -> Digest {
+    Digest::new(format!("sha256:{}", format!("{b:02x}").repeat(32))).unwrap()
+}
+
+fn close_cmd(id: &str, expect: u64) -> CommandParams {
+    CommandParams {
+        id: id.parse().unwrap(),
+        owner: "o".parse().unwrap(),
+        generation: 1,
+        command: Command::Close {
+            session: SessionId(7),
+            expect,
+        },
+    }
+}
+
+/// A raw connection, for what the client library never sends.
+struct Raw {
+    stream: UnixStream,
+    reader: BufReader<UnixStream>,
+}
+
+impl Raw {
+    fn connect(rig: &Rig) -> Self {
+        let stream = rig.stream();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        let reader = BufReader::new(stream.try_clone().unwrap());
+        Self { stream, reader }
+    }
+
+    fn send(&mut self, line: &str) {
+        self.stream.write_all(line.as_bytes()).unwrap();
+        self.stream.write_all(b"\n").unwrap();
+    }
+
+    fn recv(&mut self) -> Value {
+        let mut l = String::new();
+        self.reader.read_line(&mut l).unwrap();
+        serde_json::from_str(&l).unwrap()
+    }
+
+    fn call(&mut self, id: u64, method: &str, params: Value) -> Value {
+        self.send(
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string(),
+        );
+        self.recv()
+    }
+}
+
+fn refusal_code(v: &Value) -> &str {
+    assert_eq!(v["error"]["code"], json!(-32000), "{v}");
+    v["error"]["data"]["code"].as_str().unwrap()
+}
+
+// --- callers -------------------------------------------------------------
+
+#[test]
+fn nothing_is_read_before_authenticating() {
+    let rig = Rig::new();
+    let mut raw = Raw::connect(&rig);
+    for (m, p) in [
+        (
+            "command",
+            serde_json::to_value(close_cmd("c-1", 1)).unwrap(),
+        ),
+        ("event.read", json!({"after": "start"})),
+        ("event.subscribe", json!({"after": "start"})),
+        ("no.such.method", json!({})),
+    ] {
+        let v = raw.call(1, m, p);
+        assert_eq!(refusal_code(&v), "unauthenticated", "{m}");
+        assert_eq!(
+            v["error"]["data"].as_object().unwrap().len(),
+            1,
+            "learns nothing else"
+        );
+    }
+    assert_eq!(rig.service.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_wrong_credential_learns_nothing_and_a_second_authenticate_is_refused() {
+    let rig = Rig::new();
+    let c = rig.client();
+    for (caller, cred) in [
+        (CallerName::Owner, "wrong"),
+        ("service:nobody".parse().unwrap(), SERVICE_SECRET),
+        (CallerName::Owner, ""),
+    ] {
+        match c.authenticate(caller, cred) {
+            Err(ClientError::Caller(r)) => assert_eq!(r.code, CallerRefusalCode::Unauthenticated),
+            other => panic!("{other:?}"),
+        }
+    }
+    let ok = c.authenticate(CallerName::Owner, OWNER_SECRET).unwrap();
+    assert_eq!(ok.caller, CallerName::Owner);
+    assert_eq!(ok.generation, 1);
+    match c.authenticate(CallerName::Owner, OWNER_SECRET) {
+        Err(ClientError::Caller(r)) => {
+            assert_eq!(r.code, CallerRefusalCode::AlreadyAuthenticated)
+        }
+        other => panic!("{other:?}"),
+    }
+    // The diagnostics name the refused caller and never a credential.
+    let diags = rig.diags.lock().unwrap();
+    assert!(diags.iter().any(|d| d.code == "refused"));
+    assert!(diags.iter().all(|d| !d.detail.contains("wrong")));
+}
+
+#[test]
+fn removing_a_credential_closes_its_connections() {
+    let rig = Rig::new();
+    let owner = rig.owner();
+    let other = rig.client();
+    other
+        .authenticate("service:gate".parse().unwrap(), SERVICE_SECRET)
+        .unwrap();
+    rig.service.revoked.lock().unwrap().push(CredentialKey(1));
+    rig.server.revoke_credential(CredentialKey(1));
+    // Either the write fails (not sent) or the answer never comes (sent,
+    // outcome unknown), depending on when the close lands.
+    assert!(matches!(
+        owner.command(&close_cmd("c-1", 1)),
+        Err(ClientError::Disconnected | ClientError::Io(_))
+    ));
+    assert_eq!(rig.service.calls.load(Ordering::SeqCst), 0);
+    // The other caller's connection stays.
+    assert!(
+        other
+            .read(&ReadParams {
+                after: After::Start,
+                filter: None,
+                limit: None
+            })
+            .is_ok()
+    );
+    // The next connection with the removed credential is refused.
+    let again = rig.client();
+    assert!(matches!(
+        again.authenticate(CallerName::Owner, OWNER_SECRET),
+        Err(ClientError::Caller(_))
+    ));
+}
+
+// --- commands ------------------------------------------------------------
+
+#[test]
+fn a_command_gets_its_receipt_and_a_duplicate_the_original() {
+    let rig = Rig::new();
+    let c = rig.owner();
+    let first = c.command(&close_cmd("c-1", 3)).unwrap();
+    let CommandResult::Admitted { receipt } = first else {
+        panic!("{first:?}")
+    };
+    let again = c.command(&close_cmd("c-1", 3)).unwrap();
+    assert_eq!(again, CommandResult::Duplicate { receipt });
+    match c.command(&close_cmd("c-1", 4)) {
+        Err(ClientError::Command(r)) => assert_eq!(r.code, CommandRefusalCode::Mismatch),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(rig.service.effects.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_invalid_command_is_refused_before_the_service() {
+    let rig = Rig::new();
+    let mut raw = Raw::connect(&rig);
+    let auth = raw.call(
+        1,
+        "caller.authenticate",
+        json!({"caller": "owner", "credential": OWNER_SECRET}),
+    );
+    assert_eq!(auth["result"]["caller"], json!("owner"));
+    let env = |c: Value| json!({"id": "c-1", "owner": "o", "generation": 1, "command": c});
+    for c in [
+        json!({"method": "session.close", "session": "s-1", "expect": 1}),
+        json!({"method": "session.restart", "session": "1"}),
+        json!({"method": "turn.submit", "session": "1", "expect": 1, "prompt": "p", "start": "resume", "seed": "s"}),
+        json!({"method": "session.close", "session": "1", "expect": 1, "extra": true}),
+        json!({"method": "unknown"}),
+    ] {
+        let v = raw.call(2, "command", env(c.clone()));
+        assert_eq!(refusal_code(&v), "invalid", "{c}");
+    }
+    let v = raw.call(3, "no.such.method", json!({}));
+    assert_eq!(refusal_code(&v), "invalid");
+    assert_eq!(rig.service.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_line_that_is_not_json_leaves_the_connection_open() {
+    let rig = Rig::new();
+    let mut raw = Raw::connect(&rig);
+    raw.send("this is not json");
+    let v = raw.recv();
+    assert_eq!(v["error"]["code"], json!(-32700));
+    assert_eq!(v["id"], Value::Null);
+    let v = raw.call(
+        1,
+        "caller.authenticate",
+        json!({"caller": "owner", "credential": OWNER_SECRET}),
+    );
+    assert!(v.get("result").is_some(), "{v}");
+}
+
+#[test]
+fn a_line_past_the_bound_closes_the_connection() {
+    let rig = Rig::with(
+        HubConfig::default(),
+        ServerConfig {
+            max_line: 64,
+            ..ServerConfig::default()
+        },
+    );
+    let mut raw = Raw::connect(&rig);
+    // The server may close before the whole line is written; a write that
+    // fails for that reason is the behaviour under test.
+    let line = format!("{}\n", "x".repeat(100));
+    match raw.stream.write_all(line.as_bytes()) {
+        Ok(()) => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            ) => {}
+        Err(e) => panic!("{e}"),
+    }
+    let mut l = String::new();
+    match raw.reader.read_line(&mut l) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("not closed: {other:?} {l:?}"),
+    }
+    assert!(
+        rig.diags
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|d| d.code == "line_too_long")
+    );
+}
+
+/// Brief test 8, at the transport: one effect and the original receipt,
+/// including a retry after the connection dropped mid-send and after it
+/// dropped before the answer was read.
+#[test]
+fn once_only_across_dropped_connections() {
+    let rig = Rig::new();
+
+    // Dropped mid-send: half a line, then the connection goes. Nothing was
+    // read, so nothing was admitted.
+    {
+        let mut raw = Raw::connect(&rig);
+        raw.call(
+            1,
+            "caller.authenticate",
+            json!({"caller": "owner", "credential": OWNER_SECRET}),
+        );
+        let line = json!({"jsonrpc": "2.0", "id": 2, "method": "command",
+            "params": serde_json::to_value(close_cmd("c-8", 3)).unwrap()})
+        .to_string();
+        raw.stream
+            .write_all(&line.as_bytes()[..line.len() / 2])
+            .unwrap();
+    }
+    wait_for(|| rig.server.connection_count() == 0);
+    assert_eq!(rig.service.effects.load(Ordering::SeqCst), 0);
+
+    // Sent whole, and the connection dropped before the answer was read.
+    {
+        let mut raw = Raw::connect(&rig);
+        raw.call(
+            1,
+            "caller.authenticate",
+            json!({"caller": "owner", "credential": OWNER_SECRET}),
+        );
+        raw.send(
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "command",
+                "params": serde_json::to_value(close_cmd("c-8", 3)).unwrap()})
+            .to_string(),
+        );
+    }
+    wait_for(|| rig.service.calls.load(Ordering::SeqCst) == 1);
+
+    // The retry, with the same ID and payload, on a new connection.
+    let c = rig.owner();
+    let r1 = c.command(&close_cmd("c-8", 3)).unwrap();
+    let r2 = c.command(&close_cmd("c-8", 3)).unwrap();
+    let (CommandResult::Duplicate { receipt: a }, CommandResult::Duplicate { receipt: b }) =
+        (&r1, &r2)
+    else {
+        panic!("{r1:?} {r2:?}")
+    };
+    assert_eq!(a, b);
+    assert_eq!(a.command, "c-8".parse::<GeneralId>().unwrap());
+    assert_eq!(rig.service.effects.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn going_away_sends_no_command() {
+    let rig = Rig::new();
+    rig.open_session("7");
+    {
+        let c = rig.owner();
+        let _sub = c
+            .subscribe(&SubscribeParams {
+                after: After::Start,
+                filter: None,
+            })
+            .unwrap();
+        c.close();
+    }
+    wait_for(|| rig.server.connection_count() == 0);
+    assert_eq!(rig.service.calls.load(Ordering::SeqCst), 0);
+    wait_for(|| rig.hub.subscriber_count() == 0);
+}
+
+// --- events --------------------------------------------------------------
+
+#[test]
+fn read_pages_through_the_log() {
+    let rig = Rig::new();
+    rig.open_session("7");
+    rig.session_open("7");
+    let c = rig.owner();
+    let page = c
+        .read(&ReadParams {
+            after: After::Start,
+            filter: None,
+            limit: Some(1),
+        })
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+    let rest = c
+        .read(&ReadParams {
+            after: page.next.into(),
+            filter: None,
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(rest.events.len(), 1);
+    assert_eq!(rest.next, rest.head);
+    // The wire form: the events' own JSON, cursor first.
+    let v = serde_json::to_value(&rest.events[0]).unwrap();
+    assert_eq!(v["type"], json!("session.open"));
+    assert_eq!(v["session"], json!("7"));
+}
+
+#[test]
+fn read_refusals_carry_their_codes() {
+    let rig = Rig::new();
+    let c = rig.owner();
+    let bad = |p: ReadParams| match c.read(&p) {
+        Err(ClientError::Read(r)) => r,
+        other => panic!("{other:?}"),
+    };
+    let r = bad(ReadParams {
+        after: After::Start,
+        filter: None,
+        limit: Some(0),
+    });
+    assert_eq!(r.code, ReadRefusalCode::Invalid);
+    let r = bad(ReadParams {
+        after: "c1.99.0".to_owned().try_into().unwrap(),
+        filter: None,
+        limit: None,
+    });
+    assert_eq!(r.code, ReadRefusalCode::CursorAhead);
+    assert_eq!(r.head, Some(Cursor::Start));
+    let r = bad(ReadParams {
+        after: After::Start,
+        filter: Some(serde_json::from_value(json!({"session": "s-1"})).unwrap()),
+        limit: None,
+    });
+    assert_eq!(r.code, ReadRefusalCode::Invalid, "not a session ID");
+    let r = bad(ReadParams {
+        after: After::Start,
+        filter: Some(serde_json::from_value(json!({"session": "9"})).unwrap()),
+        limit: None,
+    });
+    assert_eq!(r.code, ReadRefusalCode::UnknownSession);
+
+    let p = rig.client();
+    p.authenticate("provider:gate".parse().unwrap(), SERVICE_SECRET)
+        .unwrap();
+    match p.read(&ReadParams {
+        after: After::Start,
+        filter: None,
+        limit: None,
+    }) {
+        Err(ClientError::Read(r)) => assert_eq!(r.code, ReadRefusalCode::Forbidden),
+        other => panic!("{other:?}"),
+    }
+    let s = rig.client();
+    s.authenticate("service:gate".parse().unwrap(), SERVICE_SECRET)
+        .unwrap();
+    rig.open_session("7");
+    match s.read(&ReadParams {
+        after: After::Start,
+        filter: Some(serde_json::from_value(json!({"session": "7"})).unwrap()),
+        limit: None,
+    }) {
+        Err(ClientError::Read(r)) => assert_eq!(r.code, ReadRefusalCode::Forbidden),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_subscription_catches_up_then_follows() {
+    let rig = Rig::new();
+    rig.open_session("7");
+    let c = rig.owner();
+    let sub = c
+        .subscribe(&SubscribeParams {
+            after: After::Start,
+            filter: None,
+        })
+        .unwrap();
+    assert_ne!(sub.head, Cursor::Start);
+    let Some(SubscriptionMessage::Batch(caught)) = sub.recv_timeout(WAIT) else {
+        panic!("catch-up")
+    };
+    assert_eq!(caught.len(), 1);
+    rig.session_open("7");
+    let Some(SubscriptionMessage::Batch(live)) = sub.recv_timeout(WAIT) else {
+        panic!("live")
+    };
+    assert_eq!(live.len(), 1);
+    assert!(live[0].position > caught[0].position);
+
+    c.unsubscribe(&sub.id).unwrap();
+    wait_for(|| rig.hub.subscriber_count() == 0);
+}
+
+#[test]
+fn a_slow_subscriber_is_ended_lagged_and_resumes_with_nothing_lost() {
+    let rig = Rig::with(
+        HubConfig {
+            subscriber_buffer: 2,
+            ..HubConfig::default()
+        },
+        ServerConfig::default(),
+    );
+    let c = rig.owner();
+    // Subscribe at the head, then publish more than the buffer holds in one
+    // step: publish overflows the buffer under one lock, every time, before
+    // the subscription's thread can drain any of it.
+    let sub = c
+        .subscribe(&SubscribeParams {
+            after: After::Head,
+            filter: None,
+        })
+        .unwrap();
+    rig.source
+        .commit(&rig.hub, (0..50).map(|i| opening(&i.to_string())).collect())
+        .unwrap();
+    let mut got = 0;
+    let resume = loop {
+        match sub.recv_timeout(WAIT) {
+            Some(SubscriptionMessage::Batch(b)) => got += b.len(),
+            Some(SubscriptionMessage::End(e)) => {
+                assert_eq!(e.reason, EndReason::Lagged);
+                break e.resume_after;
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let rest = c
+        .read(&ReadParams {
+            after: resume.into(),
+            filter: None,
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(got + rest.events.len(), 50, "nothing lost");
+}
+
+#[test]
+fn shutdown_ends_subscriptions_with_their_resume_point() {
+    let rig = Rig::new();
+    rig.open_session("7");
+    let c = rig.owner();
+    let sub = c
+        .subscribe(&SubscribeParams {
+            after: After::Start,
+            filter: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        sub.recv_timeout(WAIT),
+        Some(SubscriptionMessage::Batch(_))
+    ));
+    rig.hub.shutdown();
+    match sub.recv_timeout(WAIT) {
+        Some(SubscriptionMessage::End(e)) => {
+            assert_eq!(e.reason, EndReason::Shutdown);
+            assert_eq!(e.resume_after, sub.head);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn kernel_failing_reaches_every_connection() {
+    let rig = Rig::new();
+    let c = rig.owner();
+    let sub = c
+        .subscribe(&SubscribeParams {
+            after: After::Head,
+            filter: None,
+        })
+        .unwrap();
+    rig.server.kernel_failing();
+    assert_eq!(
+        sub.recv_timeout(WAIT),
+        Some(SubscriptionMessage::KernelFailing)
+    );
+    assert!(c.kernel_failing());
+}
+
+/// A sandbox that denies binding a socket can set this to skip the two
+/// tests below; CI never sets it, so there they always run.
+fn socket_bind_denied_here() -> bool {
+    if std::env::var_os("MITZO_TEST_NO_SOCKET_BIND").is_some() {
+        eprintln!("skipped: MITZO_TEST_NO_SOCKET_BIND is set");
+        return true;
+    }
+    false
+}
+
+fn socket_dir() -> tempfile::TempDir {
+    // Short names: a socket path is bounded (104 bytes on macOS).
+    tempfile::Builder::new()
+        .prefix("k")
+        .rand_bytes(4)
+        .tempdir()
+        .unwrap()
+}
+
+#[test]
+fn real_socket_the_owners_alone_and_removed_at_shutdown() {
+    use std::os::unix::fs::PermissionsExt;
+    if socket_bind_denied_here() {
+        return;
+    }
+    let rig = Rig::new();
+    let dir = socket_dir();
+    let path: PathBuf = dir.path().join("s");
+    rig.server.listen(&path).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // A second listen, and a bind over an existing path, are refused.
+    assert!(rig.server.listen(&path).is_err());
+
+    let c = Client::connect(&path).unwrap();
+    c.authenticate(CallerName::Owner, OWNER_SECRET).unwrap();
+    let r = c.command(&close_cmd("c-1", 1)).unwrap();
+    assert!(matches!(r, CommandResult::Admitted { .. }));
+    rig.server.shutdown(Duration::from_millis(100));
+    assert!(!path.exists());
+    assert!(matches!(
+        c.command(&close_cmd("c-2", 1)),
+        Err(ClientError::Disconnected | ClientError::Io(_))
+    ));
+}
+
+#[test]
+fn real_socket_an_existing_path_is_never_replaced() {
+    if socket_bind_denied_here() {
+        return;
+    }
+    let dir = socket_dir();
+    let path = dir.path().join("s");
+    std::fs::write(&path, b"not a socket").unwrap();
+    let rig = Rig::new();
+    assert!(rig.server.listen(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"not a socket");
+}
+
+#[test]
+fn real_socket_shutdown_returns_when_the_socket_file_is_gone() {
+    if socket_bind_denied_here() {
+        return;
+    }
+    let rig = Rig::new();
+    let dir = socket_dir();
+    let path = dir.path().join("s");
+    rig.server.listen(&path).unwrap();
+    // Nothing can connect to wake an accept that blocks.
+    std::fs::remove_file(&path).unwrap();
+    let server = rig.server.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        server.shutdown(Duration::from_millis(50));
+        done.send(()).unwrap();
+    });
+    finished.recv_timeout(WAIT).expect("shutdown returned");
+}
+
+/// Requests already sent on a connection whose credential is revoked are
+/// never handed to the service: once revoke_credential returns, nothing of
+/// that connection runs or starts.
+#[test]
+fn requests_buffered_before_a_revocation_are_never_admitted() {
+    let rig = Rig::new();
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    *rig.service.hold.lock().unwrap() = Some((entered_tx, release_rx));
+
+    let mut raw = Raw::connect(&rig);
+    raw.call(
+        1,
+        "caller.authenticate",
+        json!({"caller": "owner", "credential": OWNER_SECRET}),
+    );
+    // Three commands in one write: the first is held in the service, the
+    // other two wait in the connection's buffer.
+    let mut lines = String::new();
+    for (n, id) in [(2, "c-a"), (3, "c-b"), (4, "c-c")] {
+        lines.push_str(
+            &json!({"jsonrpc": "2.0", "id": n, "method": "command",
+                "params": serde_json::to_value(close_cmd(id, 1)).unwrap()})
+            .to_string(),
+        );
+        lines.push('\n');
+    }
+    raw.stream.write_all(lines.as_bytes()).unwrap();
+    entered
+        .recv_timeout(WAIT)
+        .expect("the first command started");
+
+    let server = rig.server.clone();
+    let (revoked_tx, revoked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        server.revoke_credential(CredentialKey(1));
+        revoked_tx.send(()).unwrap();
+    });
+    // The revocation waits for the running command.
+    assert!(revoked.recv_timeout(Duration::from_millis(100)).is_err());
+    release.send(()).unwrap();
+    revoked.recv_timeout(WAIT).expect("revoked");
+    // Only the command already running reached the service.
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(rig.service.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn kernel_failing_is_not_told_to_an_unauthenticated_connection() {
+    let rig = Rig::new();
+    let mut raw = Raw::connect(&rig);
+    rig.server.kernel_failing();
+    // The next line is the answer to this request, not a notification.
+    let v = raw.call(7, "event.read", json!({"after": "start"}));
+    assert_eq!(v["id"], json!(7), "{v}");
+    assert_eq!(refusal_code(&v), "unauthenticated");
+}
+
+#[test]
+fn nothing_is_attached_after_shutdown() {
+    let rig = Rig::new();
+    rig.server.shutdown(Duration::from_millis(10));
+    let (_ours, theirs) = UnixStream::pair().unwrap();
+    assert!(rig.server.attach(theirs).is_err());
+    assert_eq!(rig.server.connection_count(), 0);
+}
+
+#[test]
+fn a_filter_member_is_never_null_or_repeated() {
+    let rig = Rig::new();
+    let mut raw = Raw::connect(&rig);
+    raw.call(
+        1,
+        "caller.authenticate",
+        json!({"caller": "owner", "credential": OWNER_SECRET}),
+    );
+    for (n, filter) in [
+        (2, json!({"session": null})),
+        (3, json!({"groups": null})),
+        (4, json!({"groups": ["session", "session"]})),
+    ] {
+        for method in ["event.read", "event.subscribe"] {
+            let v = raw.call(n, method, json!({"after": "start", "filter": filter}));
+            assert_eq!(refusal_code(&v), "invalid", "{method} {filter}");
+        }
+    }
+}
+
+fn wait_for(cond: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while !cond() {
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

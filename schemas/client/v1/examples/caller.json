@@ -1,0 +1,61 @@
+{
+  "about": "Samples of caller.schema.json#/$defs/caller.authenticate.params.",
+  "valid": [
+    {
+      "caller": "owner",
+      "credential": "x"
+    },
+    {
+      "caller": "service:gate",
+      "credential": "x"
+    },
+    {
+      "caller": "provider:tools-1",
+      "credential": "x"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "a service has a name",
+      "params": {
+        "caller": "service:",
+        "credential": "x"
+      }
+    },
+    {
+      "why": "the owner has no name",
+      "params": {
+        "caller": "owner:x",
+        "credential": "x"
+      }
+    },
+    {
+      "why": "a name is lower case",
+      "params": {
+        "caller": "service:Gate",
+        "credential": "x"
+      }
+    },
+    {
+      "why": "there is no agent role",
+      "params": {
+        "caller": "agent:x",
+        "credential": "x"
+      }
+    },
+    {
+      "why": "a credential is not empty",
+      "params": {
+        "caller": "owner",
+        "credential": ""
+      }
+    },
+    {
+      "why": "a credential is at most 1024 characters",
+      "params": {
+        "caller": "owner",
+        "credential": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    }
+  ]
+}

@@ -48,6 +48,9 @@ crates/
                       wire lines, and fixture support for their tests
   claude-protocol/    typed codec for Claude Code's stdio stream-json
                       protocol, with fixtures captured from the pinned version
+  claude-adapter/     drives one Claude Code process over that protocol and
+                      reports typed events (turns, tools, control requests,
+                      exits); decides nothing
   harness/            the harness seam: harness kinds, capabilities, launch
                       plans and the neutral command and event set shared by
                       the kernel, the adapters and the admission suites
@@ -59,6 +62,9 @@ crates/
                       event list, cursors, per-role read rules, event.read
                       and event.subscribe with bounded subscriber buffers,
                       over an event source the kernel implements
+  client-transport/   the client wire v1 over one Unix socket: line-framed
+                      JSON-RPC 2.0, caller authentication, commands with
+                      receipts, event read and subscribe; server and client
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenario runner, scenarios, reference model,
