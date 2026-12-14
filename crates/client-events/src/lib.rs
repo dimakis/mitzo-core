@@ -15,8 +15,11 @@
 //!   subscriber, over an [`EventSource`] the kernel core implements;
 //! - [`fake::FakeSource`]: an in-memory source for tests and examples.
 //!
-//! The JSON schemas for the same wire are proposed for `schemas/client/v1/`
-//! in a separate pull request; a test that the two agree lands after both.
+//! The JSON schemas for the same wire are in `schemas/client/v1/`;
+//! `tests/schema.rs` checks that the event types, their groups and scopes,
+//! their `data` members and their closed lists agree with
+//! `event.schema.json`. The cross-field rules there are
+//! [`Event::check_data`]'s.
 
 pub mod cursor;
 pub mod event;
@@ -34,7 +37,7 @@ pub use hub::{
     Subscription,
 };
 pub use ids::{
-    ApprovalId, Digest, Name, OperationId, Origin, Principal, SessionId, SteerId, TurnId,
+    ApprovalId, CommandId, Digest, Name, OperationId, Origin, Principal, SessionId, SteerId, TurnId,
 };
 pub use logged::{InvalidEvent, LoggedEvent};
 pub use rules::{Filter, ReadRules, Reader, ServiceGrant, Visibility};

@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::cursor::{Cursor, Position};
 use crate::event::{Event, Group};
 use crate::hub::Hub;
-use crate::ids::{Principal, SessionId};
+use crate::ids::{CommandId, Principal, SessionId};
 use crate::logged::{InvalidEvent, LoggedEvent};
 use crate::source::{EventSource, SourceError};
 
@@ -74,11 +74,22 @@ impl FakeSource {
         &self,
         step: Vec<(Option<SessionId>, Event)>,
     ) -> Result<Vec<LoggedEvent>, InvalidEvent> {
-        Self::append_locked(&mut self.lock(), step)
+        self.append_for(None, step)
+    }
+
+    /// As [`FakeSource::append`], for a step a command wrote: every event
+    /// carries the command's ID.
+    pub fn append_for(
+        &self,
+        command: Option<CommandId>,
+        step: Vec<(Option<SessionId>, Event)>,
+    ) -> Result<Vec<LoggedEvent>, InvalidEvent> {
+        Self::append_locked(&mut self.lock(), command, step)
     }
 
     fn append_locked(
         st: &mut State,
+        command: Option<CommandId>,
         step: Vec<(Option<SessionId>, Event)>,
     ) -> Result<Vec<LoggedEvent>, InvalidEvent> {
         let seq = st.next_seq;
@@ -109,6 +120,7 @@ impl FakeSource {
                 at,
                 session,
                 session_revision,
+                command_id: command.clone(),
                 event,
             };
             e.check()?;
@@ -138,7 +150,7 @@ impl FakeSource {
         step: Vec<(Option<SessionId>, Event)>,
     ) -> Result<Vec<LoggedEvent>, InvalidEvent> {
         let mut st = self.lock();
-        let events = Self::append_locked(&mut st, step)?;
+        let events = Self::append_locked(&mut st, None, step)?;
         hub.publish(&events);
         Ok(events)
     }
