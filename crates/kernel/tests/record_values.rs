@@ -20,6 +20,9 @@ fn records(rig: &Rig) -> Vec<Record> {
         .collect()
 }
 
+/// A change to the fake backend's script for one start.
+type Script = fn(&mut mitzo_kernel::fake::FakeScript);
+
 fn marker_dir(s: SessionId) -> Option<String> {
     Some(format!("markers/{s}"))
 }
@@ -53,7 +56,7 @@ fn rows_s6_and_s11_name_the_sessions_marker_directory() {
 fn step_r1_names_the_marker_directory_on_every_unavailable_path() {
     // CEN-1E842210F6BC: the self-test's failure, and recovery's Rebooted,
     // MembershipUnknown and Unavailable outcomes.
-    let scripts: [(&str, fn(&mut mitzo_kernel::fake::FakeScript)); 4] = [
+    let scripts: [(&str, Script); 4] = [
         ("self-test", |s| s.self_test_passes = false),
         ("rebooted", |s| s.recover = ContainOutcome::Rebooted),
         ("membership", |s| {
