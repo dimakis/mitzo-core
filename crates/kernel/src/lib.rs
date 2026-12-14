@@ -26,17 +26,17 @@
 //!   (sections 3.1 and 3.5).
 //! - [`gate`]: a session's send gate, one queue per destination, where
 //!   handing over and taking back are one choice (section 3.9, row 29).
+//! - [`policy`]: section 3.11's table and the manifest's tool table it reads,
+//!   with named-tool overrides.
 //! - [`Kernel`]: start-up (steps R0 to R5a), the admission pipeline, the
-//!   session rows, the operation rows 1 to 30 and the turn rows T1 to T8.
+//!   session rows, the operation rows 1 to 30, the turn rows T1 to T10a,
+//!   section 5's recovery hold (row 3a) and opening a session from inside
+//!   another (section 3.5, rules `OPEN-*`).
 //!
 //! # What is not built yet
 //!
-//! The version 1 policy table (section 3.11) and the recovery hold (section
-//! 5, row 3a) sit behind the [`Policy`](ports::Policy) port and a hook that
-//! reports no hold; a provider's open for an approved operation
-//! (`opened_for`, rules `OPEN-*`), the budget rows (B1 to B5's relay half)
-//! and the client-event mapping follow in later slices. Row S10 is reserved
-//! by the note and is not built.
+//! The budget rows (B1 to B5's relay half) and the client-event mapping
+//! follow in later slices. Row S10 is reserved by the note and is not built.
 
 pub mod admission;
 pub mod fake;
@@ -45,6 +45,7 @@ pub mod ids;
 mod kernel;
 pub mod log;
 pub mod op;
+pub mod policy;
 pub mod ports;
 pub mod record;
 pub mod reserve;

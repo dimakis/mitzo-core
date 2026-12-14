@@ -9,7 +9,8 @@ use mitzo_journal::sim::{FlushFault, PowerCut, WriteFault};
 use mitzo_kernel::fake::BackendCall;
 use mitzo_kernel::ids::{SessionId, TurnId};
 use mitzo_kernel::op::{DenyReason, OpState, TurnEndReason, TurnState, UnknownReason};
-use mitzo_kernel::ports::{ContainOutcome, Decision, DenyCode, HarnessAction, ProviderMsg};
+use mitzo_kernel::ports::{ContainOutcome, DenyCode, HarnessAction, ProviderMsg};
+use mitzo_kernel::record::Mode;
 use mitzo_kernel::state::SessionState;
 use mitzo_kernel::{Answer, Refusal};
 use serde_json::json;
@@ -52,7 +53,7 @@ fn crash(rig: Rig) -> Rig {
 fn trace_f1_the_dispatch_write_fails() {
     for fault in [Fault::Absent, Fault::Present] {
         let (mut rig, s, _) = ready();
-        rig.policy.set("Bash", Decision::Ask);
+        rig.set_mode(s, Mode::Agent);
         rig.hook(s, "c1", "Bash");
         let op = rig.op(s, "c1");
         arm(&rig, fault);
@@ -224,8 +225,8 @@ fn trace_f7_at_the_bound_a_proposal_is_refused_and_a_cancel_still_succeeds() {
 #[test]
 fn steps_r2_to_r5_after_a_crash_nothing_dispatched_is_denied_or_sent_again() {
     let (mut rig, s, t) = ready();
-    rig.policy.set("Read", Decision::Ask);
-    rig.hook(s, "pending", "Read");
+    // `publish` always asks (`POL-K-always-asks`).
+    rig.inband(s, "pending", "publish");
     rig.hook(s, "native", "Bash");
     rig.inband(s, "mitzo", "post");
     let (pending, native, mitzo) = (
