@@ -1,6 +1,6 @@
 //! The kernel's state: a pure projection of the log.
 //!
-//! [`State::apply`] is the only code that changes state, and it reads nothing
+//! [`State::apply_step`] is the only code that changes state, and it reads nothing
 //! but records. A row decides, writes its step, and then applies the step's
 //! records; a restart replays the same records through the same function. So
 //! recovery follows the valid records that survived and nothing else
@@ -9,11 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::ids::{
-    CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, SessionId, SessionRevision,
-    ToolName,
+    CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, ProviderName, SessionId,
+    SessionRevision, ToolName, TurnId,
 };
+use crate::op::{ApprovalId, OpId, OpKind, OpState, Origin, SteerState, TurnState};
 use crate::record::{
-    Digest, LaunchParams, Mode, Opener, Receipt, Record, Scope, Step, UnavailableReason,
+    CallerId, Digest, LaunchParams, LaunchStart, Mode, Opener, PendingLaunch, PendingSeed, Receipt,
+    Record, Scope, Step, UnavailableReason,
 };
 use crate::reserve::{Ledger, ReserveConfig};
 
@@ -62,8 +64,27 @@ pub struct Session {
     pub revoked: bool,
     /// The grant's own expiry.
     pub grant_expiry: Option<u64>,
-    /// The session's request budget.
-    pub budget: Option<u64>,
+    /// The session's request budget. Revision 20: always a number.
+    pub budget: u64,
+    /// The harness kind its open named (revision 20).
+    pub harness: String,
+    /// The account its newest instance runs under (revision 20).
+    pub account: String,
+    /// The model its open named (revision 20).
+    pub model: String,
+    /// Rule `START-kind`: the pending launch configuration, patched by
+    /// commands and emptied by every `session.opening`.
+    pub pending: PendingLaunch,
+    /// Row S8: what the newest launch was given.
+    pub launch_start: Option<LaunchStart>,
+    /// Seed texts, by digest, as their `content.seed` records stored them.
+    pub seeds: BTreeMap<Digest, String>,
+    /// What each seed's `content.seed` record was charged (section 3.10),
+    /// counted against the first turn's content limit.
+    pub seed_charges: BTreeMap<Digest, u64>,
+    /// Section 2, "Turn ID": every input identifier the session has
+    /// recorded, so a draw is never used twice, across restarts.
+    pub used_ids: BTreeSet<TurnId>,
     /// The current instance.
     pub instance: InstanceNo,
     /// The current launch's parameters.
@@ -87,9 +108,22 @@ pub struct Session {
     pub manifest: Digest,
     /// The session instructions' digest.
     pub instructions: Digest,
+    /// The turn that is running or cancelling, if any.
+    pub turn: Option<TurnId>,
+    /// Row 23: milliseconds during which an operation of the session was
+    /// awaiting approval, before `pause_since`.
+    pub pause_accum: u64,
+    /// Row 23: since when an operation has been awaiting approval.
+    pub pause_since: Option<u64>,
 }
 
 impl Session {
+    /// Row 23: the time the native deadline's clock has been paused, up to
+    /// `now`.
+    pub fn paused(&self, now: u64) -> u64 {
+        self.pause_accum + self.pause_since.map_or(0, |s| now.saturating_sub(s))
+    }
+
     fn set_state(&mut self, state: SessionState) {
         if self.state != state {
             self.state = state;
@@ -110,11 +144,114 @@ pub struct State {
     /// Every session.
     pub sessions: BTreeMap<SessionId, Session>,
     /// Section 3.6: admitted command IDs, never deleted.
-    pub dedup: HashMap<(Scope, CommandId), (Digest, Receipt)>,
+    /// Keyed by the caller as well: one caller's IDs never collide with
+    /// another's.
+    pub dedup: HashMap<(CallerId, Scope, CommandId), (Digest, Receipt)>,
     /// The installation's daily cap (row B5).
     pub daily_cap: Option<u64>,
     /// The reserve's allowances.
     pub ledger: Ledger,
+    /// Every operation.
+    pub ops: BTreeMap<OpId, Operation>,
+    /// Every turn.
+    pub turns: BTreeMap<TurnId, Turn>,
+    /// Every steer.
+    pub steers: BTreeMap<TurnId, Steer>,
+    /// Proposal keys (section 2): session, harness instance and tool-call ID.
+    pub proposals: HashMap<(SessionId, InstanceNo, String), OpId>,
+    /// The next operation number.
+    pub next_op: u64,
+    /// The next approval number.
+    pub next_approval: u64,
+    /// Harness instances whose violation is recorded (section 3.7).
+    pub instance_violations: BTreeSet<(SessionId, InstanceNo)>,
+    /// Providers whose violation is recorded, by epoch (section 3.7).
+    pub provider_violations: BTreeSet<(ProviderName, Epoch)>,
+}
+
+/// One operation (section 3.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Operation {
+    /// Its ID.
+    pub id: OpId,
+    /// Its session.
+    pub session: SessionId,
+    /// The instance that proposed it.
+    pub instance: InstanceNo,
+    /// Its turn.
+    pub turn: TurnId,
+    /// K or N.
+    pub kind: OpKind,
+    /// The tool.
+    pub tool: ToolName,
+    /// The tool-call ID.
+    pub tool_call: String,
+    /// The canonical arguments.
+    pub args: serde_json::Value,
+    /// The canonical operation's digest.
+    pub digest: Digest,
+    /// The policy revision of its decision.
+    pub policy: PolicyRevision,
+    /// Its state.
+    pub state: OpState,
+    /// Its approval and expiry, while one is open or was given.
+    pub approval: Option<(ApprovalId, u64)>,
+    /// K: the provider it was dispatched to.
+    pub provider: Option<ProviderName>,
+    /// K: the provider deadline.
+    pub deadline: Option<u64>,
+    /// When it was dispatched.
+    pub dispatched_at: Option<u64>,
+    /// The session's paused time when it was dispatched (row 23).
+    pub paused_at_dispatch: u64,
+    /// The digest of its recorded result (row 20).
+    pub result: Option<Digest>,
+    /// Query answers recorded (row 28).
+    pub queries: u64,
+}
+
+/// One turn (section 3.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    /// Its ID.
+    pub id: TurnId,
+    /// Its session.
+    pub session: SessionId,
+    /// Its state.
+    pub state: TurnState,
+    /// Where its input came from.
+    pub origin: Origin,
+    /// Row T10: it began as the steer of the same ID.
+    pub from_steer: bool,
+    /// When it started running (row T10a's steer deadline runs from it).
+    pub started_at: u64,
+    /// Its prompt, as recorded (rendered from the record, never redrawn).
+    pub prompt: Option<String>,
+    /// Row S8: the seed delivered in front of its prompt, with its supplier.
+    pub seed: Option<PendingSeed>,
+    /// Content counted against its content limit, by escaped size
+    /// (section 3.10): its input, its seed, steers into it and output.
+    pub content: u64,
+}
+
+/// One steer (section 3.5, "Steering").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Steer {
+    /// Its ID, which is also its input's identifier.
+    pub id: TurnId,
+    /// Its session.
+    pub session: SessionId,
+    /// The turn it was written for.
+    pub turn: TurnId,
+    /// Where it came from.
+    pub origin: Origin,
+    /// Its text.
+    pub text: String,
+    /// Its content, as charged (sections 3.10 and 3.12), counted against
+    /// the turn it becomes (row T10).
+    pub content: u64,
+    /// Its state.
+    pub state: SteerState,
 }
 
 impl State {
@@ -128,7 +265,33 @@ impl State {
             dedup: HashMap::new(),
             daily_cap: None,
             ledger: Ledger::default(),
+            ops: BTreeMap::new(),
+            turns: BTreeMap::new(),
+            steers: BTreeMap::new(),
+            proposals: HashMap::new(),
+            next_op: 1,
+            next_approval: 1,
+            instance_violations: BTreeSet::new(),
+            provider_violations: BTreeSet::new(),
         }
+    }
+
+    /// The operations of a session, in order.
+    pub fn session_ops(&self, session: SessionId) -> impl Iterator<Item = &Operation> {
+        self.ops.values().filter(move |o| o.session == session)
+    }
+
+    /// Whether any operation of the session is `outcome_unknown` (rows T1
+    /// and S8; section 5).
+    pub fn has_unknown(&self, session: SessionId) -> bool {
+        self.session_ops(session)
+            .any(|o| matches!(o.state, OpState::OutcomeUnknown { .. }))
+    }
+
+    fn awaiting(&self, session: SessionId) -> usize {
+        self.session_ops(session)
+            .filter(|o| o.state == OpState::AwaitingApproval)
+            .count()
     }
 
     /// Sessions that are neither closed nor abandoned.
@@ -178,6 +341,36 @@ impl State {
             .session()
             .and_then(|s| self.sessions.get(&s))
             .map(|s| s.instance);
+        let paused_before = record.op().and(record.session()).map(|s| self.awaiting(s));
+        // Sections 3.10 and 3.12: content is counted against its turn's
+        // content limit at the size the reserve charges for the record that
+        // carries it, so the limit bounds each record's overhead too.
+        let charge = if record.carries_content() {
+            cfg.charge(record)
+        } else {
+            0
+        };
+        self.apply_inner(epoch, at, record, charge);
+        // Row 23: the native deadline's clock stops while any operation of
+        // the session awaits approval.
+        if let (Some(before), Some(sid)) = (paused_before, record.session()) {
+            let after = self.awaiting(sid);
+            if let Some(s) = self.sessions.get_mut(&sid) {
+                if before == 0 && after > 0 {
+                    s.pause_since = Some(at);
+                } else if before > 0
+                    && after == 0
+                    && let Some(since) = s.pause_since.take()
+                {
+                    s.pause_accum += at.saturating_sub(since);
+                }
+            }
+        }
+        // The instance before this record: a launch's own records name theirs.
+        self.ledger.account(cfg, record, instance);
+    }
+
+    fn apply_inner(&mut self, epoch: Epoch, at: u64, record: &Record, charge: u64) {
         use Record::*;
         match record {
             KernelStarted { epoch } => {
@@ -187,13 +380,14 @@ impl State {
                 self.self_test = Some((epoch, *passed));
             }
             CommandAdmitted {
+                caller,
                 scope,
                 digest,
                 receipt,
                 ..
             } => {
                 self.dedup.insert(
-                    (*scope, receipt.command.clone()),
+                    (caller.clone(), *scope, receipt.command.clone()),
                     (*digest, receipt.clone()),
                 );
             }
@@ -206,6 +400,7 @@ impl State {
                 instructions,
                 opener,
                 config,
+                launched,
             } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     // Row S8: a new instance of an existing session.
@@ -214,6 +409,13 @@ impl State {
                     s.launch = launch.clone();
                     s.cleaned = false;
                     s.restart_requested = false;
+                    // Rule `START-kind`: every launch empties the pending
+                    // launch configuration, and records what it was given.
+                    s.pending = PendingLaunch::default();
+                    if let Some(l) = launched {
+                        s.account = l.account.clone();
+                    }
+                    s.launch_start = launched.clone();
                     s.backend = backend.clone();
                     s.manifest = *manifest;
                     s.instructions = *instructions;
@@ -234,6 +436,14 @@ impl State {
                             revoked: false,
                             grant_expiry: cfg.grant_expiry,
                             budget: cfg.budget,
+                            harness: cfg.harness.clone(),
+                            account: cfg.account.clone(),
+                            model: cfg.model.clone(),
+                            pending: PendingLaunch::default(),
+                            launch_start: None,
+                            seeds: BTreeMap::new(),
+                            seed_charges: BTreeMap::new(),
+                            used_ids: BTreeSet::new(),
                             instance: *instance,
                             launch: launch.clone(),
                             cleaned: false,
@@ -241,6 +451,9 @@ impl State {
                             restart_requested: false,
                             retries: 0,
                             opening_at: at,
+                            turn: None,
+                            pause_accum: 0,
+                            pause_since: None,
                             opener: opener.clone().unwrap_or(Opener::Owner),
                             backend: backend.clone(),
                             manifest: *manifest,
@@ -286,9 +499,25 @@ impl State {
                     s.close_requested = true;
                 }
             }
-            RestartRequested { session } => {
+            ContentSeed {
+                session,
+                digest,
+                text,
+            } => {
                 if let Some(s) = self.sessions.get_mut(session) {
-                    s.restart_requested = true;
+                    s.seeds.insert(*digest, text.clone());
+                    s.seed_charges.insert(*digest, charge);
+                }
+            }
+            RestartRequested { session, pending } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.pending = pending.clone();
+                    // A stop is owed only for an open session; a restart
+                    // recorded while stopping or quiesced only patches the
+                    // next launch (the command table, revision 20).
+                    if s.state == SessionState::Open {
+                        s.restart_requested = true;
+                    }
                 }
             }
             ModeChanged {
@@ -319,6 +548,295 @@ impl State {
                     s.policy = *policy;
                 }
             }
+            OpProposed {
+                op,
+                session,
+                instance,
+                turn,
+                op_kind,
+                tool,
+                tool_call,
+                args,
+                digest,
+                policy,
+            } => {
+                self.next_op = self.next_op.max(op.n + 1);
+                self.proposals
+                    .insert((*session, *instance, tool_call.clone()), *op);
+                // Sections 3.10 and 3.12: a tool call and its arguments count
+                // against its turn's content limit.
+                self.count_content(*turn, charge);
+                self.ops.insert(
+                    *op,
+                    Operation {
+                        id: *op,
+                        session: *session,
+                        instance: *instance,
+                        turn: *turn,
+                        kind: *op_kind,
+                        tool: tool.clone(),
+                        tool_call: tool_call.clone(),
+                        args: args.clone(),
+                        digest: *digest,
+                        policy: *policy,
+                        state: OpState::Proposed,
+                        approval: None,
+                        provider: None,
+                        deadline: None,
+                        dispatched_at: None,
+                        paused_at_dispatch: 0,
+                        result: None,
+                        queries: 0,
+                    },
+                );
+            }
+            OpAwaitingApproval {
+                op,
+                approval,
+                expiry,
+                ..
+            } => {
+                self.next_approval = self.next_approval.max(approval.0 + 1);
+                if let Some(o) = self.ops.get_mut(op) {
+                    o.state = OpState::AwaitingApproval;
+                    o.approval = Some((*approval, *expiry));
+                }
+            }
+            OpDispatching {
+                op,
+                session,
+                policy,
+                provider,
+                deadline,
+                ..
+            } => {
+                let paused = self.sessions.get(session).map_or(0, |s| s.paused(at));
+                if let Some(o) = self.ops.get_mut(op) {
+                    o.state = OpState::Dispatching;
+                    o.policy = *policy;
+                    o.provider = provider.clone();
+                    o.deadline = *deadline;
+                    o.dispatched_at = Some(at);
+                    o.paused_at_dispatch = paused;
+                }
+            }
+            OpDenied { op, reason, .. } => self.set_op(op, OpState::Denied { reason: *reason }),
+            OpCancelled { op, reason, .. } => {
+                self.set_op(op, OpState::Cancelled { reason: *reason })
+            }
+            OpCompleted { op, result, .. } | OpFailed { op, result, .. } => {
+                let ok = matches!(record, OpCompleted { .. });
+                self.count_result(op, charge);
+                if let Some(o) = self.ops.get_mut(op) {
+                    o.state = if ok {
+                        OpState::Completed
+                    } else {
+                        OpState::Failed
+                    };
+                    o.result = Some(result.digest);
+                }
+            }
+            OpInterrupted { op, result, .. } => {
+                self.count_result(op, charge);
+                if let Some(o) = self.ops.get_mut(op) {
+                    o.state = OpState::Interrupted;
+                    o.result = Some(result.digest);
+                }
+            }
+            OpOutcomeUnknown { op, reason, .. } => {
+                self.set_op(op, OpState::OutcomeUnknown { reason: *reason })
+            }
+            OpReconciled { op, ok, result, .. } => {
+                self.count_result(op, charge);
+                if let Some(o) = self.ops.get_mut(op) {
+                    o.state = if *ok {
+                        OpState::Completed
+                    } else {
+                        OpState::Failed
+                    };
+                    o.result = Some(result.digest);
+                }
+            }
+            OpAcknowledged { op, .. } => self.set_op(op, OpState::UnknownAcknowledged),
+            OpQueryAnswer { op, .. } => {
+                if let Some(o) = self.ops.get_mut(op) {
+                    o.queries += 1;
+                }
+            }
+            AdapterViolation {
+                session, instance, ..
+            } => {
+                self.instance_violations.insert((*session, *instance));
+            }
+            ProviderViolation { provider, .. } => {
+                self.provider_violations.insert((provider.clone(), epoch));
+            }
+            TurnStarted {
+                session,
+                turn,
+                origin,
+                from_steer,
+            } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    // Row S2: a waiting turn starts.
+                    t.state = TurnState::Running;
+                    t.started_at = at;
+                } else {
+                    // Row T10: a turn begun by a steer starts with the steer's
+                    // content counted, once (CEN-8D5E8EB26285).
+                    let content = if *from_steer {
+                        self.steers.get(turn).map_or(0, |st| st.content)
+                    } else {
+                        0
+                    };
+                    self.turns.insert(
+                        *turn,
+                        Turn {
+                            id: *turn,
+                            session: *session,
+                            state: TurnState::Running,
+                            origin: origin.clone(),
+                            from_steer: *from_steer,
+                            started_at: at,
+                            prompt: None,
+                            seed: None,
+                            content,
+                        },
+                    );
+                }
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.used_ids.insert(*turn);
+                    if s.turn != Some(*turn) {
+                        s.turn = Some(*turn);
+                        s.revision.0 += 1;
+                    }
+                }
+            }
+            TurnWaiting {
+                session,
+                turn,
+                origin,
+            } => {
+                let seed = self.sessions.get(session).and_then(|s| {
+                    let l = s.launch_start.as_ref()?;
+                    let seed = l.seed.clone()?;
+                    let charge = s.seed_charges.get(&seed.digest).copied()?;
+                    Some((seed, charge))
+                });
+                self.turns.insert(
+                    *turn,
+                    Turn {
+                        id: *turn,
+                        session: *session,
+                        state: TurnState::Waiting,
+                        origin: origin.clone(),
+                        from_steer: false,
+                        started_at: at,
+                        prompt: None,
+                        // Rule `START-kind`: the seed counts against the
+                        // first turn's content limit.
+                        content: seed.as_ref().map_or(0, |(_, n)| *n),
+                        seed: seed.map(|(s, _)| s),
+                    },
+                );
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.used_ids.insert(*turn);
+                    s.turn = Some(*turn);
+                    s.revision.0 += 1;
+                }
+            }
+            TurnSteer {
+                session,
+                turn,
+                steer,
+                origin,
+                ..
+            } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.used_ids.insert(*steer);
+                }
+                self.steers.insert(
+                    *steer,
+                    Steer {
+                        id: *steer,
+                        session: *session,
+                        turn: *turn,
+                        origin: origin.clone(),
+                        text: String::new(),
+                        content: 0,
+                        state: SteerState::Accepted,
+                    },
+                );
+            }
+            // A steer's content counts once, against the turn whose input it
+            // becomes: the turn it steered when it is taken (row T9a), or the
+            // turn it becomes (row T10); against none if it is discarded,
+            // not delivered or its delivery is unknown. It is paid for from
+            // free space when admitted, so it draws on no turn's allowance.
+            ContentSteer { steer, text, .. } => {
+                if let Some(st) = self.steers.get_mut(steer) {
+                    st.text = text.clone();
+                    st.content = charge;
+                }
+            }
+            SteerWritten { steer, .. } => self.set_steer(steer, SteerState::Written),
+            // Row T9a: a taken steer's content becomes part of the turn it
+            // steered, and counts against that turn's content limit.
+            SteerTaken { steer, .. } => {
+                self.set_steer(steer, SteerState::Taken);
+                if let Some((turn, content)) =
+                    self.steers.get(steer).map(|st| (st.turn, st.content))
+                {
+                    self.count_content(turn, content);
+                }
+            }
+            SteerBecameTurn { steer, .. } => self.set_steer(steer, SteerState::BecameTurn),
+            SteerDiscarded { steer, cause, .. } => {
+                self.set_steer(steer, SteerState::Discarded { cause: *cause })
+            }
+            SteerNotDelivered { steer, .. } => self.set_steer(steer, SteerState::NotDelivered),
+            SteerDeliveryUnknown { steer, .. } => {
+                self.set_steer(steer, SteerState::DeliveryUnknown)
+            }
+            ContentOutput { turn, .. } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    t.content += charge;
+                }
+            }
+            TurnCancelling {
+                turn,
+                cause,
+                deadline,
+                ..
+            } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    t.state = TurnState::Cancelling {
+                        cause: *cause,
+                        deadline: *deadline,
+                    };
+                }
+            }
+            TurnEnded {
+                session,
+                turn,
+                reason,
+            } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    t.state = TurnState::Ended { reason: *reason };
+                }
+                if let Some(s) = self.sessions.get_mut(session)
+                    && s.turn == Some(*turn)
+                {
+                    s.turn = None;
+                    s.revision.0 += 1;
+                }
+            }
+            ContentInput { turn, text, .. } => {
+                if let Some(t) = self.turns.get_mut(turn) {
+                    t.content += charge;
+                    t.prompt = Some(text.clone());
+                }
+            }
             BudgetCap { value, .. } => self.daily_cap = *value,
             BudgetSession { session, value, .. } => {
                 if let Some(s) = self.sessions.get_mut(session) {
@@ -326,8 +844,37 @@ impl State {
                 }
             }
         }
-        // The instance before this record: a launch's own records name theirs.
-        self.ledger.account(cfg, record, instance);
+    }
+
+    fn set_steer(&mut self, steer: &TurnId, state: SteerState) {
+        if let Some(st) = self.steers.get_mut(steer) {
+            st.state = state;
+        }
+    }
+
+    /// Sections 3.10 and 3.12: add content to a turn that has not ended.
+    fn count_content(&mut self, turn: TurnId, size: u64) {
+        if let Some(t) = self.turns.get_mut(&turn)
+            && !matches!(t.state, TurnState::Ended { .. })
+        {
+            t.content += size;
+        }
+    }
+
+    /// Sections 3.10 and 3.12: a tool result counts against its turn's
+    /// content limit, at the bounded size the kernel records, while the
+    /// turn has not ended. A result reconciled after its turn ended counts
+    /// against no turn.
+    fn count_result(&mut self, op: &OpId, charge: u64) {
+        if let Some(turn) = self.ops.get(op).map(|o| o.turn) {
+            self.count_content(turn, charge);
+        }
+    }
+
+    fn set_op(&mut self, op: &OpId, state: OpState) {
+        if let Some(o) = self.ops.get_mut(op) {
+            o.state = state;
+        }
     }
 
     fn set(&mut self, session: SessionId, state: SessionState) {
