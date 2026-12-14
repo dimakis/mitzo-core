@@ -149,8 +149,7 @@ jobs:
         run: python3 .github/scripts/check-public-safety.py .
 
   # The application's client (apps/client): typecheck, tests and a build.
-  # Uses the runner's own Node and npm (no setup action, so no cache); each
-  # step is skipped until the client exists on the head being tested.
+  # Each step is skipped while there is no client on the head being tested.
   client:
     name: Client (node)
     runs-on: ubuntu-latest
@@ -162,22 +161,42 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install (lockfile only)
-        if: hashFiles('apps/client/package-lock.json') != ''
+      # Every step below runs once the client exists (apps/client). A client
+      # without its lockfile or its Node version file fails, so the job can
+      # never pass having run nothing.
+      - name: The lockfile and the Node version are pinned
+        if: hashFiles('apps/client/**') != ''
+        run: |
+          test -f package-lock.json || { echo "::error::apps/client has no package-lock.json"; exit 1; }
+          test -f .nvmrc || { echo "::error::apps/client has no .nvmrc"; exit 1; }
+
+      # The Node version is the client's .nvmrc, not whatever the runner image
+      # ships. No package-manager cache (see the Judge workflow).
+      - uses: actions/setup-node@v5
+        if: hashFiles('apps/client/**') != ''
+        with:
+          node-version-file: apps/client/.nvmrc
+          package-manager-cache: false
+
+      # Dependencies' install scripts do not run on pull-request code; the
+      # toolchain (TypeScript, Vite, esbuild's prebuilt binary, vitest) needs
+      # none.
+      - name: Install (lockfile only, no install scripts)
+        if: hashFiles('apps/client/**') != ''
         run: |
           node --version
-          npm ci --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Typecheck
-        if: hashFiles('apps/client/package-lock.json') != ''
+        if: hashFiles('apps/client/**') != ''
         run: npm run typecheck
 
       - name: Test
-        if: hashFiles('apps/client/package-lock.json') != ''
+        if: hashFiles('apps/client/**') != ''
         run: npm test
 
       - name: Build
-        if: hashFiles('apps/client/package-lock.json') != ''
+        if: hashFiles('apps/client/**') != ''
         run: npm run build
 
   secret-scan:
