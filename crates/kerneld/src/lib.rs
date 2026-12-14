@@ -4,6 +4,7 @@
 //! machine, and the mapping from the kernel's durable records to the client
 //! events.
 //!
+//! - [`admin`]: the owner's local `store rotate`.
 //! - [`daemon`]: the kernel on its own thread, the event publisher, the
 //!   transport and the credential watch.
 //! - [`credentials`]: the store the local `credential` command writes.
@@ -12,6 +13,7 @@
 //! - [`convert`]: wire commands to the kernel's, and answers back.
 //! - [`nolauncher`]: the backend of this build, which launches nothing.
 
+pub mod admin;
 pub mod convert;
 pub mod credentials;
 pub mod daemon;

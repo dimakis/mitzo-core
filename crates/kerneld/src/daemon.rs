@@ -74,11 +74,11 @@ pub type DiagnosticSink = Arc<dyn Fn(Diagnostic) + Send + Sync>;
 /// The kernel's effects other than its log and its observer.
 pub struct Effects {
     /// Runs and contains sessions.
-    pub backend: Box<dyn Backend>,
+    pub backend: Box<dyn Backend + Send>,
     /// Carries actions out of the send gates.
-    pub transport: Box<dyn Transport>,
+    pub transport: Box<dyn Transport + Send>,
     /// Draws input identifiers.
-    pub random: Box<dyn RandomSource>,
+    pub random: Box<dyn RandomSource + Send>,
 }
 
 impl std::fmt::Debug for Effects {

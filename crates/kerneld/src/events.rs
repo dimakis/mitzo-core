@@ -21,6 +21,14 @@
 //!   content records of their own; a client reads them in `data.content` of
 //!   the event that carries them (`turn.started`, `turn.waiting`,
 //!   `turn.steer`).
+//! - **Recorded values.** Where the kernel records a value, the mapper uses
+//!   it and never computes it: an input's digest, an operation's arguments
+//!   digest and effect class, a marker directory. The values it still
+//!   computes are marked interim where they are computed.
+//! - **Rotation.** A step that begins with `store.rotated` starts a new
+//!   generation: the mapper's state starts again from it, as the kernel's
+//!   does (section 3.10), so it is the same whether the mapper saw the old
+//!   generation or starts from the new one.
 //!
 //! A record that cannot be represented honestly is a [`MapError`] naming its
 //! kind and why; no record that should be an event is ever dropped.
@@ -158,6 +166,7 @@ impl std::error::Error for MapError {}
 /// the steps the kernel replays, then each step as it becomes durable.
 #[derive(Debug)]
 pub struct Mapper {
+    owner: OwnerId,
     state: State,
     reserve: ReserveConfig,
     manifests: BTreeMap<String, Manifest>,
@@ -175,15 +184,17 @@ impl Mapper {
     /// `Step::framing(owner)` before its first step, and the caller must do
     /// the same, or [`State::apply_step`] charges content differently from
     /// the kernel. `manifests` are the kernel's admitted launch manifests;
-    /// they are read only for an operation whose record does not say its
-    /// effect class (see [`Mapper::map`]).
+    /// they are read only for the start kind of a restart whose record does
+    /// not name one (`session.restart_requested`), which the kernel does
+    /// not record.
     pub fn new(
         owner: OwnerId,
         reserve: ReserveConfig,
         manifests: BTreeMap<String, Manifest>,
     ) -> Self {
         Self {
-            state: State::new(owner),
+            state: State::new(owner.clone()),
+            owner,
             reserve,
             manifests,
             approvals: HashMap::new(),
@@ -215,6 +226,14 @@ impl Mapper {
                 position: position.0,
                 last: last.0,
             });
+        }
+        // Section 3.10: a new generation's state is its carried records'
+        // and nothing else, as `Kernel::rotate_store` and a start over the
+        // new generation both build it. Every operation was terminal, so no
+        // approval is left to release.
+        if matches!(step.records.first(), Some(Record::StoreRotated { .. })) {
+            self.state = State::new(self.owner.clone());
+            self.approvals.clear();
         }
         self.state.apply_step(&self.reserve, position, step);
         self.last = Some(position);
@@ -319,15 +338,15 @@ impl Mapper {
         })
     }
 
-    /// A turn's input: the digest of its prompt (for a turn begun by a
-    /// steer, the steer's text) and its content, with the seed delivered in
-    /// front of it, if any.
+    /// A turn's input as content: its prompt (for a turn begun by a steer,
+    /// the steer's text), with the seed delivered in front of it, if any.
+    /// Its digest is the one the record carries.
     fn input(
         &self,
         sid: kid::SessionId,
         turn: kid::TurnId,
         from_steer: bool,
-    ) -> Result<(Digest, ce::InputContent), MapFailure> {
+    ) -> Result<ce::InputContent, MapFailure> {
         let prompt = if from_steer {
             self.state.steers.get(&turn).map(|st| st.text.clone())
         } else {
@@ -344,43 +363,17 @@ impl Mapper {
                     .ok_or(MapFailure::NotRecorded { field: "seed" })?,
             ),
         };
-        let input_digest = digest(&krec::Digest::of(prompt.as_bytes()))?;
-        Ok((input_digest, ce::InputContent { prompt, seed }))
-    }
-
-    /// Section 2, "Effect class". The record's `held` decides it where it
-    /// can: a held tool is effectful, and a Mitzo tool that is not held is
-    /// read-only. A native tool that is not held is a read or the start of
-    /// a sub-agent, and only the manifest's tool table tells which.
-    fn effect_class(
-        &self,
-        sid: kid::SessionId,
-        tool: &kid::ToolName,
-        kind: kop::OpKind,
-        held: Option<bool>,
-    ) -> Result<ce::EffectClass, MapFailure> {
-        match (held, kind) {
-            (Some(true), _) => return Ok(ce::EffectClass::Effectful),
-            (Some(false), kop::OpKind::K) => return Ok(ce::EffectClass::ReadOnly),
-            (Some(false), kop::OpKind::N) | (None, _) => {}
-        }
-        let s = self.session(sid)?;
-        let spec = self
-            .manifests
-            .get(&s.harness)
-            .filter(|m| m.digest() == s.manifest)
-            .and_then(|m| m.tools().get(tool))
-            .ok_or(MapFailure::NotRecorded { field: "class" })?;
-        Ok(match spec.effect() {
-            kop::EffectClass::ReadOnly => ce::EffectClass::ReadOnly,
-            kop::EffectClass::Effectful => ce::EffectClass::Effectful,
-        })
+        Ok(ce::InputContent { prompt, seed })
     }
 
     /// Rule `START-kind`: how the next instance starts, as the launch will
     /// decide it from the pending configuration (`reopen`): named, or fresh
     /// when the account changes and the manifest cannot resume across
     /// accounts, or resume.
+    ///
+    /// Interim: the kernel does not record the start kind a restart that
+    /// names none will get, so it is computed here from the manifest, as
+    /// the kernel's launch decides it.
     fn pending_start(
         &self,
         sid: kid::SessionId,
@@ -462,6 +455,9 @@ impl Mapper {
                         });
                     }
                 };
+                // Interim until kernel note r21 settles it: the kernel
+                // records the launch parameters but not their digest, so
+                // `launch_digest` is computed here, over their encoding.
                 let rendered =
                     serde_json::to_vec(launch).map_err(|e| MapFailure::Encoding(e.to_string()))?;
                 Event::SessionOpening(ce::SessionOpening {
@@ -486,12 +482,18 @@ impl Mapper {
             R::SessionQuiesced { reboot, .. } => {
                 Event::SessionQuiesced(ce::SessionQuiesced { reboot: *reboot })
             }
-            // `session.unavailable` and `session.abandoned` require the
-            // marker directory, which the kernel does not record.
-            R::SessionUnavailable { .. } | R::SessionAbandoned { .. } => {
-                return Err(MapFailure::NotRecorded {
-                    field: "marker_dir",
-                });
+            // The client events require the marker directory; the kernel
+            // records none only when the backend named none.
+            R::SessionUnavailable {
+                reason, marker_dir, ..
+            } => Event::SessionUnavailable(ce::SessionUnavailable {
+                reason: unavailable_reason(reason),
+                marker_dir: recorded_marker_dir(marker_dir.as_deref())?,
+            }),
+            R::SessionAbandoned { marker_dir, .. } => {
+                Event::SessionAbandoned(ce::SessionAbandoned {
+                    marker_dir: recorded_marker_dir(marker_dir.as_deref())?,
+                })
             }
             R::SessionCleanup { .. } => Event::SessionCleanedUp(ce::Empty {}),
             R::SessionClosed { .. } => Event::SessionClosed(ce::Empty {}),
@@ -532,9 +534,81 @@ impl Mapper {
                 value: *value,
                 unit: unit(*u),
             }),
+            // Row B1. `budget.count` is a session's event and needs the
+            // session's count. The kernel also writes the day's resumed
+            // count at step R1 as a `budget.count` with no session (its r21
+            // question); the client events have no form for it, so that
+            // record is an error, never dropped.
+            R::BudgetCount {
+                session: _,
+                day,
+                session_count,
+                day_count,
+                unit: u,
+                resumed: _,
+            } => Event::BudgetCount(ce::BudgetCount {
+                day: day.clone(),
+                unit: unit(*u),
+                session_count: session_count.ok_or(MapFailure::NotRecorded {
+                    field: "session_count",
+                })?,
+                day_count: *day_count,
+            }),
+            R::BudgetDay {
+                day,
+                previous_count,
+                unit: _,
+            } => Event::BudgetDay(ce::BudgetDay {
+                day: day.clone(),
+                previous_count: *previous_count,
+            }),
+            // Row B2. The launch and the turn it was refused in are the
+            // kernel's deduplication scope; the event has no member for
+            // them.
+            R::BudgetRefused { reason, .. } => {
+                // The reason's type is the relay channel's, which this
+                // crate does not depend on; it is matched by its wire name
+                // against the client's closed list, and a name not on it
+                // is an error.
+                let code = reason.code();
+                let reason = ce::BudgetRefusal::ALL
+                    .iter()
+                    .copied()
+                    .find(|r| r.as_str() == code)
+                    .ok_or(MapFailure::NoClientValue {
+                        field: "reason",
+                        value: code,
+                    })?;
+                Event::BudgetRefused(ce::BudgetRefused { reason })
+            }
+            // Row B3. `resets_at` is recorded only with `limit_reached`,
+            // which has no client value yet, so nothing recorded is lost.
+            R::UpstreamRefused { reason, .. } => {
+                Event::RelayUpstreamRefused(ce::RelayUpstreamRefused {
+                    reason: upstream_reason(*reason)?,
+                })
+            }
+            // Section 3.10: the first record of a new generation.
+            R::StoreRotated {
+                generation,
+                previous_digest,
+            } => Event::StoreRotated(ce::StoreRotated {
+                generation: *generation,
+                previous_digest: digest(previous_digest)?,
+            }),
+            // Not client events: section 3.10's closed carried list, the
+            // state a new generation starts from (the epoch in force, an
+            // abandoned session still owed its clean-up, the budget's day
+            // and cap), handed over by the rotation and not a change of
+            // their own; the schema's event list has no type for them. They
+            // are applied to the mapper's state like any record, so an
+            // abandoned session keeps its revisions across a rotation.
+            R::CarriedEpoch { .. } | R::CarriedAbandoned { .. } | R::CarriedBudget { .. } => {
+                return Ok(None);
+            }
             R::OpProposed {
                 op,
-                session,
+                session: _,
                 instance,
                 turn,
                 op_kind,
@@ -542,28 +616,30 @@ impl Mapper {
                 tool_call,
                 args,
                 digest: _,
+                args_digest,
+                class,
                 policy,
-                held,
-            } => {
-                let canonical = args.to_string();
-                Event::OpProposed(ce::OpProposed {
-                    op: op_id(*op)?,
-                    turn: turn_id(*turn)?,
-                    instance: instance_no(*instance)?,
-                    tool_call_id: tool_call.clone(),
-                    tool: tool.0.clone(),
-                    kind: match op_kind {
-                        kop::OpKind::K => ce::OpKind::Kernel,
-                        kop::OpKind::N => ce::OpKind::Native,
-                    },
-                    class: self.effect_class(*session, tool, *op_kind, *held)?,
-                    policy_revision: policy.0,
-                    arguments_digest: digest(&krec::Digest::of(canonical.as_bytes()))?,
-                    content: Some(ce::ArgumentsContent {
-                        arguments: args.clone(),
-                    }),
-                })
-            }
+                held: _,
+            } => Event::OpProposed(ce::OpProposed {
+                op: op_id(*op)?,
+                turn: turn_id(*turn)?,
+                instance: instance_no(*instance)?,
+                tool_call_id: tool_call.clone(),
+                tool: tool.0.clone(),
+                kind: match op_kind {
+                    kop::OpKind::K => ce::OpKind::Kernel,
+                    kop::OpKind::N => ce::OpKind::Native,
+                },
+                class: match class {
+                    kop::EffectClass::ReadOnly => ce::EffectClass::ReadOnly,
+                    kop::EffectClass::Effectful => ce::EffectClass::Effectful,
+                },
+                policy_revision: policy.0,
+                arguments_digest: digest(args_digest)?,
+                content: Some(ce::ArgumentsContent {
+                    arguments: args.clone(),
+                }),
+            }),
             R::OpAwaitingApproval {
                 op,
                 approval,
@@ -628,7 +704,9 @@ impl Mapper {
             }),
             R::OpReconciled { op, ok, result, .. } => {
                 // Row 18: the result arrived at or after the deadline its
-                // dispatch recorded.
+                // dispatch recorded. Interim until kernel note r21 settles
+                // it: the kernel does not record `late`, so it is computed
+                // here from the dispatch's deadline and the step's time.
                 let late = self
                     .state
                     .ops
@@ -689,35 +767,31 @@ impl Mapper {
                 session,
                 turn,
                 origin: o,
+                digest: d,
                 from_steer,
-            } => {
-                let (input_digest, content) = self.input(*session, *turn, *from_steer)?;
-                Event::TurnStarted(ce::TurnStarted {
-                    turn: turn_id(*turn)?,
-                    origin: origin(o)?,
-                    // Row T10: the turn's ID is the steer's.
-                    from_steer: if *from_steer {
-                        Some(steer_id(*turn)?)
-                    } else {
-                        None
-                    },
-                    input_digest,
-                    content: Some(content),
-                })
-            }
+            } => Event::TurnStarted(ce::TurnStarted {
+                turn: turn_id(*turn)?,
+                origin: origin(o)?,
+                // Row T10: the turn's ID is the steer's.
+                from_steer: if *from_steer {
+                    Some(steer_id(*turn)?)
+                } else {
+                    None
+                },
+                input_digest: digest(d)?,
+                content: Some(self.input(*session, *turn, *from_steer)?),
+            }),
             R::TurnWaiting {
                 session,
                 turn,
                 origin: o,
-            } => {
-                let (input_digest, content) = self.input(*session, *turn, false)?;
-                Event::TurnWaiting(ce::TurnWaiting {
-                    turn: turn_id(*turn)?,
-                    origin: origin(o)?,
-                    input_digest,
-                    content: Some(content),
-                })
-            }
+                digest: d,
+            } => Event::TurnWaiting(ce::TurnWaiting {
+                turn: turn_id(*turn)?,
+                origin: origin(o)?,
+                input_digest: digest(d)?,
+                content: Some(self.input(*session, *turn, false)?),
+            }),
             R::TurnSteer {
                 turn,
                 steer,
@@ -852,6 +926,14 @@ fn kind(record: &Record) -> &'static str {
         R::GrantRevoked { .. } => "grant.revoked",
         R::BudgetCap { .. } => "budget.cap",
         R::BudgetSession { .. } => "budget.session",
+        R::BudgetCount { .. } => "budget.count",
+        R::BudgetDay { .. } => "budget.day",
+        R::BudgetRefused { .. } => "budget.refused",
+        R::UpstreamRefused { .. } => "relay.upstream_refused",
+        R::StoreRotated { .. } => "store.rotated",
+        R::CarriedEpoch { .. } => "store.carried_epoch",
+        R::CarriedAbandoned { .. } => "store.carried_abandoned",
+        R::CarriedBudget { .. } => "store.carried_budget",
         R::OpProposed { .. } => "op.proposed",
         R::OpAwaitingApproval { .. } => "op.awaiting_approval",
         R::OpDispatching { .. } => "op.dispatching",
@@ -984,6 +1066,48 @@ fn stop_cause(c: krec::StopCause) -> Result<ce::StopCause, MapFailure> {
             return Err(MapFailure::NoClientValue {
                 field: "cause",
                 value: "interrupt_cannot_stop",
+            });
+        }
+    })
+}
+
+fn unavailable_reason(r: &krec::UnavailableReason) -> ce::UnavailableReason {
+    use krec::UnavailableReason as K;
+    match r {
+        K::NotQuiesced => ce::UnavailableReason::NotQuiesced,
+        K::MembershipUnknown => ce::UnavailableReason::MembershipUnknown,
+        K::SelfTest => ce::UnavailableReason::SelfTest,
+        K::Relay => ce::UnavailableReason::Relay,
+    }
+}
+
+/// Rows S6 and S11: the marker directory the record carries. The client
+/// events require one; the kernel records none only when the backend named
+/// none.
+fn recorded_marker_dir(d: Option<&str>) -> Result<String, MapFailure> {
+    d.map(str::to_owned).ok_or(MapFailure::NotRecorded {
+        field: "marker_dir",
+    })
+}
+
+fn upstream_reason(r: krec::UpstreamReason) -> Result<ce::UpstreamRefusal, MapFailure> {
+    use krec::UpstreamReason as K;
+    Ok(match r {
+        // HTTP 401. The client events still name it as revision 19 did;
+        // revision 20 calls it `credential_refused`.
+        K::CredentialRefused => ce::UpstreamRefusal::CredentialRejected,
+        K::CredentialExpired => ce::UpstreamRefusal::CredentialExpired,
+        // Revision 20 added these two; the client events' list predates it.
+        K::PermissionRefused => {
+            return Err(MapFailure::NoClientValue {
+                field: "reason",
+                value: "permission_refused",
+            });
+        }
+        K::LimitReached => {
+            return Err(MapFailure::NoClientValue {
+                field: "reason",
+                value: "limit_reached",
             });
         }
     })

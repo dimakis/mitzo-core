@@ -5,6 +5,7 @@
 //! mitzo-kerneld credential add CALLER --data-dir DIR
 //! mitzo-kerneld credential list --data-dir DIR
 //! mitzo-kerneld credential remove ID --data-dir DIR
+//! mitzo-kerneld store rotate --data-dir DIR
 //! ```
 //!
 //! `serve` reads `DIR/kerneld.json` (`{"owner": "...", "capacity": BYTES}`),
@@ -15,8 +16,12 @@
 //! (section 3.6): `add` prints a new credential's number and secret once,
 //! `remove` takes effect for the next connection and closes the connections
 //! that used it. A caller is `owner`, `service:<name>` or `provider:<name>`.
+//!
+//! `store rotate` rotates the log to a new generation (section 3.10). It runs
+//! with the daemon stopped, needs every session closed or abandoned, and is
+//! never on the client wire.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,8 +32,9 @@ use mitzo_journal::FailStop;
 use mitzo_kernel::Config;
 use mitzo_kernel::ids::OwnerId;
 use mitzo_kernel::reserve::ReserveConfig;
+use mitzo_kerneld::admin::{Rotated, rotate};
 use mitzo_kerneld::credentials::Store;
-use mitzo_kerneld::daemon::{Daemon, Diagnostic, Options, system_clock};
+use mitzo_kerneld::daemon::{Daemon, Diagnostic, EffectsFactory, Options, system_clock};
 use mitzo_kerneld::nolauncher;
 use serde::Deserialize;
 
@@ -36,7 +42,8 @@ const USAGE: &str = "usage:
   mitzo-kerneld serve --data-dir DIR
   mitzo-kerneld credential add CALLER --data-dir DIR
   mitzo-kerneld credential list --data-dir DIR
-  mitzo-kerneld credential remove ID --data-dir DIR";
+  mitzo-kerneld credential remove ID --data-dir DIR
+  mitzo-kerneld store rotate --data-dir DIR";
 
 /// `DIR/kerneld.json`.
 #[derive(Debug, Deserialize)]
@@ -46,11 +53,21 @@ struct FileConfig {
     owner: String,
     /// The log's bound, in bytes.
     capacity: u64,
+    /// Section 4.3: a budget count is written every this many requests.
+    #[serde(default = "default_budget_interval")]
+    budget_interval: u64,
+    /// Section 4.3: the installation's time zone, minutes east of UTC.
+    #[serde(default)]
+    utc_offset_minutes: i32,
+}
+
+fn default_budget_interval() -> u64 {
+    100
 }
 
 fn kernel_config(f: FileConfig) -> Config {
     Config {
-        owner: OwnerId::new(f.owner),
+        owner: OwnerId::new(f.owner.clone()),
         capacity: f.capacity,
         reserve: ReserveConfig::default(),
         // No launch manifest is admitted in this build (step I4 adds them).
@@ -68,6 +85,8 @@ fn kernel_config(f: FileConfig) -> Config {
         max_pending_approvals: 8,
         max_steers_per_turn: 4,
         steer_deadline_ms: 10_000,
+        budget_interval: f.budget_interval.max(1),
+        utc_offset_minutes: f.utc_offset_minutes,
     }
 }
 
@@ -93,14 +112,23 @@ fn data_dir(args: &[String]) -> Result<PathBuf, String> {
         .ok_or_else(|| "--data-dir needs a directory".into())
 }
 
-fn serve(dir: PathBuf) -> Result<(), String> {
-    let text = std::fs::read(dir.join("kerneld.json"))
-        .map_err(|e| format!("{}: {e}", dir.join("kerneld.json").display()))?;
+fn load_config(dir: &Path) -> Result<Config, String> {
+    let path = dir.join("kerneld.json");
+    let text = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let file: FileConfig =
         serde_json::from_slice(&text).map_err(|e| format!("kerneld.json: {e}"))?;
+    Ok(kernel_config(file))
+}
+
+/// The effects of this build, for `serve` and `store rotate` alike.
+fn effects() -> EffectsFactory {
+    Box::new(nolauncher::effects)
+}
+
+fn serve(dir: PathBuf) -> Result<(), String> {
     let opts = Options {
+        kernel: load_config(&dir)?,
         data_dir: dir,
-        kernel: kernel_config(file),
         hub: HubConfig::default(),
         server: ServerConfig::default(),
         tick: Duration::from_millis(250),
@@ -109,7 +137,7 @@ fn serve(dir: PathBuf) -> Result<(), String> {
         clock: system_clock(),
         diagnostics: Arc::new(report),
     };
-    let daemon = Daemon::start(opts, Box::new(nolauncher::effects)).map_err(|e| e.to_string())?;
+    let daemon = Daemon::start(opts, effects()).map_err(|e| e.to_string())?;
     eprintln!(
         "mitzo-kerneld: epoch {} on {}",
         daemon.report().epoch,
@@ -156,11 +184,33 @@ fn credential(args: &[String], dir: PathBuf) -> Result<(), String> {
     }
 }
 
+fn store(args: &[String], dir: &Path) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("rotate") => {
+            let cfg = load_config(dir)?;
+            let now = (system_clock())();
+            match rotate(dir, cfg, effects(), FailStop::process(), now) {
+                Ok(Rotated::To(g)) => {
+                    println!("rotated: the log is now generation {g}");
+                    Ok(())
+                }
+                Ok(Rotated::NoEffect) => {
+                    println!("nothing to rotate");
+                    Ok(())
+                }
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("serve") => data_dir(&args).and_then(serve),
         Some("credential") => data_dir(&args).and_then(|d| credential(&args[1..], d)),
+        Some("store") => data_dir(&args).and_then(|d| store(&args[1..], &d)),
         _ => Err(USAGE.into()),
     };
     match result {

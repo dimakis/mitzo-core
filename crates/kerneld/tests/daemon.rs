@@ -18,13 +18,14 @@ use mitzo_client_transport::wire::{
 };
 use mitzo_client_transport::{Client, ClientError, ServerConfig};
 use mitzo_journal::FailStop;
-use mitzo_kernel::Config;
 use mitzo_kernel::fake::{BackendCall, FakeBackend, FakeHandle, FakeRandom, FakeTransport};
-use mitzo_kernel::ids::{InstanceNo, OwnerId, ProviderName, SessionId, ToolName};
+use mitzo_kernel::ids::{Generation, InstanceNo, OwnerId, ProviderName, SessionId, ToolName};
 use mitzo_kernel::policy::ToolSpec;
-use mitzo_kernel::ports::{Account, Capabilities, ContainOutcome, HarnessEvent, Manifest};
+use mitzo_kernel::ports::{Account, Capabilities, HarnessEvent, Manifest};
 use mitzo_kernel::record::Digest as KDigest;
 use mitzo_kernel::reserve::ReserveConfig;
+use mitzo_kernel::state::SessionState;
+use mitzo_kernel::{Answer, Caller, Config};
 use mitzo_kerneld::credentials::Store;
 use mitzo_kerneld::daemon::{Daemon, Diagnostic, Effects, Options, system_clock};
 
@@ -36,6 +37,11 @@ const MODEL: &str = "model-a";
 const WAIT: Duration = Duration::from_secs(5);
 
 fn config() -> Config {
+    config_with(true)
+}
+
+/// `interrupt_stops_tools` off is row T4's stopping cancel.
+fn config_with(interrupt_stops_tools: bool) -> Config {
     let tools = BTreeMap::from([(ToolName::new("Read"), ToolSpec::NativeRead)]);
     Config {
         owner: OwnerId::new(OWNER),
@@ -47,7 +53,7 @@ fn config() -> Config {
                 KDigest::of(b"manifest"),
                 BTreeMap::from([(ACCOUNT_KIND.to_owned(), BTreeSet::from([MODEL.to_owned()]))]),
                 Capabilities {
-                    interrupt_stops_tools: true,
+                    interrupt_stops_tools,
                     steering: false,
                     resume_across_accounts: false,
                 },
@@ -73,6 +79,8 @@ fn config() -> Config {
         max_pending_approvals: 4,
         max_steers_per_turn: 3,
         steer_deadline_ms: 600_000,
+        budget_interval: 4,
+        utc_offset_minutes: 0,
     }
 }
 
@@ -83,13 +91,17 @@ struct Run {
 }
 
 fn start(dir: &Path, script: impl FnOnce(&FakeHandle)) -> Run {
+    start_with(dir, config(), script)
+}
+
+fn start_with(dir: &Path, kernel: Config, script: impl FnOnce(&FakeHandle)) -> Run {
     let (backend, handle) = FakeBackend::new();
     script(&handle);
     let diags = Arc::new(Mutex::new(Vec::new()));
     let d = diags.clone();
     let opts = Options {
         data_dir: dir.to_owned(),
-        kernel: config(),
+        kernel,
         hub: HubConfig::default(),
         server: ServerConfig {
             poll: Duration::from_millis(20),
@@ -327,21 +339,85 @@ fn once_only_across_drops_and_restarts() {
 /// there, reads past it are refused read_failed, a diagnostic names the
 /// step, and commands keep running.
 ///
-/// Until the kernel records the marker directory (mitzo-core#66), a
-/// session found unavailable at start cannot be mapped, so it serves here
-/// as the failing step.
+/// The failing step: row T4's cancel with a native tool in flight, on a
+/// manifest whose interrupt cannot stop a running tool, stops the session
+/// with the cause `interrupt_cannot_stop`, which the client events' list of
+/// stop causes does not yet have. It is written in the first run; the
+/// second start replays it to the mapper before it returns, so the failure
+/// is in place before the client reads.
 #[test]
 fn a_step_that_cannot_be_mapped_fails_closed() {
     let (dir, secret) = data_dir();
-    let run = start(dir.path(), |_| {});
+    let run = start_with(dir.path(), config_with(false), |_| {});
     let (c, generation) = run.owner(&secret);
-    c.command(&open_cmd("open-1", generation)).unwrap();
+    let opened = c.command(&open_cmd("open-1", generation)).unwrap();
+    let CommandResult::Admitted { receipt } = opened else {
+        panic!("{opened:?}")
+    };
+    let Admitted::Opened { session } = receipt.admitted else {
+        panic!("{receipt:?}")
+    };
+    let sid = SessionId(session.0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    run.daemon
+        .kernel()
+        .drive(Box::new(move |k, now| {
+            let raw = |id: &str, generation: Generation, command: serde_json::Value| {
+                serde_json::to_vec(&serde_json::json!({
+                    "id": id, "owner": OWNER, "generation": generation, "command": command,
+                }))
+                .expect("encodes")
+            };
+            let ready = k.harness(sid, InstanceNo(1), HarnessEvent::Ready, now);
+            let rev = k.state().sessions[&sid].revision;
+            let submit = k.command(
+                &Caller::Owner,
+                &raw(
+                    "submit-1",
+                    k.generation(),
+                    serde_json::json!({"method": "turn.submit", "session": sid,
+                        "expect": rev, "prompt": "go"}),
+                ),
+                now,
+            );
+            let turn = k.state().sessions[&sid].turn;
+            let hook = k.harness(
+                sid,
+                InstanceNo(1),
+                HarnessEvent::Hook {
+                    tool_call: "c1".into(),
+                    tool: ToolName::new("Read"),
+                    args: serde_json::json!({"file_path": "x"}),
+                },
+                now,
+            );
+            let cancel = k.command(
+                &Caller::Owner,
+                &raw(
+                    "cancel-1",
+                    k.generation(),
+                    serde_json::json!({"method": "turn.cancel", "session": sid, "turn": turn}),
+                ),
+                now,
+            );
+            let state = k.state().sessions[&sid].state.clone();
+            let ok = ready.is_ok()
+                && matches!(submit, Ok(Answer::Admitted(_)))
+                && hook.is_ok()
+                && matches!(cancel, Ok(Answer::Admitted(_)))
+                && state == SessionState::Stopping;
+            let _unheard = tx.send((
+                ok,
+                format!("{ready:?} {submit:?} {turn:?} {hook:?} {cancel:?} {state:?}"),
+            ));
+        }))
+        .unwrap();
+    let (ok, driven) = rx.recv().unwrap();
+    assert!(ok, "{driven}");
     drop(c);
     drop(run);
 
-    let run = start(dir.path(), |h| {
-        h.script(|s| s.recover = ContainOutcome::Unavailable("test".into()));
-    });
+    let run = start_with(dir.path(), config_with(false), |_| {});
     let (c, generation) = run.owner(&secret);
     match c.read(&ReadParams {
         after: After::Head,
@@ -358,6 +434,7 @@ fn a_step_that_cannot_be_mapped_fails_closed() {
         .expect("a diagnostic");
     assert_eq!(d.stage, "event_map");
     assert!(d.step.is_some());
+    assert!(d.detail.contains("interrupt_cannot_stop"), "{}", d.detail);
     // Commands keep running.
     let r = c.command(&CommandParams {
         command: Command::SetDailyCap { value: Some(5) },
@@ -416,4 +493,80 @@ fn one_kernel_per_data_directory() {
         second,
         Err(mitzo_kerneld::daemon::DaemonError::Locked)
     ));
+}
+
+fn fake_effects() -> mitzo_kerneld::daemon::EffectsFactory {
+    let (backend, _) = FakeBackend::new();
+    Box::new(move || {
+        let (transport, _) = FakeTransport::new();
+        Effects {
+            backend: Box::new(backend),
+            transport: Box::new(transport),
+            random: Box::new(FakeRandom::default()),
+        }
+    })
+}
+
+fn now() -> u64 {
+    (system_clock())()
+}
+
+/// The seat's decision: rotation is the owner's local `store rotate`, run
+/// with the daemon stopped, never on the client wire.
+#[test]
+fn store_rotate_is_local_and_needs_the_daemon_stopped() {
+    use mitzo_kerneld::admin::{RotateError, Rotated, rotate};
+
+    let (dir, secret) = data_dir();
+    // A log with a session that is still open: the kernel refuses.
+    let run = start(dir.path(), |_| {});
+    let (c, generation) = run.owner(&secret);
+    c.command(&open_cmd("open-1", generation)).unwrap();
+
+    // While the daemon holds the directory, nothing is done.
+    match rotate(
+        dir.path(),
+        config(),
+        fake_effects(),
+        FailStop::isolated(),
+        now(),
+    ) {
+        Err(RotateError::Running) => {}
+        other => panic!("{other:?}"),
+    }
+    drop(c);
+    drop(run);
+
+    match rotate(
+        dir.path(),
+        config(),
+        fake_effects(),
+        FailStop::isolated(),
+        now(),
+    ) {
+        Err(RotateError::Refused(_)) => {}
+        other => panic!("a rotation with a session not closed: {other:?}"),
+    }
+
+    // An empty log rotates to a new generation, and the daemon starts on it.
+    let (empty, secret) = data_dir();
+    let before = {
+        let run = start(empty.path(), |_| {});
+        let (_, g) = run.owner(&secret);
+        g
+    };
+    let Rotated::To(after) = rotate(
+        empty.path(),
+        config(),
+        fake_effects(),
+        FailStop::isolated(),
+        now(),
+    )
+    .unwrap() else {
+        panic!("no rotation")
+    };
+    assert!(after > before, "{after} after {before}");
+    let run = start(empty.path(), |_| {});
+    let (_, g) = run.owner(&secret);
+    assert_eq!(g, after);
 }

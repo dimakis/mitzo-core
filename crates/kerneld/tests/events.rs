@@ -13,14 +13,14 @@ use mitzo_kernel::ids::{
     CommandId, Epoch, InstanceNo, OwnerId, Position, ProviderName, SessionId, ToolName, TurnId,
 };
 use mitzo_kernel::log::DataDirLock;
-use mitzo_kernel::op::ConnectionId;
+use mitzo_kernel::op::{ConnectionId, EffectClass};
 use mitzo_kernel::policy::{Mark, ToolSpec};
 use mitzo_kernel::ports::{
     Account, Capabilities, ContainOutcome, HarnessEvent, Manifest, ProviderMsg,
 };
 use mitzo_kernel::record::{
     Admitted, ContentKind, Digest, Mode, Receipt, Record, SessionConfig, Step, StopCause,
-    UnavailableReason,
+    UnavailableReason, Unit, UpstreamReason,
 };
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kernel::{Answer, Caller, Config, Kernel, Ports, Refusal};
@@ -90,6 +90,8 @@ fn config(steering: bool) -> Config {
         max_pending_approvals: 4,
         max_steers_per_turn: 3,
         steer_deadline_ms: 2_000,
+        budget_interval: 4,
+        utc_offset_minutes: 0,
     }
 }
 
@@ -116,7 +118,10 @@ struct Rig {
 impl Rig {
     fn new(steering: bool) -> Self {
         let cfg = config(steering);
-        let mapper = Mapper::new(cfg.owner.clone(), reserve(&cfg), cfg.manifests.clone());
+        // No manifests: every value these tests map is one the kernel
+        // records (an operation's class, its arguments' digest, an input's
+        // digest). Only a restart that names no start kind reads them.
+        let mapper = Mapper::new(cfg.owner.clone(), reserve(&cfg), BTreeMap::new());
         let recorder = Recorder::default();
         let (backend, _handle) = FakeBackend::new();
         let (transport, _transport) = FakeTransport::new();
@@ -201,6 +206,15 @@ impl Rig {
         }
     }
 
+    /// Every record the kernel has written, in order.
+    fn records(&self) -> Vec<Record> {
+        self.recorder
+            .steps()
+            .into_iter()
+            .flat_map(|(_, st)| st.records)
+            .collect()
+    }
+
     fn rev(&self, s: SessionId) -> u64 {
         self.kernel.state().sessions[&s].revision.0
     }
@@ -266,10 +280,14 @@ fn wire_turn(t: TurnId) -> String {
     format!("{:032x}", t.0)
 }
 
-fn wire_digest(text: &str) -> String {
-    let d = Digest::of(text.as_bytes());
+/// A kernel digest in the client's form.
+fn wire(d: Digest) -> String {
     let hex = serde_json::to_value(d).expect("encodes");
     format!("sha256:{}", hex.as_str().expect("hex"))
+}
+
+fn wire_digest(text: &str) -> String {
+    wire(Digest::of(text.as_bytes()))
 }
 
 /// (a) and (d): a session opened, launched on the fake backend, given a
@@ -289,7 +307,8 @@ fn a_session_opened_launched_and_closed() {
             text: "hi".into(),
         },
     );
-    // `Read` is native and not held: only the manifest says it is read-only.
+    // `Read` is native and not held. The kernel records its class, by the
+    // manifest in force; the mapper has no manifest to read it from.
     rig.harness(
         s,
         HarnessEvent::Hook {
@@ -342,24 +361,41 @@ fn a_session_opened_launched_and_closed() {
     // The manifest's digest is the kernel's, prefixed; the launch digest is
     // that of the launch parameters the kernel recorded.
     let session = &rig.kernel.state().sessions[&s];
-    let prefixed = |d: Digest| {
-        let hex = serde_json::to_value(d).expect("encodes");
-        format!("sha256:{}", hex.as_str().expect("hex"))
-    };
     let launch = Digest::of(&serde_json::to_vec(&session.launch).expect("encodes"));
     assert_eq!(
         data(2),
         json!({
             "instance": 1, "backend": "fake",
-            "manifest_digest": prefixed(session.manifest),
-            "launch_digest": prefixed(launch),
-            "instructions_digest": prefixed(Digest::of(b"instructions")),
+            "manifest_digest": wire(session.manifest),
+            "launch_digest": wire(launch),
+            "instructions_digest": wire(Digest::of(b"instructions")),
             "mode": "auto", "overrides": [], "opened_by": "owner", "start_kind": "fresh",
         })
     );
+    // The digests and the class are the ones the kernel recorded.
+    let records = rig.records();
+    let input = records
+        .iter()
+        .find_map(|r| match r {
+            Record::TurnStarted { digest, .. } => Some(*digest),
+            _ => None,
+        })
+        .expect("turn.started");
+    assert_eq!(wire(input), wire_digest("hello"));
+    let (args_digest, class) = records
+        .iter()
+        .find_map(|r| match r {
+            Record::OpProposed {
+                args_digest, class, ..
+            } => Some((*args_digest, *class)),
+            _ => None,
+        })
+        .expect("op.proposed");
+    assert_eq!(class, EffectClass::ReadOnly);
+    assert_eq!(wire(args_digest), wire_digest(r#"{"file_path":"x"}"#));
     assert_eq!(
         data(4),
-        json!({"turn": wire_turn(t), "origin": "owner", "input_digest": wire_digest("hello"),
+        json!({"turn": wire_turn(t), "origin": "owner", "input_digest": wire(input),
                "content": {"prompt": "hello"}})
     );
     assert_eq!(
@@ -370,7 +406,7 @@ fn a_session_opened_launched_and_closed() {
         data(6),
         json!({"op": "g1.1", "turn": wire_turn(t), "instance": 1, "tool_call_id": "c1",
                "tool": "Read", "kind": "native", "class": "read_only", "policy_revision": 1,
-               "arguments_digest": wire_digest(r#"{"file_path":"x"}"#),
+               "arguments_digest": wire(args_digest),
                "content": {"arguments": {"file_path": "x"}}})
     );
     assert_eq!(
@@ -609,6 +645,214 @@ fn seeds_prompts_steers_and_approvals_are_joined_to_their_events() {
     }
 }
 
+/// The events of one type, as `(session, data)`.
+fn of_type(events: &[LoggedEvent], ty: &str) -> Vec<(Option<String>, Value)> {
+    events
+        .iter()
+        .filter(|e| e.event.type_name() == ty)
+        .map(|e| {
+            (
+                e.session.as_ref().map(|s| s.as_str().to_owned()),
+                serde_json::to_value(e).expect("encodes")["data"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// Rows S6 and S11 with the marker directory the kernel recorded, rows B5,
+/// and a rotation (section 3.10): `store.rotated` is an installation event,
+/// the carried records are not events, and the mapper's state is the new
+/// generation's: the same as that of a mapper that starts from it.
+#[test]
+fn markers_budgets_and_a_rotation() {
+    let mut rig = Rig::new(false);
+    let (a, _, _, _) = rig.open();
+    let (b, _, _, _) = rig.open();
+    rig.harness(a, HarnessEvent::Ready);
+    rig.harness(b, HarnessEvent::Ready);
+    // Row B5.
+    let rev = rig.rev(a);
+    let (_, _, ev) = rig
+        .admitted(json!({"method": "budget.set_session", "session": a, "expect": rev, "value": 7}));
+    assert_eq!(
+        of_type(&ev, "budget.session"),
+        vec![(Some("1".into()), json!({"value": 7, "unit": "requests"}))]
+    );
+    let (_, _, ev) = rig.admitted(json!({"method": "budget.set_cap", "value": 50}));
+    assert_eq!(
+        of_type(&ev, "budget.cap"),
+        vec![(None, json!({"value": 50, "unit": "requests"}))]
+    );
+    // `b` closes cleanly.
+    let rev = rig.rev(b);
+    rig.admitted(json!({"method": "session.close", "session": b, "expect": rev}));
+    rig.quiesced(b);
+    // `a`'s containment cannot show it quiesced (row S6), and the owner
+    // abandons it (row S11): both name the recorded marker directory.
+    let rev = rig.rev(a);
+    rig.admitted(json!({"method": "session.close", "session": a, "expect": rev}));
+    let i = rig.kernel.state().sessions[&a].instance;
+    rig.kernel
+        .containment_returned(a, i, ContainOutcome::Unavailable("scan".into()), rig.now)
+        .expect("contained");
+    let ev = rig.drain();
+    let marker_dir = rig
+        .records()
+        .iter()
+        .find_map(|r| match r {
+            Record::SessionUnavailable { marker_dir, .. } => marker_dir.clone(),
+            _ => None,
+        })
+        .expect("a recorded marker directory");
+    assert_eq!(marker_dir, "markers/1");
+    assert_eq!(
+        of_type(&ev, "session.unavailable"),
+        vec![(
+            Some("1".into()),
+            json!({"reason": "not_quiesced", "marker_dir": marker_dir})
+        )]
+    );
+    let rev = rig.rev(a);
+    let (_, _, ev) =
+        rig.admitted(json!({"method": "session.abandon", "session": a, "expect": rev}));
+    assert_eq!(
+        of_type(&ev, "session.abandoned"),
+        vec![(Some("1".into()), json!({"marker_dir": marker_dir}))]
+    );
+
+    // The rotation.
+    let before = rig.recorder.steps();
+    let last = before.last().expect("a step").1.encode();
+    let (r, _, ev) = rig.admitted(json!({"method": "store.rotate"}));
+    assert_eq!(rig.kernel.generation().0, 2);
+    assert_eq!(
+        summary(&ev),
+        vec![(format!("c1.{}.0", r.at.0), "store.rotated", None, None)]
+    );
+    assert_eq!(
+        of_type(&ev, "store.rotated")[0].1,
+        json!({"generation": 2, "previous_digest": wire(Digest::of(&last))})
+    );
+    let carried: Vec<Record> = rig.recorder.steps()[before.len()..]
+        .iter()
+        .flat_map(|(_, st)| st.records.clone())
+        .collect();
+    assert!(
+        matches!(
+            &carried[..],
+            [
+                Record::StoreRotated { .. },
+                Record::CarriedEpoch { .. },
+                Record::CarriedAbandoned { session, .. },
+                Record::CarriedBudget { cap: Some(50), .. },
+            ] if *session == a
+        ),
+        "{carried:?}"
+    );
+    // `drain` has checked the mapper's sessions are the kernel's: only the
+    // abandoned one, at its revision.
+    assert_eq!(
+        rig.mapper.state().sessions.keys().collect::<Vec<_>>(),
+        vec![&a]
+    );
+    // The new generation goes on: a new session, with a new ID.
+    let (c, _, _, ev) = rig.open();
+    assert_eq!(c, SessionId(3));
+    assert_eq!(summary(&ev)[0].1, "session.opening");
+    assert_eq!(summary(&ev)[0].2.as_deref(), Some("3"));
+
+    // A mapper that starts from the new generation, as one does after a
+    // restart, maps it the same.
+    let mut fresh = Mapper::new(
+        OwnerId::new(OWNER),
+        reserve(&config(false)),
+        BTreeMap::new(),
+    );
+    let mut again = Vec::new();
+    for (position, step) in &rig.recorder.steps()[before.len()..] {
+        again.extend(fresh.map(*position, step).expect("maps"));
+    }
+    let since: Vec<LoggedEvent> = rig
+        .events
+        .iter()
+        .filter(|e| e.position.seq >= r.at.0)
+        .cloned()
+        .collect();
+    assert_eq!(again, since);
+    for (id, s) in &rig.kernel.state().sessions {
+        assert_eq!(fresh.state().sessions[id].revision, s.revision);
+    }
+}
+
+/// Rows B1 to B4: the relay's records. This crate cannot drive a relay (its
+/// channel is not one of its dependencies), so they are built from their
+/// recorded form, for a session the kernel opened, and mapped after the
+/// kernel's own steps.
+#[test]
+fn budget_and_relay_records_are_budget_events() {
+    let mut rig = Rig::new(false);
+    let (s, _, _, _) = rig.open();
+    rig.harness(s, HarnessEvent::Ready);
+    let rev = rig.rev(s);
+    rig.admitted(json!({"method": "turn.submit", "session": s, "expect": rev, "prompt": "go"}));
+    let t = rig.kernel.state().sessions[&s].turn.expect("a turn");
+    let rev = rig.rev(s);
+    let day = "2026-12-14";
+    let mut cases = vec![
+        (
+            json!({"kind": "budget.day", "day": day, "previous_count": 3, "unit": "requests"}),
+            "budget.day",
+            None,
+            json!({"day": day, "previous_count": 3}),
+        ),
+        (
+            json!({"kind": "budget.count", "session": s, "day": day, "session_count": 4,
+                   "day_count": 8, "unit": "requests"}),
+            "budget.count",
+            Some(rev),
+            json!({"day": day, "unit": "requests", "session_count": 4, "day_count": 8}),
+        ),
+        (
+            json!({"kind": "relay.upstream_refused", "session": s, "instance": 1, "turn": t,
+                   "reason": "credential_refused"}),
+            "relay.upstream_refused",
+            Some(rev),
+            json!({"reason": "credential_rejected"}),
+        ),
+        (
+            json!({"kind": "relay.upstream_refused", "session": s, "instance": 1,
+                   "reason": "credential_expired"}),
+            "relay.upstream_refused",
+            Some(rev),
+            json!({"reason": "credential_expired"}),
+        ),
+    ];
+    for reason in ["session_budget", "daily_cap", "gate_closed", "capacity"] {
+        cases.push((
+            json!({"kind": "budget.refused", "session": s, "instance": 1, "turn": t,
+                   "reason": reason, "unit": "requests"}),
+            "budget.refused",
+            Some(rev),
+            json!({"reason": reason}),
+        ));
+    }
+    let mut position = rig.recorder.steps().last().expect("a step").0.0;
+    for (record, ty, revision, data) in cases {
+        position += 1;
+        let record: Record = serde_json::from_value(record).expect("a record");
+        let ev = rig
+            .mapper
+            .map(Position(position), &step(vec![record]))
+            .expect("maps");
+        assert_eq!(
+            summary(&ev),
+            vec![row(&format!("c1.{position}.0"), ty, revision)]
+        );
+        ev[0].check().expect("a valid envelope");
+        assert_eq!(serde_json::to_value(&ev[0]).unwrap()["data"], data, "{ty}");
+    }
+}
+
 fn step(records: Vec<Record>) -> Step {
     Step {
         owner: OwnerId::new(OWNER),
@@ -621,7 +865,7 @@ fn step(records: Vec<Record>) -> Step {
 
 fn mapper() -> Mapper {
     let cfg = config(false);
-    Mapper::new(cfg.owner.clone(), reserve(&cfg), cfg.manifests.clone())
+    Mapper::new(cfg.owner.clone(), reserve(&cfg), BTreeMap::new())
 }
 
 /// A record the client events cannot show honestly is an error that names
@@ -629,10 +873,12 @@ fn mapper() -> Mapper {
 #[test]
 fn a_record_the_client_cannot_show_is_an_error_naming_it() {
     let cases = [
+        // The backend named no marker directory.
         (
             Record::SessionUnavailable {
                 session: SessionId(1),
                 reason: UnavailableReason::NotQuiesced,
+                marker_dir: None,
             },
             "session.unavailable",
             MapFailure::NotRecorded {
@@ -642,10 +888,56 @@ fn a_record_the_client_cannot_show_is_an_error_naming_it() {
         (
             Record::SessionAbandoned {
                 session: SessionId(1),
+                marker_dir: None,
             },
             "session.abandoned",
             MapFailure::NotRecorded {
                 field: "marker_dir",
+            },
+        ),
+        // Step R1's resumed count of the day: a `budget.count` with no
+        // session, which the client's `budget.count` cannot be.
+        (
+            Record::BudgetCount {
+                session: None,
+                day: "2026-12-14".into(),
+                session_count: None,
+                day_count: 8,
+                unit: Unit::Requests,
+                resumed: true,
+            },
+            "budget.count",
+            MapFailure::NotRecorded {
+                field: "session_count",
+            },
+        ),
+        // Revision 20's upstream reasons the client events do not list.
+        (
+            Record::UpstreamRefused {
+                session: SessionId(1),
+                instance: InstanceNo(1),
+                turn: None,
+                reason: UpstreamReason::PermissionRefused,
+                resets_at: None,
+            },
+            "relay.upstream_refused",
+            MapFailure::NoClientValue {
+                field: "reason",
+                value: "permission_refused",
+            },
+        ),
+        (
+            Record::UpstreamRefused {
+                session: SessionId(1),
+                instance: InstanceNo(1),
+                turn: None,
+                reason: UpstreamReason::LimitReached,
+                resets_at: Some(5_000),
+            },
+            "relay.upstream_refused",
+            MapFailure::NoClientValue {
+                field: "reason",
+                value: "limit_reached",
             },
         ),
         (
