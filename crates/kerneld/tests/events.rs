@@ -10,7 +10,8 @@ use mitzo_journal::FailStop;
 use mitzo_journal::sim::SimStorage;
 use mitzo_kernel::fake::{FakeBackend, FakeRandom, FakeTransport, Recorder};
 use mitzo_kernel::ids::{
-    CommandId, Epoch, InstanceNo, OwnerId, Position, ProviderName, SessionId, ToolName, TurnId,
+    CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, ProviderName, SessionId,
+    SessionRevision, ToolName, TurnId,
 };
 use mitzo_kernel::log::DataDirLock;
 use mitzo_kernel::op::{ConnectionId, EffectClass};
@@ -19,12 +20,12 @@ use mitzo_kernel::ports::{
     Account, Capabilities, ContainOutcome, HarnessEvent, Manifest, ProviderMsg,
 };
 use mitzo_kernel::record::{
-    Admitted, ContentKind, Digest, Mode, Receipt, Record, SessionConfig, Step, StopCause,
-    UnavailableReason, Unit, UpstreamReason,
+    Admitted, ContentKind, Digest, LaunchParams, Mode, Receipt, Record, SessionConfig, Step,
+    StopCause, UnavailableReason, Unit, UpstreamReason,
 };
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kernel::{Answer, Caller, Config, Kernel, Ports, Refusal};
-use mitzo_kerneld::events::{MapError, MapFailure, Mapper};
+use mitzo_kerneld::events::{MapError, MapFailure, Mapper, NOT_PUBLISHED};
 use serde_json::{Value, json};
 
 const OWNER: &str = "owner";
@@ -868,6 +869,70 @@ fn mapper() -> Mapper {
     Mapper::new(cfg.owner.clone(), reserve(&cfg), BTreeMap::new())
 }
 
+/// The seat's decision D: the kernel-internal records are a closed list,
+/// exactly `budget.day_count` and section 3.10's carried records, and they
+/// are never published. Every other record still either maps or is an
+/// error (the test below).
+#[test]
+fn the_kernel_internal_records_are_a_closed_list_never_published() {
+    let internal = vec![
+        Record::BudgetDayCount {
+            day: "2026-12-14".into(),
+            day_count: 8,
+            unit: Unit::Requests,
+        },
+        Record::CarriedEpoch {
+            epoch: Epoch(1),
+            next_session: SessionId(4),
+        },
+        Record::CarriedAbandoned {
+            session: SessionId(3),
+            instance: InstanceNo(1),
+            launch: LaunchParams {
+                marker_dir: Some("/markers/3".into()),
+                ..LaunchParams::default()
+            },
+            revision: SessionRevision(5),
+            policy: PolicyRevision(1),
+        },
+        Record::CarriedBudget {
+            cap: Some(50),
+            day: Some("2026-12-14".into()),
+            day_count: 8,
+            unit: Unit::Requests,
+        },
+    ];
+    let kinds: BTreeSet<String> = internal
+        .iter()
+        .map(|r| {
+            serde_json::to_value(r).unwrap()["kind"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    let list: BTreeSet<String> = NOT_PUBLISHED.iter().map(|k| (*k).to_owned()).collect();
+    assert_eq!(kinds, list, "the list is exactly these kinds");
+
+    // Each alone in a step after a start: the start's event and nothing of
+    // its own.
+    for record in internal {
+        let mut m = mapper();
+        let kind = serde_json::to_value(&record).unwrap()["kind"].clone();
+        let got = m
+            .map(
+                Position(3),
+                &step(vec![Record::KernelStarted { epoch: Epoch(1) }, record]),
+            )
+            .unwrap_or_else(|e| panic!("{kind}: {e}"));
+        let types: Vec<Value> = got
+            .iter()
+            .map(|e| serde_json::to_value(e).unwrap()["type"].clone())
+            .collect();
+        assert_eq!(types, vec![json!("kernel.started")], "{kind}");
+    }
+}
+
 /// A record the client events cannot show honestly is an error that names
 /// its kind and why; nothing is dropped.
 #[test]
@@ -893,22 +958,6 @@ fn a_record_the_client_cannot_show_is_an_error_naming_it() {
             "session.abandoned",
             MapFailure::NotRecorded {
                 field: "marker_dir",
-            },
-        ),
-        // Step R1's resumed count of the day: a `budget.count` with no
-        // session, which the client's `budget.count` cannot be.
-        (
-            Record::BudgetCount {
-                session: None,
-                day: "2026-12-14".into(),
-                session_count: None,
-                day_count: 8,
-                unit: Unit::Requests,
-                resumed: true,
-            },
-            "budget.count",
-            MapFailure::NotRecorded {
-                field: "session_count",
             },
         ),
         // Revision 20's upstream reasons the client events do not list.

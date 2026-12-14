@@ -117,6 +117,27 @@ impl fmt::Display for MapFailure {
     }
 }
 
+/// The kernel-internal record kinds, which are never client events (the
+/// seat's decision D). The list is closed: any other record that cannot be
+/// made into a client event is a [`MapError`], never dropped.
+///
+/// - `budget.day_count`: the day's resumed count, written at start step R1
+///   with each session's resumed `budget.count`;
+/// - `store.carried_epoch`, `store.carried_abandoned`,
+///   `store.carried_budget`: section 3.10's carried list, the state a new
+///   generation starts from, handed over by a rotation and not a change of
+///   their own.
+///
+/// Not on it, though they have no event of their own: `command.admitted`,
+/// which a client gets as the command's receipt, and the content records,
+/// which a client reads inside the event that carries them.
+pub const NOT_PUBLISHED: [&str; 4] = [
+    "budget.day_count",
+    "store.carried_epoch",
+    "store.carried_abandoned",
+    "store.carried_budget",
+];
+
 /// A step that could not be mapped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MapError {
@@ -534,11 +555,10 @@ impl Mapper {
                 value: *value,
                 unit: unit(*u),
             }),
-            // Row B1. `budget.count` is a session's event and needs the
-            // session's count. The kernel also writes the day's resumed
-            // count at step R1 as a `budget.count` with no session (its r21
-            // question); the client events have no form for it, so that
-            // record is an error, never dropped.
+            // Row B1. `budget.count` is a session's event; the kernel always
+            // records its session and the session's count. The day's
+            // resumed count at step R1 is the kernel-internal
+            // `budget.day_count`, never published.
             R::BudgetCount {
                 session: _,
                 day,
@@ -549,9 +569,7 @@ impl Mapper {
             } => Event::BudgetCount(ce::BudgetCount {
                 day: day.clone(),
                 unit: unit(*u),
-                session_count: session_count.ok_or(MapFailure::NotRecorded {
-                    field: "session_count",
-                })?,
+                session_count: *session_count,
                 day_count: *day_count,
             }),
             R::BudgetDay {
@@ -596,14 +614,15 @@ impl Mapper {
                 generation: *generation,
                 previous_digest: digest(previous_digest)?,
             }),
-            // Not client events: section 3.10's closed carried list, the
-            // state a new generation starts from (the epoch in force, an
-            // abandoned session still owed its clean-up, the budget's day
-            // and cap), handed over by the rotation and not a change of
-            // their own; the schema's event list has no type for them. They
-            // are applied to the mapper's state like any record, so an
-            // abandoned session keeps its revisions across a rotation.
-            R::CarriedEpoch { .. } | R::CarriedAbandoned { .. } | R::CarriedBudget { .. } => {
+            // Kernel-internal records, never client events: exactly the
+            // kinds of [`NOT_PUBLISHED`]. They are applied to the mapper's
+            // state like any record, so an abandoned session keeps its
+            // revisions across a rotation.
+            R::BudgetDayCount { .. }
+            | R::CarriedEpoch { .. }
+            | R::CarriedAbandoned { .. }
+            | R::CarriedBudget { .. } => {
+                debug_assert!(NOT_PUBLISHED.contains(&kind(record)));
                 return Ok(None);
             }
             R::OpProposed {
@@ -927,6 +946,7 @@ fn kind(record: &Record) -> &'static str {
         R::BudgetCap { .. } => "budget.cap",
         R::BudgetSession { .. } => "budget.session",
         R::BudgetCount { .. } => "budget.count",
+        R::BudgetDayCount { .. } => "budget.day_count",
         R::BudgetDay { .. } => "budget.day",
         R::BudgetRefused { .. } => "budget.refused",
         R::UpstreamRefused { .. } => "relay.upstream_refused",
