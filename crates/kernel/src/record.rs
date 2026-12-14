@@ -19,8 +19,8 @@ use crate::ids::{
     ToolName, TurnId,
 };
 use crate::op::{
-    ApprovalId, BoundedResult, CancelCause, DenyReason, OpId, OpKind, Origin, QueryAnswer,
-    TurnCancelCause, TurnEndReason, UnknownReason,
+    ApprovalId, BoundedResult, CancelCause, DenyReason, DiscardCause, OpId, OpKind, Origin,
+    QueryAnswer, TurnCancelCause, TurnEndReason, UnknownReason,
 };
 use crate::reserve::ReserveConfig;
 
@@ -186,6 +186,57 @@ pub enum Mode {
     Auto,
 }
 
+/// Section 3.12, `turn.content`: the kinds of a turn's display-only content
+/// that the harness reports outside an operation. Tool calls and tool
+/// results, the other named kinds, are the operation records themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentKind {
+    /// The model's output.
+    #[default]
+    Output,
+    /// Usage: the tokens and context the harness reports.
+    Usage,
+    /// A compaction report.
+    Compaction,
+}
+
+impl ContentKind {
+    /// Whether it is the model's output (the default, not written out).
+    pub fn is_output(&self) -> bool {
+        *self == Self::Output
+    }
+}
+
+/// Row B3 and section 3.12: why `relay.upstream_refused` was written. A
+/// closed list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpstreamReason {
+    /// The upstream answered that the credential is not valid (HTTP 401).
+    CredentialRefused,
+    /// Valid, and not allowed this (HTTP 403).
+    PermissionRefused,
+    /// The account's usage limit, with when it resets if the upstream said.
+    LimitReached,
+    /// The relay's own expiry check; nothing was sent. Once in a launch.
+    CredentialExpired,
+}
+
+/// Rows B2 and B3: what a refusal record is deduplicated by: the turn that
+/// was running, or, outside a turn, the launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RefusalScope {
+    /// Once for each reason in this turn.
+    Turn(TurnId),
+    /// Once for each reason in this launch.
+    Launch(InstanceNo),
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 /// The unit a budget counts in (section 4.3). Version 1 has one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -200,12 +251,14 @@ pub enum Unit {
 pub enum Opener {
     /// The owner, directly.
     Owner,
-    /// A provider serving an approved operation (section 3.5, rule 3).
+    /// A provider serving an approved operation (section 3.5, rule 3): the
+    /// opener, and the operation it was opened for (`opened_for`), which
+    /// records the child against the operation.
     Provider {
         /// The provider's configured name.
         name: ProviderName,
         /// The operation it was opened for.
-        operation: String,
+        operation: OpId,
     },
 }
 
@@ -353,6 +406,10 @@ pub enum Record {
         opener: Option<Opener>,
         /// The session's configuration. Present on instance 1 only.
         config: Option<Box<SessionConfig>>,
+        /// Row S8 (rule `START-kind`): what this launch was given, from the
+        /// pending launch configuration, which this record empties.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launched: Option<LaunchStart>,
     },
     /// Row S2: the instance answered `initialize`.
     #[serde(rename = "session.open")]
@@ -457,7 +514,8 @@ pub enum Record {
         policy: PolicyRevision,
     },
     /// The session's grant was revoked, by the owner or by its own expiry.
-    #[serde(rename = "session.grant_revoked")]
+    /// Named as section 3.12's event list names it.
+    #[serde(rename = "grant.revoked")]
     GrantRevoked {
         /// The session.
         session: SessionId,
@@ -484,6 +542,76 @@ pub enum Record {
         /// Its unit.
         unit: Unit,
     },
+    /// Row B1 and step R1: a written budget count. Row B1 writes one, for a
+    /// session, when the session's or the day's count reaches a multiple of
+    /// the configured interval; step R1 writes each resumed count, the
+    /// day's with no session. Interim, see r21 question: one record type for
+    /// both counts, and the day's resumed count as a `budget.count` with no
+    /// session.
+    #[serde(rename = "budget.count")]
+    BudgetCount {
+        /// The session, for a session's count.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        /// The accounting day, `YYYY-MM-DD`.
+        day: String,
+        /// The session's count.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_count: Option<u64>,
+        /// The day's count.
+        day_count: u64,
+        /// Its unit.
+        unit: Unit,
+        /// Step R1: a resumed count, paid for by the start's reserve.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resumed: bool,
+    },
+    /// Row B4: a new accounting day, with the day before's last count.
+    #[serde(rename = "budget.day")]
+    BudgetDay {
+        /// The new day, `YYYY-MM-DD`.
+        day: String,
+        /// The day before's last count.
+        previous_count: u64,
+        /// Its unit.
+        unit: Unit,
+    },
+    /// Row B2: a relay request refused, once for each reason in a turn, and
+    /// outside a turn once for each reason in a launch.
+    #[serde(rename = "budget.refused")]
+    BudgetRefused {
+        /// The session.
+        session: SessionId,
+        /// The launch whose relay asked.
+        instance: InstanceNo,
+        /// The turn running when it asked, if one was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<TurnId>,
+        /// Why.
+        reason: mitzo_relay_control::NoReason,
+        /// Its unit.
+        unit: Unit,
+    },
+    /// Row B3: the upstream refused the model credential, the account's
+    /// limit was reached, or the relay found the credential expired. Once
+    /// for each reason in a turn, and outside a turn once for each reason
+    /// in a launch; `credential_expired` once in a launch.
+    #[serde(rename = "relay.upstream_refused")]
+    UpstreamRefused {
+        /// The session.
+        session: SessionId,
+        /// The launch whose relay reported it.
+        instance: InstanceNo,
+        /// The turn running when it was reported, if one was and the reason
+        /// is counted by turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<TurnId>,
+        /// Why.
+        reason: UpstreamReason,
+        /// Section 3.12: when the limit resets, only with `limit_reached`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
+    },
 
     /// Row 1: a proposal was recorded.
     #[serde(rename = "op.proposed")]
@@ -508,6 +636,11 @@ pub enum Record {
         digest: Digest,
         /// The policy revision it is decided under.
         policy: PolicyRevision,
+        /// Section 5: whether its tool is effectful for the recovery hold,
+        /// by the manifest in force when it was proposed, so a later
+        /// manifest cannot change whether it can be at risk.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held: Option<bool>,
     },
     /// Rows 3 and 3a.
     #[serde(rename = "op.awaiting_approval")]
@@ -520,9 +653,14 @@ pub enum Record {
         approval: ApprovalId,
         /// When it expires (row 9).
         expiry: u64,
-        /// The at-risk operations shown with it (row 3a; section 5).
+        /// The at-risk operations shown with it (row 3a; section 5): the
+        /// newest that fit the record bound.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         shown: Vec<OpId>,
+        /// Row 3a: how many more at-risk operations are not yet covered than
+        /// are shown. An approval releases them all (section 5).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: u64,
     },
     /// Rows 4 and 6: the durable dispatch record.
     #[serde(rename = "op.dispatching")]
@@ -578,6 +716,11 @@ pub enum Record {
         session: SessionId,
         /// The result, bounded.
         result: BoundedResult,
+        /// Row 12: the result was returned on the calling instance's open
+        /// in-band call. Without it the result was recorded only, and was
+        /// never delivered to the harness (section 5, case (d)).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        returned: bool,
     },
     /// Rows 12 and 15.
     #[serde(rename = "op.failed")]
@@ -588,6 +731,9 @@ pub enum Record {
         session: SessionId,
         /// The result, bounded.
         result: BoundedResult,
+        /// Row 12: as for `op.completed`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        returned: bool,
         /// Row 12 (revision 20): the provider said it never applied the
         /// operation, on the strength of a durable no-apply record.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -649,6 +795,20 @@ pub enum Record {
         /// The provider's answer.
         answer: QueryAnswer,
     },
+    /// Section 5 and row 6: a release of the recovery hold, written in the
+    /// same durable step as the dispatch of the approved operation. It covers
+    /// every at-risk operation whose at-risk position is at or before
+    /// `up_to`, the position the approval was raised at (section 3.12,
+    /// `session.recovery_released {op, up_to}`).
+    #[serde(rename = "session.recovery_released")]
+    RecoveryReleased {
+        /// The session.
+        session: SessionId,
+        /// The operation whose approval released it.
+        op: OpId,
+        /// The position the approval was raised at.
+        up_to: Position,
+    },
     /// Section 3.7: a harness instance broke the protocol. Once per
     /// instance; later ones are counted in memory.
     #[serde(rename = "adapter.protocol_violation")]
@@ -669,15 +829,123 @@ pub enum Record {
         /// What it did, bounded.
         detail: String,
     },
-    /// Row T1.
+    /// Rows T1, S2 and T10.
     #[serde(rename = "turn.started")]
     TurnStarted {
         /// The session.
         session: SessionId,
-        /// The turn.
+        /// The turn: the identifier of its input (section 2, "Turn ID").
         turn: TurnId,
         /// Where its input came from.
         origin: Origin,
+        /// Row T10: its input is the steer of the same ID.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_steer: bool,
+    },
+    /// Rows T1 and S8: a turn submitted to a quiesced session waits for the
+    /// launch's handshake.
+    #[serde(rename = "turn.waiting")]
+    TurnWaiting {
+        /// The session.
+        session: SessionId,
+        /// The turn: the identifier of its input.
+        turn: TurnId,
+        /// Where its prompt came from.
+        origin: Origin,
+    },
+    /// Row T9: a steer is accepted.
+    #[serde(rename = "turn.steer")]
+    TurnSteer {
+        /// The session.
+        session: SessionId,
+        /// The turn it was written for.
+        turn: TurnId,
+        /// The steer: the identifier of its input.
+        steer: TurnId,
+        /// Where it came from.
+        origin: Origin,
+        /// Its content's digest.
+        digest: Digest,
+    },
+    /// Row T9: a steer's text, as content of its admission's step.
+    #[serde(rename = "content.steer")]
+    ContentSteer {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+        /// Its text.
+        text: String,
+    },
+    /// Row T9: the steer left the send gate.
+    #[serde(rename = "steer.written")]
+    SteerWritten {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+    },
+    /// Row T9a.
+    #[serde(rename = "steer.taken")]
+    SteerTaken {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+    },
+    /// Row T10.
+    #[serde(rename = "steer.became_turn")]
+    SteerBecameTurn {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+    },
+    /// Rows S4, T9b and step R5.
+    #[serde(rename = "steer.discarded")]
+    SteerDiscarded {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+        /// Why.
+        cause: DiscardCause,
+    },
+    /// Row T9: taken back before it was written.
+    #[serde(rename = "steer.not_delivered")]
+    SteerNotDelivered {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+    },
+    /// Step R5.
+    #[serde(rename = "steer.delivery_unknown")]
+    SteerDeliveryUnknown {
+        /// The session.
+        session: SessionId,
+        /// The steer.
+        steer: TurnId,
+    },
+    /// Section 3.12: content of its turn reported by the harness that is
+    /// not an operation (the model's output, usage, compaction), counted
+    /// against the turn's content limit (section 3.10).
+    #[serde(rename = "content.output")]
+    ContentOutput {
+        /// The session.
+        session: SessionId,
+        /// The turn.
+        turn: TurnId,
+        /// Which kind of content (`kind` is the record's own tag, so it is
+        /// written as `content`).
+        #[serde(
+            rename = "content",
+            default,
+            skip_serializing_if = "ContentKind::is_output"
+        )]
+        kind: ContentKind,
+        /// The text.
+        text: String,
     },
     /// Row T4.
     #[serde(rename = "turn.cancelling")]
@@ -739,6 +1007,32 @@ pub struct SessionConfig {
     /// The grant's own expiry, in milliseconds since the Unix epoch.
     #[serde(default)]
     pub grant_expiry: Option<u64>,
+    /// The grant's write roots, resolved (section 4.6, "Roots"): a file edit
+    /// inside them is `POL-N-edit-inside`, outside them `POL-N-edit-outside`
+    /// (section 3.11). None means every edit is outside.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub write_roots: BTreeSet<String>,
+}
+
+impl SessionConfig {
+    /// Section 3.5, rule 3: the digest of a configuration, from its
+    /// canonical encoding, so that an open and the arguments of the
+    /// operation it was opened for compare equal exactly when they name the
+    /// same configuration.
+    pub fn digest(&self) -> Digest {
+        let value =
+            serde_json::to_value(self).unwrap_or_else(|e| unreachable!("a config encodes: {e}"));
+        Digest::of(value.to_string().as_bytes())
+    }
+
+    /// Rule 1: an operation's arguments, read as the configuration they
+    /// are. Arguments that are not a configuration have no digest, and match
+    /// no open.
+    pub fn digest_of_args(args: &serde_json::Value) -> Option<Digest> {
+        serde_json::from_value::<Self>(args.clone())
+            .ok()
+            .map(|c| c.digest())
+    }
 }
 
 /// Rule `START-kind`: how the next instance starts.
@@ -764,6 +1058,18 @@ pub enum Setter {
         /// Its name.
         name: ProviderName,
     },
+}
+
+/// Row S8: what a launch was given (rule `START-kind`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchStart {
+    /// Resume or fresh.
+    pub start: StartKind,
+    /// A fresh start's seed, if any, with its supplier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<PendingSeed>,
+    /// The account the instance runs under.
+    pub account: String,
 }
 
 /// A pending seed: its digest and its supplier as authenticated. Its text is
@@ -832,6 +1138,8 @@ pub enum Method {
     Reject,
     /// Acknowledge an unknown outcome (row 19).
     Acknowledge,
+    /// Steer a running turn (row T9).
+    Steer,
 }
 
 /// The operation or turn a command acts on.
@@ -852,7 +1160,9 @@ impl Record {
             KernelStarted { .. }
             | SelfTest { .. }
             | BudgetCap { .. }
+            | BudgetDay { .. }
             | ProviderViolation { .. } => None,
+            BudgetCount { session, .. } => *session,
             CommandAdmitted { scope, .. } => match scope {
                 Scope::Installation => None,
                 Scope::Session(s) => Some(*s),
@@ -872,6 +1182,8 @@ impl Record {
             | OverridesChanged { session, .. }
             | GrantRevoked { session, .. }
             | BudgetSession { session, .. }
+            | BudgetRefused { session, .. }
+            | UpstreamRefused { session, .. }
             | OpProposed { session, .. }
             | OpAwaitingApproval { session, .. }
             | OpDispatching { session, .. }
@@ -884,11 +1196,22 @@ impl Record {
             | OpReconciled { session, .. }
             | OpAcknowledged { session, .. }
             | OpQueryAnswer { session, .. }
+            | RecoveryReleased { session, .. }
             | AdapterViolation { session, .. }
             | TurnStarted { session, .. }
             | TurnCancelling { session, .. }
             | TurnEnded { session, .. }
-            | ContentInput { session, .. } => Some(*session),
+            | ContentInput { session, .. }
+            | TurnWaiting { session, .. }
+            | TurnSteer { session, .. }
+            | ContentSteer { session, .. }
+            | SteerWritten { session, .. }
+            | SteerTaken { session, .. }
+            | SteerBecameTurn { session, .. }
+            | SteerDiscarded { session, .. }
+            | SteerNotDelivered { session, .. }
+            | SteerDeliveryUnknown { session, .. }
+            | ContentOutput { session, .. } => Some(*session),
         }
     }
 
@@ -912,6 +1235,26 @@ impl Record {
         }
     }
 
+    /// Sections 3.10 and 3.12: whether this record carries content of a
+    /// turn: its input, a seed, a steer, the harness's display-only content,
+    /// a tool call (its canonical operation) or a tool result. Each is
+    /// counted against the turn's content limit at its charged size.
+    pub fn carries_content(&self) -> bool {
+        use Record::*;
+        matches!(
+            self,
+            ContentInput { .. }
+                | ContentSeed { .. }
+                | ContentSteer { .. }
+                | ContentOutput { .. }
+                | OpProposed { .. }
+                | OpCompleted { .. }
+                | OpFailed { .. }
+                | OpInterrupted { .. }
+                | OpReconciled { .. }
+        )
+    }
+
     /// The largest encoded size this record may have (section 3.10,
     /// "Bounded records"): a result-bearing record may hold a result at the
     /// result bound, a turn's input up to the content limit, and every other
@@ -922,7 +1265,10 @@ impl Record {
             OpCompleted { .. } | OpFailed { .. } | OpInterrupted { .. } | OpReconciled { .. } => {
                 cfg.result_bound + cfg.record_bound
             }
-            ContentInput { .. } | ContentSeed { .. } => cfg.content_limit + cfg.record_bound,
+            ContentInput { .. }
+            | ContentSeed { .. }
+            | ContentSteer { .. }
+            | ContentOutput { .. } => cfg.content_limit + cfg.record_bound,
             _ => cfg.record_bound,
         }
     }

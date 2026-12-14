@@ -16,9 +16,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::ids::SessionId;
+use crate::ids::{SessionId, TurnId};
 use crate::op::OpId;
-use crate::ports::{Delivery, Dest, Outbound, ProviderAction, Transport};
+use crate::ports::{Delivery, Dest, HarnessAction, Outbound, ProviderAction, Transport};
+
+fn steer_of(action: &Outbound) -> Option<TurnId> {
+    match action {
+        Outbound::Harness(HarnessAction::Steer { steer, .. }) => Some(*steer),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone)]
 struct Item {
@@ -37,6 +44,8 @@ pub struct Gate {
     left: BTreeSet<OpId>,
     /// Invokes that have left, by operation, with their provider.
     left_invokes: BTreeMap<OpId, Dest>,
+    /// Row T9: steers that have left since the kernel last asked.
+    steers_left: Vec<TurnId>,
 }
 
 /// What closing the gate did with the cancels it owed (row 14).
@@ -94,6 +103,30 @@ impl Gate {
         found
     }
 
+    /// Row T9: whether `steer` is still queued.
+    pub fn steer_queued(&self, steer: TurnId) -> bool {
+        self.queues
+            .values()
+            .any(|q| q.iter().any(|i| steer_of(&i.action) == Some(steer)))
+    }
+
+    /// Row T9: take a steer back, if it is still queued. Returns whether it
+    /// was. Handing over and taking back are one choice, as for row 29.
+    pub fn take_back_steer(&mut self, steer: TurnId) -> bool {
+        let mut found = false;
+        for q in self.queues.values_mut() {
+            let before = q.len();
+            q.retain(|i| steer_of(&i.action) != Some(steer));
+            found |= q.len() != before;
+        }
+        found
+    }
+
+    /// Row T9: the steers that have left since the last call.
+    pub fn take_left_steers(&mut self) -> Vec<TurnId> {
+        std::mem::take(&mut self.steers_left)
+    }
+
     /// Forget an operation that is finished: its cancel is no longer owed.
     pub fn finished(&mut self, op: OpId) {
         self.left_invokes.remove(&op);
@@ -136,6 +169,9 @@ impl Gate {
                         // A cancel that left is no longer owed at close.
                         if let Outbound::Provider(ProviderAction::Cancel { op }) = &item.action {
                             self.left_invokes.remove(op);
+                        }
+                        if let Some(steer) = steer_of(&item.action) {
+                            self.steers_left.push(steer);
                         }
                         if let Some(op) = item.dispatch {
                             self.left.insert(op);

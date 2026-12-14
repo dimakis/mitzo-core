@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod turns;
+
 use mitzo_journal::Storage;
 
 use super::{Diagnostic, Kernel, bounded};
@@ -16,9 +18,10 @@ use crate::op::{
     ApprovalId, BoundedResult, CancelCause, ConnectionId, DenyReason, OpId, OpKind, OpState,
     Origin, QueryAnswer, ReportKind, TurnCancelCause, TurnEndReason, TurnState, UnknownReason,
 };
+use crate::policy::{Decision, PolicyView, ToolSpec};
 use crate::ports::{
-    Capabilities, Decision, Delivery, DenyCode, Dest, HarnessAction, HarnessEvent, Outbound,
-    PolicyView, ProviderAction, ProviderMsg, ToolSpec,
+    Capabilities, Delivery, DenyCode, Dest, HarnessAction, HarnessEvent, Outbound, ProviderAction,
+    ProviderMsg,
 };
 use crate::record::{Digest, PendingSeed, Receipt, Record, Setter, StartKind, StopCause};
 use crate::state::{Operation, SessionState};
@@ -69,7 +72,7 @@ fn deny_code(r: DenyReason) -> DenyCode {
 impl<S: Storage> Kernel<S> {
     // ---- The send gate ---------------------------------------------------
 
-    fn gate_open(&self, sid: SessionId) -> bool {
+    pub(super) fn gate_open(&self, sid: SessionId) -> bool {
         self.gates.get(&sid).is_some_and(|g| g.is_open())
     }
 
@@ -102,12 +105,17 @@ impl<S: Storage> Kernel<S> {
             return;
         };
         let left = gate.pump(sid, self.transport.as_mut(), only);
+        let steers = gate.take_left_steers();
         for op in left {
             if let Some(p) = self.state.ops.get(&op).and_then(|o| o.provider.clone())
                 && let Some(c) = self.connected.get(&p)
             {
                 self.sent_on.insert(op, *c);
             }
+        }
+        // Row T9: a steer that left the gate is recorded written.
+        if !steers.is_empty() {
+            self.steers_written(sid, steers);
         }
     }
 
@@ -373,6 +381,8 @@ impl<S: Storage> Kernel<S> {
                 reason,
             });
         }
+        // Row S4: every steer with no outcome gets one in the same step.
+        records.extend(self.stop_steer_records(sid, cause));
         records.push(Record::SessionStopping {
             session: sid,
             cause,
@@ -417,6 +427,18 @@ impl<S: Storage> Kernel<S> {
             self.inband_open.remove(op);
             self.seen.remove(op);
         }
+        let steers: Vec<TurnId> = self
+            .state
+            .steers
+            .values()
+            .filter(|st| st.session == sid)
+            .map(|st| st.id)
+            .collect();
+        for st in steers {
+            self.steer_queued.remove(&st);
+        }
+        self.last_started.remove(&sid);
+        self.started_inputs.retain(|_, s| *s != sid);
         // The instance is detached: nothing more is read from it.
         self.answered.retain(|(s, _), _| *s != sid);
         if let Some(g) = self.gates.get_mut(&sid) {
@@ -439,11 +461,8 @@ impl<S: Storage> Kernel<S> {
 
     /// The session's manifest's capabilities.
     fn capabilities(&self, sid: SessionId) -> Capabilities {
-        self.state
-            .sessions
-            .get(&sid)
-            .and_then(|s| self.cfg.manifests.get(&s.harness))
-            .map(|m| m.capabilities)
+        self.manifest_of(sid)
+            .map(|m| m.capabilities())
             .unwrap_or_default()
     }
 
@@ -488,10 +507,14 @@ impl<S: Storage> Kernel<S> {
             );
         }
         let (gone_records, gone) = self.gone(&self.turn_ops(turn), CancelCause::TurnCancelled);
+        // Row T9: a steer still queued is taken back in the cancel's step.
+        let (undelivered, taken_back) = self.undelivered_steers(turn);
         let mut records = pre;
         records.push(cancelling);
         records.extend(gone_records);
+        records.extend(undelivered);
         self.commit(records, now)?;
+        self.take_back_steers(sid, &taken_back);
         self.after_gone(sid, gone, Some(turn));
         Ok(())
     }
@@ -685,16 +708,23 @@ impl<S: Storage> Kernel<S> {
         let resume = matches!(&pending.start, Some((StartKind::Resume, _)));
         let across = manifest
             .as_ref()
-            .is_some_and(|m| m.capabilities.resume_across_accounts);
+            .is_some_and(|m| m.capabilities().resume_across_accounts);
         if changed && resume && !across {
             return Err(Refusal::Unsupported);
         }
-        // Step 9: a seed is bounded like a prompt.
-        if seed
-            .as_ref()
-            .is_some_and(|t| crate::op::escaped_len(t) > self.cfg.reserve.content_limit)
-        {
-            return Err(Refusal::Limit);
+        // Step 9: a seed is bounded as row S8 will count it: its
+        // `content.seed` record's charged size, with room left for the
+        // smallest prompt, so a seed accepted here never makes every later
+        // submit refuse `limit` (sections 3.10 and 3.12).
+        if let Some(text) = seed {
+            let seed_charge = self.cfg.reserve.charge(&Record::ContentSeed {
+                session: sid,
+                digest: Digest::of(text.as_bytes()),
+                text: text.clone(),
+            });
+            if seed_charge + self.input_charge(sid, "") > self.cfg.reserve.content_limit {
+                return Err(Refusal::Limit);
+            }
         }
         let mut extra = Vec::new();
         extra.extend(seed_record);
@@ -741,17 +771,23 @@ impl<S: Storage> Kernel<S> {
                 seed,
                 operation,
                 ..
-            } => {
-                // Interim, see r21 question: an owner's start kind or seed
-                // patches the launch a submit to a quiesced session causes
-                // (row S8, a later slice). On a session it does not reopen it
-                // has nothing to apply to, and is refused as not fitting.
-                if start.is_some() || seed.is_some() {
-                    return Err(Refusal::Invalid);
-                }
-                let origin = self.origin(caller, *session, *operation)?;
-                self.submit(*session, prompt, origin, receipt, now)?
-            }
+            } => self.submit_turn(
+                caller,
+                *session,
+                prompt,
+                *start,
+                seed.as_deref(),
+                *operation,
+                receipt,
+                now,
+            )?,
+            Command::SteerTurn {
+                session,
+                turn,
+                text,
+                operation,
+                ..
+            } => self.steer(caller, *session, *turn, text, *operation, receipt, now)?,
             Command::CancelTurn { session, turn } => {
                 if !self.cancel(*session, *turn, receipt, now)? {
                     return Ok(Answer::NoEffect);
@@ -849,85 +885,22 @@ impl<S: Storage> Kernel<S> {
     /// origin rule says only which operation a provider must name, and the
     /// service read rule (section 3.12) only says that submitting to a
     /// session does not make a service one that serves it. So it fails
-    /// closed: only a session the installation's configuration names for
-    /// that name, the list decision D2 uses ("One namespace of names").
+    /// closed: a session the installation's configuration names for that
+    /// name (the list decision D2 uses), or one its provider side opened for
+    /// an approved operation (section 3.5, rule 3), whose `session.opening`
+    /// names it as the opener: the sessions the service read rule says a
+    /// name serves ("One namespace of names"). A session that does not
+    /// exist is neither, so the answer does not tell whether it exists.
     pub(super) fn provider_may_reach(&self, name: &ProviderName, target: SessionId) -> bool {
-        self.cfg
+        let configured = self
+            .cfg
             .services
             .get(name)
-            .is_some_and(|sessions| sessions.contains(&target))
-    }
-
-    /// Row T1 (an open session only; row S8's reopen is a later slice).
-    fn submit(
-        &mut self,
-        sid: SessionId,
-        prompt: &str,
-        origin: Origin,
-        receipt: Record,
-        now: u64,
-    ) -> Result<(), Refusal> {
-        let Some(s) = self.state.sessions.get(&sid) else {
-            return Err(Refusal::Invalid);
-        };
-        // Step 7, by the command table (rule `CMD-submit`).
-        match s.state {
-            SessionState::Open => {}
-            SessionState::Closed | SessionState::Abandoned => return Err(Refusal::Closed),
-            SessionState::Unavailable(_) => return Err(Refusal::Unavailable),
-            // Interim: row S8 (a submit to a quiesced session) is a later
-            // slice; until then it is refused `busy`.
-            SessionState::Opening | SessionState::Stopping | SessionState::Quiesced => {
-                return Err(Refusal::Busy);
-            }
-        }
-        if s.turn.is_some() {
-            return Err(Refusal::Busy);
-        }
-        // Row T1 and section 5.
-        if self.state.has_unknown(sid) {
-            return Err(Refusal::OutcomeUnknown);
-        }
-        // Step 8.
-        if s.revoked || s.grant_expiry.is_some_and(|e| now >= e) {
-            return Err(Refusal::Revoked);
-        }
-        // Step 9. Section 3.10: the content limit is on the encoded size,
-        // the size its record is checked against (review of slice 2).
-        if crate::op::escaped_len(prompt) > self.cfg.reserve.content_limit {
-            return Err(Refusal::Limit);
-        }
-        let parts = [mitzo_harness::InputPart {
-            origin: harness_origin(&origin),
-            text: prompt.to_owned(),
-        }];
-        let turn = self.draw_id(sid, &parts)?;
-        self.commit(
-            vec![
-                receipt,
-                Record::TurnStarted {
-                    session: sid,
-                    turn,
-                    origin,
-                },
-                Record::ContentInput {
-                    session: sid,
-                    turn,
-                    text: prompt.to_owned(),
-                },
-            ],
-            now,
-        )?;
-        self.push_harness(
-            sid,
-            None,
-            HarnessAction::Prompt {
-                turn,
-                text: prompt.to_owned(),
-            },
+            .is_some_and(|sessions| sessions.contains(&target));
+        let opened = self.state.sessions.get(&target).is_some_and(
+            |s| matches!(&s.opener, crate::record::Opener::Provider { name: by, .. } if by == name),
         );
-        self.pump(sid, None);
-        Ok(())
+        configured || opened
     }
 
     /// Section 2, "Turn ID" (rule `INPUT-ID`, revision 20): 128 bits from
@@ -982,15 +955,20 @@ impl<S: Storage> Kernel<S> {
         receipt: Record,
         now: u64,
     ) -> Result<bool, Refusal> {
-        let running = self
+        let state = self
             .state
             .sessions
             .get(&sid)
             .and_then(|s| s.turn)
             .filter(|t| *t == turn)
             .and_then(|t| self.state.turns.get(&t))
-            .is_some_and(|t| t.state == TurnState::Running);
-        if !running {
+            .map(|t| t.state);
+        // Row T4a.
+        if state == Some(TurnState::Waiting) {
+            self.cancel_waiting(sid, turn, receipt, now)?;
+            return Ok(true);
+        }
+        if state != Some(TurnState::Running) {
             // Row T8: computed from state, nothing written.
             return Ok(false);
         }
@@ -1008,7 +986,13 @@ impl<S: Storage> Kernel<S> {
         receipt: Record,
         now: u64,
     ) -> Result<(), Refusal> {
-        let Some(o) = self.state.ops.get(&op).filter(|o| o.session == sid) else {
+        let Some(o) = self
+            .state
+            .ops
+            .get(&op)
+            .filter(|o| o.session == sid)
+            .cloned()
+        else {
             return Err(Refusal::Invalid);
         };
         // Row 11: any other state, another approval ID, or after the expiry.
@@ -1041,10 +1025,21 @@ impl<S: Storage> Kernel<S> {
             return Ok(());
         }
         match self.revalidate(op, now) {
-            // Row 6. (The recovery hold's release is slice 3.)
+            // Row 6, and section 5's release in the same durable step: an
+            // approval that showed at-risk operations releases every one up
+            // to the position it was raised at.
             Ok(()) => {
                 let dispatching = self.dispatch_record(op, Some(approval), now);
-                self.commit(vec![receipt, dispatching], now)?;
+                let mut records = vec![receipt, dispatching];
+                let held = !o.shown.is_empty() || o.more > 0;
+                if let (true, Some(up_to)) = (held, o.approval_at) {
+                    records.push(Record::RecoveryReleased {
+                        session: sid,
+                        op,
+                        up_to,
+                    });
+                }
+                self.commit(records, now)?;
                 self.dispatch_actions(op);
             }
             // Row 7: nothing is released.
@@ -1084,10 +1079,12 @@ impl<S: Storage> Kernel<S> {
             .get(&o.turn)
             .is_some_and(|t| t.state == TurnState::Running);
         let grant_ok = !s.revoked && s.grant_expiry.is_none_or(|e| now < e);
-        let policy_ok =
-            self.cfg.tools.get(&o.tool).is_some_and(|spec| {
-                !matches!(self.policy_decide(o, spec, s), Decision::Deny { .. })
-            });
+        let spec = self.tool_spec(o.session, &o.tool);
+        // Section 2: policy, under the current policy revision, does not
+        // deny it. A mode or override change is in force here (rows 6, 7).
+        let policy_ok = spec
+            .as_ref()
+            .is_some_and(|spec| !self.policy_decide(o, spec, s).is_deny());
         let others_ok = s.state == SessionState::Open
             && self.gate_open(o.session)
             && o.instance == s.instance
@@ -1096,11 +1093,9 @@ impl<S: Storage> Kernel<S> {
             && policy_ok;
         let provider_ok = match o.kind {
             OpKind::N => true,
-            OpKind::K => self
-                .cfg
-                .tools
-                .get(&o.tool)
-                .and_then(|spec| spec.provider.as_ref())
+            OpKind::K => spec
+                .as_ref()
+                .and_then(ToolSpec::provider)
                 .is_some_and(|p| self.connected.contains_key(p)),
         };
         match (others_ok, provider_ok) {
@@ -1111,27 +1106,149 @@ impl<S: Storage> Kernel<S> {
         }
     }
 
+    /// Section 3.11, under the session's current mode and grant.
     fn policy_decide(&self, o: &Operation, spec: &ToolSpec, s: &crate::state::Session) -> Decision {
-        self.policy.decide(&PolicyView {
+        crate::policy::decide(&PolicyView {
             mode: s.mode,
             overrides: &s.overrides,
+            write_roots: &s.write_roots,
             tool: &o.tool,
             spec,
             args: &o.args,
         })
     }
 
-    /// Section 5's recovery hold, for row 3a. Slice 3 computes it from
-    /// operation states; until then no session has a hold.
-    fn recovery_hold(&self, _sid: SessionId) -> Option<Vec<OpId>> {
-        None
+    /// Section 5: an operation's at-risk position, if it is at risk: the
+    /// position of the newest record that put it at risk or changed why.
+    /// Only effectful operations are at risk; a sub-agent start is not
+    /// effectful for the hold.
+    pub(crate) fn at_risk(&self, o: &Operation) -> Option<crate::ids::Position> {
+        // Classified by the manifest in force at its proposal, as recorded;
+        // failing that by the session's manifest; and an operation that
+        // cannot be classified counts as held (CEN-8B63E8F25210).
+        let held = o
+            .held
+            .or_else(|| self.tool_spec(o.session, &o.tool).map(|t| t.held()))
+            .unwrap_or(true);
+        if !held {
+            return None;
+        }
+        let ended = self.state.turns.get(&o.turn).and_then(|t| match t.state {
+            TurnState::Ended { reason } => t.ended_at.map(|at| (reason, at)),
+            _ => None,
+        });
+        // Its turn ended in any way but `completed`, and when.
+        let not_completed = ended
+            .filter(|(reason, _)| *reason != TurnEndReason::Completed)
+            .map(|(_, at)| at);
+        match o.state {
+            // Case (a).
+            OpState::Interrupted
+            | OpState::OutcomeUnknown { .. }
+            | OpState::UnknownAcknowledged => Some(o.changed_at),
+            // Case (c): still at its provider, or still running, after its
+            // turn ended, however it ended. Its at-risk position is the end
+            // of its turn.
+            OpState::Dispatching => ended.map(|(_, at)| at),
+            OpState::Completed | OpState::Failed => {
+                // Case (b): failed, and its turn ended in any way but
+                // `completed`.
+                let b = (o.state == OpState::Failed)
+                    .then_some(not_completed)
+                    .flatten()
+                    .map(|at| at.max(o.changed_at));
+                // Case (d): a Mitzo tool's result recorded and never
+                // delivered: reconciled late (row 18), or recorded only (row
+                // 12). Interim, see r21 question: one returned to a turn that
+                // then ended in any way but `completed` may have been taken
+                // back at the gate, which the log cannot tell, so it counts
+                // as never delivered from that end.
+                let d = if o.kind != OpKind::K {
+                    None
+                } else if o.reconciled || !o.returned {
+                    Some(o.changed_at)
+                } else {
+                    not_completed.map(|at| at.max(o.changed_at))
+                };
+                b.max(d)
+            }
+            _ => None,
+        }
+    }
+
+    /// Section 5: the session's at-risk operations that no release covers,
+    /// in order. The hold is computed from operation states and has no
+    /// record of its own, so it is always current and needs no recovery
+    /// step; a late result moves an operation's at-risk position past an
+    /// earlier release and opens the hold again.
+    pub fn uncovered(&self, sid: SessionId) -> Vec<OpId> {
+        let released = self.state.sessions.get(&sid).and_then(|s| s.released_up_to);
+        self.state
+            .session_ops(sid)
+            .filter(|o| {
+                self.at_risk(o)
+                    .is_some_and(|at| released.is_none_or(|up_to| at > up_to))
+            })
+            .map(|o| o.id)
+            .collect()
+    }
+
+    /// Row 3a: the recovery hold, as it applies to a proposal of `spec`:
+    /// every effectful proposal is asked while the session has a hold, with
+    /// the at-risk operations not yet covered. Read-only operations and a
+    /// sub-agent start are not held.
+    fn recovery_hold(&self, sid: SessionId, spec: &ToolSpec) -> Option<Vec<OpId>> {
+        if !spec.held() {
+            return None;
+        }
+        let shown = self.uncovered(sid);
+        (!shown.is_empty()).then_some(shown)
+    }
+
+    /// Rows 3 and 3a: the approval's record, showing the newest uncovered
+    /// at-risk operations that fit the record bound and counting the rest
+    /// (CEN-E6B67A39F6BF). The release its approval writes covers every
+    /// at-risk operation up to the position it is raised at, shown or not
+    /// (section 5: one number, however many it covers).
+    fn awaiting_record(
+        &self,
+        op: OpId,
+        session: SessionId,
+        approval: ApprovalId,
+        expiry: u64,
+        uncovered: Vec<OpId>,
+    ) -> Record {
+        let build = |shown: Vec<OpId>, more: u64| Record::OpAwaitingApproval {
+            op,
+            session,
+            approval,
+            expiry,
+            shown,
+            more,
+        };
+        let total = uncovered.len();
+        let mut shown: Vec<OpId> = Vec::new();
+        // Newest first, while the record, with the count of the rest at
+        // its widest, stays within the bound.
+        for id in uncovered.iter().rev() {
+            let mut next = shown.clone();
+            next.insert(0, *id);
+            if build(next.clone(), u64::MAX).encoded_len() > self.cfg.reserve.record_bound {
+                break;
+            }
+            shown = next;
+        }
+        let more = (total - shown.len()) as u64;
+        build(shown, more)
     }
 
     fn dispatch_record(&self, op: OpId, approval: Option<ApprovalId>, now: u64) -> Record {
         let o = &self.state.ops[&op];
         let s = &self.state.sessions[&o.session];
         let provider = match o.kind {
-            OpKind::K => self.cfg.tools.get(&o.tool).and_then(|t| t.provider.clone()),
+            OpKind::K => self
+                .tool_spec(o.session, &o.tool)
+                .and_then(|t| t.provider().cloned()),
             OpKind::N => None,
         };
         Record::OpDispatching {
@@ -1221,6 +1338,32 @@ impl<S: Storage> Kernel<S> {
     /// 27 decide by the recorded state and result digest alone.
     pub(super) fn forget_finished(&mut self, step: &crate::record::Step) {
         for r in &step.records {
+            // Row 12: a turn's end closes the in-band calls of its
+            // operations; a result that arrives later is recorded only, not
+            // returned (CEN-135CAE813C8B), and section 5's case (d) holds it.
+            if let Record::TurnEnded { turn, .. } = r {
+                let ended: Vec<OpId> = self
+                    .inband_open
+                    .iter()
+                    .copied()
+                    .filter(|op| self.state.ops.get(op).is_some_and(|o| o.turn == *turn))
+                    .collect();
+                for op in ended {
+                    self.inband_open.remove(&op);
+                }
+            }
+            // Row T10a's memory of started inputs: a turn that ended, or a
+            // steer that has its outcome, is not checked again.
+            match r {
+                Record::TurnEnded { turn: id, .. }
+                | Record::SteerTaken { steer: id, .. }
+                | Record::SteerDiscarded { steer: id, .. }
+                | Record::SteerNotDelivered { steer: id, .. }
+                | Record::SteerDeliveryUnknown { steer: id, .. } => {
+                    self.started_inputs.remove(id);
+                }
+                _ => {}
+            }
             let Some(op) = r.op() else { continue };
             let Some(o) = self.state.ops.get(&op) else {
                 continue;
@@ -1312,17 +1455,18 @@ impl<S: Storage> Kernel<S> {
             .filter(|o| o.state == OpState::AwaitingApproval)
             .count();
         // Row 1a (revision 20): pending approvals are a limit only when
-        // policy would ask.
-        let asks = matches!(
-            self.policy.decide(&PolicyView {
-                mode: s.mode,
-                overrides: &s.overrides,
-                tool,
-                spec,
-                args,
-            }),
-            Decision::Ask
-        ) || self.recovery_hold(sid).is_some();
+        // policy would ask, or the recovery hold would (row 3a). A deny is
+        // never asked.
+        let decision = crate::policy::decide(&PolicyView {
+            mode: s.mode,
+            overrides: &s.overrides,
+            write_roots: &s.write_roots,
+            tool,
+            spec,
+            args,
+        });
+        let asks =
+            decision.is_ask() || (!decision.is_deny() && self.recovery_hold(sid, spec).is_some());
         if in_flight >= self.cfg.max_in_flight
             || (asks && pending >= self.cfg.max_pending_approvals)
         {
@@ -1333,19 +1477,20 @@ impl<S: Storage> Kernel<S> {
             generation: self.log.generation().0,
             n: self.state.next_op,
         };
-        let canonical = serde_json::json!({ "tool": tool, "args": args });
+        let canonical = crate::op::canonical_call(tool, args);
         let digest = Digest::of(canonical.to_string().as_bytes());
         let proposed = Record::OpProposed {
             op,
             session: sid,
             instance,
             turn,
-            op_kind: spec.kind,
+            op_kind: spec.kind(),
             tool: tool.clone(),
             tool_call: call.to_owned(),
             args: args.clone(),
             digest,
             policy: s.policy,
+            held: Some(spec.held()),
         };
         // Section 3.8: record sizes are limits.
         if proposed.encoded_len() > proposed.bound(&self.cfg.reserve) {
@@ -1367,8 +1512,15 @@ impl<S: Storage> Kernel<S> {
         }
         self.waiters.insert(op, vec![report]);
         self.seen.insert(op, BTreeSet::from([report]));
-        if spec.kind == OpKind::K {
+        if spec.kind() == OpKind::K {
             self.inband_open.insert(op);
+        }
+        // Sections 3.10 and 3.12: the call counts against its turn's content
+        // limit. One that passes it cancels the turn (row T4, cause
+        // `content_limit`), and row 10 cancels the proposal in that step,
+        // before policy decides it.
+        if self.content_check(sid, turn, now)? {
+            return Ok(());
         }
         self.decide(op, now)
     }
@@ -1378,37 +1530,59 @@ impl<S: Storage> Kernel<S> {
     fn decide(&mut self, op: OpId, now: u64) -> Result<(), Refusal> {
         let o = self.state.ops[&op].clone();
         let sid = o.session;
-        let spec = self.cfg.tools[&o.tool].clone();
+        // Row 1 found the tool in the session's manifest in this same call,
+        // and a manifest is fixed for its launch. Should it be gone, the
+        // operation fails revalidation (row 5) rather than resting in
+        // `proposed`.
+        let Some(spec) = self.tool_spec(sid, &o.tool) else {
+            self.diagnose(Diagnostic {
+                stage: "policy",
+                code: "tool_not_in_manifest",
+                session: Some(sid),
+                detail: op.to_string(),
+            });
+            self.commit(
+                vec![Record::OpDenied {
+                    op,
+                    session: sid,
+                    reason: DenyReason::StaleAuthority,
+                    rule: None,
+                }],
+                now,
+            )?;
+            self.deny_waiters(op, DenyCode::StaleAuthority);
+            self.pump(sid, None);
+            return Ok(());
+        };
         let decision = self.policy_decide(&o, &spec, &self.state.sessions[&sid]);
-        let hold = self.recovery_hold(sid);
+        let hold = self.recovery_hold(sid, &spec);
         match (decision, hold) {
-            // Row 2. Deny wins: no recovery rule changes it.
+            // Row 2. Deny wins: no recovery rule changes it (section 5).
             (Decision::Deny { rule }, _) => {
                 self.commit(
                     vec![Record::OpDenied {
                         op,
                         session: sid,
                         reason: DenyReason::Policy,
-                        rule: Some(rule),
+                        rule: Some(rule.to_owned()),
                     }],
                     now,
                 )?;
                 self.deny_waiters(op, DenyCode::Policy);
             }
-            // Rows 3 and 3a.
-            (Decision::Ask, hold) | (Decision::Allow, hold @ Some(_)) => {
-                self.commit(
-                    vec![Record::OpAwaitingApproval {
-                        op,
-                        session: sid,
-                        approval: ApprovalId(self.state.next_approval),
-                        expiry: now + self.cfg.approval_expiry_ms,
-                        shown: hold.unwrap_or_default(),
-                    }],
-                    now,
-                )?;
+            // Rows 3 and 3a: the approval shows the at-risk operations not
+            // yet covered.
+            (Decision::Ask { .. }, hold) | (Decision::Allow { .. }, hold @ Some(_)) => {
+                let record = self.awaiting_record(
+                    op,
+                    sid,
+                    ApprovalId(self.state.next_approval),
+                    now + self.cfg.approval_expiry_ms,
+                    hold.unwrap_or_default(),
+                );
+                self.commit(vec![record], now)?;
             }
-            (Decision::Allow, None) => match self.revalidate(op, now) {
+            (Decision::Allow { .. }, None) => match self.revalidate(op, now) {
                 // Row 4.
                 Ok(()) => {
                     let r = self.dispatch_record(op, None, now);
@@ -1513,6 +1687,14 @@ impl<S: Storage> Kernel<S> {
             // Rows 22 and S4: the instance exited or its channel closed.
             HarnessEvent::Exited => self.stop_session(sid, StopCause::HarnessLost, Vec::new(), now),
             HarnessEvent::Ready | HarnessEvent::HandshakeFailed { .. } => Ok(()),
+            e @ (HarnessEvent::InputQueued { .. }
+            | HarnessEvent::InputStarted { .. }
+            | HarnessEvent::InputCompleted { .. }
+            | HarnessEvent::InputCancelled { .. }
+            | HarnessEvent::InputRefused { .. }
+            | HarnessEvent::TurnAnnounced
+            | HarnessEvent::StillQueued { .. }
+            | HarnessEvent::Content { .. }) => self.input_event(sid, instance, e, now),
             // Section 3.7: anything unknown or invalid from the harness.
             HarnessEvent::Invalid { detail } => {
                 self.harness_violation(sid, instance, &detail, BTreeMap::new(), now)
@@ -1545,17 +1727,8 @@ impl<S: Storage> Kernel<S> {
             return Ok(());
         }
         match event {
-            HarnessEvent::Ready => {
-                self.commit(
-                    vec![Record::SessionOpen {
-                        session: sid,
-                        instance,
-                    }],
-                    now,
-                )?;
-                self.gates.entry(sid).or_default().open();
-                Ok(())
-            }
+            // Row S2, with a waiting turn's start (row S8).
+            HarnessEvent::Ready => self.start_waiting(sid, instance, now),
             HarnessEvent::HandshakeFailed { detail } => {
                 self.diagnose(Diagnostic {
                     stage: "handshake",
@@ -1603,14 +1776,14 @@ impl<S: Storage> Kernel<S> {
         args: &serde_json::Value,
         now: u64,
     ) -> Result<(), Refusal> {
-        let spec = self.cfg.tools.get(tool).cloned();
+        let spec = self.tool_spec(sid, tool);
         // Row 1a (revision 20): the first reason that applies, in order;
         // `no_running_turn` comes before `unknown_tool`. A tool the manifest
         // does not name, or an in-band call that names a native tool (kernel
         // core Q21), is `unknown_tool`.
         let unknown = match &spec {
             None => true,
-            Some(t) => t.kind == OpKind::N && report == ReportKind::InBand,
+            Some(t) => t.kind() == OpKind::N && report == ReportKind::InBand,
         };
         if unknown {
             let code = if self.running_turn(sid).is_none() {
@@ -1627,7 +1800,7 @@ impl<S: Storage> Kernel<S> {
         // Section 2, K: the hook and permission requests Claude Code sends
         // first for a Mitzo tool are answered allow and create no operation;
         // the in-band call is the proposal.
-        if let (OpKind::K, ReportKind::Hook | ReportKind::Permission) = (spec.kind, report) {
+        if let (OpKind::K, ReportKind::Hook | ReportKind::Permission) = (spec.kind(), report) {
             {
                 self.remember_answered(sid, call, true);
                 self.push_harness(
@@ -1668,7 +1841,7 @@ impl<S: Storage> Kernel<S> {
         now: u64,
     ) -> Result<(), Refusal> {
         let o = self.state.ops[&op].clone();
-        let canonical = serde_json::json!({ "tool": tool, "args": args });
+        let canonical = crate::op::canonical_call(tool, args);
         if Digest::of(canonical.to_string().as_bytes()) != o.digest {
             // Rows 1b and 26: a report that contradicts the recorded
             // canonical operation is a protocol violation.
@@ -1844,19 +2017,23 @@ impl<S: Storage> Kernel<S> {
                         op,
                         session: sid,
                         result,
+                        returned: false,
                         not_applied: false,
                     },
                     _ => Record::OpCompleted {
                         op,
                         session: sid,
                         result,
+                        returned: false,
                     },
                 };
                 self.commit(vec![record], now)?;
                 if let Some(g) = self.gates.get_mut(&sid) {
                     g.finished(op);
                 }
-                Ok(())
+                // Sections 3.10 and 3.12: the result counts against the
+                // turn's content limit.
+                self.content_check(sid, o.turn, now).map(|_| ())
             }
             // Row 20: an identical repeat is nothing; anything else is a
             // violation, recorded once for the instance.
@@ -2044,8 +2221,19 @@ impl<S: Storage> Kernel<S> {
         }
         let ops = self.turn_ops(turn);
         match tstate {
+            // A result for a turn whose input was never written.
+            TurnState::Waiting => {
+                return self.harness_violation(
+                    sid,
+                    instance,
+                    "result for a waiting turn",
+                    BTreeMap::new(),
+                    now,
+                );
+            }
             TurnState::Running => {
-                // Rows T2 and T3, with rows 10 and 29 for its turn ending.
+                // Rows T2 and T3, with rows 10 and 29 for its turn ending, and
+                // row T10 or row S4 for a steer left over.
                 let (mut records, gone) = self.gone(&ops, CancelCause::TurnEnded);
                 records.push(Record::TurnEnded {
                     session: sid,
@@ -2056,8 +2244,7 @@ impl<S: Storage> Kernel<S> {
                         TurnEndReason::Completed
                     },
                 });
-                self.commit(records, now)?;
-                self.after_gone(sid, gone, None);
+                self.end_running_turn(sid, turn, records, gone, now)?;
             }
             TurnState::Cancelling { cause, .. } => {
                 // Row T5.
@@ -2071,7 +2258,11 @@ impl<S: Storage> Kernel<S> {
                     },
                 }];
                 let s = &self.state.sessions[&sid];
-                let stop = if s.close_requested {
+                // The steer table: a cancelled turn with a steer left over ends
+                // the instance (row S4, `steer_unresolved`).
+                let stop = if !self.left_over_steers(turn).is_empty() {
+                    Some(StopCause::SteerUnresolved)
+                } else if s.close_requested {
                     Some(StopCause::Close)
                 } else if s.restart_requested {
                     Some(StopCause::Restart)
@@ -2093,7 +2284,10 @@ impl<S: Storage> Kernel<S> {
                     None => {
                         let (gone_records, gone) = self.gone(&ops, CancelCause::TurnEnded);
                         records.extend(gone_records);
+                        let (undelivered, taken_back) = self.undelivered_steers(turn);
+                        records.extend(undelivered);
                         self.commit(records, now)?;
+                        self.take_back_steers(sid, &taken_back);
                         self.after_gone(sid, gone, None);
                     }
                 }
@@ -2318,18 +2512,26 @@ impl<S: Storage> Kernel<S> {
             }
             OpState::Dispatching => {
                 // Row 12. The clock went first, so the deadline has not
-                // passed.
+                // passed. It is returned to the instance that made the call
+                // if that is still current, attached, and its in-band call is
+                // open; otherwise it is recorded only, and section 5's case
+                // (d) holds the session.
+                let returned = self.state.sessions[&sid].instance == o.instance
+                    && self.gate_open(sid)
+                    && self.inband_open.contains(&op);
                 let record = if ok {
                     Record::OpCompleted {
                         op,
                         session: sid,
                         result: result.clone(),
+                        returned,
                     }
                 } else {
                     Record::OpFailed {
                         op,
                         session: sid,
                         result: result.clone(),
+                        returned,
                         not_applied,
                     }
                 };
@@ -2337,10 +2539,7 @@ impl<S: Storage> Kernel<S> {
                 if let Some(g) = self.gates.get_mut(&sid) {
                     g.finished(op);
                 }
-                // Return it to the instance that made the call, if it is still
-                // current and its in-band call is open; otherwise record only.
-                let current = self.state.sessions[&sid].instance == o.instance;
-                if current && self.inband_open.remove(&op) {
+                if returned && self.inband_open.remove(&op) {
                     self.push_harness(
                         sid,
                         None,
@@ -2353,6 +2552,9 @@ impl<S: Storage> Kernel<S> {
                     );
                     self.pump(sid, None);
                 }
+                // Sections 3.10 and 3.12: the result counts against the
+                // turn's content limit.
+                self.content_check(sid, o.turn, now)?;
             }
             // Row 18: on any connection, in any epoch.
             OpState::OutcomeUnknown { .. } => {
@@ -2366,6 +2568,7 @@ impl<S: Storage> Kernel<S> {
                     }],
                     now,
                 )?;
+                self.content_check(sid, o.turn, now)?;
             }
             // Row 20: an identical repeat is nothing; a contradiction is the
             // provider's violation, and its connection is dropped.
@@ -2557,10 +2760,8 @@ impl<S: Storage> Kernel<S> {
                 OpState::Dispatching => {
                     if !self.has_left(o.id, o.session)
                         || self
-                            .cfg
-                            .tools
-                            .get(&o.tool)
-                            .is_some_and(|t| t.subagent_start)
+                            .tool_spec(o.session, &o.tool)
+                            .is_some_and(|t| t.subagent_start())
                     {
                         continue;
                     }
@@ -2583,6 +2784,18 @@ impl<S: Storage> Kernel<S> {
                     }
                 }
                 _ => {}
+            }
+        }
+        // Row T10a: a turn begun by row T10 must be reported started for its
+        // steer within the steer deadline.
+        for t in self.state.turns.values() {
+            let deadline = t.started_at.saturating_add(self.cfg.steer_deadline_ms);
+            if t.from_steer
+                && t.state == TurnState::Running
+                && !self.started_inputs.contains_key(&t.id)
+                && deadline <= now
+            {
+                due.push((deadline, Due::SteerStart(t.session, t.id)));
             }
         }
         // Row T6: the cancel deadline.
@@ -2660,6 +2873,22 @@ impl<S: Storage> Kernel<S> {
                 }
                 Ok(())
             }
+            // Row T10a.
+            Due::SteerStart(sid, turn) => {
+                let Some(instance) = self.state.sessions.get(&sid).map(|s| s.instance) else {
+                    return Ok(());
+                };
+                if self.running_turn(sid) != Some(turn) {
+                    return Ok(());
+                }
+                self.harness_violation(
+                    sid,
+                    instance,
+                    "steer's turn not started within the steer deadline",
+                    BTreeMap::new(),
+                    now,
+                )
+            }
             // Row 23, by row T4.
             Due::NativeDeadline(sid, turn) => {
                 self.cancel_turn(sid, turn, TurnCancelCause::OpDeadline, Vec::new(), now)
@@ -2702,5 +2931,6 @@ enum Due {
     ApprovalExpiry(OpId),
     ProviderDeadline(OpId),
     NativeDeadline(SessionId, TurnId),
+    SteerStart(SessionId, TurnId),
     CancelDeadline(SessionId, TurnId),
 }

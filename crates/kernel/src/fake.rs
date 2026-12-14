@@ -3,14 +3,14 @@
 //!
 //! No process is started and no network is used.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::ids::{InstanceNo, Position, ProviderName, SessionId, ToolName};
+use crate::ids::{InstanceNo, Position, ProviderName, SessionId};
 use crate::op::ConnectionId;
 use crate::ports::{
-    Backend, BackendError, ContainOutcome, Decision, Delivery, Dest, Outbound, Policy, PolicyView,
-    RandomSource, RandomUnavailable, SelfTestReport, StepObserver, Transport,
+    Backend, BackendError, ContainOutcome, Delivery, Dest, Outbound, RandomSource,
+    RandomUnavailable, SelfTestReport, StepObserver, Transport,
 };
 use crate::record::{LaunchParams, Step};
 
@@ -230,7 +230,7 @@ impl StepObserver for Recorder {
     }
 }
 
-// ---- Transport and policy ----------------------------------------------
+// ---- Transport ----------------------------------------------
 
 /// One action a [`FakeTransport`] took.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,32 +315,6 @@ impl Transport for FakeTransport {
 
     fn drop_connection(&mut self, provider: &ProviderName, connection: ConnectionId) {
         self.0.inner().dropped.push((provider.clone(), connection));
-    }
-}
-
-/// A policy decided per tool by the test; tools it does not name are
-/// allowed.
-#[derive(Debug, Clone, Default)]
-pub struct FakePolicy(Arc<Mutex<BTreeMap<ToolName, Decision>>>);
-
-impl FakePolicy {
-    /// Decide `tool` this way from now on.
-    pub fn set(&self, tool: &str, decision: Decision) {
-        self.0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(ToolName::new(tool), decision);
-    }
-}
-
-impl Policy for FakePolicy {
-    fn decide(&self, view: &PolicyView<'_>) -> Decision {
-        self.0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(view.tool)
-            .cloned()
-            .unwrap_or(Decision::Allow)
     }
 }
 

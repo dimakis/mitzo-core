@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 mitzo-harness = { path = "../harness" }
 mitzo-journal = { path = "../journal" }
+# The relay's control channel (rows B1 to B5): serde only.
+mitzo-relay-control = { path = "../relay-control" }
 # SHA-256 for canonical payload digests. Already in the lockfile through the
 # relay's TLS stack, so this adds no new package.
 ring = "0.17"

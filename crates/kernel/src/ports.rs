@@ -10,19 +10,19 @@
 //! | [`Backend`] | the macOS backend (containment and relay launch); [`fake`](crate::fake) in tests | S1 to S11, R1 |
 //! | [`StepObserver`] | the event interface (section 3.12) | every durable step |
 //! | [`Transport`] | the harness adapter and provider connections | the send gate (section 3.9) |
-//! | [`Policy`] | the version 1 policy (section 3.11) | rows 2 to 5 |
 //!
 //! Inputs from the harness adapter ([`HarnessEvent`]) and from providers
 //! ([`ProviderMsg`]) are method calls on the kernel. The relay port follows
-//! with the budget rows.
+//! with the budget rows. The version 1 policy is not a port: it is the
+//! kernel's own table ([`policy`](crate::policy), section 3.11).
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{InstanceNo, Position, ProviderName, SessionId, ToolName, TurnId};
-use crate::op::{ApprovalId, EffectClass, OpId, OpKind, QueryAnswer, ReportKind};
-use crate::record::{LaunchParams, Mode, Step};
+use crate::op::{ApprovalId, OpId, QueryAnswer, ReportKind};
+use crate::record::{LaunchParams, Step};
 
 /// The start-up self-test's result (step R1).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -219,12 +219,21 @@ pub enum HarnessAction {
         /// Why.
         reason: DenyCode,
     },
-    /// Row T1: a turn's input, carrying the kernel's identifier.
+    /// Rows T1 and S2: a turn's input, carrying the kernel's identifier: one
+    /// frame for each part (a seed, then the prompt), rendered by
+    /// `mitzo_harness::frame::render` under the input's identifier.
     Prompt {
-        /// The turn.
-        turn: TurnId,
-        /// The text.
-        text: String,
+        /// The input's identifier: the turn.
+        input: TurnId,
+        /// The rendered frames, written as one input with nothing between.
+        frames: Vec<String>,
+    },
+    /// Row T9: a steer, written into the running turn, framed the same way.
+    Steer {
+        /// The steer's identifier.
+        steer: TurnId,
+        /// The rendered frame.
+        frames: Vec<String>,
     },
     /// Row T4: interrupt the turn.
     Interrupt {
@@ -293,59 +302,6 @@ pub trait Transport {
     fn drop_connection(&mut self, provider: &ProviderName, connection: crate::op::ConnectionId);
 }
 
-// ---- Policy (rows 2 to 5) --------------------------------------------------
-
-/// One tool in the launch manifest's table (sections 3.11 and 4.6).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolSpec {
-    /// K or N.
-    pub kind: OpKind,
-    /// Read-only or effectful.
-    pub class: EffectClass,
-    /// K: the provider that executes it.
-    pub provider: Option<ProviderName>,
-    /// N: the start of a sub-agent, which has no native deadline (row 23).
-    pub subagent_start: bool,
-    /// K: asks the owner in every mode (decision V13). Slice 3.
-    pub always_asks: bool,
-}
-
-/// What policy sees of an operation.
-#[derive(Debug, Clone, Copy)]
-pub struct PolicyView<'a> {
-    /// The session's mode.
-    pub mode: Mode,
-    /// The grant's named-tool overrides.
-    pub overrides: &'a BTreeSet<ToolName>,
-    /// The tool.
-    pub tool: &'a ToolName,
-    /// Its entry in the manifest's table.
-    pub spec: &'a ToolSpec,
-    /// The canonical arguments.
-    pub args: &'a serde_json::Value,
-}
-
-/// What policy says (rows 2 to 5).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Decision {
-    /// Row 4.
-    Allow,
-    /// Row 3.
-    Ask,
-    /// Row 2, with the rule that denied.
-    Deny {
-        /// The rule.
-        rule: String,
-    },
-}
-
-/// The policy table. Version 1's table is section 3.11 (slice 3); a
-/// deterministic function of the view, so the judge can compute it.
-pub trait Policy {
-    /// Decide.
-    fn decide(&self, view: &PolicyView<'_>) -> Decision;
-}
-
 // ---- Inputs ---------------------------------------------------------------
 
 /// What the harness adapter reports, as adapter events (section 2,
@@ -401,6 +357,51 @@ pub enum HarnessEvent {
     Withdraw {
         /// The tool-call ID or in-band call.
         tool_call: String,
+    },
+    /// What became of an input, by the kernel's identifier (section 3.5,
+    /// the adapter-event table).
+    InputQueued {
+        /// The input.
+        input: TurnId,
+    },
+    /// An input started.
+    InputStarted {
+        /// The input.
+        input: TurnId,
+    },
+    /// An input completed.
+    InputCompleted {
+        /// The input.
+        input: TurnId,
+    },
+    /// An input was cancelled.
+    InputCancelled {
+        /// The input.
+        input: TurnId,
+    },
+    /// The harness refused an input and will never run it (row T9b).
+    InputRefused {
+        /// The input.
+        input: TurnId,
+    },
+    /// A turn was announced (row T10a checks it against the input that
+    /// started last).
+    TurnAnnounced,
+    /// An interrupt left these inputs queued.
+    StillQueued {
+        /// The inputs.
+        inputs: Vec<TurnId>,
+    },
+    /// Display-only content of the running turn that is not an operation:
+    /// the model's output, and usage and compaction reports (section 3.12,
+    /// `turn.content`), each counted against the turn's content limit
+    /// (section 3.10). Tool calls and tool results are counted from their
+    /// operation records.
+    Content {
+        /// Which kind of content.
+        kind: crate::record::ContentKind,
+        /// The text.
+        text: String,
     },
     /// A turn's result, naming the input its turn belongs to.
     TurnResult {
@@ -479,15 +480,70 @@ pub struct Capabilities {
     pub resume_across_accounts: bool,
 }
 
-/// An admitted launch manifest, selected by the harness kind an open names.
+/// An admitted launch manifest, selected by the harness kind an open names
+/// (section 4.6). Its digest covers everything the kernel reads of it, the
+/// tool table included (section 3.11: "one versioned table, part of the
+/// launch manifest and covered by its digest"), so it is computed, never
+/// supplied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
+    digest: crate::record::Digest,
+    body: ManifestBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct ManifestBody {
+    document: crate::record::Digest,
+    accounts: std::collections::BTreeMap<String, BTreeSet<String>>,
+    capabilities: Capabilities,
+    tools: crate::policy::ToolTable,
+}
+
+impl Manifest {
+    /// A manifest. `document` is the digest of the rest of the manifest
+    /// (harness, profile template, roots), which the kernel records and does
+    /// not read; `accounts` lists, for each account kind it allows, the
+    /// models it allows; `tools` is its tool table.
+    pub fn new(
+        document: crate::record::Digest,
+        accounts: std::collections::BTreeMap<String, BTreeSet<String>>,
+        capabilities: Capabilities,
+        tools: crate::policy::ToolTable,
+    ) -> Self {
+        let body = ManifestBody {
+            document,
+            accounts,
+            capabilities,
+            tools,
+        };
+        let bytes =
+            serde_json::to_vec(&body).unwrap_or_else(|e| unreachable!("a manifest encodes: {e}"));
+        Self {
+            digest: crate::record::Digest::of(&bytes),
+            body,
+        }
+    }
+
     /// Its digest, recorded in `session.opening`.
-    pub digest: crate::record::Digest,
+    pub fn digest(&self) -> crate::record::Digest {
+        self.digest
+    }
+
     /// For each account kind it allows, the models it allows.
-    pub accounts: std::collections::BTreeMap<String, BTreeSet<String>>,
+    pub fn accounts(&self) -> &std::collections::BTreeMap<String, BTreeSet<String>> {
+        &self.body.accounts
+    }
+
     /// What its harness can do.
-    pub capabilities: Capabilities,
+    pub fn capabilities(&self) -> Capabilities {
+        self.body.capabilities
+    }
+
+    /// Its tool table (sections 3.11 and 4.6). A tool it does not name is
+    /// refused (row 1a, `unknown_tool`).
+    pub fn tools(&self) -> &crate::policy::ToolTable {
+        &self.body.tools
+    }
 }
 
 /// An enrolled model account, as the open's checks see it.

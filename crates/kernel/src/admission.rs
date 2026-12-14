@@ -68,6 +68,11 @@ pub enum Command {
     SessionOpen {
         /// The session's configuration.
         config: SessionConfig,
+        /// Section 3.5, rules 3 and 4: the operation a provider opens this
+        /// session for. Only a provider names it, and a provider always
+        /// does; the owner's open never carries it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opened_for: Option<OpId>,
     },
     /// A mode change (section 3.9).
     #[serde(rename = "session.set_mode")]
@@ -182,6 +187,22 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         operation: Option<OpId>,
     },
+    /// Row T9. Names the turn and the instance, whoever sends it (section
+    /// 3.6, step 6, revision 20).
+    #[serde(rename = "turn.steer")]
+    SteerTurn {
+        /// The session.
+        session: SessionId,
+        /// The turn it is for.
+        turn: TurnId,
+        /// The instance it is for.
+        instance: InstanceNo,
+        /// The input.
+        text: String,
+        /// Rule `ORIGIN`: a provider names the operation it is serving.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation: Option<OpId>,
+    },
     /// Rows T4 and T8. Names the turn's ID, not a revision (section 2).
     #[serde(rename = "turn.cancel")]
     CancelTurn {
@@ -241,6 +262,7 @@ impl Command {
             Self::Approve { .. } => Method::Approve,
             Self::Reject { .. } => Method::Reject,
             Self::Acknowledge { .. } => Method::Acknowledge,
+            Self::SteerTurn { .. } => Method::Steer,
         }
     }
 
@@ -260,7 +282,8 @@ impl Command {
             | Self::CancelTurn { session, .. }
             | Self::Approve { session, .. }
             | Self::Reject { session, .. }
-            | Self::Acknowledge { session, .. } => Some(*session),
+            | Self::Acknowledge { session, .. }
+            | Self::SteerTurn { session, .. } => Some(*session),
         }
     }
 
@@ -284,6 +307,7 @@ impl Command {
     pub fn instance(&self) -> Option<InstanceNo> {
         match self {
             Self::Restart { instance, .. } => *instance,
+            Self::SteerTurn { instance, .. } => Some(*instance),
             _ => None,
         }
     }
@@ -329,6 +353,11 @@ impl Command {
             Self::SubmitTurn { start, seed, .. } => {
                 !(*start == Some(StartKind::Resume) && seed.is_some())
             }
+            // Section 4.6: write roots the policy can compare paths with.
+            Self::SessionOpen { config, .. } => config
+                .write_roots
+                .iter()
+                .all(|r| crate::policy::write_root_valid(r)),
             _ => true,
         }
     }
@@ -336,7 +365,7 @@ impl Command {
     /// The turn it names, for a cancel.
     pub fn turn(&self) -> Option<TurnId> {
         match self {
-            Self::CancelTurn { turn, .. } => Some(*turn),
+            Self::CancelTurn { turn, .. } | Self::SteerTurn { turn, .. } => Some(*turn),
             _ => None,
         }
     }

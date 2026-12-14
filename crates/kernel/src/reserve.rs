@@ -72,7 +72,7 @@ impl Default for ReserveConfig {
             query_answers: 3,
             containment_retries: 3,
             budget_reasons: 4,
-            upstream_reasons: 2,
+            upstream_reasons: 4,
             further_starts: 2,
             providers: 1,
             recovery_pass: 4,
@@ -117,12 +117,30 @@ impl ReserveConfig {
             + 2 * record_size(self.result_bound + self.record_bound + self.step_framing)
     }
 
+    /// What one record is charged: `record_size` of its encoded length plus
+    /// the step framing, as if it were alone in a step.
+    pub fn charge(&self, record: &Record) -> u64 {
+        record_size(record.encoded_len() + self.step_framing)
+    }
+
     /// A turn (row T1): its waiting record; its start; its cancelling and the
     /// cancel's receipt; its end; one budget refusal and one upstream refusal
-    /// per reason; and its content, up to the content limit.
+    /// per reason; and its content. The content limit is counted in charged
+    /// bytes (sections 3.10 and 3.12: every content record at
+    /// [`charge`](Self::charge)), so the turn's content records together are
+    /// never charged more than the limit, whatever their number.
     pub fn turn(&self) -> u64 {
-        (5 + self.budget_reasons + self.upstream_reasons) * self.record()
-            + record_size(self.content_limit + self.record_bound + self.step_framing)
+        (5 + self.budget_reasons + self.upstream_reasons) * self.record() + self.content_limit
+    }
+
+    /// A steer (row T9): its own records, at most three: accepted; written,
+    /// or not delivered; and taken, discarded or delivery unknown. Its
+    /// content and its becoming a turn are paid for from free space, and the
+    /// turn it becomes gets a whole turn's allowance then (row T10). Interim,
+    /// see r21 question: section 3.10's table also gives a steer the start
+    /// and end of that turn; paying the whole turn at row T10 covers them.
+    pub fn steer(&self) -> u64 {
+        3 * self.record()
     }
 
     /// What an abandoned session keeps: one record.
@@ -154,6 +172,8 @@ pub enum Payer {
     Op(OpId),
     /// A turn's allowance.
     Turn(TurnId),
+    /// A steer's allowance.
+    Steer(TurnId),
 }
 
 /// The allowances still held.
@@ -166,6 +186,7 @@ pub struct Ledger {
     kept: BTreeMap<SessionId, u64>,
     ops: BTreeMap<OpId, u64>,
     turns: BTreeMap<TurnId, u64>,
+    steers: BTreeMap<TurnId, u64>,
     /// Bytes charged beyond an allowance. A correct kernel keeps this zero.
     overdrawn: u64,
 }
@@ -178,7 +199,8 @@ impl Ledger {
             + self.launches.values().sum::<u64>()
             + self.kept.values().sum::<u64>()
             + self.ops.values().sum::<u64>()
-            + self.turns.values().sum::<u64>();
+            + self.turns.values().sum::<u64>()
+            + self.steers.values().sum::<u64>();
         allowances + cfg.further_starts * cfg.start(live)
     }
 
@@ -237,6 +259,10 @@ impl Ledger {
             | OpReconciled { op, .. }
             | OpAcknowledged { op, .. }
             | OpQueryAnswer { op, .. } => Payer::Op(*op),
+            // Section 5: a hold release is written with the dispatch of the
+            // approved operation, from that operation's allowance (its
+            // "one hold release").
+            RecoveryReleased { op, .. } => Payer::Op(*op),
             // One per instance, paid by its launch; one per provider in an
             // epoch, paid by the start's share.
             AdapterViolation {
@@ -244,9 +270,22 @@ impl Ledger {
             } => Payer::Launch(*session, *instance),
             ProviderViolation { .. } => Payer::Start,
             TurnStarted { turn, .. }
+            | TurnWaiting { turn, .. }
             | TurnCancelling { turn, .. }
             | TurnEnded { turn, .. }
-            | ContentInput { turn, .. } => Payer::Turn(*turn),
+            | ContentInput { turn, .. }
+            | ContentOutput { turn, .. } => Payer::Turn(*turn),
+            // Row T9: a steer is paid for from free space when admitted, and
+            // its records from the allowance it is given then. Row T10 pays
+            // the rest of a turn's allowance from free space: its step is an
+            // admission, so it must fit, or the instance is ended instead.
+            TurnSteer { steer, .. }
+            | SteerWritten { steer, .. }
+            | SteerTaken { steer, .. }
+            | SteerDiscarded { steer, .. }
+            | SteerNotDelivered { steer, .. }
+            | SteerDeliveryUnknown { steer, .. } => Payer::Steer(*steer),
+            ContentSteer { .. } | SteerBecameTurn { .. } => Payer::Admission,
             SessionOpening {
                 session, instance, ..
             } => Payer::Launch(*session, *instance),
@@ -275,6 +314,23 @@ impl Ledger {
             | OverridesChanged { .. }
             | BudgetCap { .. }
             | BudgetSession { .. } => Payer::Admission,
+            // Section 3.10: a budget count, and the day's record with the
+            // first of a day, are paid for when due, from free space (row
+            // B1 refuses `capacity` if they cannot be); a count step R1
+            // resumes is paid for by the start's share.
+            BudgetCount { resumed: true, .. } => Payer::Start,
+            BudgetCount { .. } | BudgetDay { .. } => Payer::Admission,
+            // A refusal in a turn is paid for by the turn's allowance, and
+            // outside a turn by the launch's: one for each reason.
+            BudgetRefused { turn: Some(t), .. } | UpstreamRefused { turn: Some(t), .. } => {
+                Payer::Turn(*t)
+            }
+            BudgetRefused {
+                session, instance, ..
+            }
+            | UpstreamRefused {
+                session, instance, ..
+            } => Payer::Launch(*session, *instance),
         }
     }
 
@@ -295,8 +351,11 @@ impl Ledger {
             Record::OpProposed { op, .. } => {
                 self.ops.insert(*op, cfg.operation());
             }
-            Record::TurnStarted { turn, .. } => {
-                self.turns.insert(*turn, cfg.turn());
+            Record::TurnStarted { turn, .. } | Record::TurnWaiting { turn, .. } => {
+                self.turns.entry(*turn).or_insert(cfg.turn());
+            }
+            Record::TurnSteer { steer, .. } => {
+                self.steers.insert(*steer, cfg.steer());
             }
             _ => {}
         }
@@ -306,6 +365,7 @@ impl Ledger {
             Payer::Session(s) => self.charge_session(s, size),
             Payer::Op(o) => Self::charge(&mut self.ops, o, size, &mut self.overdrawn),
             Payer::Turn(t) => Self::charge(&mut self.turns, t, size, &mut self.overdrawn),
+            Payer::Steer(t) => Self::charge(&mut self.steers, t, size, &mut self.overdrawn),
             Payer::Launch(s, i) => {
                 let left = self.launches.get_mut(&(s, i));
                 match left {
@@ -335,6 +395,14 @@ impl Ledger {
             }
             Record::TurnEnded { turn, .. } => {
                 self.turns.remove(turn);
+            }
+            // A steer's reservation is given back at its outcome.
+            Record::SteerTaken { steer, .. }
+            | Record::SteerBecameTurn { steer, .. }
+            | Record::SteerDiscarded { steer, .. }
+            | Record::SteerNotDelivered { steer, .. }
+            | Record::SteerDeliveryUnknown { steer, .. } => {
+                self.steers.remove(steer);
             }
             Record::SessionCleanup {
                 session, instance, ..
@@ -414,6 +482,7 @@ mod tests {
             instructions: Digest::of(b"i"),
             opener: None,
             config: None,
+            launched: None,
         }
     }
 
