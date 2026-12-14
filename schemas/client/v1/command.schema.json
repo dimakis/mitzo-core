@@ -172,7 +172,7 @@
           "const": "session.set_mode"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "expect": {
           "$ref": "#/$defs/expect"
@@ -197,7 +197,7 @@
           "const": "session.set_overrides"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "expect": {
           "$ref": "#/$defs/expect"
@@ -226,7 +226,7 @@
           "const": "session.close"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "expect": {
           "$ref": "#/$defs/expect"
@@ -247,7 +247,7 @@
           "const": "session.revoke"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "expect": {
           "$ref": "#/$defs/expect"
@@ -268,7 +268,7 @@
           "const": "session.restart"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "expect": {
           "$ref": "#/$defs/expect"
@@ -363,7 +363,7 @@
           "const": "session.retry_containment"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "expect": {
           "$ref": "#/$defs/expect"
@@ -384,7 +384,7 @@
           "const": "session.abandon"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "expect": {
           "$ref": "#/$defs/expect"
@@ -430,7 +430,7 @@
           "const": "budget.set_session"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "expect": {
           "$ref": "#/$defs/expect"
@@ -456,7 +456,7 @@
           "const": "turn.submit"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "expect": {
           "$ref": "#/$defs/expect"
@@ -473,7 +473,7 @@
           "description": "Content. A seed for the launch a submit to a quiesced session causes."
         },
         "operation": {
-          "$ref": "common.schema.json#/$defs/id",
+          "$ref": "common.schema.json#/$defs/op_id",
           "description": "Rule ORIGIN: a provider names the operation it is serving, and the input's origin is that operation's session."
         }
       },
@@ -504,10 +504,10 @@
           "const": "turn.steer"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "turn": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/turn_id"
         },
         "instance": {
           "$ref": "common.schema.json#/$defs/u32"
@@ -517,7 +517,7 @@
           "description": "Content."
         },
         "operation": {
-          "$ref": "common.schema.json#/$defs/id",
+          "$ref": "common.schema.json#/$defs/op_id",
           "description": "Rule ORIGIN: a provider names the operation it is serving."
         }
       },
@@ -538,10 +538,10 @@
           "const": "turn.cancel"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "turn": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/turn_id"
         }
       },
       "required": [
@@ -559,13 +559,13 @@
           "const": "op.approve"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "op": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/op_id"
         },
         "approval": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/approval_id"
         }
       },
       "required": [
@@ -584,13 +584,13 @@
           "const": "op.reject"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "op": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/op_id"
         },
         "approval": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/approval_id"
         }
       },
       "required": [
@@ -609,10 +609,10 @@
           "const": "op.acknowledge"
         },
         "session": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/session_id"
         },
         "op": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "common.schema.json#/$defs/op_id"
         }
       },
       "required": [
@@ -644,7 +644,7 @@
                   "const": "opened"
                 },
                 "session": {
-                  "$ref": "common.schema.json#/$defs/id",
+                  "$ref": "common.schema.json#/$defs/session_id",
                   "description": "The new session."
                 }
               },

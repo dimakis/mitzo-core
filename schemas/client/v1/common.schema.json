@@ -8,6 +8,26 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
       "description": "A kernel identifier."
     },
+    "session_id": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "description": "A session's identifier: the kernel's number for it, in decimal. Readers also refuse a value above 18446744073709551615 (2^64 - 1)."
+    },
+    "op_id": {
+      "type": "string",
+      "pattern": "^g(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,19})$",
+      "description": "An operation's identifier: g<generation>.<n>, the store generation it was created in and its number in the installation, in decimal (section 3.10). Readers also refuse either number above 18446744073709551615 (2^64 - 1)."
+    },
+    "approval_id": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "description": "An approval's identifier: the kernel's number for it, in decimal. Readers also refuse a value above 18446744073709551615 (2^64 - 1)."
+    },
+    "turn_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "The identifier of a turn's or a steer's input (section 2, rule INPUT-ID): 128 random bits as 32 lower-case hex digits, big-endian."
+    },
     "name": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
@@ -82,7 +102,7 @@
       "additionalProperties": false,
       "properties": {
         "session": {
-          "$ref": "#/$defs/id"
+          "$ref": "#/$defs/session_id"
         },
         "groups": {
           "type": "array",

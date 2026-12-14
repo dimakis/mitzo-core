@@ -25,8 +25,8 @@ these schemas.
 
 ```json
 {"cursor": "c1.42.0", "epoch": 3, "at": 1796950000000,
- "session": "s-1", "session_revision": 7,
- "type": "turn.started", "data": {"turn": "t-1", "origin": "owner", "input_digest": "sha256:…"}}
+ "session": "1", "session_revision": 7,
+ "type": "turn.started", "data": {"turn": "5f0c…8e7b", "origin": "owner", "input_digest": "sha256:…"}}
 ```
 
 - `cursor` is the event's position: `c1.<seq>.<index>`. `seq` is the journal
@@ -45,6 +45,26 @@ these schemas.
   events. The revision is the session's revision after the step. A command
   about the session names the revision it expects.
 - An event is delivered only after its record is durable.
+
+## Identifiers
+
+The kernel chooses every identifier, and each kind has one form, stated in
+`common.schema.json` with its pattern. Events and commands use the same
+forms, so a client copies an identifier from an event into a command
+unchanged and never makes one up.
+
+| Kind | Form | Members |
+|---|---|---|
+| `session_id` | The session's number, in decimal: `7` | `session`, and a filter's `session` |
+| `op_id` | `g<generation>.<n>`: the store generation the operation was created in and its number in the installation, in decimal: `g1.42` | `op`, `opened_for`, `shown`, and a command's `operation` |
+| `approval_id` | The approval's number, in decimal: `3` | `approval` |
+| `turn_id` | The input's 128 random bits as 32 lower-case hex digits (rule `INPUT-ID`) | `turn`, `steer`, `from_steer`, `new_turn` |
+| `digest` | `sha256:` and 64 lower-case hex digits | Every digest, such as `input_digest`, and `session.open`'s `instructions` |
+
+A subscription's identifier and a command's ID keep the general `id` form:
+the kernel chooses the first, the caller the second. Numbers in an
+identifier have no leading zeros and fit in 64 bits; a reader refuses one
+that does not.
 
 ## The closed lists
 

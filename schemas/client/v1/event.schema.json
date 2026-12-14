@@ -23,7 +23,7 @@
       "$ref": "common.schema.json#/$defs/millis"
     },
     "session": {
-      "$ref": "common.schema.json#/$defs/id"
+      "$ref": "common.schema.json#/$defs/session_id"
     },
     "session_revision": {
       "$ref": "common.schema.json#/$defs/u64"
@@ -135,7 +135,7 @@
                 "$ref": "common.schema.json#/$defs/principal"
               },
               "opened_for": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "start_kind": {
                 "$ref": "common.schema.json#/$defs/start_kind"
@@ -623,7 +623,7 @@
             "additionalProperties": false,
             "properties": {
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "origin": {
                 "$ref": "common.schema.json#/$defs/origin"
@@ -684,13 +684,13 @@
             "additionalProperties": false,
             "properties": {
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "origin": {
                 "$ref": "common.schema.json#/$defs/origin"
               },
               "from_steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "input_digest": {
                 "$ref": "common.schema.json#/$defs/digest"
@@ -748,7 +748,7 @@
             "additionalProperties": false,
             "properties": {
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "cause": {
                 "$ref": "common.schema.json#/$defs/cancel_cause"
@@ -793,7 +793,7 @@
             "additionalProperties": false,
             "properties": {
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "reason": {
                 "$ref": "common.schema.json#/$defs/turn_end_reason"
@@ -834,10 +834,10 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "origin": {
                 "$ref": "common.schema.json#/$defs/origin"
@@ -896,10 +896,10 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               }
             },
             "required": [
@@ -937,10 +937,10 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               }
             },
             "required": [
@@ -978,13 +978,13 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "new_turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               }
             },
             "required": [
@@ -1023,10 +1023,10 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               }
             },
             "required": [
@@ -1064,10 +1064,10 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               }
             },
             "required": [
@@ -1105,10 +1105,10 @@
             "additionalProperties": false,
             "properties": {
               "steer": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               }
             },
             "required": [
@@ -1146,10 +1146,10 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "instance": {
                 "$ref": "common.schema.json#/$defs/u32"
@@ -1226,10 +1226,10 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "approval": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/approval_id"
               },
               "expires_at": {
                 "$ref": "common.schema.json#/$defs/millis"
@@ -1237,7 +1237,7 @@
               "shown": {
                 "type": "array",
                 "items": {
-                  "$ref": "common.schema.json#/$defs/id"
+                  "$ref": "common.schema.json#/$defs/op_id"
                 }
               }
             },
@@ -1278,7 +1278,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "policy_revision": {
                 "$ref": "common.schema.json#/$defs/u64"
@@ -1312,7 +1312,7 @@
                 ]
               },
               "approval": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/approval_id"
               },
               "deadline": {
                 "$ref": "common.schema.json#/$defs/millis"
@@ -1354,7 +1354,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "result": {
                 "type": "object",
@@ -1423,7 +1423,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "result": {
                 "type": "object",
@@ -1492,7 +1492,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "reason": {
                 "$ref": "common.schema.json#/$defs/deny_reason"
@@ -1536,7 +1536,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "reason": {
                 "$ref": "common.schema.json#/$defs/cancelled_reason"
@@ -1581,7 +1581,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               }
             },
             "required": [
@@ -1618,7 +1618,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "reason": {
                 "$ref": "common.schema.json#/$defs/unknown_reason"
@@ -1663,7 +1663,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               }
             },
             "required": [
@@ -1700,7 +1700,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "outcome": {
                 "$ref": "common.schema.json#/$defs/outcome"
@@ -1777,7 +1777,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "answer": {
                 "$ref": "common.schema.json#/$defs/query_answer"
@@ -2063,7 +2063,7 @@
             "additionalProperties": false,
             "properties": {
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "up_to": {
                 "$ref": "common.schema.json#/$defs/cursor"
@@ -2104,13 +2104,13 @@
             "additionalProperties": false,
             "properties": {
               "turn": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/turn_id"
               },
               "kind": {
                 "$ref": "common.schema.json#/$defs/content_kind"
               },
               "op": {
-                "$ref": "common.schema.json#/$defs/id"
+                "$ref": "common.schema.json#/$defs/op_id"
               },
               "content": {
                 "type": "object",
