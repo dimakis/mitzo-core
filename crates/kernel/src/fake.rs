@@ -194,7 +194,11 @@ impl Backend for FakeBackend {
     }
 }
 
-type Recorded = (Vec<(Position, Step)>, Vec<Vec<SessionId>>);
+type Recorded = (
+    Vec<(Position, Step)>,
+    Vec<Vec<SessionId>>,
+    Vec<(Position, Step)>,
+);
 
 /// An observer that keeps every durable step.
 #[derive(Debug, Clone, Default)]
@@ -209,6 +213,11 @@ impl Recorder {
     /// Every fail-stop notice.
     pub fn storage_failures(&self) -> Vec<Vec<SessionId>> {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).1.clone()
+    }
+
+    /// Every step a start replayed, in order.
+    pub fn replayed(&self) -> Vec<(Position, Step)> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).2.clone()
     }
 }
 
@@ -227,6 +236,14 @@ impl StepObserver for Recorder {
             .unwrap_or_else(|p| p.into_inner())
             .1
             .push(sessions.to_vec());
+    }
+
+    fn replayed(&mut self, position: Position, step: &Step) {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .2
+            .push((position, step.clone()));
     }
 }
 
