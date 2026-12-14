@@ -16,11 +16,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{
     CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, ProviderName, SessionId,
-    ToolName, TurnId,
+    SessionRevision, ToolName, TurnId,
 };
 use crate::op::{
-    ApprovalId, BoundedResult, CancelCause, DenyReason, DiscardCause, OpId, OpKind, Origin,
-    QueryAnswer, TurnCancelCause, TurnEndReason, UnknownReason,
+    ApprovalId, BoundedResult, CancelCause, DenyReason, DiscardCause, EffectClass, OpId, OpKind,
+    Origin, QueryAnswer, TurnCancelCause, TurnEndReason, UnknownReason,
 };
 use crate::reserve::ReserveConfig;
 
@@ -208,6 +208,31 @@ impl ContentKind {
     }
 }
 
+/// Row B3 and section 3.12: why `relay.upstream_refused` was written. A
+/// closed list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpstreamReason {
+    /// The upstream answered that the credential is not valid (HTTP 401).
+    CredentialRefused,
+    /// Valid, and not allowed this (HTTP 403).
+    PermissionRefused,
+    /// The account's usage limit, with when it resets if the upstream said.
+    LimitReached,
+    /// The relay's own expiry check; nothing was sent. Once in a launch.
+    CredentialExpired,
+}
+
+/// Rows B2 and B3: what a refusal record is deduplicated by: the turn that
+/// was running, or, outside a turn, the launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RefusalScope {
+    /// Once for each reason in this turn.
+    Turn(TurnId),
+    /// Once for each reason in this launch.
+    Launch(InstanceNo),
+}
+
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
@@ -247,6 +272,10 @@ pub struct LaunchParams {
     pub values: BTreeMap<String, String>,
     /// The backend's reservation (on macOS: the relay's port).
     pub reservation: Option<String>,
+    /// The launch's marker directory, which rows S6 and S11 name to the
+    /// owner (on macOS: the marker pair's directory).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker_dir: Option<String>,
 }
 
 /// Why a session is stopping (rows S3, S4 and S7).
@@ -417,6 +446,10 @@ pub enum Record {
         session: SessionId,
         /// Why.
         reason: UnavailableReason,
+        /// Row S6 and section 3.12: its marker directory, from its launch's
+        /// parameters, if the backend named one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marker_dir: Option<String>,
     },
     /// Row S5: the backend's clean-up for an instance (on macOS: its markers
     /// removed).
@@ -438,6 +471,10 @@ pub enum Record {
     SessionAbandoned {
         /// The session.
         session: SessionId,
+        /// Row S11: the marker directory the owner keeps being told of,
+        /// from its launch's parameters, if the backend named one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marker_dir: Option<String>,
     },
     /// A close was admitted (section 3.5): it is never lost.
     #[serde(rename = "session.close_requested")]
@@ -517,6 +554,130 @@ pub enum Record {
         /// Its unit.
         unit: Unit,
     },
+    /// Row B1 and step R1: a written budget count. Row B1 writes one, for a
+    /// session, when the session's or the day's count reaches a multiple of
+    /// the configured interval; step R1 writes each resumed count, the
+    /// day's with no session. Interim, see r21 question: one record type for
+    /// both counts, and the day's resumed count as a `budget.count` with no
+    /// session.
+    #[serde(rename = "budget.count")]
+    BudgetCount {
+        /// The session, for a session's count.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        /// The accounting day, `YYYY-MM-DD`.
+        day: String,
+        /// The session's count.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_count: Option<u64>,
+        /// The day's count.
+        day_count: u64,
+        /// Its unit.
+        unit: Unit,
+        /// Step R1: a resumed count, paid for by the start's reserve.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resumed: bool,
+    },
+    /// Section 3.10: the new generation's first record, and an
+    /// installation event (section 3.12): the chain from the old generation.
+    #[serde(rename = "store.rotated")]
+    StoreRotated {
+        /// The new generation.
+        generation: u64,
+        /// The digest of the old generation's last record.
+        previous_digest: Digest,
+    },
+    /// Section 3.10's carried list: the epoch in force, so step R0 takes a
+    /// higher one. Interim, see r21 question: the note names no record for
+    /// it, and also carries no next session ID; without one a session ID
+    /// of the old generation would be used again, so it is carried here.
+    #[serde(rename = "store.carried_epoch")]
+    CarriedEpoch {
+        /// The epoch in force.
+        epoch: Epoch,
+        /// The lowest session ID not yet used.
+        next_session: SessionId,
+    },
+    /// Section 3.10's carried list: an abandoned session whose markers are
+    /// not recorded removed: its ID, its launch (the marker directory, the
+    /// boot identity if recorded, and the reservation are its launch
+    /// parameters), which step R1 still owes after a reboot.
+    #[serde(rename = "store.carried_abandoned")]
+    CarriedAbandoned {
+        /// The session.
+        session: SessionId,
+        /// Its last launch.
+        instance: InstanceNo,
+        /// That launch's parameters, as the backend rendered them.
+        launch: LaunchParams,
+        /// Its session revision, so revisions a client has seen never go
+        /// back across a rotation (CEN-9B4CE78DA399). Interim, see r21
+        /// question: the note's carried list names neither revision.
+        revision: SessionRevision,
+        /// Its policy revision, for the same reason.
+        policy: PolicyRevision,
+    },
+    /// Section 3.10's carried list: the daily cap in force, the accounting
+    /// day and the requests charged to it (section 4.3).
+    #[serde(rename = "store.carried_budget")]
+    CarriedBudget {
+        /// The cap, if the owner set one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cap: Option<u64>,
+        /// The accounting day, `YYYY-MM-DD`, if one was recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day: Option<String>,
+        /// The requests charged to that day.
+        day_count: u64,
+        /// Their unit.
+        unit: Unit,
+    },
+    /// Row B4: a new accounting day, with the day before's last count.
+    #[serde(rename = "budget.day")]
+    BudgetDay {
+        /// The new day, `YYYY-MM-DD`.
+        day: String,
+        /// The day before's last count.
+        previous_count: u64,
+        /// Its unit.
+        unit: Unit,
+    },
+    /// Row B2: a relay request refused, once for each reason in a turn, and
+    /// outside a turn once for each reason in a launch.
+    #[serde(rename = "budget.refused")]
+    BudgetRefused {
+        /// The session.
+        session: SessionId,
+        /// The launch whose relay asked.
+        instance: InstanceNo,
+        /// The turn running when it asked, if one was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<TurnId>,
+        /// Why.
+        reason: mitzo_relay_control::NoReason,
+        /// Its unit.
+        unit: Unit,
+    },
+    /// Row B3: the upstream refused the model credential, the account's
+    /// limit was reached, or the relay found the credential expired. Once
+    /// for each reason in a turn, and outside a turn once for each reason
+    /// in a launch; `credential_expired` once in a launch.
+    #[serde(rename = "relay.upstream_refused")]
+    UpstreamRefused {
+        /// The session.
+        session: SessionId,
+        /// The launch whose relay reported it.
+        instance: InstanceNo,
+        /// The turn running when it was reported, if one was and the reason
+        /// is counted by turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<TurnId>,
+        /// Why.
+        reason: UpstreamReason,
+        /// Section 3.12: when the limit resets, only with `limit_reached`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
+    },
 
     /// Row 1: a proposal was recorded.
     #[serde(rename = "op.proposed")]
@@ -537,8 +698,15 @@ pub enum Record {
         tool_call: String,
         /// The canonical arguments.
         args: serde_json::Value,
-        /// The canonical operation's digest (section 2).
+        /// The canonical operation's digest (section 2), over its tool and
+        /// its arguments.
         digest: Digest,
+        /// Section 3.12: the digest of its canonical arguments alone, which
+        /// a client is shown in place of the arguments.
+        args_digest: Digest,
+        /// Section 3.12: its tool's effect class, by the manifest in force
+        /// when it was proposed.
+        class: EffectClass,
         /// The policy revision it is decided under.
         policy: PolicyRevision,
         /// Section 5: whether its tool is effectful for the recovery hold,
@@ -743,6 +911,9 @@ pub enum Record {
         turn: TurnId,
         /// Where its input came from.
         origin: Origin,
+        /// Section 3.12: its input's digest (for a steer that became this
+        /// turn, the steer's).
+        digest: Digest,
         /// Row T10: its input is the steer of the same ID.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_steer: bool,
@@ -757,6 +928,8 @@ pub enum Record {
         turn: TurnId,
         /// Where its prompt came from.
         origin: Origin,
+        /// Section 3.12: its prompt's digest.
+        digest: Digest,
     },
     /// Row T9: a steer is accepted.
     #[serde(rename = "turn.steer")]
@@ -1031,6 +1204,8 @@ pub enum Method {
     Abandon,
     /// Set, change or remove the daily cap.
     SetDailyCap,
+    /// Rotate the log to a new generation (section 3.10).
+    Rotate,
     /// Change a session's budget.
     SetSessionBudget,
     /// Submit a turn (row T1).
@@ -1065,7 +1240,13 @@ impl Record {
             KernelStarted { .. }
             | SelfTest { .. }
             | BudgetCap { .. }
+            | BudgetDay { .. }
+            | StoreRotated { .. }
+            | CarriedEpoch { .. }
+            | CarriedBudget { .. }
             | ProviderViolation { .. } => None,
+            CarriedAbandoned { session, .. } => Some(*session),
+            BudgetCount { session, .. } => *session,
             CommandAdmitted { scope, .. } => match scope {
                 Scope::Installation => None,
                 Scope::Session(s) => Some(*s),
@@ -1077,7 +1258,7 @@ impl Record {
             | SessionUnavailable { session, .. }
             | SessionCleanup { session, .. }
             | SessionClosed { session }
-            | SessionAbandoned { session }
+            | SessionAbandoned { session, .. }
             | CloseRequested { session }
             | RestartRequested { session, .. }
             | ContentSeed { session, .. }
@@ -1085,6 +1266,8 @@ impl Record {
             | OverridesChanged { session, .. }
             | GrantRevoked { session, .. }
             | BudgetSession { session, .. }
+            | BudgetRefused { session, .. }
+            | UpstreamRefused { session, .. }
             | OpProposed { session, .. }
             | OpAwaitingApproval { session, .. }
             | OpDispatching { session, .. }

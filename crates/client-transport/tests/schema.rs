@@ -135,29 +135,52 @@ fn kernel_commands() -> Vec<K> {
         },
         K::Acknowledge { session: s, op },
     ];
-    // Exhaustive, with no wildcard: a new kernel command fails to compile
-    // here until the schema and the wire types have it.
     for c in &all {
-        match c {
-            K::SessionOpen { .. }
-            | K::SetMode { .. }
-            | K::SetOverrides { .. }
-            | K::Close { .. }
-            | K::Revoke { .. }
-            | K::Restart { .. }
-            | K::RetryContainment { .. }
-            | K::Abandon { .. }
-            | K::SetDailyCap { .. }
-            | K::SetSessionBudget { .. }
-            | K::SubmitTurn { .. }
-            | K::SteerTurn { .. }
-            | K::CancelTurn { .. }
-            | K::Approve { .. }
-            | K::Reject { .. }
-            | K::Acknowledge { .. } => {}
-        }
+        assert!(on_the_wire(c), "{c:?}");
     }
     all
+}
+
+/// Whether a kernel command is on the client wire. Exhaustive, with no
+/// wildcard: a new kernel command fails to compile here until it is either
+/// in the schema and the wire types or listed below as kernel-only, with
+/// the reason.
+fn on_the_wire(c: &K) -> bool {
+    match c {
+        K::SessionOpen { .. }
+        | K::SetMode { .. }
+        | K::SetOverrides { .. }
+        | K::Close { .. }
+        | K::Revoke { .. }
+        | K::Restart { .. }
+        | K::RetryContainment { .. }
+        | K::Abandon { .. }
+        | K::SetDailyCap { .. }
+        | K::SetSessionBudget { .. }
+        | K::SubmitTurn { .. }
+        | K::SteerTurn { .. }
+        | K::CancelTurn { .. }
+        | K::Approve { .. }
+        | K::Reject { .. }
+        | K::Acknowledge { .. } => true,
+        // The kernel's interim `store.rotate` (section 3.10): kernel note
+        // r20 names no command for a rotation, and the kernel marks it a
+        // question for r21, so the client wire does not carry it yet.
+        K::Rotate {} => false,
+    }
+}
+
+#[test]
+fn kernel_only_commands_are_not_on_the_wire() {
+    let k = serde_json::to_value(K::Rotate {}).unwrap();
+    let method = k["method"].as_str().unwrap();
+    assert!(!on_the_wire(&K::Rotate {}));
+    assert!(!Command::METHODS.contains(&method));
+    let cmd = schema("command.schema.json");
+    assert!(
+        defs(&cmd).get(method).is_none(),
+        "{method} is in the schema now: move it to on_the_wire's true arm"
+    );
 }
 
 /// The same commands in this crate's wire types.
@@ -436,4 +459,52 @@ fn identifier_forms_are_the_schemas() {
     );
     let t = mitzo_kernel::ids::TurnId(0xabc);
     assert_eq!(TurnId(t.0).to_string(), t.hex());
+}
+
+/// The schemas' own samples (`schemas/client/v1/examples`): the wire types
+/// accept every accepted sample, unchanged, and refuse every refused one.
+#[test]
+fn the_schema_samples_decode_as_the_schema_says() {
+    use mitzo_client_transport::wire::{AuthenticateParams, CommandParams};
+
+    // The samples write $TURN for a turn ID (see their "about"); one is made
+    // here, at run time, so no literal 32-hex string is committed.
+    let turn = TurnId(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef).to_string();
+    let commands: Value = serde_json::from_str(
+        &schema("examples/commands.json")
+            .to_string()
+            .replace("$TURN", &turn),
+    )
+    .unwrap();
+    let valid = commands["valid"].as_array().unwrap();
+    assert!(!valid.is_empty());
+    for s in valid {
+        let p: CommandParams = serde_json::from_value(s.clone())
+            .unwrap_or_else(|e| panic!("accepted sample refused: {e}: {s}"));
+        p.check()
+            .unwrap_or_else(|e| panic!("accepted sample refused: {e}: {s}"));
+        assert_eq!(&serde_json::to_value(&p).unwrap(), s, "round trip");
+    }
+    for s in commands["invalid"].as_array().unwrap() {
+        let params = &s["params"];
+        let refused = match serde_json::from_value::<CommandParams>(params.clone()) {
+            Err(_) => true,
+            Ok(p) => p.check().is_err(),
+        };
+        assert!(refused, "refused sample accepted ({}): {params}", s["why"]);
+    }
+
+    let caller = schema("examples/caller.json");
+    for s in caller["valid"].as_array().unwrap() {
+        let p: AuthenticateParams = serde_json::from_value(s.clone()).unwrap();
+        assert!(p.check(), "{s}");
+    }
+    for s in caller["invalid"].as_array().unwrap() {
+        let params = &s["params"];
+        let refused = match serde_json::from_value::<AuthenticateParams>(params.clone()) {
+            Err(_) => true,
+            Ok(p) => !p.check(),
+        };
+        assert!(refused, "refused sample accepted ({}): {params}", s["why"]);
+    }
 }

@@ -151,6 +151,7 @@ impl Backend for FakeBackend {
         p.values
             .insert("profile".into(), format!("fake-{session}-{instance}"));
         p.reservation = Some(r);
+        p.marker_dir = Some(format!("markers/{session}"));
         Ok(p)
     }
 

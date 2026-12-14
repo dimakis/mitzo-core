@@ -6,6 +6,10 @@
 //! a port. A failed commit acts on nothing.
 
 mod flow;
+mod relay;
+mod rotation;
+
+pub use relay::{Clock, RelayLink};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
@@ -74,18 +78,25 @@ pub struct Config {
     /// Section 3.8: how long a turn begun by row T10 may take to be reported
     /// started for its steer (row T10a), in milliseconds.
     pub steer_deadline_ms: u64,
+    /// Section 4.3 (rows B1 and R1): a count is written each time it
+    /// reaches a multiple of this many requests, and resumes this many past
+    /// its last written value after a start. At least 1.
+    pub budget_interval: u64,
+    /// Section 4.3: the installation's time zone, as minutes east of UTC.
+    /// The accounting day is a calendar day there.
+    pub utc_offset_minutes: i32,
 }
 
 /// The ports a kernel is started with.
 pub struct Ports {
     /// Runs and contains sessions.
-    pub backend: Box<dyn Backend>,
+    pub backend: Box<dyn Backend + Send>,
     /// Told of every durable step.
-    pub observer: Box<dyn StepObserver>,
+    pub observer: Box<dyn StepObserver + Send>,
     /// Carries actions out of the send gates.
-    pub transport: Box<dyn Transport>,
+    pub transport: Box<dyn Transport + Send>,
     /// Draws input identifiers (section 2, "Turn ID").
-    pub random: Box<dyn RandomSource>,
+    pub random: Box<dyn RandomSource + Send>,
 }
 
 impl fmt::Debug for Ports {
@@ -182,10 +193,10 @@ pub struct Kernel<S: Storage> {
     log: KernelLog<S>,
     state: State,
     epoch: Epoch,
-    backend: Box<dyn Backend>,
-    observer: Box<dyn StepObserver>,
-    transport: Box<dyn Transport>,
-    random: Box<dyn RandomSource>,
+    backend: Box<dyn Backend + Send>,
+    observer: Box<dyn StepObserver + Send>,
+    transport: Box<dyn Transport + Send>,
+    random: Box<dyn RandomSource + Send>,
     /// The clock of the newest step, for records written as an action
     /// leaves the gate (`steer.written`).
     last_now: u64,
@@ -223,6 +234,9 @@ pub struct Kernel<S: Storage> {
     connected: BTreeMap<ProviderName, ConnectionId>,
     /// The connection each invoke left on (row 13).
     sent_on: BTreeMap<OpId, ConnectionId>,
+    /// Section 4.3: the budget counts, kept in memory and written every
+    /// `budget_interval` requests.
+    budget: relay::Counts,
     _lock: DataDirLock,
 }
 
@@ -308,6 +322,7 @@ impl<S: Storage + Clone> Kernel<S> {
             last_started: BTreeMap::new(),
             started_inputs: BTreeMap::new(),
             sent_on: BTreeMap::new(),
+            budget: relay::Counts::default(),
             _lock: lock,
         };
         for d in start {
@@ -327,7 +342,10 @@ impl<S: Storage + Clone> Kernel<S> {
         if let Err(e) = kernel.commit(vec![Record::KernelStarted { epoch }], now) {
             return Err(StartError::StorageFailed(format!("epoch write: {e:?}")));
         }
-        let self_test = match kernel.recover_sessions(now) {
+        let recovered = kernel
+            .recover_sessions(now)
+            .and_then(|report| kernel.resume_counts(now).map(|()| report));
+        let self_test = match recovered {
             Ok(report) => report,
             Err(Refusal::StorageFailed) => {
                 return Err(StartError::StorageFailed(
@@ -466,6 +484,7 @@ impl<S: Storage> Kernel<S> {
                         (false, _) => Record::SessionUnavailable {
                             session: id,
                             reason: UnavailableReason::SelfTest,
+                            marker_dir: s.launch.marker_dir.clone(),
                         },
                         // R1/R5a: shown quiesced.
                         (true, ContainOutcome::Quiesced) => Record::SessionQuiesced {
@@ -477,16 +496,19 @@ impl<S: Storage> Kernel<S> {
                         (true, ContainOutcome::Rebooted) => Record::SessionUnavailable {
                             session: id,
                             reason: UnavailableReason::NotQuiesced,
+                            marker_dir: s.launch.marker_dir.clone(),
                         },
                         (true, ContainOutcome::MembershipUnknown(_)) => {
                             Record::SessionUnavailable {
                                 session: id,
                                 reason: UnavailableReason::MembershipUnknown,
+                                marker_dir: s.launch.marker_dir.clone(),
                             }
                         }
                         (true, ContainOutcome::Unavailable(_)) => Record::SessionUnavailable {
                             session: id,
                             reason: UnavailableReason::NotQuiesced,
+                            marker_dir: s.launch.marker_dir.clone(),
                         },
                     };
                     let quiesced = matches!(record, Record::SessionQuiesced { .. });
@@ -715,6 +737,7 @@ impl<S: Storage> Kernel<S> {
             Command::SessionOpen { config, opened_for } => {
                 return self.open_session(caller, config, *opened_for, admitted, now);
             }
+            Command::Rotate {} => return self.rotate_store(&env.id, now),
             Command::SubmitTurn { .. }
             | Command::SteerTurn { .. }
             | Command::CancelTurn { .. }
@@ -930,10 +953,9 @@ impl<S: Storage> Kernel<S> {
             }
             None => Opener::Owner,
         };
-        // Step 9: budget, reservation, capacity, in that order.
-        // Interim, see r21 question: the daily cap's room is the budget
-        // slice's; a session budget of zero has no room.
-        if config.budget == 0 {
+        // Step 9: budget, reservation, capacity, in that order. Row S1: the
+        // session's budget and the daily cap have room (section 4.3).
+        if config.budget == 0 || !self.cap_has_room(now) {
             return Err(Refusal::Budget);
         }
         let session = self.state.next_session();
@@ -1212,7 +1234,10 @@ impl<S: Storage> Kernel<S> {
             // Row S11.
             Command::Abandon { .. } => match &s.state {
                 St::Unavailable(_) => with(
-                    vec![Record::SessionAbandoned { session: sid }],
+                    vec![Record::SessionAbandoned {
+                        session: sid,
+                        marker_dir: s.launch.marker_dir.clone(),
+                    }],
                     Then::Nothing,
                 ),
                 St::Closed | St::Abandoned => Plan::NoEffect,
@@ -1335,7 +1360,19 @@ impl<S: Storage> Kernel<S> {
             detail: bounded(why),
         });
         // Row S6: the clean-up is not done and the reservation stays.
-        self.commit(vec![Record::SessionUnavailable { session, reason }], now)?;
+        let marker_dir = self
+            .state
+            .sessions
+            .get(&session)
+            .and_then(|s| s.launch.marker_dir.clone());
+        self.commit(
+            vec![Record::SessionUnavailable {
+                session,
+                reason,
+                marker_dir,
+            }],
+            now,
+        )?;
         Ok(())
     }
 
@@ -1425,6 +1462,7 @@ impl<S: Storage> Kernel<S> {
                 self.state.apply_step(&self.cfg.reserve, pos, &step);
                 self.observer.durable(pos, &step);
                 self.forget_finished(&step);
+                self.prune_launches();
                 Ok(pos)
             }
             Err(CommitError::Capacity) => Err(Refusal::Capacity),

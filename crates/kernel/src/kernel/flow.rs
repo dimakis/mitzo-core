@@ -72,7 +72,7 @@ fn deny_code(r: DenyReason) -> DenyCode {
 impl<S: Storage> Kernel<S> {
     // ---- The send gate ---------------------------------------------------
 
-    fn gate_open(&self, sid: SessionId) -> bool {
+    pub(super) fn gate_open(&self, sid: SessionId) -> bool {
         self.gates.get(&sid).is_some_and(|g| g.is_open())
     }
 
@@ -1489,6 +1489,10 @@ impl<S: Storage> Kernel<S> {
             tool_call: call.to_owned(),
             args: args.clone(),
             digest,
+            // Section 3.12: what a client is shown in place of the
+            // arguments, encoded as the operation's digest encodes them.
+            args_digest: Digest::of(args.to_string().as_bytes()),
+            class: spec.effect(),
             policy: s.policy,
             held: Some(spec.held()),
         };
@@ -2615,6 +2619,18 @@ impl<S: Storage> Kernel<S> {
         now: u64,
     ) -> Result<(), Refusal> {
         let Some(o) = self.state.ops.get(&op).cloned() else {
+            // Section 3.10: an answer about an operation of another
+            // generation, or of none, is dropped and counted.
+            self.diagnose(Diagnostic {
+                stage: "provider",
+                code: if op.generation != self.log.generation().0 {
+                    "other_generation"
+                } else {
+                    "query_answer_unknown"
+                },
+                session: None,
+                detail: op.to_string(),
+            });
             return Ok(());
         };
         let unknown = matches!(o.state, OpState::OutcomeUnknown { .. }) && o.kind == OpKind::K;

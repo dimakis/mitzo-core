@@ -114,7 +114,7 @@ impl<'de> Deserialize<'de> for CallerName {
     }
 }
 
-/// The longest credential on the wire.
+/// The longest credential on the wire, in characters.
 pub const CREDENTIAL_MAX: usize = 1024;
 
 /// `caller.authenticate`'s params.
@@ -140,7 +140,7 @@ impl fmt::Debug for AuthenticateParams {
 impl AuthenticateParams {
     /// The schema's bounds on the credential.
     pub fn check(&self) -> bool {
-        !self.credential.is_empty() && self.credential.len() <= CREDENTIAL_MAX
+        !self.credential.is_empty() && self.credential.chars().count() <= CREDENTIAL_MAX
     }
 }
 
@@ -177,10 +177,11 @@ pub struct CallerRefusal {
 // ---------------------------------------------------------------------------
 // Commands
 
-/// The longest label (harness kind, account, model) and tool name.
+/// The longest label (harness kind, account, model) and tool name, in
+/// characters.
 pub const LABEL_MAX: usize = 256;
 
-/// The longest write root.
+/// The longest write root, in characters.
 pub const WRITE_ROOT_MAX: usize = 4096;
 
 /// `session.open`'s configuration.
@@ -504,7 +505,8 @@ impl Command {
 
     /// The rules the schema states beyond shapes. `Err` names the rule.
     pub fn check(&self) -> Result<(), &'static str> {
-        let label = |s: &str| !s.is_empty() && s.len() <= LABEL_MAX;
+        // Lengths are in characters, as JSON Schema counts them.
+        let label = |s: &str| !s.is_empty() && s.chars().count() <= LABEL_MAX;
         let unique = |tools: &[String]| {
             tools.iter().all(|t| label(t))
                 && tools.iter().collect::<BTreeSet<_>>().len() == tools.len()
@@ -520,7 +522,7 @@ impl Command {
                 let roots_ok = |roots: &[String]| {
                     roots
                         .iter()
-                        .all(|r| !r.is_empty() && r.len() <= WRITE_ROOT_MAX)
+                        .all(|r| !r.is_empty() && r.chars().count() <= WRITE_ROOT_MAX)
                         && roots.iter().collect::<BTreeSet<_>>().len() == roots.len()
                 };
                 if !config.write_roots.as_deref().is_none_or(roots_ok) {
@@ -928,6 +930,32 @@ impl ReadRefusal {
     }
 }
 
+/// The rules the schema states for a read's or subscription's `filter` that
+/// the hub's own `Filter` type does not enforce when it decodes: a present
+/// member is never `null`, and `groups` has no duplicates. Checked on the
+/// params as received, before they are decoded.
+pub fn check_filter_json(params: &serde_json::Value) -> Result<(), String> {
+    let Some(filter) = params.get("filter") else {
+        return Ok(());
+    };
+    let Some(f) = filter.as_object() else {
+        return Err("filter is an object".into());
+    };
+    if f.get("session").is_some_and(serde_json::Value::is_null) {
+        return Err("filter.session is not null".into());
+    }
+    if let Some(groups) = f.get("groups") {
+        let Some(list) = groups.as_array() else {
+            return Err("filter.groups is an array".into());
+        };
+        let mut seen = BTreeSet::new();
+        if !list.iter().all(|g| seen.insert(g.to_string())) {
+            return Err("filter.groups has no duplicates".into());
+        }
+    }
+    Ok(())
+}
+
 /// A filter's session must have the wire's session form (the hub's own
 /// identifier type accepts the general form).
 pub fn check_filter(filter: &Option<Filter>) -> Result<(), String> {
@@ -999,6 +1027,49 @@ mod tests {
             credential: "secret-value".into(),
         };
         assert!(!format!("{p:?}").contains("secret-value"));
+    }
+
+    #[test]
+    fn lengths_are_characters_as_the_schema_counts_them() {
+        let d = format!("sha256:{}", "0".repeat(64));
+        let open = |label: String, root: String| {
+            json!({"method": "session.open", "config": {"harness": label, "account": "a",
+                "model": "m", "instructions": d, "mode": "agent", "budget": 1,
+                "write_roots": [root]}})
+        };
+        // 256 three-byte characters: 768 bytes, within the schema's 256.
+        let wide = "\u{4e2d}".repeat(256);
+        assert!(parse(open(wide.clone(), "/w".into())).is_ok());
+        assert!(parse(open(format!("{wide}x"), "/w".into())).is_err());
+        let root = "\u{4e2d}".repeat(4096);
+        assert!(parse(open("h".into(), root.clone())).is_ok());
+        assert!(parse(open("h".into(), format!("{root}x"))).is_err());
+
+        let auth = |credential: String| AuthenticateParams {
+            caller: CallerName::Owner,
+            credential,
+        };
+        assert!(auth("\u{e9}".repeat(1024)).check());
+        assert!(!auth("\u{e9}".repeat(1025)).check());
+    }
+
+    #[test]
+    fn a_filter_member_is_never_null_or_repeated() {
+        for ok in [
+            json!({"after": "start"}),
+            json!({"after": "start", "filter": {}}),
+            json!({"after": "start", "filter": {"session": "1", "groups": ["session", "turn"]}}),
+        ] {
+            assert!(check_filter_json(&ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            json!({"after": "start", "filter": null}),
+            json!({"after": "start", "filter": {"session": null}}),
+            json!({"after": "start", "filter": {"groups": null}}),
+            json!({"after": "start", "filter": {"groups": ["turn", "turn"]}}),
+        ] {
+            assert!(check_filter_json(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

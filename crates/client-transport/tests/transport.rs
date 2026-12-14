@@ -39,6 +39,9 @@ struct FakeService {
     calls: AtomicU64,
     next_step: AtomicU64,
     revoked: Mutex<Vec<CredentialKey>>,
+    /// If set, the next command signals the first sender when it starts,
+    /// then waits on the receiver before it answers.
+    hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 impl Service for FakeService {
@@ -65,6 +68,10 @@ impl Service for FakeService {
         params: CommandParams,
     ) -> Result<CommandResult, CommandRefusal> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some((entered, release)) = self.hold.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
         if *caller != CallerName::Owner {
             return Err(CommandRefusal::new(CommandRefusalCode::Forbidden));
         }
@@ -151,6 +158,23 @@ impl Rig {
 
     /// Opens session `s` as the owner: one step.
     fn open_session(&self, s: &str) {
+        self.source.commit(&self.hub, vec![opening(s)]).unwrap();
+    }
+
+    fn session_open(&self, s: &str) {
+        let sid = EvSessionId::new(s).unwrap();
+        self.source
+            .commit(
+                &self.hub,
+                vec![(Some(sid), Event::SessionOpen(SessionOpen { instance: 1 }))],
+            )
+            .unwrap();
+    }
+}
+
+/// Session `s`'s `session.opening`, opened by the owner.
+fn opening(s: &str) -> (Option<EvSessionId>, Event) {
+    {
         let sid = EvSessionId::new(s).unwrap();
         let opening = Event::SessionOpening(SessionOpening {
             instance: 1,
@@ -164,19 +188,7 @@ impl Rig {
             opened_for: None,
             start_kind: StartKind::Resume,
         });
-        self.source
-            .commit(&self.hub, vec![(Some(sid), opening)])
-            .unwrap();
-    }
-
-    fn session_open(&self, s: &str) {
-        let sid = EvSessionId::new(s).unwrap();
-        self.source
-            .commit(
-                &self.hub,
-                vec![(Some(sid), Event::SessionOpen(SessionOpen { instance: 1 }))],
-            )
-            .unwrap();
+        (Some(sid), opening)
     }
 }
 
@@ -616,16 +628,17 @@ fn a_slow_subscriber_is_ended_lagged_and_resumes_with_nothing_lost() {
     );
     let c = rig.owner();
     // Subscribe at the head, then publish more than the buffer holds in one
-    // go, before the subscription's thread can drain it.
+    // step: publish overflows the buffer under one lock, every time, before
+    // the subscription's thread can drain any of it.
     let sub = c
         .subscribe(&SubscribeParams {
             after: After::Head,
             filter: None,
         })
         .unwrap();
-    for i in 0..50 {
-        rig.open_session(&i.to_string());
-    }
+    rig.source
+        .commit(&rig.hub, (0..50).map(|i| opening(&i.to_string())).collect())
+        .unwrap();
     let mut got = 0;
     let resume = loop {
         match sub.recv_timeout(WAIT) {
@@ -747,6 +760,114 @@ fn real_socket_an_existing_path_is_never_replaced() {
     let rig = Rig::new();
     assert!(rig.server.listen(&path).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"not a socket");
+}
+
+#[test]
+fn real_socket_shutdown_returns_when_the_socket_file_is_gone() {
+    if socket_bind_denied_here() {
+        return;
+    }
+    let rig = Rig::new();
+    let dir = socket_dir();
+    let path = dir.path().join("s");
+    rig.server.listen(&path).unwrap();
+    // Nothing can connect to wake an accept that blocks.
+    std::fs::remove_file(&path).unwrap();
+    let server = rig.server.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        server.shutdown(Duration::from_millis(50));
+        done.send(()).unwrap();
+    });
+    finished.recv_timeout(WAIT).expect("shutdown returned");
+}
+
+/// Requests already sent on a connection whose credential is revoked are
+/// never handed to the service: once revoke_credential returns, nothing of
+/// that connection runs or starts.
+#[test]
+fn requests_buffered_before_a_revocation_are_never_admitted() {
+    let rig = Rig::new();
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    *rig.service.hold.lock().unwrap() = Some((entered_tx, release_rx));
+
+    let mut raw = Raw::connect(&rig);
+    raw.call(
+        1,
+        "caller.authenticate",
+        json!({"caller": "owner", "credential": OWNER_SECRET}),
+    );
+    // Three commands in one write: the first is held in the service, the
+    // other two wait in the connection's buffer.
+    let mut lines = String::new();
+    for (n, id) in [(2, "c-a"), (3, "c-b"), (4, "c-c")] {
+        lines.push_str(
+            &json!({"jsonrpc": "2.0", "id": n, "method": "command",
+                "params": serde_json::to_value(close_cmd(id, 1)).unwrap()})
+            .to_string(),
+        );
+        lines.push('\n');
+    }
+    raw.stream.write_all(lines.as_bytes()).unwrap();
+    entered
+        .recv_timeout(WAIT)
+        .expect("the first command started");
+
+    let server = rig.server.clone();
+    let (revoked_tx, revoked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        server.revoke_credential(CredentialKey(1));
+        revoked_tx.send(()).unwrap();
+    });
+    // The revocation waits for the running command.
+    assert!(revoked.recv_timeout(Duration::from_millis(100)).is_err());
+    release.send(()).unwrap();
+    revoked.recv_timeout(WAIT).expect("revoked");
+    // Only the command already running reached the service.
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(rig.service.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn kernel_failing_is_not_told_to_an_unauthenticated_connection() {
+    let rig = Rig::new();
+    let mut raw = Raw::connect(&rig);
+    rig.server.kernel_failing();
+    // The next line is the answer to this request, not a notification.
+    let v = raw.call(7, "event.read", json!({"after": "start"}));
+    assert_eq!(v["id"], json!(7), "{v}");
+    assert_eq!(refusal_code(&v), "unauthenticated");
+}
+
+#[test]
+fn nothing_is_attached_after_shutdown() {
+    let rig = Rig::new();
+    rig.server.shutdown(Duration::from_millis(10));
+    let (_ours, theirs) = UnixStream::pair().unwrap();
+    assert!(rig.server.attach(theirs).is_err());
+    assert_eq!(rig.server.connection_count(), 0);
+}
+
+#[test]
+fn a_filter_member_is_never_null_or_repeated() {
+    let rig = Rig::new();
+    let mut raw = Raw::connect(&rig);
+    raw.call(
+        1,
+        "caller.authenticate",
+        json!({"caller": "owner", "credential": OWNER_SECRET}),
+    );
+    for (n, filter) in [
+        (2, json!({"session": null})),
+        (3, json!({"groups": null})),
+        (4, json!({"groups": ["session", "session"]})),
+    ] {
+        for method in ["event.read", "event.subscribe"] {
+            let v = raw.call(n, method, json!({"after": "start", "filter": filter}));
+            assert_eq!(refusal_code(&v), "invalid", "{method} {filter}");
+        }
+    }
 }
 
 fn wait_for(cond: impl Fn() -> bool) {

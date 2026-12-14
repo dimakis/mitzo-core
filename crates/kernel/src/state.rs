@@ -15,7 +15,7 @@ use crate::ids::{
 use crate::op::{ApprovalId, OpId, OpKind, OpState, Origin, SteerState, TurnState};
 use crate::record::{
     CallerId, Digest, LaunchParams, LaunchStart, Mode, Opener, PendingLaunch, PendingSeed, Receipt,
-    Record, Scope, Step, UnavailableReason,
+    Record, RefusalScope, Scope, Step, UnavailableReason, UpstreamReason,
 };
 use crate::reserve::{Ledger, ReserveConfig};
 
@@ -71,6 +71,8 @@ pub struct Session {
     pub released_up_to: Option<Position>,
     /// The session's request budget. Revision 20: always a number.
     pub budget: u64,
+    /// Row B1 and step R1: the session's last written count.
+    pub count_written: u64,
     /// The harness kind its open named (revision 20).
     pub harness: String,
     /// The account its newest instance runs under (revision 20).
@@ -123,6 +125,53 @@ pub struct Session {
 }
 
 impl Session {
+    /// Section 3.10: an abandoned session carried into a new generation.
+    /// Only what the carried list holds is known; it is never opened again.
+    fn carried(
+        id: SessionId,
+        instance: InstanceNo,
+        launch: LaunchParams,
+        revision: SessionRevision,
+        policy: PolicyRevision,
+    ) -> Self {
+        Self {
+            id,
+            state: SessionState::Abandoned,
+            revision,
+            policy,
+            mode: Mode::Ask,
+            overrides: BTreeSet::new(),
+            revoked: true,
+            grant_expiry: None,
+            write_roots: BTreeSet::new(),
+            released_up_to: None,
+            budget: 0,
+            count_written: 0,
+            harness: String::new(),
+            account: String::new(),
+            model: String::new(),
+            pending: PendingLaunch::default(),
+            launch_start: None,
+            seeds: BTreeMap::new(),
+            seed_charges: BTreeMap::new(),
+            used_ids: BTreeSet::new(),
+            instance,
+            launch,
+            cleaned: false,
+            close_requested: false,
+            restart_requested: false,
+            retries: 0,
+            opening_at: 0,
+            turn: None,
+            pause_accum: 0,
+            pause_since: None,
+            opener: Opener::Owner,
+            backend: String::new(),
+            manifest: Digest([0; 32]),
+            instructions: Digest([0; 32]),
+        }
+    }
+
     /// Row 23: the time the native deadline's clock has been paused, up to
     /// `now`.
     pub fn paused(&self, now: u64) -> u64 {
@@ -154,6 +203,16 @@ pub struct State {
     pub dedup: HashMap<(CallerId, Scope, CommandId), (Digest, Receipt)>,
     /// The installation's daily cap (row B5).
     pub daily_cap: Option<u64>,
+    /// Row B4: the accounting day, in days since 1970-01-01; none until the
+    /// first request is answered yes.
+    pub day: Option<i64>,
+    /// Row B1 and step R1: the day's last written count.
+    pub day_written: u64,
+    /// Section 3.10: the lowest session ID a rotation's carried records
+    /// say is unused.
+    pub session_floor: u64,
+    /// Rows B2 and B3: the refusals recorded, by session, scope and reason.
+    pub refusals: BTreeSet<(SessionId, RefusalScope, RefusalKind)>,
     /// The reserve's allowances.
     pub ledger: Ledger,
     /// Every operation.
@@ -187,6 +246,40 @@ pub struct Child {
     pub config: Digest,
     /// The first open's receipt.
     pub receipt: Receipt,
+}
+
+/// Rows B2 and B3: what a refusal record was for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RefusalKind {
+    /// `budget.refused`, by its reason's code.
+    Budget(BudgetReason),
+    /// `relay.upstream_refused`.
+    Upstream(UpstreamReason),
+}
+
+/// Row B2's reasons, ordered so they can key a set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BudgetReason {
+    /// `session_budget`.
+    SessionBudget,
+    /// `daily_cap`.
+    DailyCap,
+    /// `gate_closed`.
+    GateClosed,
+    /// `capacity`.
+    Capacity,
+}
+
+impl From<mitzo_relay_control::NoReason> for BudgetReason {
+    fn from(r: mitzo_relay_control::NoReason) -> Self {
+        use mitzo_relay_control::NoReason as N;
+        match r {
+            N::SessionBudget => Self::SessionBudget,
+            N::DailyCap => Self::DailyCap,
+            N::GateClosed => Self::GateClosed,
+            N::Capacity => Self::Capacity,
+        }
+    }
 }
 
 /// One operation (section 3.1).
@@ -262,6 +355,8 @@ pub struct Turn {
     pub origin: Origin,
     /// Row T10: it began as the steer of the same ID.
     pub from_steer: bool,
+    /// Section 3.12: its input's digest, as recorded.
+    pub digest: Digest,
     /// When it started running (row T10a's steer deadline runs from it).
     pub started_at: u64,
     /// Its prompt, as recorded (rendered from the record, never redrawn).
@@ -305,6 +400,10 @@ impl State {
             sessions: BTreeMap::new(),
             dedup: HashMap::new(),
             daily_cap: None,
+            day: None,
+            day_written: 0,
+            refusals: BTreeSet::new(),
+            session_floor: 1,
             ledger: Ledger::default(),
             ops: BTreeMap::new(),
             turns: BTreeMap::new(),
@@ -346,7 +445,8 @@ impl State {
 
     /// The next session ID.
     pub fn next_session(&self) -> SessionId {
-        SessionId(self.sessions.keys().next_back().map_or(1, |s| s.0 + 1))
+        let after = self.sessions.keys().next_back().map_or(1, |s| s.0 + 1);
+        SessionId(after.max(self.session_floor))
     }
 
     /// Reservations no launch may be given (section 3.5): every launch not
@@ -512,6 +612,7 @@ impl State {
                             write_roots: cfg.write_roots.clone(),
                             released_up_to: None,
                             budget: cfg.budget,
+                            count_written: 0,
                             harness: cfg.harness.clone(),
                             account: cfg.account.clone(),
                             model: cfg.model.clone(),
@@ -553,9 +654,9 @@ impl State {
                     s.set_state(SessionState::Quiesced);
                 }
             }
-            SessionUnavailable { session, reason } => {
-                self.set(*session, SessionState::Unavailable(reason.clone()))
-            }
+            SessionUnavailable {
+                session, reason, ..
+            } => self.set(*session, SessionState::Unavailable(reason.clone())),
             SessionCleanup { session, instance } => {
                 if let Some(s) = self.sessions.get_mut(session)
                     && s.instance == *instance
@@ -569,7 +670,7 @@ impl State {
                     s.set_state(SessionState::Closed);
                 }
             }
-            SessionAbandoned { session } => self.set(*session, SessionState::Abandoned),
+            SessionAbandoned { session, .. } => self.set(*session, SessionState::Abandoned),
             CloseRequested { session } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.close_requested = true;
@@ -636,6 +737,7 @@ impl State {
                 digest,
                 policy,
                 held,
+                ..
             } => {
                 self.next_op = self.next_op.max(op.n + 1);
                 self.proposals
@@ -793,6 +895,7 @@ impl State {
                 session,
                 turn,
                 origin,
+                digest,
                 from_steer,
             } => {
                 if let Some(t) = self.turns.get_mut(turn) {
@@ -815,6 +918,7 @@ impl State {
                             state: TurnState::Running,
                             origin: origin.clone(),
                             from_steer: *from_steer,
+                            digest: *digest,
                             started_at: at,
                             prompt: None,
                             seed: None,
@@ -835,6 +939,7 @@ impl State {
                 session,
                 turn,
                 origin,
+                digest,
             } => {
                 let seed = self.sessions.get(session).and_then(|s| {
                     let l = s.launch_start.as_ref()?;
@@ -850,6 +955,7 @@ impl State {
                         state: TurnState::Waiting,
                         origin: origin.clone(),
                         from_steer: false,
+                        digest: *digest,
                         started_at: at,
                         prompt: None,
                         // Rule `START-kind`: the seed counts against the
@@ -959,6 +1065,82 @@ impl State {
                 }
             }
             BudgetCap { value, .. } => self.daily_cap = *value,
+            // Section 3.10: the new generation starts from its carried list.
+            StoreRotated { .. } => {}
+            CarriedEpoch {
+                epoch,
+                next_session,
+            } => {
+                self.max_epoch = self.max_epoch.max(*epoch);
+                self.session_floor = self.session_floor.max(next_session.0);
+            }
+            CarriedAbandoned {
+                session,
+                instance,
+                launch,
+                revision,
+                policy,
+            } => {
+                self.sessions.insert(
+                    *session,
+                    Session::carried(*session, *instance, launch.clone(), *revision, *policy),
+                );
+            }
+            CarriedBudget {
+                cap,
+                day,
+                day_count,
+                ..
+            } => {
+                self.daily_cap = *cap;
+                self.day = day.as_deref().and_then(crate::budget::parse_day);
+                self.day_written = *day_count;
+            }
+            BudgetCount {
+                session,
+                day,
+                session_count,
+                day_count,
+                ..
+            } => {
+                if let (Some(sid), Some(n)) = (session, session_count)
+                    && let Some(s) = self.sessions.get_mut(sid)
+                {
+                    s.count_written = *n;
+                }
+                if let Some(d) = crate::budget::parse_day(day) {
+                    self.day = self.day.max(Some(d));
+                }
+                self.day_written = *day_count;
+            }
+            BudgetDay { day, .. } => {
+                if let Some(d) = crate::budget::parse_day(day) {
+                    self.day = self.day.max(Some(d));
+                    self.day_written = 0;
+                }
+            }
+            BudgetRefused {
+                session,
+                instance,
+                turn,
+                reason,
+                ..
+            } => {
+                let scope = turn.map_or(RefusalScope::Launch(*instance), RefusalScope::Turn);
+                self.refusals
+                    .insert((*session, scope, RefusalKind::Budget((*reason).into())));
+            }
+            UpstreamRefused {
+                session,
+                instance,
+                turn,
+                reason,
+                ..
+            } => {
+                let scope = turn.map_or(RefusalScope::Launch(*instance), RefusalScope::Turn);
+                self.refusals
+                    .insert((*session, scope, RefusalKind::Upstream(*reason)));
+            }
             BudgetSession { session, value, .. } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.budget = *value;
