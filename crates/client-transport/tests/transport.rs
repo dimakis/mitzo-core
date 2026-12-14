@@ -413,9 +413,24 @@ fn a_line_past_the_bound_closes_the_connection() {
         },
     );
     let mut raw = Raw::connect(&rig);
-    raw.send(&"x".repeat(100));
+    // The server may close before the whole line is written; a write that
+    // fails for that reason is the behaviour under test.
+    let line = format!("{}\n", "x".repeat(100));
+    match raw.stream.write_all(line.as_bytes()) {
+        Ok(()) => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            ) => {}
+        Err(e) => panic!("{e}"),
+    }
     let mut l = String::new();
-    assert_eq!(raw.reader.read_line(&mut l).unwrap(), 0, "closed");
+    match raw.reader.read_line(&mut l) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("not closed: {other:?} {l:?}"),
+    }
     assert!(
         rig.diags
             .lock()
