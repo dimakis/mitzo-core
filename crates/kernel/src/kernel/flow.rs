@@ -1031,7 +1031,8 @@ impl<S: Storage> Kernel<S> {
             Ok(()) => {
                 let dispatching = self.dispatch_record(op, Some(approval), now);
                 let mut records = vec![receipt, dispatching];
-                if let (false, Some(up_to)) = (o.shown.is_empty(), o.approval_at) {
+                let held = !o.shown.is_empty() || o.more > 0;
+                if let (true, Some(up_to)) = (held, o.approval_at) {
                     records.push(Record::RecoveryReleased {
                         session: sid,
                         op,
@@ -1122,7 +1123,14 @@ impl<S: Storage> Kernel<S> {
     /// Only effectful operations are at risk; a sub-agent start is not
     /// effectful for the hold.
     pub(crate) fn at_risk(&self, o: &Operation) -> Option<crate::ids::Position> {
-        if !self.tool_spec(o.session, &o.tool).is_some_and(|t| t.held()) {
+        // Classified by the manifest in force at its proposal, as recorded;
+        // failing that by the session's manifest; and an operation that
+        // cannot be classified counts as held (CEN-8B63E8F25210).
+        let held = o
+            .held
+            .or_else(|| self.tool_spec(o.session, &o.tool).map(|t| t.held()))
+            .unwrap_or(true);
+        if !held {
             return None;
         }
         let ended = self.state.turns.get(&o.turn).and_then(|t| match t.state {
@@ -1195,6 +1203,43 @@ impl<S: Storage> Kernel<S> {
         }
         let shown = self.uncovered(sid);
         (!shown.is_empty()).then_some(shown)
+    }
+
+    /// Rows 3 and 3a: the approval's record, showing the newest uncovered
+    /// at-risk operations that fit the record bound and counting the rest
+    /// (CEN-E6B67A39F6BF). The release its approval writes covers every
+    /// at-risk operation up to the position it is raised at, shown or not
+    /// (section 5: one number, however many it covers).
+    fn awaiting_record(
+        &self,
+        op: OpId,
+        session: SessionId,
+        approval: ApprovalId,
+        expiry: u64,
+        uncovered: Vec<OpId>,
+    ) -> Record {
+        let build = |shown: Vec<OpId>, more: u64| Record::OpAwaitingApproval {
+            op,
+            session,
+            approval,
+            expiry,
+            shown,
+            more,
+        };
+        let total = uncovered.len();
+        let mut shown: Vec<OpId> = Vec::new();
+        // Newest first, while the record, with the count of the rest at
+        // its widest, stays within the bound.
+        for id in uncovered.iter().rev() {
+            let mut next = shown.clone();
+            next.insert(0, *id);
+            if build(next.clone(), u64::MAX).encoded_len() > self.cfg.reserve.record_bound {
+                break;
+            }
+            shown = next;
+        }
+        let more = (total - shown.len()) as u64;
+        build(shown, more)
     }
 
     fn dispatch_record(&self, op: OpId, approval: Option<ApprovalId>, now: u64) -> Record {
@@ -1293,6 +1338,20 @@ impl<S: Storage> Kernel<S> {
     /// 27 decide by the recorded state and result digest alone.
     pub(super) fn forget_finished(&mut self, step: &crate::record::Step) {
         for r in &step.records {
+            // Row 12: a turn's end closes the in-band calls of its
+            // operations; a result that arrives later is recorded only, not
+            // returned (CEN-135CAE813C8B), and section 5's case (d) holds it.
+            if let Record::TurnEnded { turn, .. } = r {
+                let ended: Vec<OpId> = self
+                    .inband_open
+                    .iter()
+                    .copied()
+                    .filter(|op| self.state.ops.get(op).is_some_and(|o| o.turn == *turn))
+                    .collect();
+                for op in ended {
+                    self.inband_open.remove(&op);
+                }
+            }
             // Row T10a's memory of started inputs: a turn that ended, or a
             // steer that has its outcome, is not checked again.
             match r {
@@ -1431,6 +1490,7 @@ impl<S: Storage> Kernel<S> {
             args: args.clone(),
             digest,
             policy: s.policy,
+            held: Some(spec.held()),
         };
         // Section 3.8: record sizes are limits.
         if proposed.encoded_len() > proposed.bound(&self.cfg.reserve) {
@@ -1513,16 +1573,14 @@ impl<S: Storage> Kernel<S> {
             // Rows 3 and 3a: the approval shows the at-risk operations not
             // yet covered.
             (Decision::Ask { .. }, hold) | (Decision::Allow { .. }, hold @ Some(_)) => {
-                self.commit(
-                    vec![Record::OpAwaitingApproval {
-                        op,
-                        session: sid,
-                        approval: ApprovalId(self.state.next_approval),
-                        expiry: now + self.cfg.approval_expiry_ms,
-                        shown: hold.unwrap_or_default(),
-                    }],
-                    now,
-                )?;
+                let record = self.awaiting_record(
+                    op,
+                    sid,
+                    ApprovalId(self.state.next_approval),
+                    now + self.cfg.approval_expiry_ms,
+                    hold.unwrap_or_default(),
+                );
+                self.commit(vec![record], now)?;
             }
             (Decision::Allow { .. }, None) => match self.revalidate(op, now) {
                 // Row 4.

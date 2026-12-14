@@ -242,6 +242,11 @@ pub struct Operation {
     pub approval_at: Option<Position>,
     /// Row 3a: the at-risk operations its approval showed.
     pub shown: Vec<OpId>,
+    /// Row 3a: how many more were uncovered than shown.
+    pub more: u64,
+    /// Section 5: effectful for the hold, by the manifest at its proposal;
+    /// none for a proposal recorded before this was recorded.
+    pub held: Option<bool>,
 }
 
 /// One turn (section 3.5).
@@ -630,6 +635,7 @@ impl State {
                 args,
                 digest,
                 policy,
+                held,
             } => {
                 self.next_op = self.next_op.max(op.n + 1);
                 self.proposals
@@ -664,6 +670,8 @@ impl State {
                         approved: false,
                         approval_at: None,
                         shown: Vec::new(),
+                        more: 0,
+                        held: *held,
                     },
                 );
             }
@@ -672,6 +680,7 @@ impl State {
                 approval,
                 expiry,
                 shown,
+                more,
                 ..
             } => {
                 self.next_approval = self.next_approval.max(approval.0 + 1);
@@ -680,6 +689,7 @@ impl State {
                     o.approval = Some((*approval, *expiry));
                     o.approval_at = Some(position);
                     o.shown = shown.clone();
+                    o.more = *more;
                     o.changed_at = position;
                 }
             }

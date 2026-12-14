@@ -9,7 +9,7 @@ use common::{PROVIDER_DEADLINE, Rig, WORKSPACE, open_config, provider, receipt};
 use mitzo_kernel::ids::{SessionId, ToolName, TurnId};
 use mitzo_kernel::op::{DenyReason, OpId, OpState};
 use mitzo_kernel::ports::{HarnessEvent, ProviderMsg};
-use mitzo_kernel::record::{Admitted, Mode, Opener};
+use mitzo_kernel::record::{Admitted, Digest, Mode, Opener};
 use mitzo_kernel::{Answer, Caller, Record, Refusal};
 use serde_json::{Value, json};
 
@@ -774,4 +774,151 @@ fn a_providers_open_that_matches_no_operation_is_not_approved_before_anything_el
             "{field}"
         );
     }
+}
+
+// ---- Centaur's review of the policy slice ----------------------------------
+
+/// CEN-135CAE813C8B, section 5 case (c) end to end: a Mitzo operation still
+/// at its provider when its turn completes. The turn's end closes its
+/// in-band call, so the late result is recorded and not returned (row 12),
+/// and case (d) holds it.
+#[test]
+fn hold_case_c_then_d_a_late_result_after_the_turn_completed_is_recorded_not_returned() {
+    let (mut rig, s, t) = ready(Mode::Auto);
+    let post = call(&mut rig, s, "k_effectful");
+    rig.turn_result(s, t, false);
+    assert_eq!(rig.op_state(post), OpState::Dispatching);
+    rig.transport.clear();
+    rig.provider_msg(ProviderMsg::Result {
+        op: post,
+        ok: true,
+        content: "done".into(),
+        not_applied: false,
+    })
+    .expect("result");
+    assert_eq!(rig.op_state(post), OpState::Completed);
+    let returned = records(&rig)
+        .iter()
+        .any(|r| matches!(r, Record::OpCompleted { op, returned: true, .. } if *op == post));
+    assert!(!returned, "recorded only");
+    assert!(
+        !rig.harness_sent()
+            .iter()
+            .any(|a| matches!(a, mitzo_kernel::ports::HarnessAction::InBandResult { .. }))
+    );
+    // Still held: case (d), never delivered.
+    assert_eq!(rig.kernel.uncovered(s), vec![post]);
+    rig.turn(s, "again");
+    let next = call(&mut rig, s, "n_shell");
+    assert_eq!(said(&rig, next), Said::Ask);
+    assert_eq!(shown(&rig, next), vec![post]);
+}
+
+/// CEN-E6B67A39F6BF: with many at-risk operations the approval's record
+/// still fits its bound: it shows the newest that fit and counts the rest,
+/// and its release covers them all.
+#[test]
+fn a_hold_with_two_hundred_at_risk_operations_is_shown_bounded_and_released_whole() {
+    let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        c.max_in_flight = 1_000;
+        c.capacity = 64 << 20;
+        c.reserve.result_bound = 1024;
+    });
+    let s = rig.open_ready();
+    rig.connect();
+    let t = rig.turn(s, "go");
+    for i in 0..200 {
+        rig.hook(s, &format!("c{i}"), "Bash");
+    }
+    receipt(rig.cancel(s, t));
+    for i in 0..200 {
+        rig.tool_result(s, &format!("c{i}"), true);
+    }
+    rig.turn_result(s, t, true);
+    assert_eq!(rig.kernel.uncovered(s).len(), 200);
+    rig.turn(s, "again");
+    let next = call(&mut rig, s, "n_edit_inside");
+    assert_eq!(said(&rig, next), Said::Ask);
+    let record = records(&rig)
+        .into_iter()
+        .rev()
+        .find(|r| matches!(r, Record::OpAwaitingApproval { op, .. } if *op == next))
+        .expect("the approval is recorded");
+    let Record::OpAwaitingApproval { shown, more, .. } = &record else {
+        unreachable!()
+    };
+    assert!(!shown.is_empty() && *more > 0);
+    assert_eq!(shown.len() as u64 + more, 200);
+    // The newest are shown.
+    let newest = *rig.kernel.uncovered(s).last().unwrap();
+    assert_eq!(shown.last(), Some(&newest));
+    assert!(record.encoded_len() <= mitzo_kernel::reserve::ReserveConfig::default().record_bound);
+    receipt(rig.approve(s, next));
+    assert!(rig.kernel.uncovered(s).is_empty());
+}
+
+/// CEN-61413530DDD7: the override list is checked against the session's
+/// manifest only after the caller's authority, so a caller that may not
+/// change overrides is told `forbidden` whether or not the session exists.
+#[test]
+fn an_override_change_from_a_caller_that_may_not_send_it_tells_nothing_about_the_session() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    let service = Caller::Service(mitzo_kernel::ids::ProviderName::new(common::SERVICE));
+    for session in [s.0, 99] {
+        for tools in [json!(["post"]), json!(["Bash"])] {
+            assert_eq!(
+                rig.send_as(
+                    &service,
+                    json!({"method": "session.set_overrides", "session": session,
+                        "expect": 1, "tools": tools})
+                ),
+                Err(Refusal::Forbidden),
+                "session {session}, {tools}"
+            );
+        }
+    }
+}
+
+/// CEN-8B63E8F25210: an operation is classified by the manifest in force at
+/// its proposal, as recorded on `op.proposed`. A later manifest that drops
+/// its tool does not take it out of the hold.
+#[test]
+fn an_interrupted_operation_still_holds_after_a_new_manifest_drops_its_tool() {
+    let (mut rig, s, t) = ready(Mode::Auto);
+    let bash = call(&mut rig, s, "n_shell");
+    receipt(rig.cancel(s, t));
+    rig.tool_result(s, "n_shell", true);
+    assert_eq!(rig.op_state(bash), OpState::Interrupted);
+    rig.turn_result(s, t, true);
+    assert_eq!(rig.kernel.uncovered(s), vec![bash]);
+    let storage = rig.storage.clone();
+    drop(rig);
+    let rig = Rig::start_with_config(storage, |c| {
+        let mut tools = common::tools();
+        tools.remove(&ToolName::new("Bash"));
+        let m = mitzo_kernel::ports::Manifest::new(
+            Digest::of(b"another manifest"),
+            std::collections::BTreeMap::from([(
+                common::ACCOUNT_KIND.to_owned(),
+                std::collections::BTreeSet::from([common::MODEL.to_owned()]),
+            )]),
+            mitzo_kernel::ports::Capabilities {
+                interrupt_stops_tools: true,
+                steering: false,
+                resume_across_accounts: false,
+            },
+            tools,
+        );
+        c.manifests.insert(common::HARNESS.to_owned(), m);
+    });
+    assert_eq!(rig.kernel.uncovered(s), vec![bash]);
+}
+
+fn records(rig: &Rig) -> Vec<Record> {
+    rig.events
+        .steps()
+        .into_iter()
+        .flat_map(|(_, st)| st.records)
+        .collect()
 }
