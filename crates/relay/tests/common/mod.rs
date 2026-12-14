@@ -2,8 +2,9 @@
 
 #![allow(dead_code)]
 
+use mitzo_relay::control::RelayHost;
 use mitzo_relay::{
-    AccessLog, Clock, Credential, CredentialKind, Limits, MemoryLog, Relay, RelayConfig,
+    AccessLog, Clock, Credential, CredentialKind, HostLink, Limits, MemoryLog, Relay, RelayConfig,
     RelayHandle, RequestPolicy, StandIn, Upstream,
 };
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
@@ -24,6 +25,8 @@ pub enum Mode {
     Stream,
     /// 302 to another host.
     Redirect,
+    /// This status with a small provider-shaped error body.
+    Status(u16),
     /// 200 with a body of this many bytes.
     Big(usize),
     /// Accept, read the request, then say nothing for this long.
@@ -147,6 +150,14 @@ impl Stub {
         Upstream::with_roots("localhost", self.addr.port(), self.roots.clone()).unwrap()
     }
 
+    /// The stub as a base URL with a path prefix, as an account's gateway.
+    pub fn upstream_at(&self, prefix: &str) -> Upstream {
+        let base =
+            mitzo_relay::BaseUrl::parse(&format!("https://localhost:{}{prefix}", self.addr.port()))
+                .unwrap();
+        Upstream::at(&base, self.roots.clone()).unwrap()
+    }
+
     pub fn set(&self, mode: Mode) {
         *self.mode.lock().unwrap() = mode;
     }
@@ -232,6 +243,10 @@ fn serve<S: Read + Write>(s: &mut S, seen: &Mutex<Vec<Seen>>, mode: &Mutex<Mode>
             }
             o.extend_from_slice(b"0\r\n\r\n");
             o
+        }
+        Mode::Status(s) => {
+            let b = r#"{"type":"error","error":{"type":"stub_error","message":"stub"}}"#;
+            format!("HTTP/1.1 {s} Stub\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", b.len(), b).into_bytes()
         }
         Mode::Redirect => b"HTTP/1.1 302 Found\r\nlocation: https://elsewhere.example.com/v1/messages\r\ncontent-length: 0\r\n\r\n".to_vec(),
         Mode::Big(n) => {
@@ -428,6 +443,8 @@ pub struct Options {
     pub secret: &'static str,
     pub expires_at: Option<SystemTime>,
     pub budget: u64,
+    /// The host to ask; when set, `budget` is not used.
+    pub host: Option<Arc<dyn RelayHost>>,
     pub policy: RequestPolicy,
     pub limits: Limits,
     pub clock: Option<Arc<dyn Clock>>,
@@ -437,10 +454,11 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
-            kind: CredentialKind::OAuthBearer,
+            kind: CredentialKind::AnthropicOauth,
             secret: OAUTH_SECRET,
             expires_at: None,
             budget: 100,
+            host: None,
             policy: RequestPolicy::new(&["test-model-a"]),
             limits: Limits::default(),
             clock: None,
@@ -458,14 +476,24 @@ pub fn fixture(o: Options) -> Fixture {
         .map(|c| c.now())
         .unwrap_or_else(SystemTime::now);
     let cred = Credential::enrol(o.kind, o.secret.as_bytes(), o.expires_at, now).unwrap();
-    let mut cfg = RelayConfig::new(
-        "test-session",
-        stand_in.clone(),
-        cred,
-        stub.upstream(),
-        o.budget,
-        o.policy,
-    );
+    let mut cfg = match o.host {
+        Some(h) => RelayConfig::with_host(
+            "test-session",
+            stand_in.clone(),
+            cred,
+            stub.upstream(),
+            HostLink::embedded(h),
+            o.policy,
+        ),
+        None => RelayConfig::new(
+            "test-session",
+            stand_in.clone(),
+            cred,
+            stub.upstream(),
+            o.budget,
+            o.policy,
+        ),
+    };
     cfg.limits = o.limits;
     if let Some(c) = o.clock {
         cfg.clock = c;

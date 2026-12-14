@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Extra;
-use crate::tagged::{from_fields, serde_via_value, tag_of, to_tagged};
+use mitzo_protocol_support::serde_via_value;
+use mitzo_protocol_support::tagged::{from_fields, tag_of, to_tagged};
 
 /// A message's `content`: a plain string or a list of blocks.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,14 +105,14 @@ pub struct ToolResultBlock {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub content: Option<MessageContent>,
     /// True when the tool failed or the call was refused.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub is_error: Option<bool>,
     /// Other members.

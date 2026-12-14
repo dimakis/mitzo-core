@@ -105,10 +105,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "mitzo-claude-adapter"
+version = "0.0.0"
+dependencies = [
+ "mitzo-claude-protocol",
+ "mitzo-containment",
+ "mitzo-relay",
+ "mitzo-session-harness",
+ "serde_json",
+]
+
+[[package]]
 name = "mitzo-claude-protocol"
 version = "0.0.0"
 dependencies = [
  "fastrand",
+ "mitzo-protocol-support",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mitzo-client-events"
+version = "0.0.0"
+dependencies = [
  "serde",
  "serde_json",
 ]
@@ -121,13 +141,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-harness"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mitzo-journal"
 version = "0.0.0"
+
+[[package]]
+name = "mitzo-kernel"
+version = "0.0.0"
+dependencies = [
+ "mitzo-harness",
+ "mitzo-journal",
+ "mitzo-relay-control",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mitzo-protocol-support"
+version = "0.0.0"
+dependencies = [
+ "fastrand",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "mitzo-relay"
 version = "0.0.0"
 dependencies = [
+ "mitzo-relay-control",
  "rcgen",
  "ring",
  "rustls",
@@ -137,6 +187,14 @@ dependencies = [
  "tempfile",
  "webpki-roots",
  "zeroize",
+]
+
+[[package]]
+name = "mitzo-relay-control"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
