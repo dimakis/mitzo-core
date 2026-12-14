@@ -126,10 +126,14 @@
 //!
 //! **Assumptions** (stated, not proven here): one `proc_listallpids` call is a
 //! consistent snapshot; no process *outside* the session continues a stopped
-//! member. A running member can continue a frozen one (the profile allows
-//! signals within the same sandbox), so closure of the freeze does not by
-//! itself prove that no member ran at its snapshot; the clean, empty scans of
-//! step 4 carry the guarantee. A PID reused within one scan is detected by the
+//! member. Two things do continue one: a running member (the profile allows
+//! signals within the same sandbox), and the kernel itself, which sends
+//! SIGHUP and SIGCONT to the stopped members of a process group orphaned by
+//! its leader's death. Step 3 kills the frozen set newest first, so a process
+//! dies after its descendants and the second does not happen within it (a CI
+//! run showed it: a child died of that SIGHUP before its own kill arrived).
+//! So closure of the freeze does not by itself prove that no member ran at
+//! its snapshot; the clean, empty scans of step 4 carry the guarantee. A PID reused within one scan is detected by the
 //! new process's start time, on the monotonic clock (`mach_absolute_time`, so a
 //! wall-clock step cannot disturb it), for processes the kernel may inspect;
 //! one whose start time cannot be read is unsettled. For another user's
