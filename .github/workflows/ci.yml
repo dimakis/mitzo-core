@@ -315,7 +315,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # A draft fails here on purpose. That keeps it from satisfying `CI`, and,
-      # because the Judge judges only green CI, from starting a macOS Judge run.
+      # because the Judge judges only green CI, from starting a Judge run.
       # Marking the pull request ready runs CI again, macOS included.
       - name: Check all jobs
         env:
