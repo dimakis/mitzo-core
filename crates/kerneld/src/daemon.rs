@@ -265,9 +265,16 @@ impl KernelHandle {
 
 /// What the kernel's observer hands the publisher.
 enum Note {
-    Step(Position, Box<Step>),
+    Step(Position, Box<Step>, Origin),
     StorageFailed,
     Barrier(Sender<()>),
+}
+
+/// Whether a step was written now or replayed at a start.
+#[derive(Debug, Clone, Copy)]
+enum Origin {
+    Live,
+    Replayed,
 }
 
 /// The kernel's observer: hands every step to the publisher and never
@@ -293,11 +300,15 @@ impl ChannelObserver {
 
 impl StepObserver for ChannelObserver {
     fn durable(&mut self, position: Position, step: &Step) {
-        self.send(Note::Step(position, Box::new(step.clone())));
+        self.send(Note::Step(position, Box::new(step.clone()), Origin::Live));
     }
 
     fn replayed(&mut self, position: Position, step: &Step) {
-        self.send(Note::Step(position, Box::new(step.clone())));
+        self.send(Note::Step(
+            position,
+            Box::new(step.clone()),
+            Origin::Replayed,
+        ));
     }
 
     fn storage_failed(&mut self, _sessions: &[SessionId]) {
@@ -833,7 +844,28 @@ fn publish(
     let mut failed = false;
     for note in rx {
         match note {
-            Note::Step(pos, step) => {
+            Note::Step(pos, step, origin) => {
+                // A violation's detail is in the log only: its event carries
+                // the instance alone, and the kernel diagnoses only the
+                // violations it counts after the first. Name it here, once:
+                // when it is written, not again at each start's replay.
+                let live = matches!(origin, Origin::Live);
+                for r in step.records.iter().filter(|_| live) {
+                    if let mitzo_kernel::record::Record::AdapterViolation {
+                        session,
+                        instance,
+                        detail,
+                    } = r
+                    {
+                        diag(Diagnostic {
+                            stage: "harness",
+                            code: "protocol_violation",
+                            session: Some(session.0.to_string()),
+                            step: Some(pos.0),
+                            detail: format!("instance {instance}: {detail}"),
+                        });
+                    }
+                }
                 if failed {
                     continue;
                 }
