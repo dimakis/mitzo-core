@@ -48,6 +48,9 @@ pub struct FakeScript {
     pub self_test_passes: bool,
     /// `reserve` fails.
     pub reserve_fails: bool,
+    /// If set, `reserve` names it, followed by `/<session>`, as the
+    /// session's working directory ([`LaunchParams::WORK_DIR`]).
+    pub work_dir: Option<String>,
     /// What `recover` returns.
     pub recover: ContainOutcome,
     /// `cleanup` fails.
@@ -73,6 +76,7 @@ impl Default for FakeScript {
         Self {
             self_test_passes: true,
             reserve_fails: false,
+            work_dir: None,
             recover: ContainOutcome::Quiesced,
             cleanup_fails: false,
             unbound: Vec::new(),
@@ -258,6 +262,10 @@ impl Backend for FakeBackend {
         let mut p = LaunchParams::default();
         p.values
             .insert("profile".into(), format!("fake-{session}-{instance}"));
+        if let Some(w) = &i.script.work_dir {
+            p.values
+                .insert(LaunchParams::WORK_DIR.into(), format!("{w}/{session}"));
+        }
         p.reservation = Some(r);
         p.marker_dir = Some(format!("markers/{session}"));
         Ok(p)
@@ -273,6 +281,7 @@ impl Backend for FakeBackend {
         instance: InstanceNo,
         _: &LaunchParams,
         credentials: &[CredentialBlock],
+        _write_roots: &BTreeSet<String>,
     ) {
         let mut i = self.0.inner();
         i.calls.push(BackendCall::Launch(session, instance));

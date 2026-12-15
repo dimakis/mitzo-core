@@ -130,6 +130,17 @@ pub struct Session {
 }
 
 impl Session {
+    /// The write roots policy compares edits with (sections 3.11 and 4): the
+    /// grant's, and the current launch's own working directory, which the
+    /// session's sandbox lets it write in every mode. Nothing wider.
+    pub fn write_roots_in_force(&self) -> BTreeSet<String> {
+        let mut roots = self.write_roots.clone();
+        if let Some(work) = self.launch.work_dir() {
+            roots.insert(work.to_owned());
+        }
+        roots
+    }
+
     /// Section 3.10: an abandoned session carried into a new generation.
     /// Only what the carried list holds is known; it is never opened again.
     fn carried(
