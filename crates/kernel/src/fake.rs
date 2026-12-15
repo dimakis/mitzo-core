@@ -3,10 +3,15 @@
 //!
 //! No process is started and no network is used.
 
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::ids::{InstanceNo, Position, SessionId};
-use crate::ports::{Backend, BackendError, ContainOutcome, SelfTestReport, StepObserver};
+use crate::ids::{InstanceNo, Position, ProviderName, SessionId};
+use crate::op::ConnectionId;
+use crate::ports::{
+    Backend, BackendError, ContainOutcome, Delivery, Dest, Outbound, RandomSource,
+    RandomUnavailable, SelfTestReport, StepObserver, Transport,
+};
 use crate::record::{LaunchParams, Step};
 
 /// A call the kernel made on the backend.
@@ -146,6 +151,7 @@ impl Backend for FakeBackend {
         p.values
             .insert("profile".into(), format!("fake-{session}-{instance}"));
         p.reservation = Some(r);
+        p.marker_dir = Some(format!("markers/{session}"));
         Ok(p)
     }
 
@@ -222,5 +228,149 @@ impl StepObserver for Recorder {
             .unwrap_or_else(|p| p.into_inner())
             .1
             .push(sessions.to_vec());
+    }
+}
+
+// ---- Transport ----------------------------------------------
+
+/// One action a [`FakeTransport`] took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentAction {
+    /// The session.
+    pub session: SessionId,
+    /// Where it went.
+    pub dest: Dest,
+    /// What it was.
+    pub action: Outbound,
+}
+
+#[derive(Debug, Default)]
+struct TransportInner {
+    sent: Vec<SentAction>,
+    full: BTreeSet<Dest>,
+    dropped: Vec<(ProviderName, ConnectionId)>,
+}
+
+/// The test's handle on a [`FakeTransport`].
+#[derive(Debug, Clone, Default)]
+pub struct TransportHandle(Arc<Mutex<TransportInner>>);
+
+impl TransportHandle {
+    fn inner(&self) -> MutexGuard<'_, TransportInner> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Every action taken, in order.
+    pub fn sent(&self) -> Vec<SentAction> {
+        self.inner().sent.clone()
+    }
+
+    /// Make `dest` refuse everything (a peer that stopped reading), or take
+    /// again.
+    pub fn set_full(&self, dest: Dest, full: bool) {
+        let mut i = self.inner();
+        if full {
+            i.full.insert(dest);
+        } else {
+            i.full.remove(&dest);
+        }
+    }
+
+    /// Connections the kernel dropped.
+    pub fn dropped(&self) -> Vec<(ProviderName, ConnectionId)> {
+        self.inner().dropped.clone()
+    }
+
+    /// Forget what was sent so far.
+    pub fn clear(&self) {
+        self.inner().sent.clear();
+    }
+}
+
+/// A transport that records everything and takes it unless told a
+/// destination is full.
+#[derive(Debug, Clone, Default)]
+pub struct FakeTransport(TransportHandle);
+
+impl FakeTransport {
+    /// A fake and its handle.
+    pub fn new() -> (Self, TransportHandle) {
+        let h = TransportHandle::default();
+        (Self(h.clone()), h)
+    }
+}
+
+impl Transport for FakeTransport {
+    fn try_send(&mut self, session: SessionId, dest: &Dest, action: &Outbound) -> Delivery {
+        let mut i = self.0.inner();
+        if i.full.contains(dest) {
+            return Delivery::Full;
+        }
+        i.sent.push(SentAction {
+            session,
+            dest: dest.clone(),
+            action: action.clone(),
+        });
+        Delivery::Sent
+    }
+
+    fn drop_connection(&mut self, provider: &ProviderName, connection: ConnectionId) {
+        self.0.inner().dropped.push((provider.clone(), connection));
+    }
+}
+
+/// A deterministic random source for tests (section 2, "Turn ID"): values
+/// the test queues come first; then a fixed sequence, or a failure if the
+/// test says the source is broken.
+#[derive(Debug, Clone, Default)]
+pub struct FakeRandom(Arc<Mutex<RandomInner>>);
+
+#[derive(Debug, Default)]
+struct RandomInner {
+    queued: VecDeque<u128>,
+    next: u128,
+    broken: bool,
+    draws: u64,
+}
+
+impl FakeRandom {
+    fn inner(&self) -> MutexGuard<'_, RandomInner> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Draw these values next, in order.
+    pub fn queue(&self, values: &[u128]) {
+        self.inner().queued.extend(values.iter().copied());
+    }
+
+    /// Make every draw fail, or succeed again.
+    pub fn set_broken(&self, broken: bool) {
+        self.inner().broken = broken;
+    }
+
+    /// How many draws were made.
+    pub fn draws(&self) -> u64 {
+        self.inner().draws
+    }
+}
+
+impl RandomSource for FakeRandom {
+    /// Queued values are given as the turn ID they become: `TurnId(v)` is
+    /// the big-endian bytes of `v`, as the frame writes them.
+    fn draw(&mut self) -> Result<[u8; 16], RandomUnavailable> {
+        let mut i = self.inner();
+        i.draws += 1;
+        if i.broken {
+            return Err(RandomUnavailable);
+        }
+        if let Some(v) = i.queued.pop_front() {
+            return Ok(v.to_be_bytes());
+        }
+        // A fixed, spread-out sequence: distinct values, never a counter a
+        // test could confuse with a sequence number.
+        i.next = i
+            .next
+            .wrapping_add(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835);
+        Ok(i.next.to_be_bytes())
     }
 }

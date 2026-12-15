@@ -39,6 +39,21 @@ jobs:
     # Linux keeps the portable crates portable; macOS-only code is cfg-gated.
     name: Rust (ubuntu-latest)
     runs-on: ubuntu-latest
+    # The application's gateway keeps its logins in PostgreSQL. Its store's
+    # tests are `#[ignore]`d without a database and run below against this
+    # service, which holds nothing but test rows and is gone after the job.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,6 +70,14 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+      # Runs once the application exists (apps/). A renamed or missing
+      # gateway then fails here instead of passing with nothing run.
+      - name: Gateway login store (PostgreSQL)
+        if: hashFiles('apps/**') != ''
+        env:
+          MITZO_GATEWAY_TEST_DATABASE: host=localhost port=5432 user=postgres dbname=postgres
+        run: cargo test -p mitzo-gateway --locked -- --ignored
 
       # The judge's runner is its own workspace under the protected judge/
       # path, so the workspace steps above do not cover it.
@@ -79,22 +102,45 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # The pull request's merge commit and its first parent (the base),
+          # so the next step can list what the pull request changes.
+          fetch-depth: 2
+
+      # This job builds the kernel's crates only: the application's crates
+      # (apps/, which no kernel crate may depend on) are excluded here and
+      # built and tested on Linux, so application code never fails a kernel
+      # pull request's macOS job (check-app-excludes.py keeps the excludes
+      # complete). A pull request that changes only files under apps/
+      # therefore needs nothing here. The job still runs and succeeds, so the
+      # required check is reported; only its build steps are skipped.
+      # ci-scope.sh fails closed: a push to main, any path outside apps/
+      # (Cargo.toml and Cargo.lock included, on either side of a move), or a
+      # diff that cannot be computed runs everything.
+      - name: Scope
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash .github/scripts/ci-scope.sh "$EVENT" >> "$GITHUB_OUTPUT"
 
       - name: Install the pinned toolchain
+        if: steps.scope.outputs.kernel == 'true'
         run: rustup toolchain install
 
       # Formatting does not depend on the platform; Linux has checked it.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        if: steps.scope.outputs.kernel == 'true'
+        run: cargo clippy --workspace --exclude mitzo-gateway --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --workspace --locked
+        if: steps.scope.outputs.kernel == 'true'
+        run: cargo test --workspace --exclude mitzo-gateway --locked
 
       # The Judge runs on macOS, where judge/run.sh hashes with `shasum` and
       # the test uses BSD tar and sed, so its entry point is tested here too.
       # The runner's own fmt, clippy and unit tests are platform-independent
       # and run on Linux only.
       - name: Judge entry point
+        if: steps.scope.outputs.kernel == 'true'
         run: bash .github/scripts/test-judge-run.sh
 
   workflow-policy:
@@ -106,7 +152,9 @@ jobs:
           persist-credentials: false
 
       - name: No Actions cache anywhere
-        run: bash .github/scripts/check-workflow-policy.sh .github/workflows
+        run: |
+          bash .github/scripts/check-workflow-policy.sh .github/workflows
+          bash .github/scripts/test-check-workflow-policy.sh
 
       - name: Install PyYAML
         run: |
@@ -122,6 +170,13 @@ jobs:
         run: |
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-runner-economy.py .
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/test-runner-economy.py
+
+      - name: The application is built on Linux, and apps-only changes skip macOS fail-closed
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-app-excludes.py .
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -q -p no:cacheprovider \
+            .github/scripts/test_check_app_excludes.py
+          bash .github/scripts/test-ci-scope.sh
 
       # Both run the workflow scripts as written: the Centaur writer under Node
       # against offline GitHub fixtures, the Judge report step with a fake gh.
@@ -147,6 +202,57 @@ jobs:
 
       - name: Scan for private information
         run: python3 .github/scripts/check-public-safety.py .
+
+  # The application's client (apps/client): typecheck, tests and a build.
+  # Each step is skipped while there is no client on the head being tested.
+  client:
+    name: Client (node)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/client
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Every step below runs once the client exists (apps/client). A client
+      # without its lockfile or its Node version file fails, so the job can
+      # never pass having run nothing.
+      - name: The lockfile and the Node version are pinned
+        if: hashFiles('apps/client/**') != ''
+        run: |
+          test -f package-lock.json || { echo "::error::apps/client has no package-lock.json"; exit 1; }
+          test -f .nvmrc || { echo "::error::apps/client has no .nvmrc"; exit 1; }
+
+      # The Node version is the client's .nvmrc, not whatever the runner image
+      # ships. No package-manager cache (see the Judge workflow).
+      - uses: actions/setup-node@v5
+        if: hashFiles('apps/client/**') != ''
+        with:
+          node-version-file: apps/client/.nvmrc
+          package-manager-cache: false
+
+      # Dependencies' install scripts do not run on pull-request code; the
+      # toolchain (TypeScript, Vite, esbuild's prebuilt binary, vitest) needs
+      # none.
+      - name: Install (lockfile only, no install scripts)
+        if: hashFiles('apps/client/**') != ''
+        run: |
+          node --version
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Typecheck
+        if: hashFiles('apps/client/**') != ''
+        run: npm run typecheck
+
+      - name: Test
+        if: hashFiles('apps/client/**') != ''
+        run: npm test
+
+      - name: Build
+        if: hashFiles('apps/client/**') != ''
+        run: npm run build
 
   secret-scan:
     name: Secrets scan
@@ -174,7 +280,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [rust-linux, rust-macos, workflow-policy, public-safety, secret-scan]
+    needs: [rust-linux, rust-macos, workflow-policy, public-safety, client, secret-scan]
     runs-on: ubuntu-latest
     steps:
       # A draft fails here on purpose. That keeps it from satisfying `CI`, and,

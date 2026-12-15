@@ -9,3 +9,7 @@
 #
 # What runs the judge and the gates, including this file:
 /.github/       @dimakis
+#
+# The public copy of the kernel contract. It changes only by a reviewed copy
+# of a later accepted revision of the kernel design note:
+/docs/kernel.md @dimakis
