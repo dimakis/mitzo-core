@@ -491,6 +491,7 @@ mod tests {
             backend: "fake".into(),
             manifest: Digest::of(b"m"),
             launch: LaunchParams::default(),
+            launch_digest: LaunchParams::default().digest(),
             instructions: Digest::of(b"i"),
             opener: None,
             config: None,
