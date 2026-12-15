@@ -652,14 +652,32 @@ cited revision 20 before its copy existed.
     declares private, such as a career or a health area, which is
     labelled the owner's only.
 
-  The pass writes each label with the write operation, as a new draft
-  revision of its entry, and records its provenance: that the labelling
-  pass set it, by which of the two rules, and when. Nothing it writes is
-  accepted until the owner has reviewed it; he can change any default
-  before he accepts, as he accepts any draft (rule 5). Until the pass has
-  run and its labels are accepted, an unlabelled entry stays the owner's
-  only. The pass is a migration step of the application, not a backend
-  operation, and after it every new entry is written with its audience.
+  The pass writes each label with the write operation, as a draft, and
+  records its provenance: that the labelling pass set it, by which of the
+  two rules, and when. Nothing it writes is accepted until the owner has
+  reviewed it; he can change any default before he accepts, as he accepts
+  any draft (rule 5). Until the pass has run and its labels are accepted,
+  an unlabelled entry stays the owner's only. The pass is a migration step
+  of the application, not a backend operation.
+
+  **Today's app writes no labels, so the pass is not run only once.**
+  While today's app runs it keeps writing the Markdown files (below), and
+  two things follow, each with its rule:
+
+  - *A label survives today's app's writes.* In the Markdown backend an
+    entry's audience is kept apart from the entry's file, in a label
+    record of the store that today's app never writes, keyed by the
+    entry. A revision today's app makes to a labelled entry, on the
+    accepted branch or elsewhere, leaves its label as it was. A label
+    draft names the entry, not one of its revisions, so a commit of
+    today's app that lands before the owner accepts the draft does not
+    make it stale.
+  - *A new entry of today's app gets a label by the same pass.* Until the
+    owner has recorded that today's app is retired, the pass runs again on
+    each new accepted revision of the store, and drafts a label, by the
+    same two rules, for every entry that has none. Such an entry is the
+    owner's only until he accepts its label. An entry the new application
+    writes carries its audience from its first write.
 - **A publication is built for an audience, and holds nothing above it.**
   The publication of section 3.7 reaches every session it is compiled
   into and is served by a read-only tool in every mode, so it cannot hold
@@ -1648,7 +1666,7 @@ The custody of model credentials must also have left today's app by then
 | The existing items themselves | Cleaned up and migrated | Slices 28 to 30 |
 | **Knowledge** | | |
 | Published knowledge in a session's instructions, and read by agents | Knowledge | Section 3.7; slice 17 |
-| Saving drafts to the knowledge store; capturing notes from a chat; searching it; its upkeep | The knowledge store's interface, with the Markdown backend as the default | Section 3.10; slice 32. The existing entries' audience labels, by the labelling pass of section 3.10: **to slice**, before the switch |
+| Saving drafts to the knowledge store; capturing notes from a chat; searching it; its upkeep | The knowledge store's interface, with the Markdown backend as the default | Section 3.10; slice 32. The existing entries' audience labels, by the labelling pass of section 3.10, with its two cases while today's app runs (labels that survive its writes, and its new entries labelled by the pass run again): **to slice**, before the switch |
 | **Outside services** | | |
 | Connections: credentials kept on the server side, and requests made through them | Tool providers, with anything that writes outside marked as always asking | **To slice**, one provider at a time |
 | Documents, calendar and mail reads; web search and page fetches; the home dashboard; the tool library | The same | **To slice** |
