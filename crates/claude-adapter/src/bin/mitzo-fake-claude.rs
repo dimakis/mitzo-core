@@ -150,8 +150,27 @@ impl Fake {
                     Input::Timeout => continue,
                 },
             };
-            self.turn(&prompt, uuid);
+            // 2.1.322 reports a prompt sent with a `uuid` through
+            // `command_lifecycle`: queued and started before the turn's
+            // `system/init`, completed after its result (the captures'
+            // `steer_*` scenarios). A prompt without one gets none (`plain`).
+            if let Some(u) = &uuid {
+                self.lifecycle(u, "queued");
+                self.lifecycle(u, "started");
+            }
+            self.turn(&prompt, uuid.clone());
+            if let Some(u) = &uuid {
+                self.lifecycle(u, "completed");
+            }
         }
+    }
+
+    fn lifecycle(&mut self, command: &str, state: &str) {
+        let u = self.id("uuid");
+        emit(
+            &json!({"type": "command_lifecycle", "command_uuid": command, "state": state,
+            "uuid": u, "session_id": SESSION}),
+        );
     }
 
     /// The next input line, waiting at most `limit` (forever with `None`).
