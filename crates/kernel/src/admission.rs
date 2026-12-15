@@ -23,7 +23,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{
-    CommandId, Generation, InstanceNo, OwnerId, ProviderName, SessionId, SessionRevision, ToolName,
+    CommandId, Generation, InstanceNo, OwnerId, PolicyRevision, ProviderName, SessionId,
+    SessionRevision, ToolName,
     TurnId,
 };
 use crate::op::{ApprovalId, OpId};
@@ -191,6 +192,10 @@ pub enum Command {
         /// the input's origin is that operation's session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         operation: Option<OpId>,
+        /// Revision 21 (section 3.6, step 6): the policy revision the sender
+        /// decided under, optional; `stale` if named and not current.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_policy: Option<PolicyRevision>,
     },
     /// Row T9. Names the turn and the instance, whoever sends it (section
     /// 3.6, step 6, revision 20).
@@ -207,6 +212,10 @@ pub enum Command {
         /// Rule `ORIGIN`: a provider names the operation it is serving.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         operation: Option<OpId>,
+        /// Revision 21 (section 3.6, step 6): the policy revision the sender
+        /// decided under, optional; `stale` if named and not current.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_policy: Option<PolicyRevision>,
     },
     /// Rows T4 and T8. Names the turn's ID, not a revision (section 2).
     #[serde(rename = "turn.cancel")]
@@ -305,6 +314,19 @@ impl Command {
             | Self::SetSessionBudget { expect, .. }
             | Self::SubmitTurn { expect, .. } => Some(*expect),
             Self::Restart { expect, .. } => *expect,
+            _ => None,
+        }
+    }
+
+    /// Revision 21 (section 3.6, step 6, from the rooms design): the policy
+    /// revision a submit or a steer optionally names. A mode change makes a
+    /// new policy revision and does not move the session revision, so a
+    /// sender whose decision depended on the mode names this.
+    pub fn expected_policy(&self) -> Option<PolicyRevision> {
+        match self {
+            Self::SubmitTurn { expect_policy, .. } | Self::SteerTurn { expect_policy, .. } => {
+                *expect_policy
+            }
             _ => None,
         }
     }

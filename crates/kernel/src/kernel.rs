@@ -702,6 +702,12 @@ impl<S: Storage> Kernel<S> {
             if env.command.expected().is_some_and(|e| e != s.revision) {
                 return Err(Refusal::Stale);
             }
+            // Revision 21: a submit or a steer may name the policy revision
+            // it was decided under; a mode or override change since makes it
+            // stale, though the session revision did not move.
+            if env.command.expected_policy().is_some_and(|p| p != s.policy) {
+                return Err(Refusal::Stale);
+            }
             // A cancel names the turn's ID, not a revision (section 2): it
             // is stale only if another turn is now the session's turn.
             if let Some(t) = env.command.turn()
