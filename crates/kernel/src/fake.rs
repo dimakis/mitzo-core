@@ -11,7 +11,7 @@ use crate::op::ConnectionId;
 use crate::ports::{
     Account, AccountState, Backend, BackendError, ContainOutcome, CredentialBlock,
     CredentialProfile, Custodian, Delivery, Dest, IssueError, IssueRequest, Outbound, RandomSource,
-    RandomUnavailable, Secret, SelfTestReport, StepObserver, Transport,
+    RandomUnavailable, Secret, SelfTestReport, StatusError, StepObserver, Transport,
 };
 use crate::record::UpstreamReason;
 use crate::record::{LaunchParams, Step};
@@ -60,6 +60,12 @@ pub struct FakeScript {
     pub issue_fails: Option<IssueError>,
     /// If set, issued blocks carry this kind, whatever is enrolled.
     pub issue_kind: Option<String>,
+    /// If set, issued blocks are for this profile, whatever was asked.
+    pub issue_profile: Option<CredentialProfile>,
+    /// If set, issued blocks carry this expiry, whatever is enrolled.
+    pub issue_expiry: Option<u64>,
+    /// `account.status` cannot reach the custodian.
+    pub status_fails: bool,
 }
 
 impl Default for FakeScript {
@@ -73,6 +79,9 @@ impl Default for FakeScript {
             accounts: BTreeMap::new(),
             issue_fails: None,
             issue_kind: None,
+            issue_profile: None,
+            issue_expiry: None,
+            status_fails: false,
         }
     }
 }
@@ -148,14 +157,16 @@ impl FakeHandle {
 pub struct FakeCustodian(FakeHandle);
 
 impl Custodian for FakeCustodian {
-    fn status(&mut self, label: &str) -> Account {
-        self.0
-            .inner()
-            .script
+    fn status(&mut self, label: &str) -> Result<Account, StatusError> {
+        let i = self.0.inner();
+        if i.script.status_fails {
+            return Err(StatusError("helper did not answer".into()));
+        }
+        Ok(i.script
             .accounts
             .get(label)
             .cloned()
-            .unwrap_or_else(Account::not_enrolled)
+            .unwrap_or_else(Account::not_enrolled))
     }
 
     fn issue(&mut self, request: &IssueRequest) -> Result<CredentialBlock, IssueError> {
@@ -180,13 +191,13 @@ impl Custodian for FakeCustodian {
             return Err(IssueError::Refused(UpstreamReason::CredentialExpired));
         }
         Ok(CredentialBlock {
-            profile: request.profile,
+            profile: i.script.issue_profile.unwrap_or(request.profile),
             kind: i
                 .script
                 .issue_kind
                 .clone()
                 .unwrap_or_else(|| a.kind.clone()),
-            expiry: a.expiry,
+            expiry: i.script.issue_expiry.or(a.expiry),
             metadata: BTreeMap::new(),
             value: Secret::new(format!("fake-value-{}", request.label)),
         })

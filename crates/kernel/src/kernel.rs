@@ -334,8 +334,17 @@ impl<S: Storage + Clone> Kernel<S> {
         for d in start {
             kernel.diagnose(d);
         }
-        // R6: the view of the custodian is refreshed at each kernel start.
-        let labels: Vec<String> = kernel.cfg.accounts.iter().cloned().collect();
+        // R6: the view of the custodian is refreshed at each kernel start,
+        // for every configured label and every label a live session runs
+        // under or has pending (an account enrolled while the kernel ran
+        // is not in the configuration).
+        let mut labels: BTreeSet<String> = kernel.cfg.accounts.clone();
+        for s in kernel.state.sessions.values() {
+            if !s.state.is_final() {
+                labels.insert(s.account.clone());
+                labels.extend(s.pending.account.clone());
+            }
+        }
         for label in labels {
             kernel.account_changed(&label);
         }
@@ -1302,11 +1311,26 @@ impl<S: Storage> Kernel<S> {
 
     /// R6 and section 4.3: refresh the kernel's view of one label from the
     /// custodian's `account.status`. Called at each kernel start for every
-    /// configured label, and by the host when the owner enrols or removes
-    /// an account at the Mac. Writes nothing.
+    /// configured label and every label a session that is neither closed
+    /// nor abandoned runs under or has pending, and by the host when the
+    /// owner enrols or removes an account at the Mac. Writes nothing.
+    ///
+    /// A custodian that cannot be asked leaves the label's earlier entry,
+    /// if any, and is reported as a diagnostic: it is never taken for "not
+    /// enrolled". A label with no entry is refused `account_missing` at the
+    /// open, and the diagnostic says why.
     pub fn account_changed(&mut self, label: &str) {
-        let status = self.custodian.status(label);
-        self.accounts.insert(label.to_owned(), status);
+        match self.custodian.status(label) {
+            Ok(status) => {
+                self.accounts.insert(label.to_owned(), status);
+            }
+            Err(e) => self.diagnose(Diagnostic {
+                stage: "account_status",
+                code: "custodian_unavailable",
+                session: None,
+                detail: bounded(&format!("{label}: {}", e.0)),
+            }),
+        }
     }
 
     /// The kernel's view of the custodian, by label (section 4.3; the
@@ -1338,7 +1362,9 @@ impl<S: Storage> Kernel<S> {
             return Ok(());
         };
         let label = s.account.clone();
+        let model = s.model.clone();
         let manifest = self.cfg.manifests.get(&s.harness).cloned();
+        let view_kind = self.accounts.get(&label).map(|a| a.kind.clone());
         // Version 1 relays serve one profile, the model account. The
         // network profiles (section 4.7) add `github` with its scope.
         let requests = [IssueRequest {
@@ -1361,13 +1387,18 @@ impl<S: Storage> Kernel<S> {
                 Ok(b) if b.profile != request.profile => {
                     Some(("block_mismatch", "block for another profile".to_owned()))
                 }
+                // A model block must be of the kind step 7 accepted from
+                // the view, and the session's model on the manifest's list
+                // for that kind: the pairing step 7 would otherwise refuse.
                 Ok(b)
                     if request.profile == CredentialProfile::Model
-                        && !manifest
-                            .as_ref()
-                            .is_some_and(|m| m.accounts().contains_key(&b.kind)) =>
+                        && (view_kind.as_deref() != Some(b.kind.as_str())
+                            || !manifest
+                                .as_ref()
+                                .and_then(|m| m.accounts().get(&b.kind))
+                                .is_some_and(|models| models.contains(&model))) =>
                 {
-                    Some(("block_mismatch", format!("kind {} not allowed", b.kind)))
+                    Some(("block_mismatch", "kind or model not as admitted".to_owned()))
                 }
                 Ok(b) if b.expiry.is_some_and(|e| e <= now) => {
                     Some(("block_expired", "issued an expired block".to_owned()))

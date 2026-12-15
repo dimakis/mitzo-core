@@ -105,6 +105,14 @@ pub trait Backend {
     /// relay answering, then end the session by containment. The backend
     /// answers later through
     /// [`Kernel::containment_returned`](crate::Kernel::containment_returned).
+    ///
+    /// **It must answer for every instance it is asked to stop**, including
+    /// one whose [`launch`](Backend::launch) was never called: row S3 with
+    /// `credential_unavailable` (revision 21, section 4.3) stops an instance
+    /// that was reserved and never launched. Containment that finds nothing
+    /// of the launch answers [`ContainOutcome::Quiesced`]. The session stays
+    /// `stopping`, and its reservation is held, until the answer arrives:
+    /// the kernel releases the reservation only at row S5.
     fn stop(&mut self, session: SessionId, instance: InstanceNo);
 
     /// Step R1: end a launch recorded under an earlier epoch and report
@@ -586,7 +594,9 @@ pub struct Account {
     pub state: AccountState,
     /// When it expires, in the kernel's milliseconds, if it does.
     pub expiry: Option<u64>,
-    /// The models it allows.
+    /// The models the custodian says it allows. Informational: shown by the
+    /// accounts read (section 3.12). Step 7 checks the model against the
+    /// manifest's list for the account's kind, as section 3.5 names it.
     pub models: BTreeSet<String>,
 }
 
@@ -695,6 +705,11 @@ pub enum IssueError {
     Unavailable(String),
 }
 
+/// The custodian could not be asked for an account's status. The text is a
+/// diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusError(pub String);
+
 /// Whatever holds the owner's enrolled credentials outside every session
 /// (section 4.3, "The custodian" and "The enrolment interface"): on macOS
 /// the Keychain, read by the kernel or by a signed helper, over a local
@@ -702,8 +717,11 @@ pub enum IssueError {
 /// the only host that asks it is the kernel.
 pub trait Custodian {
     /// `account.status {label}`: the label's kind, state, expiry and allowed
-    /// models, never the secret.
-    fn status(&mut self, label: &str) -> Account;
+    /// models, never the secret. A label with nothing enrolled is answered
+    /// [`Account::not_enrolled`]; a custodian that cannot be asked answers
+    /// an error, which the kernel reports and never mistakes for "not
+    /// enrolled".
+    fn status(&mut self, label: &str) -> Result<Account, StatusError>;
 
     /// `credential.issue`: one block of the enrolment frame. The custodian
     /// checks, itself, that the label is enrolled, unexpired and of a kind

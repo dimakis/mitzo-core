@@ -389,3 +389,184 @@ fn enrol_a_refused_account_passes_the_open_and_its_relay_reports_it() {
     // authority here too.
     assert_eq!(stop_causes(&rig, s), vec![StopCause::CredentialUnavailable]);
 }
+
+// ---- An instance stopped before it launched (CEN-106F1DD39663) ----------------------
+
+#[test]
+fn enrol_a_stop_for_an_instance_never_launched_holds_its_reservation_until_the_backend_answers() {
+    let mut rig = Rig::new();
+    rig.backend
+        .script(|sc| sc.issue_fails = Some(IssueError::Unavailable("down".into())));
+    let s = opened(open_as(&mut rig, ACCOUNT));
+    let calls = rig.backend.calls();
+    let reservation = calls
+        .iter()
+        .find_map(|c| match c {
+            BackendCall::Reserve(rs, InstanceNo(1), Some(r)) if *rs == s => Some(r.clone()),
+            _ => None,
+        })
+        .expect("reserved");
+    // The backend is asked to stop an instance it was never asked to launch.
+    assert!(!calls.contains(&BackendCall::Launch(s, InstanceNo(1))));
+    assert!(calls.contains(&BackendCall::Stop(s, InstanceNo(1))));
+    // Until it answers, the session is stopping and the reservation held.
+    assert_eq!(rig.session(s).state, SessionState::Stopping);
+    assert!(!calls.contains(&BackendCall::Release(Some(reservation.clone()))));
+    let later = rig.now + 1_000;
+    rig.at(later);
+    assert_eq!(rig.session(s).state, SessionState::Stopping);
+    // Containment that finds nothing answers quiesced: row S5 releases it.
+    rig.kernel
+        .containment_returned(s, InstanceNo(1), ContainOutcome::Quiesced, rig.now)
+        .unwrap();
+    assert_eq!(rig.session(s).state, SessionState::Quiesced);
+    assert!(
+        rig.backend
+            .calls()
+            .contains(&BackendCall::Release(Some(reservation)))
+    );
+}
+
+// ---- A custodian that cannot be asked (CEN-00070C622A35) ---------------------------
+
+fn diagnosed(rig: &Rig, stage: &str, code: &str) -> bool {
+    rig.kernel
+        .diagnostics()
+        .iter()
+        .any(|d| d.stage == stage && d.code == code)
+}
+
+#[test]
+fn enrol_a_status_that_fails_is_reported_and_never_taken_for_not_enrolled() {
+    // At start: nothing in the view, and a diagnostic says why.
+    let rig = Rig::new();
+    let mut rig = rig
+        .restart_with(|h| {
+            h.script(|sc| {
+                sc.accounts = common::enrolled();
+                sc.status_fails = true;
+            })
+        })
+        .expect("restarts");
+    assert!(diagnosed(&rig, "account_status", "custodian_unavailable"));
+    assert!(rig.kernel.accounts().is_empty());
+    assert_eq!(open_as(&mut rig, ACCOUNT), Err(Refusal::AccountMissing));
+    // Once it answers, the view is filled.
+    rig.backend.script(|sc| sc.status_fails = false);
+    rig.kernel.account_changed(ACCOUNT);
+    opened(open_as(&mut rig, ACCOUNT));
+    // A later failure keeps the entry it had, rather than erasing it.
+    rig.backend.script(|sc| sc.status_fails = true);
+    rig.kernel.account_changed(ACCOUNT);
+    assert_eq!(rig.kernel.accounts()[ACCOUNT].state, AccountState::Usable);
+    opened(open_as(&mut rig, ACCOUNT));
+}
+
+// ---- Live sessions' labels at start (CEN-80F43E9F84A6) -----------------------------
+
+#[test]
+fn enrol_a_start_refreshes_the_labels_live_sessions_run_under() {
+    let mut rig = Rig::new();
+    rig.backend.script(|sc| {
+        sc.accounts
+            .insert("new-key".into(), Account::usable(ACCOUNT_KIND));
+    });
+    rig.kernel.account_changed("new-key");
+    let s = opened(open_as(&mut rig, "new-key"));
+    rig.ready(s, InstanceNo(1));
+    // Not in the configuration; the start reads it because a live session
+    // runs under it, so its reopen passes step 7 with no host call.
+    let mut rig = rig
+        .restart_with(|h| {
+            h.script(|sc| {
+                sc.accounts = common::enrolled();
+                sc.accounts
+                    .insert("new-key".into(), Account::usable(ACCOUNT_KIND));
+            })
+        })
+        .expect("restarts");
+    assert_eq!(
+        rig.kernel.accounts().get("new-key").map(|a| a.state),
+        Some(AccountState::Usable)
+    );
+    assert_eq!(rig.session(s).state, SessionState::Quiesced);
+    rig.turn(s, "again");
+    assert_eq!(rig.session(s).instance, InstanceNo(2));
+    assert!(matches!(
+        issued(&rig).last(),
+        Some(Record::CredentialIssued { label, .. }) if label == "new-key"
+    ));
+}
+
+// ---- A block that does not fit the launch (CEN-01123DC0EC6C, CEN-03FD97130B74) ----
+
+/// A kernel whose manifest allows a second kind, `kind`, with the test model.
+fn two_kinds(kind: &str) -> Rig {
+    let kind = kind.to_owned();
+    let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        c.manifests.insert(
+            common::HARNESS.to_owned(),
+            mitzo_kernel::ports::Manifest::new(
+                common::manifest(),
+                std::collections::BTreeMap::from([
+                    (ACCOUNT_KIND.to_owned(), [common::MODEL.to_owned()].into()),
+                    (kind.clone(), [common::MODEL.to_owned()].into()),
+                ]),
+                Default::default(),
+                common::tools(),
+            ),
+        );
+    });
+    rig.backend.script(|sc| {
+        sc.accounts.insert("second".into(), Account::usable(&kind));
+    });
+    rig.kernel.account_changed("second");
+    rig
+}
+
+fn refused_with(rig: &mut Rig, account: &str, code: &str) {
+    let s = opened(open_as(rig, account));
+    assert_eq!(
+        stop_causes(rig, s),
+        vec![StopCause::CredentialUnavailable],
+        "{code}"
+    );
+    assert!(diagnosed(rig, "credential_issue", code), "{code}");
+    assert!(rig.backend.handed().is_empty(), "{code}: a block passed");
+    assert!(issued(rig).is_empty(), "{code}: recorded");
+}
+
+#[test]
+fn enrol_a_block_for_another_profile_is_not_passed() {
+    let mut rig = Rig::new();
+    rig.backend
+        .script(|sc| sc.issue_profile = Some(CredentialProfile::Github));
+    refused_with(&mut rig, ACCOUNT, "block_mismatch");
+}
+
+#[test]
+fn enrol_a_block_already_expired_at_the_launch_is_not_passed() {
+    let mut rig = Rig::new();
+    let now = rig.now;
+    rig.backend.script(|sc| sc.issue_expiry = Some(now));
+    refused_with(&mut rig, ACCOUNT, "block_expired");
+}
+
+#[test]
+fn enrol_a_block_of_another_allowed_kind_than_the_view_admitted_is_not_passed() {
+    // Both kinds are allowed and both list the model; the view said
+    // `anthropic-api`, so a block of the other kind is not what step 7
+    // admitted.
+    let mut rig = two_kinds("other-allowed");
+    rig.backend
+        .script(|sc| sc.issue_kind = Some("other-allowed".into()));
+    refused_with(&mut rig, ACCOUNT, "block_mismatch");
+}
+
+#[test]
+fn enrol_a_block_whose_record_is_over_its_bound_is_not_passed() {
+    let long = "k".repeat(4096);
+    let mut rig = two_kinds(&long);
+    refused_with(&mut rig, "second", "not_recorded");
+    assert!(rig.kernel.failed().is_none(), "not a storage failure");
+}
