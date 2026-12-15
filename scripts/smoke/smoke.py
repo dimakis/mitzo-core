@@ -23,13 +23,10 @@ and drives the gateway over HTTP as a device would:
    exactly what follows it (no gap, no duplicate), and it holds the
    restarted kernel's `kernel.started`.
 
-PostgreSQL is a throwaway: by default a cluster of its own in a temporary
-directory on a Unix socket only (initdb, pg_ctl and psql found on PATH, by
-pg_config, or in the usual install locations). With MITZO_SMOKE_PG set (for
-example `host=localhost port=5432`) it uses that server instead, as
-MITZO_SMOKE_PG_ADMIN_USER (default `postgres`) with trust authentication;
-the server must be a throwaway too, since the gateway's role is created on
-it. CI uses a service container this way.
+PostgreSQL is a throwaway cluster of its own, in a temporary directory, on a
+Unix socket only, with no TCP listener: initdb, pg_ctl and psql found on
+PATH, by pg_config, or in the usual install locations. It is provisioned with
+the gateway's own provision.sql. CI and the Mac run it the same way.
 
 Everything runs as the current user, under temporary directories that are
 removed afterwards (kept on failure, or with MITZO_SMOKE_KEEP=1). Standard
@@ -199,8 +196,7 @@ def pg_bindir() -> Path:
     raise Failure(
         "postgres",
         "no PostgreSQL server binaries (pg_ctl) found; install PostgreSQL "
-        "(for example `brew install postgresql@17`) or set MITZO_SMOKE_PG to a "
-        "throwaway server, such as 'host=localhost port=5432'",
+        "(for example `brew install postgresql@17`) or put its bin directory on PATH",
     )
 
 
@@ -209,55 +205,49 @@ class Postgres:
 
     DB = "mitzo_smoke"
 
+    ADMIN = "postgres"
+
     def __init__(self, work: Path) -> None:
         self.work = work
-        self.cluster: Path | None = None
-        self.pg_ctl: str | None = None
+        self.cluster = work / "pg"
+        self.log = work / "postgres.log"
+        self.started = False
+        self.pg_ctl = ""
+        self.psql = ""
         self.server = ""
-        self.admin_user = "postgres"
-        self.psql = "psql"
 
     def start(self) -> None:
-        server = os.environ.get("MITZO_SMOKE_PG")
-        if server:
-            self.server = server
-            self.admin_user = os.environ.get("MITZO_SMOKE_PG_ADMIN_USER", "postgres")
-            psql = shutil.which("psql")
-            if not psql:
-                raise Failure("postgres", "MITZO_SMOKE_PG is set but psql is not on PATH")
-            self.psql = psql
-            say(f"postgres: using the server at {server}")
-        else:
-            bindir = pg_bindir()
-            self.pg_ctl, self.psql = str(bindir / "pg_ctl"), str(bindir / "psql")
-            self.cluster = self.work / "pg"
-            sockets = self.work / "pgsock"
-            sockets.mkdir(mode=0o700)
-            run(
-                "postgres",
-                [
-                    str(bindir / "initdb"),
-                    "-D", str(self.cluster),
-                    "-U", self.admin_user,
-                    "-A", "trust",
-                    "-E", "UTF8",
-                    "--no-locale",
-                    "--no-sync",
-                ],
-            )
-            # A Unix socket in our own directory and no TCP listener, so
-            # nothing else on the machine is touched or can connect.
-            run(
-                "postgres",
-                [
-                    self.pg_ctl, "-D", str(self.cluster),
-                    "-l", str(self.work / "postgres.log"),
-                    "-o", f"-h '' -k {sockets} -p 5432",
-                    "-w", "-t", "60", "start",
-                ],
-            )
-            self.server = f"host={sockets} port=5432"
-            say(f"postgres: a throwaway cluster from {bindir}")
+        bindir = pg_bindir()
+        self.pg_ctl, self.psql = str(bindir / "pg_ctl"), str(bindir / "psql")
+        sockets = self.work / "pgsock"
+        sockets.mkdir(mode=0o700)
+        run(
+            "postgres",
+            [
+                str(bindir / "initdb"),
+                "-D", str(self.cluster),
+                "-U", self.ADMIN,
+                "-A", "trust",
+                "-E", "UTF8",
+                "--no-locale",
+                "--no-sync",
+            ],
+        )
+        # A Unix socket in our own directory and no TCP listener, so nothing
+        # else on the machine is touched or can connect.
+        self.started = True
+        run(
+            "postgres",
+            [
+                self.pg_ctl, "-D", str(self.cluster),
+                "-l", str(self.log),
+                "-o", f"-h '' -k {sockets} -p 5432",
+                "-w", "-t", "60", "start",
+            ],
+        )
+        self.server = f"host={sockets} port=5432"
+        version = run("postgres", [self.psql, "--version"]).strip()
+        say(f"postgres: a throwaway cluster ({version}), Unix socket only")
         self.sql("postgres", f"CREATE DATABASE {self.DB}")
         run(
             "postgres",
@@ -266,7 +256,7 @@ class Postgres:
         )
 
     def conninfo(self, db: str, user: str | None = None) -> str:
-        return f"{self.server} dbname={db} user={user or self.admin_user}"
+        return f"{self.server} dbname={db} user={user or self.ADMIN}"
 
     def sql(self, db: str, statement: str) -> str:
         return run(
@@ -278,13 +268,16 @@ class Postgres:
     def gateway_conninfo(self) -> str:
         return self.conninfo(self.DB, "mitzo_gateway")
 
-    def stop(self) -> None:
-        if self.cluster is not None and self.pg_ctl is not None:
-            subprocess.run(
-                [self.pg_ctl, "-D", str(self.cluster), "-m", "immediate", "stop"],
-                capture_output=True,
-                check=False,
-            )
+    def stop(self) -> bool:
+        """Stops the cluster; False, reported, if that failed."""
+        if not self.started:
+            return True
+        try:
+            run("postgres stop", [self.pg_ctl, "-D", str(self.cluster), "-m", "immediate", "stop"])
+        except Failure as e:
+            say(f"cleanup: {e}")
+            return False
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -717,24 +710,37 @@ def main() -> int:
     finally:
         for p in reversed(procs):
             p.stop()
-        pg.stop()
+        stopped = pg.stop()
     if not ok:
         for p in procs:
             print(f"----- {p.name} log (last lines) -----\n{p.tail()}", flush=True)
-        pg_log = work / "postgres.log"
-        if pg_log.exists():
-            print(f"----- postgres log (last lines) -----\n{pg_log.read_text(errors='replace')[-4000:]}")
-    keep = not ok or os.environ.get("MITZO_SMOKE_KEEP") == "1"
-    if keep:
-        say(f"kept {work} (the kernel's data directory is linked from it)")
+        if pg.log.exists():
+            print(f"----- postgres log (last lines) -----\n{pg.log.read_text(errors='replace')[-4000:]}")
+    # A cluster that would not stop is left where it is, with its files.
+    if not ok or not stopped or os.environ.get("MITZO_SMOKE_KEEP") == "1":
+        linked = " (the kernel's data directory is linked from it)" if (work / "kernel-data").is_symlink() else ""
+        say(f"kept {work}{linked}")
     else:
-        data = work / "kernel-data"
-        if data.is_symlink():
-            shutil.rmtree(os.readlink(data), ignore_errors=True)
-        shutil.rmtree(work, ignore_errors=True)
+        remove(work)
     if ok:
         say("PASS")
     return 0 if ok else 1
+
+
+def remove(work: Path) -> None:
+    """Removes the temporary directories; a failure is reported, and does not
+    change the result."""
+
+    def report(_fn: Callable[..., Any], path: str, exc: Any) -> None:
+        # onexc passes the exception; the older onerror, exc_info.
+        say(f"cleanup: could not remove {path}: {exc[1] if isinstance(exc, tuple) else exc}")
+
+    # onerror is deprecated from Python 3.12, which has onexc.
+    handler = {"onexc": report} if sys.version_info >= (3, 12) else {"onerror": report}
+    data = work / "kernel-data"
+    if data.is_symlink():
+        shutil.rmtree(os.readlink(data), **handler)
+    shutil.rmtree(work, **handler)
 
 
 if __name__ == "__main__":

@@ -155,19 +155,6 @@ jobs:
     name: e2e smoke
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # A throwaway server: the smoke test creates the gateway's role on it.
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -176,11 +163,10 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
 
+      # PostgreSQL is the runner image's own server binaries, run as a
+      # throwaway cluster on a Unix socket by the script, as on the Mac.
       - name: Smoke
-        env:
-          MITZO_SMOKE_PG: host=localhost port=5432
         run: |
-          psql --version
           python3 --version
           bash scripts/smoke.sh
 
