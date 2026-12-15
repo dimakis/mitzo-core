@@ -34,4 +34,14 @@ subtle = "2.6"
 mitzo-containment = { path = "../containment" }
 
 [dev-dependencies]
+mitzo-session-harness = { path = "../session-harness" }
 tempfile = "3"
+
+# The walking skeleton: a real contained session through the built daemon,
+# across a SIGKILL and restart. It applies real profiles and runs the real
+# containment self-test, so it needs an unsandboxed macOS process; it skips
+# elsewhere and fails, rather than skips, under CI on macOS.
+[[test]]
+name = "session"
+path = "tests/session.rs"
+harness = false
