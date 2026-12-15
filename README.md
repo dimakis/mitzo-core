@@ -30,7 +30,8 @@ changes cannot edit.
 ## Layout
 
 ```
-Cargo.toml            Rust workspace; every crate lives under crates/
+Cargo.toml            Rust workspace: the kernel's crates under crates/, the
+                      application's gateway under apps/
 rust-toolchain.toml   pinned toolchain
 crates/
   containment/        per-session process containment (macOS)
@@ -65,6 +66,10 @@ crates/
   client-transport/   the client wire v1 over one Unix socket: line-framed
                       JSON-RPC 2.0, caller authentication, commands with
                       receipts, event read and subscribe; server and client
+apps/                 the application on the kernel; it may depend on crates/,
+                      never the reverse (a test enforces it)
+  gateway/            device sign-in, commands forwarded unchanged under the
+                      owner's role, the kernel's events relayed by cursor
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenario runner, scenarios, reference model,
