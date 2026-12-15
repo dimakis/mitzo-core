@@ -128,7 +128,7 @@ fn start_polling(
     };
     let daemon = Daemon::start_unattached(
         opts,
-        Box::new(move || {
+        Box::new(move |_kernel| {
             let (transport, _) = FakeTransport::new();
             Effects {
                 backend: Box::new(backend),
@@ -563,7 +563,7 @@ fn one_kernel_per_data_directory() {
             clock: system_clock(),
             diagnostics: Arc::new(|_| {}),
         },
-        Box::new(move || {
+        Box::new(move |_kernel| {
             let (transport, _) = FakeTransport::new();
             Effects {
                 backend: Box::new(backend),
@@ -583,7 +583,7 @@ fn fake_effects() -> mitzo_kerneld::daemon::EffectsFactory {
     let (backend, handle) = FakeBackend::new();
     enrol(&handle);
     let custodian = handle.custodian();
-    Box::new(move || {
+    Box::new(move |_kernel| {
         let (transport, _) = FakeTransport::new();
         Effects {
             backend: Box::new(backend),

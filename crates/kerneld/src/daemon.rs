@@ -22,7 +22,7 @@
 //!   `read_failed`, a structured diagnostic names the step, and commands
 //!   keep running.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -47,6 +47,7 @@ use mitzo_kernel::{Config, Kernel, Ports, StartError, StartReport};
 
 use crate::convert;
 use crate::credentials;
+use crate::custodian::AccountStore;
 use crate::events::Mapper;
 use crate::source::EventStore;
 
@@ -92,8 +93,10 @@ impl std::fmt::Debug for Effects {
     }
 }
 
-/// Makes the effects on the kernel's own thread.
-pub type EffectsFactory = Box<dyn FnOnce() -> Effects + Send>;
+/// Makes the effects on the kernel's own thread, given a handle to that
+/// thread: the backend's and the harness driver's reports go back into the
+/// kernel through it ([`KernelHandle::drive`]), from their own threads.
+pub type EffectsFactory = Box<dyn FnOnce(KernelHandle) -> Effects + Send>;
 
 /// The clock: milliseconds since the Unix epoch.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -217,6 +220,17 @@ impl std::fmt::Debug for Req {
 }
 
 impl KernelHandle {
+    /// A handle to no kernel thread: every call answers [`KernelGone`]. For
+    /// effects made where nothing runs a kernel thread (`store rotate`),
+    /// whose reports have nowhere to go.
+    pub fn detached() -> Self {
+        let (tx, _gone) = mpsc::channel();
+        Self {
+            tx,
+            generation: Arc::default(),
+        }
+    }
+
     /// Admits a command (section 3.6). Returns once its step is durable, or
     /// with the refusal.
     pub fn command(
@@ -528,10 +542,11 @@ impl Daemon {
             let (diag, failing) = (Arc::clone(&diag), Arc::clone(&failing));
             let ended = Arc::clone(&kernel_ended);
             let tick = opts.tick;
+            let handle = kernel.clone();
             threads.push(spawn("kerneld-kernel", move || {
                 // Set however the thread ends, a panic included.
                 let _ended = Ended(ended);
-                let effects = effects();
+                let effects = effects(handle);
                 let ports = Ports {
                     backend: effects.backend,
                     observer: Box::new(observer),
@@ -595,6 +610,17 @@ impl Daemon {
             let (poll, diag) = (opts.credential_poll, Arc::clone(&diag));
             threads.push(spawn("kerneld-credentials", move || {
                 watch_credentials(&creds, &issued, &server, &stop, poll, &diag);
+            })?);
+        }
+
+        // The account watch (R6, section 4.3): an enrolment or removal at
+        // the Mac refreshes the kernel's view of that label.
+        {
+            let stop = Arc::clone(&stop);
+            let accounts = AccountStore::new(&opts.data_dir);
+            let (poll, diag, kernel) = (opts.credential_poll, Arc::clone(&diag), kernel.clone());
+            threads.push(spawn("kerneld-accounts", move || {
+                watch_accounts(&accounts, &kernel, &stop, poll, &diag);
             })?);
         }
 
@@ -837,6 +863,66 @@ fn watch_credentials(
         }
         waited = Duration::ZERO;
         revoke_removed(creds, issued, server, diag);
+    }
+}
+
+/// Refreshes the kernel's view of each label whose account file changed,
+/// appeared or went away since the last poll (R6: "the view refreshes at
+/// enrol and remove at the Mac"). The first poll refreshes every enrolled
+/// label once, so an enrolment made while the daemon started is not
+/// missed. A refresh writes nothing. An unreadable store is reported and
+/// read again at the next poll, never taken for an empty one.
+fn watch_accounts(
+    accounts: &AccountStore,
+    kernel: &KernelHandle,
+    stop: &AtomicBool,
+    poll: Duration,
+    diag: &DiagnosticSink,
+) {
+    let step = Duration::from_millis(20).min(poll);
+    let mut seen: BTreeMap<String, [u8; 32]> = BTreeMap::new();
+    let mut waited = poll;
+    while !stop.load(Ordering::SeqCst) {
+        if waited < poll {
+            thread::sleep(step);
+            waited += step;
+            continue;
+        }
+        waited = Duration::ZERO;
+        let now = match accounts.fingerprints() {
+            Ok(f) => f,
+            Err(e) => {
+                diag(Diagnostic {
+                    stage: "accounts",
+                    code: "store_unreadable",
+                    session: None,
+                    step: None,
+                    detail: e.to_string(),
+                });
+                continue;
+            }
+        };
+        let changed: Vec<String> = now
+            .iter()
+            .filter(|(l, f)| seen.get(*l) != Some(*f))
+            .map(|(l, _)| l.clone())
+            .chain(seen.keys().filter(|l| !now.contains_key(*l)).cloned())
+            .collect();
+        if changed.is_empty() {
+            continue;
+        }
+        let refresh = changed.clone();
+        let drive: Drive = Box::new(move |k, _now| {
+            for label in &refresh {
+                k.account_changed(label);
+            }
+        });
+        if kernel.drive(drive).is_err() {
+            // The kernel's thread has ended; the daemon is stopping or
+            // exiting, and the next start reads every label again.
+            return;
+        }
+        seen = now;
     }
 }
 
