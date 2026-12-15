@@ -67,6 +67,10 @@ export const READ_REFUSALS: Table = {
     'Reload Mitzo to read from the start.',
   ),
   limit: t('Too many devices are following the log.', 'Close another tab, then reload.'),
+  history_rotated: t(
+    'This device is behind the log: older events were rotated away.',
+    'Reload Mitzo to read from the current state.',
+  ),
   read_failed: t('The kernel could not read its log.', 'Check the kernel on the Mac.'),
 };
 
