@@ -278,6 +278,17 @@ pub struct LaunchParams {
     pub marker_dir: Option<String>,
 }
 
+impl LaunchParams {
+    /// Revision 21 (I2): `launch_digest`, the SHA-256 of these parameters
+    /// in the manifest digest's canonical encoding: fields in a fixed order
+    /// and maps sorted, serialised as JSON.
+    pub fn digest(&self) -> Digest {
+        let bytes = serde_json::to_vec(self)
+            .unwrap_or_else(|e| unreachable!("launch parameters encode: {e}"));
+        Digest::of(&bytes)
+    }
+}
+
 /// Why a session is stopping (rows S3, S4 and S7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -404,6 +415,10 @@ pub enum Record {
         manifest: Digest,
         /// The backend's launch parameters.
         launch: LaunchParams,
+        /// Revision 21 (I2): the SHA-256 of `launch`, in the manifest
+        /// digest's canonical encoding. A service reads only this, because
+        /// the parameters name the relay port and the boot identity.
+        launch_digest: Digest,
         /// The session instructions' digest.
         instructions: Digest,
         /// Who opened it. Present on instance 1 only.

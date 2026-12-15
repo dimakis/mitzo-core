@@ -157,3 +157,39 @@ fn a_proposal_records_its_class_and_the_digest_of_its_arguments_alone() {
         );
     }
 }
+
+#[test]
+fn session_opening_carries_the_digest_of_its_launch_parameters() {
+    // Revision 21 (I2): `launch_digest` is the SHA-256 of the launch
+    // parameters in the manifest digest's canonical encoding, on the first
+    // open and on a relaunch (row S8).
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    let t = rig.turn(s, "first");
+    rig.turn_result(s, t, false);
+    let i = rig.instance(s);
+    receipt(rig.send(json!({"method": "session.restart", "session": s, "expect": rig.rev(s)})));
+    rig.kernel
+        .containment_returned(s, i, ContainOutcome::Quiesced, rig.now)
+        .expect("quiesced");
+    rig.turn(s, "relaunch");
+    let openings: Vec<(Digest, Digest)> = records(&rig)
+        .into_iter()
+        .filter_map(|r| match r {
+            Record::SessionOpening {
+                launch,
+                launch_digest,
+                ..
+            } => Some((
+                launch_digest,
+                Digest::of(&serde_json::to_vec(&launch).unwrap()),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(openings.len(), 2, "the open and the relaunch");
+    for (recorded, expected) in &openings {
+        assert_eq!(recorded, expected);
+    }
+    assert_ne!(openings[0].0, openings[1].0, "each launch's own parameters");
+}
