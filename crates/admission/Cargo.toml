@@ -1,6 +1,6 @@
 [package]
 name = "mitzo-admission"
-description = "The launch manifest's admission suites (kernel-v1 section 4.6): the mediation matrix and a full session, per harness kind, against a scripted stub model"
+description = "The launch manifest's admission suites (kernel-v1 section 4.6): the mediation matrix, a full session and hostile surroundings, per harness kind, against a scripted stub model"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
