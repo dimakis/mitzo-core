@@ -16,7 +16,7 @@ this document cites that public copy, and it lands after the copy does.
 Where this document says what the kernel does, the copy governs. This document was written against revision 19; section 12 lists
 where revision 20 says something different. Revision 21, which the owner
 accepted on 2026-12-14 and which has no public copy yet, is cited as text
-in one place, the grant to deliver (sections 5.1 and 12). "The application's design" is
+for one matter only, the grant to deliver (sections 5.1, 5.2, 9 and 12). "The application's design" is
 [`docs/app.md`](app.md), in this repository.
 
 ## 0. The answer in ten lines
@@ -957,19 +957,26 @@ What rooms needs from the application:
 3. **Opening a member's session** from a profile when the owner taps Add,
    as the owner's command, with the room tools in the grant's named-tool
    overrides, the room's instructions, and **the grant to deliver** (next
-   paragraph).
+   paragraph after this list).
+4. A place for the room's own stop in "Needs you", and the kernel's approval
+   cards for a member shown inline in the room. **The owner's Stop as one
+   recorded request**: the hold and one restart command for each member,
+   forwarded by the gateway, with each answer recorded (section 4.6).
+5. Artifact, commit and pull-request references that can be resolved to
+   exact bytes, so a pin can be verified, **and to who published them**,
+   from the application's records and never from a member (section 3.5).
 
-**A member's session must let the room deliver to it.** Under revision 21
-of the kernel design note (its section 3.5, "What a name may do in a
-session", and decision E1), a submit or a steer from a service or a
-provider reaches only a session where that name holds `deliver`; any
-other target is refused `forbidden`. An agent's mention is a submit that
-services send as the provider of the room tools, naming the `room.post`
-operation. Below, "the application's service name" is that configured
-name: one name acts as `provider:x` and `service:x` alike. A member that
-does not hold `deliver` for it can be mentioned by no agent. The owner decided on 2026-12-14 that
-a room's grant is the client's per-session grants on each member session,
-not a grant of the room's own:
+**A member's session must let the room deliver to it.** Revision 21 of
+the kernel design note, at commit 9c485aec, section 3.5 and the owner's
+decision E1, admits a submit or a steer from a service or a provider only
+to a session where that name holds `deliver`, and refuses any other
+target `forbidden`. An agent's mention is a submit that services send as
+the provider of the room tools, naming the `room.post` operation. Below,
+"the application's service name" is that configured name, which acts as
+`provider:x` and `service:x` alike. A member that does not hold `deliver`
+for it can be mentioned by no agent. The owner decided on 2026-12-14 that
+a room's grant is the client's per-session grants on each member
+session, not a grant of the room's own:
 
 - **Add carries it.** The client's `session.open` for a new member carries
   `serves` with the application's service name, `deliver` true and
@@ -994,16 +1001,12 @@ not a grant of the room's own:
   explicit `deliver` false on a member excludes it. The room relies on
   Add's grant and never on that one.
 
-Revision 21 is accepted and has landed in the owner's private workspace;
-`docs/kernel.md` is still the copy of revision 20, so this paragraph cites
-revision 21 as text, by section, until a reviewed copy replaces it.
-4. A place for the room's own stop in "Needs you", and the kernel's approval
-   cards for a member shown inline in the room. **The owner's Stop as one
-   recorded request**: the hold and one restart command for each member,
-   forwarded by the gateway, with each answer recorded (section 4.6).
-5. Artifact, commit and pull-request references that can be resolved to
-   exact bytes, so a pin can be verified, **and to who published them**,
-   from the application's records and never from a member (section 3.5).
+Revision 21 has landed in the owner's private workspace, and
+`docs/kernel.md` is still the copy of revision 20. So, by the owner's
+decision of 2026-12-11 on how a public document refers to the note (the
+application's design, section 13, item 1), this paragraph cites revision
+21 as text, by revision, commit and section, and quotes none of it, until
+a reviewed copy replaces `docs/kernel.md`.
 
 The module depends only on the kernel's published client and these five
 interfaces. It has its own line budget, checked in CI.
@@ -1468,10 +1471,9 @@ Interface 2 of section 5.1, which revision 20 settled, is folded in.
 **What revision 21 changes.** The owner accepted revision 21 of the kernel
 design note on 2026-12-14, and it has landed in his private workspace.
 `docs/kernel.md` is still the copy of revision 20, so revision 21 is cited
-here as text, by section, until a reviewed copy replaces it. Of revision
+here as text, by revision, commit 9c485aec and section, until a reviewed copy replaces it. Of revision
 21, this document read only its section 3.5 on where a service's or a
-provider's input may go ("What a name may do in a session") and the
-owner's decision E1. That is folded in: a member's session holds
+provider's input may go, and the owner's decision E1. That is folded in: a member's session holds
 `deliver` for the application's service name from Add (section 5.1), and
 an agent's mention reaches only such a session (section 5.2; slice 2).
 Revision 21's optional policy revision on a submit and a steer, which
