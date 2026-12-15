@@ -96,6 +96,8 @@ def scan(root: str, excludes: list[str]) -> int:
     found: list[str] = []
     unreachable: list[str] = []
     visited_mounts: set[str] = set()
+    counted = 0
+    started = time.monotonic()
     mounts = mount_points()
     stack = [root]
     while stack:
@@ -117,6 +119,11 @@ def scan(root: str, excludes: list[str]) -> int:
                 continue
             return error("scan", f"{path}: {errno.errorcode.get(e.errno, e.errno)}")
         for entry in entries:
+            counted += 1
+            if entry.path in mounts:
+                # A mount point that is a file (a bind-mounted /etc entry) is
+                # checked here like any other entry.
+                visited_mounts.add(entry.path)
             # The directory entry's own type, without a stat for the common
             # cases; anything else is stat'ed.
             try:
@@ -141,6 +148,11 @@ def scan(root: str, excludes: list[str]) -> int:
         )
         if missed:
             return error("scan", f"mount points not visited: {' '.join(missed)}")
+    print(
+        f"note: scanned {counted} entries and {len(visited_mounts)} mount point(s) "
+        f"in {time.monotonic() - started:.1f}s",
+        file=sys.stderr,
+    )
     if unreachable:
         print(f"note: {len(unreachable)} unsearchable director(ies) skipped, e.g. {sorted(unreachable)[0]}", file=sys.stderr)
     if found:

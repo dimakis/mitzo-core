@@ -5,8 +5,9 @@
 #   Runs COMMAND in WORKDIR inside a bubblewrap sandbox on Linux:
 #   - the root is a fresh tmpfs, remounted read-only once the mounts below are
 #     in place, so neither it nor the parent directories bubblewrap creates for
-#     the mounts can be written. Only the system's programs and libraries
-#     (/usr and the /bin, /sbin and /lib links into it), the few /etc entries
+#     the mounts can be written. Only the system's programs, libraries and
+#     headers (contain_usr, and the /bin, /sbin and /lib links into /usr), the
+#     few /etc entries
 #     a build needs (contain_etc), the Rust toolchain (contain_roots) and each
 #     READ_ONLY_PATH are mounted, all read-only. Nothing else is there: no
 #     /run, /var, /tmp, /sys, /home or the rest of /etc, so no host Unix
@@ -42,8 +43,21 @@
 #   Succeeds when bubblewrap is installed and can create the sandbox here.
 
 contain_roots() {
-  printf '%s\n' /usr "${RUSTUP_HOME:-$HOME/.rustup}" "${CARGO_HOME:-$HOME/.cargo}/bin"
+  contain_usr
+  printf '%s\n' "${RUSTUP_HOME:-$HOME/.rustup}" "${CARGO_HOME:-$HOME/.cargo}/bin"
   contain_etc
+}
+
+# The parts of /usr a build needs: programs, libraries (the C toolchain and
+# Python's among them) and headers. Not /usr/share or /usr/local, which on a
+# hosted runner hold large unrelated tool installations.
+contain_usr() {
+  local dir
+  for dir in bin sbin lib lib32 lib64 libx32 libexec include; do
+    if [[ -d /usr/$dir && ! -L /usr/$dir ]]; then
+      printf '/usr/%s\n' "$dir"
+    fi
+  done
 }
 
 # The /etc entries a build needs: the C toolchain's alternatives links (cc is

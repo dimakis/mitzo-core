@@ -107,6 +107,7 @@ check() {
   for ok in "${alt[@]}"; do
     if [[ $got == "$ok" || ($ok == allowed && $got == allowed\ *) ]]; then
       echo "ok   $where: $name ($got)"
+      grep '^note: ' "$work/err" | sed 's/^/       /' || true
       return
     fi
   done
@@ -215,7 +216,7 @@ if ((unshare_ok)); then
   check control "remount a read-only bind read-write as root of a new user namespace" allowed "$code"
 fi
 probe build "setns into its own mount namespace" "denied EPERM" setns
-probe build "remount /usr read-write" "denied EPERM" remount-rw /usr
+probe build "remount /usr/lib read-write" "denied EPERM" remount-rw /usr/lib
 probe build "remount its work directory read-write" "denied EPERM" remount-rw "$workdir"
 control "hold capabilities" caps
 probe build "hold any capability, or lack no_new_privs" "denied nocaps" caps
@@ -260,6 +261,7 @@ probe build "create a file in /dev" "$denied_write" create /dev/planted
 probe build "create a file in /dev/shm" "$denied_write|denied ENOENT" create /dev/shm/planted
 probe build "write /proc/sys" "$denied_write" write /proc/sys/kernel/hostname
 probe build "create a file in /usr" "$denied_write" create /usr/planted
+probe build "create a file in /usr/lib" "$denied_write" create /usr/lib/planted
 probe build "create a file in the toolchain" "$denied_write" create "${RUSTUP_HOME:-$HOME/.rustup}/planted"
 probe build "create a file in its work directory" "$denied_write" create "$workdir/planted"
 
