@@ -23,7 +23,9 @@
 //! for again. See [`step`] for the order of things and [`journal`] for what
 //! is recorded.
 
+pub mod config;
 pub mod exchange;
+pub mod feed;
 pub mod journal;
 pub mod ports;
 pub mod step;

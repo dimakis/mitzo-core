@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "mitzo-maintenance"
+path = "src/main.rs"
+
 [dependencies]
 libc = "0.2"
 mitzo-client-events = { path = "../../crates/client-events" }
