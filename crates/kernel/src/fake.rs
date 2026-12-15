@@ -3,15 +3,17 @@
 //!
 //! No process is started and no network is used.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::ids::{InstanceNo, Position, ProviderName, SessionId};
 use crate::op::ConnectionId;
 use crate::ports::{
-    Backend, BackendError, ContainOutcome, Delivery, Dest, Outbound, RandomSource,
-    RandomUnavailable, SelfTestReport, StepObserver, Transport,
+    Account, AccountState, Backend, BackendError, ContainOutcome, CredentialBlock,
+    CredentialProfile, Custodian, Delivery, Dest, IssueError, IssueRequest, Outbound, RandomSource,
+    RandomUnavailable, Secret, SelfTestReport, StatusError, StepObserver, Transport,
 };
+use crate::record::UpstreamReason;
 use crate::record::{LaunchParams, Step};
 
 /// A call the kernel made on the backend.
@@ -25,6 +27,8 @@ pub enum BackendCall {
     Unreserve(Option<String>),
     /// `launch`.
     Launch(SessionId, InstanceNo),
+    /// The custodian's `credential.issue` (section 4.3).
+    Issue(SessionId, InstanceNo, CredentialProfile),
     /// `stop`.
     Stop(SessionId, InstanceNo),
     /// `recover`.
@@ -50,6 +54,18 @@ pub struct FakeScript {
     pub cleanup_fails: bool,
     /// What the self-test reports as unbound.
     pub unbound: Vec<String>,
+    /// The custodian's enrolled credentials, by label (section 4.3).
+    pub accounts: BTreeMap<String, Account>,
+    /// If set, every `credential.issue` fails with it.
+    pub issue_fails: Option<IssueError>,
+    /// If set, issued blocks carry this kind, whatever is enrolled.
+    pub issue_kind: Option<String>,
+    /// If set, issued blocks are for this profile, whatever was asked.
+    pub issue_profile: Option<CredentialProfile>,
+    /// If set, issued blocks carry this expiry, whatever is enrolled.
+    pub issue_expiry: Option<u64>,
+    /// `account.status` cannot reach the custodian.
+    pub status_fails: bool,
 }
 
 impl Default for FakeScript {
@@ -60,6 +76,12 @@ impl Default for FakeScript {
             recover: ContainOutcome::Quiesced,
             cleanup_fails: false,
             unbound: Vec::new(),
+            accounts: BTreeMap::new(),
+            issue_fails: None,
+            issue_kind: None,
+            issue_profile: None,
+            issue_expiry: None,
+            status_fails: false,
         }
     }
 }
@@ -69,6 +91,23 @@ struct Inner {
     script: FakeScript,
     calls: Vec<BackendCall>,
     next_port: u32,
+    handed: Vec<(SessionId, InstanceNo, Vec<CredentialBlock>)>,
+    before_issue: IssueHook,
+}
+
+/// A test's one-shot action, run as the next `credential.issue` is answered:
+/// for example, arming a storage fault for the step that records it.
+#[derive(Default)]
+struct IssueHook(Option<Box<dyn FnOnce() + Send>>);
+
+impl std::fmt::Debug for IssueHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "IssueHook(armed)"
+        } else {
+            "IssueHook(none)"
+        })
+    }
 }
 
 /// The test's handle on a [`FakeBackend`]: script it and read its calls.
@@ -93,6 +132,75 @@ impl FakeHandle {
     /// Forget the calls so far.
     pub fn clear(&self) {
         self.inner().calls.clear();
+    }
+
+    /// The credential blocks handed to each launch, in order.
+    pub fn handed(&self) -> Vec<(SessionId, InstanceNo, Vec<CredentialBlock>)> {
+        self.inner().handed.clone()
+    }
+
+    /// Run `f` once, as the next `credential.issue` is answered.
+    pub fn before_next_issue(&self, f: impl FnOnce() + Send + 'static) {
+        self.inner().before_issue = IssueHook(Some(Box::new(f)));
+    }
+
+    /// A custodian answering from this handle's script, logging its issues
+    /// among the backend's calls.
+    pub fn custodian(&self) -> FakeCustodian {
+        FakeCustodian(self.clone())
+    }
+}
+
+/// A custodian that answers from a [`FakeScript`]. A block's value is a
+/// fixed test string, never a real credential.
+#[derive(Debug, Clone)]
+pub struct FakeCustodian(FakeHandle);
+
+impl Custodian for FakeCustodian {
+    fn status(&mut self, label: &str) -> Result<Account, StatusError> {
+        let i = self.0.inner();
+        if i.script.status_fails {
+            return Err(StatusError("helper did not answer".into()));
+        }
+        Ok(i.script
+            .accounts
+            .get(label)
+            .cloned()
+            .unwrap_or_else(Account::not_enrolled))
+    }
+
+    fn issue(&mut self, request: &IssueRequest) -> Result<CredentialBlock, IssueError> {
+        // Run outside the lock: the hook may touch anything but this fake.
+        let hook = self.0.inner().before_issue.0.take();
+        if let Some(f) = hook {
+            f();
+        }
+        let mut i = self.0.inner();
+        i.calls.push(BackendCall::Issue(
+            request.session,
+            request.instance,
+            request.profile,
+        ));
+        if let Some(e) = &i.script.issue_fails {
+            return Err(e.clone());
+        }
+        let Some(a) = i.script.accounts.get(&request.label) else {
+            return Err(IssueError::Refused(UpstreamReason::CredentialRefused));
+        };
+        if a.state != AccountState::Usable {
+            return Err(IssueError::Refused(UpstreamReason::CredentialExpired));
+        }
+        Ok(CredentialBlock {
+            profile: i.script.issue_profile.unwrap_or(request.profile),
+            kind: i
+                .script
+                .issue_kind
+                .clone()
+                .unwrap_or_else(|| a.kind.clone()),
+            expiry: i.script.issue_expiry.or(a.expiry),
+            metadata: BTreeMap::new(),
+            value: Secret::new(format!("fake-value-{}", request.label)),
+        })
     }
 }
 
@@ -159,8 +267,16 @@ impl Backend for FakeBackend {
         self.log(BackendCall::Unreserve(params.reservation.clone()));
     }
 
-    fn launch(&mut self, session: SessionId, instance: InstanceNo, _: &LaunchParams) {
-        self.log(BackendCall::Launch(session, instance));
+    fn launch(
+        &mut self,
+        session: SessionId,
+        instance: InstanceNo,
+        _: &LaunchParams,
+        credentials: &[CredentialBlock],
+    ) {
+        let mut i = self.0.inner();
+        i.calls.push(BackendCall::Launch(session, instance));
+        i.handed.push((session, instance, credentials.to_vec()));
     }
 
     fn stop(&mut self, session: SessionId, instance: InstanceNo) {
@@ -195,7 +311,11 @@ impl Backend for FakeBackend {
     }
 }
 
-type Recorded = (Vec<(Position, Step)>, Vec<Vec<SessionId>>);
+type Recorded = (
+    Vec<(Position, Step)>,
+    Vec<Vec<SessionId>>,
+    Vec<(Position, Step)>,
+);
 
 /// An observer that keeps every durable step.
 #[derive(Debug, Clone, Default)]
@@ -210,6 +330,11 @@ impl Recorder {
     /// Every fail-stop notice.
     pub fn storage_failures(&self) -> Vec<Vec<SessionId>> {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).1.clone()
+    }
+
+    /// Every step a start replayed, in order.
+    pub fn replayed(&self) -> Vec<(Position, Step)> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).2.clone()
     }
 }
 
@@ -228,6 +353,14 @@ impl StepObserver for Recorder {
             .unwrap_or_else(|p| p.into_inner())
             .1
             .push(sessions.to_vec());
+    }
+
+    fn replayed(&mut self, position: Position, step: &Step) {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .2
+            .push((position, step.clone()));
     }
 }
 

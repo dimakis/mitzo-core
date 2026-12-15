@@ -321,6 +321,9 @@ pub enum StopCause {
     /// Row T4 (revision 20): a cancel with a native operation in flight, on
     /// a harness whose manifest declares `interrupt_stops_tools` off.
     InterruptCannotStop,
+    /// Row S3 (revision 21, section 4.3): the custodian issued no
+    /// credential for the launch, so nothing reached the relay.
+    CredentialUnavailable,
 }
 
 /// Why a session is unavailable (row S6; section 3.12's closed list,
@@ -434,6 +437,10 @@ pub enum Record {
         /// pending launch configuration, which this record empties.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launched: Option<LaunchStart>,
+        /// Revision 21 (section 3.5): the owner's grants from `serves` on
+        /// the open. Instance 1 only, and only on the owner's open.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        serves: Vec<crate::serve::ServeEntry>,
     },
     /// Row S2: the instance answered `initialize`.
     #[serde(rename = "session.open")]
@@ -535,6 +542,20 @@ pub enum Record {
         /// The new policy revision.
         policy: PolicyRevision,
     },
+    /// Revision 21 (section 3.5): the owner set both of a name's grants in
+    /// a session, by `session.serve`, or a start converted revision 20's
+    /// configured list into this record. A session event.
+    #[serde(rename = "session.served")]
+    SessionServed {
+        /// The session.
+        session: SessionId,
+        /// The configured name.
+        name: ProviderName,
+        /// The `deliver` grant.
+        deliver: bool,
+        /// The `restart` grant.
+        restart: bool,
+    },
     /// A change to the grant's named-tool overrides (section 3.11).
     #[serde(rename = "session.overrides_changed")]
     OverridesChanged {
@@ -574,6 +595,32 @@ pub enum Record {
         /// Its unit.
         unit: Unit,
     },
+    /// Section 4.3 (revision 21): the custodian issued a credential for a
+    /// launch's relay; the client event `relay.credential_issued`, in the
+    /// Budget group. Never the value or a digest of it. Durable **before**
+    /// the block is passed to the relay. The first issue for each profile
+    /// of a launch is paid by the launch's allowance.
+    #[serde(rename = "relay.credential_issued")]
+    CredentialIssued {
+        /// The session.
+        session: SessionId,
+        /// The launch the block is for.
+        instance: InstanceNo,
+        /// The enrolled credential, by its label.
+        label: String,
+        /// Its kind; the event's `kind` (`kind` is this log's record tag,
+        /// as for `op_kind`).
+        credential_kind: String,
+        /// The profile the block is for.
+        profile: crate::ports::CredentialProfile,
+        /// When it expires, in the kernel's milliseconds, if it does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expiry: Option<u64>,
+        /// Whether it is a re-enrolment: a second issue for the same launch
+        /// (`github-app-token` only).
+        reenrolment: bool,
+    },
+
     /// Row B1 and step R1: a session's written budget count, with the day's
     /// count as of the same step; the client event `budget.count`. Row B1
     /// writes one when the session's or the day's count reaches a multiple
@@ -609,6 +656,11 @@ pub enum Record {
         /// Its unit.
         unit: Unit,
     },
+    /// Revision 21 (section 3.5): revision 20's configured session list was
+    /// converted into `session.served` records, once; no later start
+    /// converts it again. Kernel-internal: not a client event.
+    #[serde(rename = "serve.list_converted")]
+    ServeListConverted {},
     /// Section 3.10: the new generation's first record, and an
     /// installation event (section 3.12): the chain from the old generation.
     #[serde(rename = "store.rotated")]
@@ -1219,6 +1271,8 @@ impl PendingLaunch {
 pub enum Method {
     /// `session.open`.
     SessionOpen,
+    /// Revision 21: `session.serve`.
+    Serve,
     /// A mode change.
     SetMode,
     /// A change to the named-tool overrides.
@@ -1273,6 +1327,7 @@ impl Record {
             | BudgetCap { .. }
             | BudgetDay { .. }
             | BudgetDayCount { .. }
+            | ServeListConverted {}
             | StoreRotated { .. }
             | CarriedEpoch { .. }
             | CarriedBudget { .. }
@@ -1295,9 +1350,11 @@ impl Record {
             | RestartRequested { session, .. }
             | ContentSeed { session, .. }
             | ModeChanged { session, .. }
+            | SessionServed { session, .. }
             | OverridesChanged { session, .. }
             | GrantRevoked { session, .. }
             | BudgetSession { session, .. }
+            | CredentialIssued { session, .. }
             | BudgetRefused { session, .. }
             | UpstreamRefused { session, .. }
             | OpProposed { session, .. }

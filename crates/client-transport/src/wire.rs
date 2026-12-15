@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
-use mitzo_client_events::{After, Cursor, Filter, LoggedEvent, Name, Reader};
+use mitzo_client_events::{After, Cursor, Filter, LoggedEvent, Name, Position, Reader};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::ids::{ApprovalId, Digest, GeneralId, OpId, SessionId, TurnId};
@@ -875,6 +875,9 @@ codes!(
         UnknownSession = "unknown_session",
         /// The cursor is after the head.
         CursorAhead = "cursor_ahead",
+        /// The cursor is before the current log generation (kernel note
+        /// revision 21; decision E3).
+        HistoryRotated = "history_rotated",
         /// Too many subscriptions.
         Limit = "limit",
         /// The kernel could not read its log.
@@ -902,6 +905,13 @@ pub struct ReadRefusal {
         skip_serializing_if = "Option::is_none"
     )]
     pub head: Option<Cursor>,
+    /// The earliest cursor still served, exactly with `history_rotated`.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub first_cursor: Option<Position>,
 }
 
 impl ReadRefusal {
@@ -909,24 +919,52 @@ impl ReadRefusal {
     /// kernel's diagnostics and is not sent.
     pub fn from_hub(r: &mitzo_client_events::ReadRefusal) -> Self {
         use mitzo_client_events::ReadRefusal as H;
-        let (code, detail, head) = match r {
-            H::Invalid(why) => (ReadRefusalCode::Invalid, Some(why.clone()), None),
-            H::Forbidden => (ReadRefusalCode::Forbidden, None, None),
-            H::UnknownSession => (ReadRefusalCode::UnknownSession, None, None),
-            H::CursorAhead { head } => (ReadRefusalCode::CursorAhead, None, Some(*head)),
-            H::Limit => (ReadRefusalCode::Limit, None, None),
-            H::ReadFailed(_) => (ReadRefusalCode::ReadFailed, None, None),
-        };
-        Self { code, detail, head }
+        let mut out = Self::bare(match r {
+            H::Invalid(_) => ReadRefusalCode::Invalid,
+            H::Forbidden => ReadRefusalCode::Forbidden,
+            H::UnknownSession => ReadRefusalCode::UnknownSession,
+            H::CursorAhead { .. } => ReadRefusalCode::CursorAhead,
+            H::HistoryRotated { .. } => ReadRefusalCode::HistoryRotated,
+            H::Limit => ReadRefusalCode::Limit,
+            H::ReadFailed(_) => ReadRefusalCode::ReadFailed,
+        });
+        match r {
+            H::Invalid(why) => out.detail = Some(why.clone()),
+            H::CursorAhead { head } => out.head = Some(*head),
+            H::HistoryRotated { first_cursor } => out.first_cursor = Some(*first_cursor),
+            _ => {}
+        }
+        out
     }
 
     /// `invalid`, with why.
     pub fn invalid(why: impl Into<String>) -> Self {
         Self {
-            code: ReadRefusalCode::Invalid,
             detail: Some(why.into()),
-            head: None,
+            ..Self::bare(ReadRefusalCode::Invalid)
         }
+    }
+
+    fn bare(code: ReadRefusalCode) -> Self {
+        Self {
+            code,
+            detail: None,
+            head: None,
+            first_cursor: None,
+        }
+    }
+
+    /// The rules the schema states between members, which decoding alone
+    /// does not enforce: `head` is present exactly with `cursor_ahead`, and
+    /// `first_cursor` exactly with `history_rotated`.
+    pub fn check(&self) -> Result<(), &'static str> {
+        if (self.code == ReadRefusalCode::CursorAhead) != self.head.is_some() {
+            return Err("head is present exactly with cursor_ahead");
+        }
+        if (self.code == ReadRefusalCode::HistoryRotated) != self.first_cursor.is_some() {
+            return Err("first_cursor is present exactly with history_rotated");
+        }
+        Ok(())
     }
 }
 

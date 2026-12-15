@@ -63,9 +63,13 @@ fn kernel_commands() -> Vec<K> {
         write_roots: ["/w".to_owned()].into(),
     };
     let all = vec![
+        // `serves` (kernel note r21, section 3.5) is left empty, so it is not
+        // encoded: the client schema does not carry it yet (see
+        // `on_the_wire`).
         K::SessionOpen {
             config,
             opened_for: Some(op),
+            serves: Vec::new(),
         },
         K::SetMode {
             session: s,
@@ -167,20 +171,32 @@ fn on_the_wire(c: &K) -> bool {
         // r20 names no command for a rotation, and the kernel marks it a
         // question for r21, so the client wire does not carry it yet.
         K::Rotate {} => false,
+        // Kernel note r21's `session.serve` (section 3.5), with `serves` on
+        // `session.open`: the kernel admits them; the client schema adds them
+        // in its own reviewed change (schemas are a protected path).
+        K::Serve { .. } => false,
     }
 }
 
 #[test]
 fn kernel_only_commands_are_not_on_the_wire() {
-    let k = serde_json::to_value(K::Rotate {}).unwrap();
-    let method = k["method"].as_str().unwrap();
-    assert!(!on_the_wire(&K::Rotate {}));
-    assert!(!Command::METHODS.contains(&method));
-    let cmd = schema("command.schema.json");
-    assert!(
-        defs(&cmd).get(method).is_none(),
-        "{method} is in the schema now: move it to on_the_wire's true arm"
-    );
+    let serve = K::Serve {
+        session: KSession(1),
+        name: mitzo_kernel::ids::ProviderName::new("x"),
+        deliver: true,
+        restart: false,
+    };
+    for c in [K::Rotate {}, serve] {
+        let k = serde_json::to_value(&c).unwrap();
+        let method = k["method"].as_str().unwrap();
+        assert!(!on_the_wire(&c));
+        assert!(!Command::METHODS.contains(&method));
+        let cmd = schema("command.schema.json");
+        assert!(
+            defs(&cmd).get(method).is_none(),
+            "{method} is in the schema now: move it to on_the_wire's true arm"
+        );
+    }
 }
 
 /// The same commands in this crate's wire types.
@@ -504,6 +520,44 @@ fn the_schema_samples_decode_as_the_schema_says() {
         let refused = match serde_json::from_value::<AuthenticateParams>(params.clone()) {
             Err(_) => true,
             Ok(p) => !p.check(),
+        };
+        assert!(refused, "refused sample accepted ({}): {params}", s["why"]);
+    }
+
+    let refusals = schema("examples/read-refusals.json");
+    let valid = refusals["valid"].as_array().unwrap();
+    let mut codes = BTreeSet::new();
+    let mut members = BTreeSet::new();
+    for s in valid {
+        members.extend(keys(s));
+        let r: mitzo_client_transport::wire::ReadRefusal = serde_json::from_value(s.clone())
+            .unwrap_or_else(|e| panic!("accepted sample refused: {e}: {s}"));
+        r.check()
+            .unwrap_or_else(|e| panic!("accepted sample refused: {e}: {s}"));
+        assert_eq!(&serde_json::to_value(&r).unwrap(), s, "round trip");
+        codes.insert(s["code"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        codes,
+        ReadRefusalCode::CODES
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect(),
+        "a sample of every read refusal code"
+    );
+    let methods = schema("event-methods.schema.json");
+    assert_eq!(
+        members,
+        keys(&defs(&methods)["refusal"]["properties"]),
+        "the samples use every member the schema names"
+    );
+    for s in refusals["invalid"].as_array().unwrap() {
+        let params = &s["params"];
+        let refused = match serde_json::from_value::<mitzo_client_transport::wire::ReadRefusal>(
+            params.clone(),
+        ) {
+            Err(_) => true,
+            Ok(r) => r.check().is_err(),
         };
         assert!(refused, "refused sample accepted ({}): {params}", s["why"]);
     }
