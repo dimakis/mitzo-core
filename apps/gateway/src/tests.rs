@@ -490,6 +490,56 @@ async fn a_request_from_another_origin_is_refused() {
     assert!(rig.service.received().is_empty());
 }
 
+/// Over HTTP/2 (a phone's browser over TLS) a request has no `Host` header:
+/// its authority is in the URI. A browser's POST from the gateway's own
+/// origin is accepted, and one from another origin refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_http2_request_is_judged_by_its_authority() {
+    let rig = Rig::new();
+    let h2 = |uri: &str, origin: &str, cookie: Option<&str>, body: Value| {
+        let mut req = post(uri, cookie, body);
+        assert!(req.headers().get(header::HOST).is_none());
+        req.headers_mut()
+            .insert(header::ORIGIN, origin.parse().unwrap());
+        req
+    };
+    let sign_in = json!({"passphrase": PASSPHRASE, "device": "phone"});
+    let (s, h, _) = rig
+        .call(h2(
+            "https://gateway.example:8443/api/sign-in",
+            "https://gateway.example:8443",
+            None,
+            sign_in,
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let cookie = h[header::SET_COOKIE].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    let cmd = serde_json::to_value(close_cmd("c1", 1)).unwrap();
+    let (s, _, b) = rig
+        .call(h2(
+            "https://gateway.example:8443/api/command",
+            "https://gateway.example:8443",
+            Some(&cookie),
+            cmd.clone(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, _, b) = rig
+        .call(h2(
+            "https://gateway.example:8443/api/command",
+            "https://elsewhere.example",
+            Some(&cookie),
+            cmd,
+        ))
+        .await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_origin")
+    );
+    assert_eq!(rig.service.received().len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_wrong_kernel_credential_refuses_every_command() {
     // A service's credential presented as the owner's.
