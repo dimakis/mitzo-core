@@ -1,0 +1,18 @@
+[package]
+name = "mitzo-claude-driver"
+description = "The kernel's Claude Code driver: one worker per harness instance, mapping the kernel's harness actions and adapter events to and from the admitted Claude Code seam"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The seam the admission suites admit is the seam that runs sessions.
+mitzo-admission = { path = "../admission" }
+mitzo-harness = { path = "../harness" }
+mitzo-kernel = { path = "../kernel" }
+serde_json = "1"
