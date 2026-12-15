@@ -960,7 +960,9 @@ impl ReadRefusal {
         }
     }
 
-    fn bare(code: ReadRefusalCode) -> Self {
+    /// A refusal with only its code: for `forbidden`, `unknown_session` and
+    /// `read_failed`, which carry nothing more.
+    pub fn bare(code: ReadRefusalCode) -> Self {
         Self {
             code,
             detail: None,

@@ -39,6 +39,7 @@ use serde_json::{Value, json};
 use crate::frame::{self, Line};
 use crate::ids::GeneralId;
 use crate::rpc::{self, BadRequest, Request, RequestId};
+use crate::state::{StateRequest, StateResult};
 use crate::wire::{
     AuthenticateParams, AuthenticateResult, CallerName, CallerRefusal, CallerRefusalCode,
     CommandParams, CommandRefusal, CommandRefusalCode, CommandResult, EndReason, EventBatch,
@@ -80,6 +81,13 @@ pub trait Service: Send + Sync + 'static {
         caller: &CallerName,
         params: CommandParams,
     ) -> Result<CommandResult, CommandRefusal>;
+
+    /// Answers a current-state read (kernel note revision 21, section
+    /// 3.12) under the read rules. The result's cursor is an event the log
+    /// holds, at or before the step the answer was computed at, so a
+    /// subscription after it misses nothing.
+    fn state(&self, caller: &CallerName, request: StateRequest)
+    -> Result<StateResult, ReadRefusal>;
 }
 
 /// An unexpected failure, for the kernel's diagnostics. Carries no content
@@ -642,7 +650,14 @@ fn dispatch(
             }
             rpc::result(rid, to_value(&UnsubscribeResult {}))
         }
-        other => command_refusal(rid, invalid(format!("unknown method {other:?}"))),
+        other => match StateRequest::decode(other, req.params) {
+            Some(Ok(request)) => match inner.service.state(&caller, request) {
+                Ok(result) => rpc::result(rid, result.to_value()),
+                Err(r) => read_refusal(rid, r),
+            },
+            Some(Err(why)) => read_refusal(rid, ReadRefusal::invalid(why)),
+            None => command_refusal(rid, invalid(format!("unknown method {other:?}"))),
+        },
     })
 }
 
