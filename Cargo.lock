@@ -702,6 +702,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-kerneld"
+version = "0.0.0"
+dependencies = [
+ "mitzo-client-events",
+ "mitzo-client-transport",
+ "mitzo-journal",
+ "mitzo-kernel",
+ "ring",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+]
+
+[[package]]
 name = "mitzo-protocol-support"
 version = "0.0.0"
 dependencies = [

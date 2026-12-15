@@ -73,6 +73,10 @@ crates/
   client-transport/   the client wire v1 over one Unix socket: line-framed
                       JSON-RPC 2.0, caller authentication, commands with
                       receipts, event read and subscribe; server and client
+  kerneld/            the kernel as a service: its log on disk, a clock,
+                      callers' credentials made at the machine, the client
+                      transport, the records-to-events mapping, a launchd
+                      definition (no session launcher yet)
 apps/                 the application on the kernel; it may depend on crates/,
                       never the reverse (a test enforces it)
   gateway/            device sign-in, commands forwarded unchanged under the
