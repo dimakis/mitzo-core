@@ -44,6 +44,11 @@ crates/
   session-harness/    runs one program as a contained session: gated launch,
                       relay in front of a stub provider, bounded output,
                       always-quiesced end (used by tests and the Judge runner)
+  launcher/           the kernel's Backend port on macOS containment: the
+                      real start-up self-test, relay ports reserved outside
+                      the quarantine, one relay per launch, gated launch,
+                      recovery and quiesced ends, reported off the kernel's
+                      thread
   protocol-support/   shared parts of the harness codecs: tolerant tagged
                       unions, open string sets, the one decode error, checked
                       wire lines, and fixture support for their tests

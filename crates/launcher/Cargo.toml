@@ -1,0 +1,30 @@
+[package]
+name = "mitzo-launcher"
+description = "The kernel's session launcher on macOS: the Backend port on mitzo-containment, with one relay per session on the kernel's reserved port"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mitzo-containment = { path = "../containment" }
+mitzo-kernel = { path = "../kernel" }
+mitzo-relay = { path = "../relay" }
+
+[dev-dependencies]
+libc = "0.2"
+mitzo-session-harness = { path = "../session-harness" }
+tempfile = "3"
+
+# Seatbelt integration tests: they apply real profiles and run the real
+# containment self-test, so they need an unsandboxed macOS process. Like the
+# containment suite, they skip outside macOS and fail, rather than skip, under
+# CI. See tests/contained.rs.
+[[test]]
+name = "contained"
+path = "tests/contained.rs"
+harness = false
