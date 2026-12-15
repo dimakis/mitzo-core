@@ -125,6 +125,47 @@ impl ClaudeSeam {
         seam
     }
 
+    /// Starts a turn with an input whose frames the kernel has already
+    /// rendered (kernel-v1 section 2, "Turn ID": it renders from its
+    /// recorded identifier, so a replay writes the same bytes). Written as
+    /// [`Command::Prompt`]'s frames are: one user message, one text block
+    /// per frame, under the input's own `uuid`.
+    pub fn prompt_rendered(
+        &mut self,
+        input: InputId,
+        frames: Vec<String>,
+    ) -> Result<(), SendError> {
+        let content = blocks(&input, frames)?;
+        self.wait_ready()?;
+        let uuid = self.uuid_for(&input)?;
+        self.adapter
+            .submit(UserContent {
+                content,
+                uuid: Some(uuid),
+            })
+            .map_err(map_err)?;
+        self.prompt = Some(input);
+        Ok(())
+    }
+
+    /// Delivers an already rendered input into the running turn, written as
+    /// [`Command::Steer`]'s frames are. Refused [`SendError::NoTurnRunning`],
+    /// with nothing written, when no turn is running here.
+    pub fn steer_rendered(&mut self, input: InputId, frames: Vec<String>) -> Result<(), SendError> {
+        if self.prompt.is_none() {
+            return Err(SendError::NoTurnRunning);
+        }
+        let content = blocks(&input, frames)?;
+        let uuid = self.uuid_for(&input)?;
+        self.adapter
+            .steer(UserContent {
+                content,
+                uuid: Some(uuid),
+            })
+            .map(drop)
+            .map_err(map_err)
+    }
+
     fn uuid_for(&mut self, input: &InputId) -> Result<String, SendError> {
         if self.uuid_of.contains_key(input) {
             return Err(SendError::Violated(format!(
@@ -462,12 +503,21 @@ fn map_err(e: mitzo_claude_adapter::CommandError) -> SendError {
     }
 }
 
-/// An input's parts as one user message: one text block for each frame
-/// [`mitzo_harness::frame::render`] makes, delimited by the input's
-/// identifier, in order and with nothing between.
-fn framed(input: &InputId, parts: &[InputPart]) -> Result<MessageContent, SendError> {
-    let frames = mitzo_harness::frame::render(input, parts)
-        .map_err(|e| SendError::InvalidInput(format!("input {input} cannot be framed: {e}")))?;
+/// An input's parts as the frames [`mitzo_harness::frame::render`] makes,
+/// delimited by the input's identifier.
+fn framed(input: &InputId, parts: &[InputPart]) -> Result<Vec<String>, SendError> {
+    mitzo_harness::frame::render(input, parts)
+        .map_err(|e| SendError::InvalidInput(format!("input {input} cannot be framed: {e}")))
+}
+
+/// Rendered frames as one user message: one text block for each frame, in
+/// order and with nothing between. An input has at least one frame.
+fn blocks(input: &InputId, frames: Vec<String>) -> Result<MessageContent, SendError> {
+    if frames.is_empty() {
+        return Err(SendError::InvalidInput(format!(
+            "input {input} has no frames"
+        )));
+    }
     Ok(MessageContent::Blocks(
         frames
             .into_iter()
@@ -505,31 +555,15 @@ impl HarnessAdapter for ClaudeSeam {
     fn send(&mut self, command: Command) -> Result<(), SendError> {
         match command {
             Command::Prompt { input, parts } => {
-                let content = framed(&input, &parts)?;
-                self.wait_ready()?;
-                let uuid = self.uuid_for(&input)?;
-                self.adapter
-                    .submit(UserContent {
-                        content,
-                        uuid: Some(uuid),
-                    })
-                    .map_err(map_err)?;
-                self.prompt = Some(input);
-                Ok(())
+                let frames = framed(&input, &parts)?;
+                self.prompt_rendered(input, frames)
             }
             Command::Steer { input, turn, parts } => {
                 if self.prompt.as_ref() != Some(&turn) {
                     return Err(SendError::NoTurnRunning);
                 }
-                let content = framed(&input, &parts)?;
-                let uuid = self.uuid_for(&input)?;
-                self.adapter
-                    .steer(UserContent {
-                        content,
-                        uuid: Some(uuid),
-                    })
-                    .map(drop)
-                    .map_err(map_err)
+                let frames = framed(&input, &parts)?;
+                self.steer_rendered(input, frames)
             }
             Command::Interrupt { turn } => {
                 if self.prompt.as_ref() != Some(&turn) {
