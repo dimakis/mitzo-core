@@ -152,7 +152,9 @@ jobs:
           persist-credentials: false
 
       - name: No Actions cache anywhere
-        run: bash .github/scripts/check-workflow-policy.sh .github/workflows
+        run: |
+          bash .github/scripts/check-workflow-policy.sh .github/workflows
+          bash .github/scripts/test-check-workflow-policy.sh
 
       - name: Install PyYAML
         run: |
