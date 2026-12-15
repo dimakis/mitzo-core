@@ -29,6 +29,12 @@ name: Judge
 #   processes and none of its environment. The judge's runner is built, and
 #   the verdict computed, outside the sandbox. judge/run.sh runs the
 #   containment self-test first and refuses to judge if it fails.
+# - Outside the sandbox the candidate is only data, read by the judge's own
+#   code (judge/inputs.py): no symlink out of it is followed, its toolchain is
+#   checked before it is installed, only crates.io dependencies are accepted
+#   and they are downloaded from the crates.io CDN at public addresses only,
+#   and everything it prints is shown inert, so it cannot issue workflow
+#   commands.
 #
 # Platform. The judging is host-neutral (the kernel is pure logic) and the
 # containment is a Linux sandbox, so the judge job runs on Linux.
@@ -127,17 +133,28 @@ jobs:
       - name: Install the judge's sandbox
         run: bash trusted/.github/scripts/prepare-judge-sandbox.sh
 
-      - name: Install the candidate's pinned toolchain
-        working-directory: candidate
-        run: rustup toolchain install
+      # The candidate's toolchain is not installed here: judge/run.sh checks
+      # its channel against the judge's policy first, then installs it by name.
 
       # Run from the trusted checkout, so a pull request cannot edit or skip it.
-      # Installed before any candidate code runs.
+      # Installed before any candidate code runs. The check reads a read-only
+      # snapshot of the candidate, which refuses any symlink out of it, so no
+      # host file is read; its output can quote the candidate's workflows, so
+      # it is shown inert (no workflow commands).
       - name: Check the candidate's status writers
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet "pyyaml==6.0.2"
-          "$RUNNER_TEMP/venv/bin/python" trusted/.github/scripts/check-status-writers.py candidate
+          snapshot="$RUNNER_TEMP/status-writers-candidate"
+          log="$RUNNER_TEMP/status-writers.log"
+          rc=0
+          {
+            python3 -I trusted/judge/inputs.py snapshot candidate "$snapshot" &&
+              "$RUNNER_TEMP/venv/bin/python" trusted/.github/scripts/check-status-writers.py "$snapshot"
+          } >"$log" 2>&1 </dev/null || rc=$?
+          python3 -I trusted/judge/inputs.py render "the status-writer check" "$log"
+          chmod -R u+w "$snapshot" && rm -rf "$snapshot"
+          exit "$rc"
 
       - name: Run the judge
         run: bash judge-src/judge/run.sh "$GITHUB_WORKSPACE/candidate"

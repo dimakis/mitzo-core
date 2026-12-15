@@ -103,6 +103,31 @@ jobs:
       - name: Judge entry point
         run: bash .github/scripts/test-judge-run.sh
 
+  # The judge entry-point test above prints, for real, the judge's output for
+  # a candidate that emits workflow commands, plus controls, and plants a
+  # host-only secret. Only the finished job's log and annotations show what
+  # the runner did with that, so they are checked here.
+  judge-log:
+    name: Judge log
+    needs: rust-linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: No candidate output became a workflow command, and no host secret reached the log
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: bash .github/scripts/check-judge-log.sh "$REPO" "$RUN_ID" "$RUN_ATTEMPT" "Rust (ubuntu-latest)"
+
   rust-macos:
     # Version 1 runs on macOS only, so macOS is the platform that matters.
     name: Rust (macos-latest)
@@ -233,7 +258,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [rust-linux, rust-macos, workflow-policy, public-safety, secret-scan]
+    needs: [rust-linux, judge-log, rust-macos, workflow-policy, public-safety, secret-scan]
     runs-on: ubuntu-latest
     steps:
       # A draft fails here on purpose. That keeps it from satisfying `CI`, and,

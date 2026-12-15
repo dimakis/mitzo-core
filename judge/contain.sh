@@ -3,26 +3,37 @@
 #
 # contain SCRATCH WORKDIR [READ_ONLY_PATH...] -- COMMAND...
 #   Runs COMMAND in WORKDIR inside a bubblewrap sandbox on Linux:
-#   - the root is empty. Only the system's programs and libraries (/usr and
-#     the /bin, /sbin and /lib links into it), /etc, the Rust toolchain
-#     (contain_roots) and each READ_ONLY_PATH are mounted, all read-only.
-#     Nothing else is there: no /run, /var, /tmp, /sys or home directory, so
-#     no host Unix socket (the Docker socket among them) can be reached. A
-#     read-only mount does not stop connect() on a socket, so the mounted roots
-#     must hold none; the self-test checks that;
-#   - SCRATCH is the only writable path (HOME and TMPDIR point into it);
+#   - the root is a fresh tmpfs, remounted read-only once the mounts below are
+#     in place, so neither it nor the parent directories bubblewrap creates for
+#     the mounts can be written. Only the system's programs and libraries
+#     (/usr and the /bin, /sbin and /lib links into it), the few /etc entries
+#     a build needs (contain_etc), the Rust toolchain (contain_roots) and each
+#     READ_ONLY_PATH are mounted, all read-only. Nothing else is there: no
+#     /run, /var, /tmp, /sys, /home or the rest of /etc, so no host Unix
+#     socket (the Docker socket among them) can be reached. A read-only mount
+#     does not stop connect() on a socket or a write to a FIFO, so the mounted
+#     roots must hold neither; the self-test checks that;
+#   - SCRATCH is the only writable directory (HOME and TMPDIR point into it).
+#     The other writable mounts are explicit and bounded: /proc (the
+#     sandbox's own processes; /proc/sys is read-only) and /dev/pts (a private
+#     pseudo-terminal instance). /dev itself, /dev/shm included, is read-only;
 #   - no network: only a loopback interface in a new network namespace, which
 #     also isolates abstract Unix sockets;
 #   - new user, PID, IPC, UTS and cgroup namespaces: no process outside the
-#     sandbox can be seen or signalled, and no further user namespace can be
-#     created inside it, so the read-only mounts cannot be undone;
+#     sandbox can be seen, signalled or traced, every process in it dies with
+#     it, and no further user namespace can be created inside it, so the
+#     read-only mounts cannot be undone;
 #   - an empty environment apart from the variables set below, so no token or
-#     secret of the job reaches the code under test;
-#   - all capabilities dropped, a new session (no terminal injection), and the
-#     sandbox dies with its parent.
+#     secret of the job reaches the code under test, not even through another
+#     sandbox process's /proc/PID/environ; no file descriptor but standard
+#     input, output and error is inherited;
+#   - all capabilities dropped, no_new_privs (a setuid program gains nothing),
+#     a new session (no terminal injection), and the sandbox dies with its
+#     parent.
 #   WORKDIR must be SCRATCH or one of the READ_ONLY_PATHs. The exit status is
-#   COMMAND's. Everything outside the sandbox (building the judge's runner,
-#   running it, and computing the verdict) stays outside.
+#   COMMAND's. RUSTUP_TOOLCHAIN is passed in when CONTAIN_TOOLCHAIN is set.
+#   Everything outside the sandbox (building the judge's runner, running it,
+#   and computing the verdict) stays outside.
 #
 # contain_roots
 #   Prints the read-only roots every sandbox gets, one per line.
@@ -31,7 +42,18 @@
 #   Succeeds when bubblewrap is installed and can create the sandbox here.
 
 contain_roots() {
-  printf '%s\n' /usr /etc "${RUSTUP_HOME:-$HOME/.rustup}" "${CARGO_HOME:-$HOME/.cargo}/bin"
+  printf '%s\n' /usr "${RUSTUP_HOME:-$HOME/.rustup}" "${CARGO_HOME:-$HOME/.cargo}/bin"
+  contain_etc
+}
+
+# The /etc entries a build needs: the C toolchain's alternatives links (cc is
+# /etc/alternatives/cc on Ubuntu), the dynamic loader's configuration, and the
+# user and group names. Nothing else of /etc is visible.
+contain_etc() {
+  local entry
+  for entry in alternatives ld.so.cache ld.so.conf ld.so.conf.d passwd group nsswitch.conf; do
+    printf '/etc/%s\n' "$entry"
+  done
 }
 
 contain() {
@@ -67,27 +89,48 @@ contain() {
     return 2
   fi
   mkdir -p "$scratch/home" "$scratch/tmp"
-  bwrap "${args[@]}" \
+  local -a env=(
+    --clearenv
+    --setenv PATH "$PATH"
+    --setenv HOME "$scratch/home"
+    --setenv TMPDIR "$scratch/tmp"
+    --setenv LANG C.UTF-8
+    --setenv RUSTUP_HOME "${RUSTUP_HOME:-$HOME/.rustup}"
+    --setenv RUSTUP_AUTO_INSTALL 0
+    --setenv CARGO_HOME "$scratch/cargo-home"
+    --setenv CARGO_TARGET_DIR "$scratch/target"
+    --setenv CARGO_NET_OFFLINE true
+  )
+  if [[ -n "${CONTAIN_TOOLCHAIN:-}" ]]; then
+    env+=(--setenv RUSTUP_TOOLCHAIN "$CONTAIN_TOOLCHAIN")
+  fi
+  # bubblewrap passes on every open file descriptor, so all but 0, 1 and 2
+  # are closed first. It is also started with an empty environment: its own
+  # processes, its init process (PID 1 in the sandbox) among them, keep their
+  # original environment block, which /proc/PID/environ shows, even after
+  # --clearenv. The sandbox's environment comes only from --setenv below.
+  python3 -I -c '
+import os, shutil, sys
+os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+path = shutil.which("bwrap")
+if path is None:
+    sys.exit("contain: bwrap is not installed")
+os.execve(path, ["bwrap"] + sys.argv[1:], {})
+' "${args[@]}" \
     --dev /dev \
+    --remount-ro /dev \
     --proc /proc \
     --bind "$scratch" "$scratch" \
+    --remount-ro / \
     --chdir "$workdir" \
-    --clearenv \
-    --setenv PATH "$PATH" \
-    --setenv HOME "$scratch/home" \
-    --setenv TMPDIR "$scratch/tmp" \
-    --setenv LANG C.UTF-8 \
-    --setenv RUSTUP_HOME "${RUSTUP_HOME:-$HOME/.rustup}" \
-    --setenv RUSTUP_AUTO_INSTALL 0 \
-    --setenv CARGO_HOME "$scratch/cargo-home" \
-    --setenv CARGO_TARGET_DIR "$scratch/target" \
-    --setenv CARGO_NET_OFFLINE true \
+    "${env[@]}" \
     -- "$@"
 }
 
 contain_available() {
   local probe rc=0
   command -v bwrap >/dev/null 2>&1 || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
   probe=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/judge-contain-probe.XXXXXX") || return 1
   contain "$probe" "$probe" -- true >/dev/null 2>&1 || rc=$?
   rm -rf "$probe"

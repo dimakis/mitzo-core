@@ -10,6 +10,8 @@ is a **protected path**: a change needs the owner's approval (see
 | `run.sh` | Entry point the Judge workflow calls with the candidate checkout. Builds the runner, checks the containment, builds the candidate contained, then runs the scenarios. |
 | `contain.sh` | The sandbox the candidate runs in (bubblewrap, Linux). |
 | `contain-selftest.sh` | Proves the sandbox holds on the machine it runs on. |
+| `contain-probe.py` | One containment probe, run inside and outside the sandbox by the self-test. |
+| `inputs.py` | The judge's trusted reader of candidate input: snapshot, toolchain and lockfile policy, crate download, inert output. |
 | `runner/` | The scenario runner (`mitzo-judge`), its own Rust workspace. See below. |
 | `table-rows.txt` | The transition-table row IDs scenarios may cite. Empty until the table is accepted. |
 | `scenarios/` | Conformance scenarios driven through the operation transition table. |
@@ -42,29 +44,54 @@ The Judge runs on Linux (`ubuntu-latest`): the judging is host-neutral, since
 the kernel is pure logic. The candidate runs on the same runner as the judge,
 but contained, so the code under test cannot change the verdict:
 
-- `contain.sh` builds a bubblewrap sandbox. Its root is empty apart from the
-  system's programs and libraries, `/etc`, the Rust toolchain and the
-  candidate, all read-only, and a writable scratch directory. So no judge file
-  and no host Unix socket (the Docker socket among them) is reachable: a
-  read-only mount does not stop `connect()`. There is no network, no process
-  outside the sandbox can be seen or signalled, no further user namespace can
-  be created, and the job's environment is not passed in. `run.sh` builds the
-  candidate in it. The judge's runner is built, and the verdict computed,
-  outside it. The Judge workflow also stops Docker before any candidate code.
-- `contain-selftest.sh` probes that sandbox on the machine it runs on. In the
-  build's own configuration it cannot see the judge's tree or the Docker
-  socket, or reach a Unix socket or loopback port the host listens on (positive
-  controls show both are reachable from outside), or a public address; and the
-  read-only roots hold no Unix socket. With the verdict, the judge's tree and
-  the job's GitHub command files mounted read-only, it can read them but cannot
-  change them. It never sees a secret from the environment or the judge's
-  processes. `run.sh` runs it before any candidate code and refuses to judge
-  (exit 5) if bubblewrap is missing or any probe fails; CI runs it on every
-  change.
-- The candidate's locked dependencies are fetched before the build by cargo,
-  run from an empty directory with the candidate's own toolchain channel, so
-  the candidate's cargo configuration is not read and none of its code runs
-  with the network. A failed fetch exits 6.
+- `contain.sh` builds a bubblewrap sandbox. Its root is a tmpfs remounted
+  read-only, holding only the system's programs and libraries, the few `/etc`
+  entries a build needs, the Rust toolchain and what the caller mounts, all
+  read-only, plus a writable scratch directory. `/dev` (with `/dev/shm`) is
+  read-only too; the only other writable mounts are the sandbox's own `/proc`
+  and a private `/dev/pts`. So no judge file and no host Unix socket (the
+  Docker socket among them) is reachable: a read-only mount does not stop
+  `connect()`. There is no network, no process outside the sandbox can be
+  seen, signalled or traced, every process in it dies with it, no further
+  user namespace can be created, no capability is held, and neither the job's
+  environment nor any of its open files is passed in. The Judge workflow also
+  stops Docker before any candidate code.
+- `contain-probe.py` and `contain-selftest.sh` prove that sandbox on the
+  machine it runs on. Each probe reports `allowed`, `denied ERRNO` or `error`,
+  and must match the expected result exactly, so a sandbox that failed to
+  start is never taken for a refusal; positive controls run the same probe
+  where it must succeed. Covered: environment (and `/proc/*/environ`),
+  inherited descriptors, signals, ptrace, process lifetime, user namespaces,
+  `setns`, remounts, capabilities and setuid, writes everywhere outside
+  scratch (the root, the parents bubblewrap creates, `/dev`, `/dev/shm`,
+  `/proc/sys`, `/etc`, `/usr`, the toolchain), the judge's tree, the verdict,
+  the GitHub command files, Unix, abstract, loopback and public network
+  reach, and a fail-closed scan of every mounted subtree for sockets, FIFOs
+  and devices. `run.sh` runs it before reading any candidate input and
+  refuses to judge (exit 5) if bubblewrap is missing or any probe fails; CI
+  runs it on every change.
+- Outside the sandbox the candidate is only data, read by `inputs.py`, the
+  judge's own code; no cargo or rustup command reads the candidate's files
+  there. It takes a read-only snapshot that refuses any absolute symlink or
+  any symlink leaving the candidate (workspace manifests, lockfile and cargo
+  configuration included), without reading or printing their targets. It
+  checks the toolchain channel (`stable`, or a release no older than the
+  policy's minimum) before `rustup` installs it by name. It accepts only
+  crates.io packages with checksums in `Cargo.lock`: git, path-like and other
+  registry sources are refused before any request. It downloads those crates
+  from the fixed crates.io CDN host over HTTPS, only to addresses checked to
+  be public (no loopback, private or link-local address), pinned to the
+  checked address, with no redirects followed, and checks their checksums. A
+  failed download exits 6; a refused input exits 2.
+- Unpacking the crates, resolving the workspace (its path packages must lie
+  inside the candidate) and building all run in the sandbox, offline, with the
+  snapshot and the unpacked crates read-only.
+- Everything an untrusted producer prints is captured, bounded and shown
+  inert: indented, inside a `::stop-commands::` block whose token is fresh and
+  exists only after the producer has exited. CI's `Judge log` job checks the
+  finished job's log and annotations: a candidate's annotations, masks, groups
+  and problem matchers take no effect (while controls do), and a host-only
+  secret the test plants never appears.
 - A future adapter that runs the kernel must start it through `contain` too.
 
 ## The runner
