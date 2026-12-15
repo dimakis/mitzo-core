@@ -352,7 +352,13 @@ mod mac {
     fn session(gate: &Path, harness: &Path) -> Outcome {
         let data = private_dir("kd")?;
         let logs = private_dir("kl")?;
-        let root = private_dir("kr")?;
+        // Not in /tmp: each session's directories are write roots under the
+        // launcher's root, and containment refuses a write root in a shared
+        // temporary directory. The user's own temporary directory is fine.
+        let root = tempfile::Builder::new()
+            .prefix("kr")
+            .tempdir()
+            .map_err(|e| e.to_string())?;
         let dir = data.path();
         let stderr = logs.path().join("kerneld.stderr");
 

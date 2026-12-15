@@ -395,6 +395,18 @@ pub fn prepare(s: &LauncherSection, data_dir: &Path) -> Result<Prepared, String>
             "launcher.root must be outside the data directory, which every session protects".into(),
         );
     }
+    // Each session's directories are write roots under the launcher's root,
+    // and containment refuses a write root in a shared temporary directory:
+    // say so at start, not as a failed self-test.
+    if let Some(shared) = mitzo_containment::profile::SHARED_TMP
+        .iter()
+        .find(|t| root.starts_with(t))
+    {
+        return Err(format!(
+            "launcher.root {} is in the shared temporary directory {shared}, where no session may write",
+            root.display()
+        ));
+    }
     check_digest(&s.harness.program, &s.harness.digest)?;
     let plan = plan(&s.harness)?;
     Ok(Prepared {
@@ -777,6 +789,13 @@ mod tests {
         assert!(refused.contains("outside"), "{refused}");
         let refused = prepare(&section, &link).unwrap_err();
         assert!(refused.contains("outside"), "{refused}");
+
+        // In a shared temporary directory, where containment lets no
+        // session write.
+        let mut in_tmp = section.clone();
+        in_tmp.root = PathBuf::from(mitzo_containment::profile::SHARED_TMP[0]).join("x-launcher");
+        let refused = prepare(&in_tmp, data.path()).unwrap_err();
+        assert!(refused.contains("shared temporary"), "{refused}");
     }
 
     #[test]
