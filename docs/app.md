@@ -569,8 +569,8 @@ the backend's operations.
 
 | Backend operation | What it does | What it never does |
 |---|---|---|
-| **Write** | Saves an entry, or a new revision of one, as a draft, with its provenance and its audience. A write carries a request ID and, for a revision, the revision it expects; a repeated write returns the same revision, and a stale one is refused as a conflict. | Accept anything. |
-| **Accept** | Makes a draft revision accepted knowledge. Only the owner's command makes this call, and only through the gateway (rule 5); the services process never does. The Markdown backend carries it out as a reviewed merge, so acceptance there is the same act as today. | Accept a revision that is no longer the latest draft of its entry. |
+| **Write** | Saves an entry, or a new revision of one, as a draft, with its provenance and its audience; or a draft of an entry's label record (below). A write carries a request ID and, for a revision, the revision it expects; a repeated write returns the same revision, and a stale one is refused as a conflict. | Accept anything. |
+| **Accept** | Makes a draft revision accepted knowledge. Only the owner's command makes this call, and only through the gateway (rule 5); the services process never does. The Markdown backend carries it out as a reviewed merge, so acceptance there is the same act as today. For a label draft it also writes the owner's accept to the backend's accept record (below). | Accept a revision that is no longer the latest draft of its entry. |
 | **Read** | Returns one entry at one revision, if the caller's audience allows it. | Return an entry above the caller's audience. |
 | **List** | Returns every accepted entry at or below the caller's audience, at one revision of the store, with a cursor to page. This is what builds the verified publication of section 3.7, one for each audience (below), and the publication's builder is the only caller that lists. | Skip an entry silently. A page it cannot read is an error. |
 | **Search** | Returns entries that match a query, each with its revision, an excerpt and a summary of its provenance, filtered by the caller's audience. The answer names the backend and the revision of the store it read. | Return an empty answer for a store it could not read. That is an error with a reason (rule 3). |
@@ -641,43 +641,67 @@ cited revision 20 before its copy existed.
     readable by the owner alone until its entries are labelled, and
     labelling them is part of moving the knowledge store to the new
     application (section 8.4).
-- **The existing entries are labelled once, before the switch.** Without
-  labels, the rule above makes every existing entry the owner's only, and
-  agents would lose all the knowledge they read today. So before the
-  switch, a one-time labelling pass gives every existing entry a default
-  audience:
+- **The existing entries are labelled before the switch, and again while
+  today's app runs.** Without labels, the rule above makes every existing
+  entry the owner's only, and agents would lose all the knowledge they
+  read today. So before the switch, a labelling pass gives every existing
+  entry a default audience:
   - *work*, the audience the owner gives to his work sessions and seats,
     above public and below the owner's only, for every entry,
   - *except* an entry in a part of the store that its own governance
     declares private, such as a career or a health area, which is
     labelled the owner's only.
 
-  The pass writes each label with the write operation, as a draft, and
-  records its provenance: that the labelling pass set it, by which of the
-  two rules, and when. Nothing it writes is accepted until the owner has
-  reviewed it; he can change any default before he accepts, as he accepts
-  any draft (rule 5). Until the pass has run and its labels are accepted,
-  an unlabelled entry stays the owner's only. The pass is a migration step
-  of the application, not a backend operation.
+  **An entry's label is its own record.** Each entry has one label
+  record, kept apart from the entry's file and with its own revisions.
+  Write saves a label draft as it saves an entry's: with the label
+  revision it expects and a request ID, so a repeated write returns the
+  same draft and a stale one is refused as a conflict. Accept accepts the
+  latest label draft of an entry, as it does an entry's. A label draft
+  names the entry, not one of the entry's revisions, so a change to the
+  entry's text does not make it stale.
+
+  The pass writes each label that way, as a draft, and records its
+  provenance: that the labelling pass set it, by which of the two rules,
+  and when. Its request ID is made from the entry and the rule, so
+  running it again repeats a waiting draft instead of adding one. Nothing
+  it writes is accepted until the owner has reviewed it; he can change any
+  default before he accepts (rule 5). Until the pass has run and its
+  labels are accepted, an unlabelled entry stays the owner's only. The
+  pass is a migration step of the application, not a backend operation.
+
+  **A label counts only when the owner accepted it through the gateway.**
+  A label decides who may read an entry, so the rule that anything on the
+  accepted branch is accepted, whoever merged it, does not apply to
+  labels. Accept, for a label, writes the owner's accept (the entry, the
+  audience and the label revision) to the backend's accept record, which
+  only Accept writes, and only from the owner's command through the
+  gateway (rule 5); in the Markdown backend that record is outside the
+  repository, so no merge reaches it. The audience the backend enforces
+  on every read, list and search is the label the owner last accepted
+  there. A label that reached the accepted branch any
+  other way, by today's app, one of its agents or a person, changes
+  nothing: while it differs from the owner's last accepted label the entry
+  is the owner's only, and the owner is shown the unconfirmed label to
+  accept or reject. So no write outside the owner's command can widen an
+  entry's audience.
 
   **Today's app writes no labels, so the pass is not run only once.**
-  While today's app runs it keeps writing the Markdown files (below), and
-  two things follow, each with its rule:
+  While today's app runs it keeps writing the Markdown files (the bullet
+  above on today's app), and two things follow:
 
-  - *A label survives today's app's writes.* In the Markdown backend an
-    entry's audience is kept apart from the entry's file, in a label
-    record of the store that today's app never writes, keyed by the
-    entry. A revision today's app makes to a labelled entry, on the
-    accepted branch or elsewhere, leaves its label as it was. A label
-    draft names the entry, not one of its revisions, so a commit of
-    today's app that lands before the owner accepts the draft does not
-    make it stale.
+  - *A label survives today's app's writes.* Today's app writes entries'
+    files and never a label record. A revision it makes to a labelled
+    entry, on the accepted branch or elsewhere, leaves the entry's label
+    as it was. If it, or anyone, changes a label record, the rule above
+    applies.
   - *A new entry of today's app gets a label by the same pass.* Until the
     owner has recorded that today's app is retired, the pass runs again on
     each new accepted revision of the store, and drafts a label, by the
-    same two rules, for every entry that has none. Such an entry is the
-    owner's only until he accepts its label. An entry the new application
-    writes carries its audience from its first write.
+    same two rules, for every entry that has neither an accepted label nor
+    a waiting label draft. Such an entry is the owner's only until he
+    accepts its label. An entry the new application writes carries its
+    audience from its first write.
 - **A publication is built for an audience, and holds nothing above it.**
   The publication of section 3.7 reaches every session it is compiled
   into and is served by a read-only tool in every mode, so it cannot hold
@@ -1620,7 +1644,7 @@ Three things must work before the switch whatever else does:
   today's app (sections 3.5 and 3.6; slices 28 to 30).
 - **Seats and their ledgers** (sections 4.6 and 5.3; slices 21 to 23 and
   31).
-- **The knowledge store's existing entries, labelled** by the one-time
+- **The knowledge store's existing entries, labelled** by the
   labelling pass of section 3.10, with the owner's review of its labels
   accepted. Without it, every existing entry is the owner's only and no
   agent reads any of today's knowledge.
@@ -1893,7 +1917,7 @@ switches to the new application (section 8.4), beyond the slices above.
 | 29 | **Work items: the service on its own.** Lifted out of today's app into its own process, still on its existing single-file store, with its interface unchanged. Nothing moves to PostgreSQL here. | Today's app and the new application both use it through the same interface and see the same items, from that one store. Every change still names the revision it expects, and a conflict is still refused. With today's app stopped, the new application's Work tab and tools still work. |
 | 30 | **Work items: the migration and the cut-over.** The items move from the service's single-file store to its PostgreSQL database, and the service is cut over to it | Every item, revision, update and artifact is in the new store, with counts equal and every artifact's hash equal. An edit made in the old store during the move is either moved or refused, never lost. After the cut-over the old store is read-only, and can be put back. |
 | 31 | **A seat's ledgers** | A seat shows its five ledgers. What needs the owner, workers and merge queue are computed, and no agent writes a row of them. Decisions and incidents are updates on the seat's own work item, each with a revision. Every seat has such an item: an existing seat's is the one today's app keeps for it, and a new seat gets one when it is made. Today's decisions and incidents entries are converted into updates on that item, in their order and with their dates and authors, with counts equal before and after; today's ledgers are then read-only. |
-| 32 | **The knowledge store's interface**, with the Markdown backend as the default, and its tools for agents and the owner | One conformance suite runs write, accept, read, list, search, provenance, export and import against every backend, and the Markdown backend passes it. A repeated write with the same request ID returns the same revision; a write naming a stale revision is refused as a conflict. Accept is refused from the services process and accepted only from an owner's command through the gateway, and only for the latest draft. Nothing a write or a consolidation turn does changes an accepted entry. List returns every accepted entry at or below its audience exactly once across its pages, and the publication built for an audience equals the accepted entries at or below that audience. An owner-only entry, and an unlabelled one, appear in no publication, and a session given the public audience finds neither in its instructions or through the read-only tool. Read, list and search never return an entry above the caller's audience; a tool call that names a wider audience than its session's gets the session's, and a session with none gets public entries only. A backend that cannot enforce audiences refuses any entry that is not public. A store that cannot be read is an error with its reason, never an empty answer. Provenance returns unknown where it does not know. An export from one backend imported into another has equal counts and hashes, with every revision, provenance and audience. Nothing in the new application reads the Markdown backend's files outside the backend. A commit that today's app makes to those files appears as a new revision on the next read, list or search. An entry merged to the accepted branch outside the application is listed as accepted; one committed to any other branch is a draft. An entry with a missing or invalid audience label is returned to the owner only, never to a session, whatever audience the session has. A change of backend is refused until the owner has recorded that today's app is retired. |
+| 32 | **The knowledge store's interface**, with the Markdown backend as the default, and its tools for agents and the owner | One conformance suite runs write, accept, read, list, search, provenance, export and import against every backend, and the Markdown backend passes it. A repeated write with the same request ID returns the same revision; a write naming a stale revision is refused as a conflict. Accept is refused from the services process and accepted only from an owner's command through the gateway, and only for the latest draft. Nothing a write or a consolidation turn does changes an accepted entry. List returns every accepted entry at or below its audience exactly once across its pages, and the publication built for an audience equals the accepted entries at or below that audience. An owner-only entry, and an unlabelled one, appear in no publication, and a session given the public audience finds neither in its instructions or through the read-only tool. Read, list and search never return an entry above the caller's audience; a tool call that names a wider audience than its session's gets the session's, and a session with none gets public entries only. A backend that cannot enforce audiences refuses any entry that is not public. A store that cannot be read is an error with its reason, never an empty answer. Provenance returns unknown where it does not know. An export from one backend imported into another has equal counts and hashes, with every revision, provenance and audience. Nothing in the new application reads the Markdown backend's files outside the backend. A commit that today's app makes to those files appears as a new revision on the next read, list or search. An entry merged to the accepted branch outside the application is listed as accepted; one committed to any other branch is a draft. An entry with a missing or invalid audience label is returned to the owner only, never to a session, whatever audience the session has. A label record changed on the accepted branch by a merge, not by the owner's accept, widens nothing: the entry is the owner's only until he accepts a label, and a narrower label merged that way also leaves it the owner's only. A revision of an entry's file keeps its label. Running the labelling pass twice leaves one waiting draft per unlabelled entry, and none for an entry with an accepted label or a waiting draft. A change of backend is refused until the owner has recorded that today's app is retired. |
 | 33 | **Zero to hero** | On a clean machine, the checklist walks every step of section 4.12, from install to a room in which an agent has posted and a work item with a linked chat. With the work-item service unreachable, the Work tab says it is unavailable and why, never an empty list, and the steps before it stay usable. Each step's done state is computed from the state it needs, and an expired account makes step 2 not done again. Every empty screen in section 4.12 shows its text and its one action. Every failure in section 4.12 is produced from a fixture and shows its own reason and next action, and a failure in one step leaves the steps that do not depend on it usable. The installer's first knowledge publication is verified and empty, so a first chat opens with no warning about it. |
 
 The rows of section 8.4 marked "to slice", and rooms, are not sliced here.
