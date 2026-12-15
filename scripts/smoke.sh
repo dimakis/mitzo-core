@@ -22,7 +22,13 @@ cd "$root"
 if [[ -n "${MITZO_SMOKE_BIN_DIR:-}" ]]; then
   bin_dir=$MITZO_SMOKE_BIN_DIR
 else
-  cargo build --locked -p mitzo-kerneld -p mitzo-gateway
+  packages=(-p mitzo-kerneld -p mitzo-gateway)
+  # macOS runs real contained sessions: the containment gate and the fake
+  # Claude Code harness (no model is called).
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    packages+=(-p mitzo-containment -p mitzo-claude-adapter)
+  fi
+  cargo build --locked "${packages[@]}"
   bin_dir=$(cargo metadata --format-version 1 --no-deps --locked \
     | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')/debug
 fi

@@ -11,17 +11,25 @@ and drives the gateway over HTTP as a device would:
 3. A device stream opens from the start of the log and stays open.
 4. `session.open` answers what `scripts/smoke/expect.json` says for this
    platform. Any other answer fails, in either direction, so a change of
-   behaviour (the I4 launcher landing, say) is made there on purpose.
+   behaviour is made there on purpose. On macOS the daemon has a launcher
+   section (the real containment gate, `mitzo-fake-claude` as the harness,
+   and an account enrolled with a placeholder credential), so the open is
+   admitted and the session's launch is waited for. No model is called and
+   no turn runs. Linux has no containment: the open is refused `self_test`.
 5. A marker command is admitted, and a read from the start returns the log
    up to it. Its last cursor is saved.
 6. The daemon is stopped (SIGTERM, as launchd stops it) and started again.
-7. `session.open` answers as expected again; the first marker, sent again
+7. A refused `session.open` is refused again (an admitted session is not
+   opened twice); the first marker, sent again
    with its command ID, is a duplicate with its original receipt.
 8. A second marker is admitted. A read from the saved cursor, a read from
    the start, and the stream held open across the restart then agree: the
    record before the restart is unchanged, the read from the cursor is
    exactly what follows it (no gap, no duplicate), and it holds the
    restarted kernel's `kernel.started`.
+9. macOS: the launch the restart left is recovered quiesced, never
+   unavailable; the session is closed, and none of its processes is left.
+   A session a failed run leaves open is closed during cleanup.
 
 PostgreSQL is a throwaway cluster of its own, in a temporary directory, on a
 Unix socket only, with no TCP listener: initdb, pg_ctl and psql found on
@@ -37,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import http.client
 import json
 import os
@@ -59,6 +68,11 @@ PROVISION = ROOT / "apps/gateway/migrations/provision.sql"
 HOST = "127.0.0.1"
 OWNER = "owner"
 DEVICE = "smoke"
+ACCOUNT = "smoke"
+MODEL = "claude-haiku-5-5"
+# macOS: the enrolled account's value. A placeholder: no model is called. The
+# relay takes 20 to 4096 printable characters with no provider's key prefix.
+PLACEHOLDER_CREDENTIAL = "mitzo-smoke-placeholder-credential"
 WAIT = 60.0
 RETRYABLE = {"outcome_unknown", "kernel_unreachable"}
 
@@ -430,20 +444,24 @@ class Stream:
     def until_command(self, cid: str, timeout: float = WAIT) -> list[dict]:
         """The kernel events up to and including the one written by command
         `cid`."""
+        return self.until(lambda e: e.get("command_id") == cid, f"an event from {cid}", timeout)
+
+    def until(self, match: Callable[[dict], bool], what: str, timeout: float = WAIT) -> list[dict]:
+        """The kernel events up to and including the first that `match`es."""
         end = time.monotonic() + timeout
         with self.cv:
             while True:
                 if self.problems:
                     raise Failure(self.label, "; ".join(self.problems))
                 for i, e in enumerate(self.kernel):
-                    if e.get("command_id") == cid:
+                    if match(e):
                         return [dict(x) for x in self.kernel[: i + 1]]
                 if self.ended:
-                    raise Failure(self.label, f"ended before {cid}'s event: {self.ended}")
+                    raise Failure(self.label, f"ended before {what}: {self.ended}")
                 left = end - time.monotonic()
                 if left <= 0:
                     seen = [x.get("type") for x in self.kernel]
-                    raise Failure(self.label, f"no event from {cid} within {timeout:.0f}s; saw {seen}")
+                    raise Failure(self.label, f"no {what} within {timeout:.0f}s; saw {seen}")
                 self.cv.wait(left)
 
     def close(self) -> None:
@@ -474,6 +492,11 @@ def read_until(gw: Gateway, after: str, cid: str, label: str) -> list[dict]:
         stream.close()
 
 
+def about(session: str, kind: str) -> Callable[[dict], bool]:
+    """Matches an event of type `kind` about `session`."""
+    return lambda e: e.get("session") == session and e.get("type") == kind
+
+
 def types(events: list[dict]) -> list[str]:
     return [e.get("type", "?") for e in events]
 
@@ -502,12 +525,11 @@ def open_session(gw: Gateway, stage: str, cid: str, expect: dict) -> str | None:
         "method": "session.open",
         "config": {
             "harness": "claude-code",
-            "account": "smoke",
-            "model": "smoke",
+            "account": ACCOUNT,
+            "model": MODEL,
             "instructions": "sha256:" + "0" * 64,
             "mode": "agent",
             "budget": 100,
-            "write_roots": ["/workspace"],
         },
     }
     status, body = gw.command_retrying(stage, cid, command)
@@ -519,11 +541,17 @@ def open_session(gw: Gateway, stage: str, cid: str, expect: dict) -> str | None:
     else:
         raise Failure(stage, f"session.open: unexpected answer {status}: {body}")
     if got != expect:
+        hint = ""
+        if platform_key() == "macos" and got.get("code") == "self_test":
+            hint = (
+                " On macOS the self-test applies a real containment profile, which a sandboxed "
+                "process (an agent's own sandbox, say) cannot: run it from an ordinary terminal."
+            )
         raise Failure(
             stage,
             f"session.open answered {got} ({status}: {body}), but {EXPECT.relative_to(ROOT)} "
             f"expects {expect} on {platform_key()}. If this change is intended, update the "
-            "expectation in the same pull request.",
+            f"expectation in the same pull request.{hint}",
         )
     say(f"{stage}: session.open answered {got}, as expected")
     if got["answer"] == "admitted":
@@ -532,6 +560,67 @@ def open_session(gw: Gateway, stage: str, cid: str, expect: dict) -> str | None:
             raise Failure(stage, f"session.open admitted without a session: {body}")
         return admitted["session"]
     return None
+
+
+def launcher_section(bin_dir: Path, work: Path) -> dict:
+    """macOS: `kerneld.json`'s `launcher` section, for real contained
+    sessions (crates/kerneld/src/session.rs). The harness is
+    `mitzo-fake-claude`, so no model is called; the account's credential is a
+    placeholder, and no turn is ever submitted."""
+    gate, harness = bin_dir / "mitzo-containment-gate", bin_dir / "mitzo-fake-claude"
+    for b in (gate, harness):
+        if not os.access(b, os.X_OK):
+            raise Failure("launcher", f"{b} is not an executable; scripts/smoke.sh builds it on macOS")
+    # Not under /tmp: each session's directories are write roots under the
+    # launcher's root, and containment refuses a write root in the shared
+    # temporary directory. The user's own temporary directory is fine.
+    root = Path(tempfile.mkdtemp(prefix="mzr")).resolve()
+    root.chmod(0o700)
+    (work / "launcher-root").symlink_to(root)
+    if any(root.is_relative_to(Path(t).resolve()) for t in ("/tmp", "/var/tmp")):
+        raise Failure(
+            "launcher",
+            f"the launcher root {root} is in a shared temporary directory; set TMPDIR to a private one",
+        )
+    return {
+        "root": str(root / "launcher"),
+        "gate": str(gate),
+        "harness": {
+            "program": str(harness),
+            "digest": "sha256:" + hashlib.sha256(harness.read_bytes()).hexdigest(),
+            "model": MODEL,
+            "exec_roots": ["/bin", "/usr/bin"],
+            "tools": ["read"],
+        },
+        # Never reached: the fake harness answers by itself and no turn runs.
+        "relay": {"base_url": "https://api.anthropic.com", "budget": 1},
+    }
+
+
+def harness_processes(program: str) -> list[str]:
+    """The processes whose command line names `program`."""
+    out = run("processes", ["ps", "-axo", "pid=,command="])
+    return [line.strip() for line in out.splitlines() if program in line]
+
+
+def close_session(gw: Gateway, stage: str, session: str, cid: str, run_id: str) -> None:
+    """Closes `session` and waits until it is closed."""
+    marker = f"smoke-mark-close-{run_id}"
+    mark(gw, stage, marker, 1003)
+    log = read_until(gw, "start", marker, f"{stage}: read")
+    revisions = [e["session_revision"] for e in log if e.get("session") == session]
+    if not revisions:
+        raise Failure(stage, f"no event about {session} to take its revision from")
+    status, body = gw.command_retrying(
+        stage, cid, {"method": "session.close", "session": session, "expect": revisions[-1]}
+    )
+    if status != 200:
+        raise Failure(stage, f"session.close answered {status}: {body}")
+    stream = Stream(gw, log[-1]["cursor"], f"{stage}: stream")
+    try:
+        stream.until(about(session, "session.closed"), f"session.closed for {session}")
+    finally:
+        stream.close()
 
 
 def mark(gw: Gateway, stage: str, cid: str, value: int) -> dict:
@@ -544,7 +633,9 @@ def mark(gw: Gateway, stage: str, cid: str, value: int) -> dict:
     return body["result"]["receipt"]
 
 
-def smoke(bin_dir: Path, work: Path, procs: list[Proc], pg: Postgres) -> None:
+def smoke(
+    bin_dir: Path, work: Path, procs: list[Proc], pg: Postgres, cleanups: list[Callable[[], None]]
+) -> None:
     expect = json.loads(EXPECT.read_text())["session_open"][platform_key()]
     kerneld_bin, gateway_bin = str(bin_dir / "mitzo-kerneld"), str(bin_dir / "mitzo-gateway")
     for b in (kerneld_bin, gateway_bin):
@@ -557,7 +648,21 @@ def smoke(bin_dir: Path, work: Path, procs: list[Proc], pg: Postgres) -> None:
     # The kernel daemon: its configuration and the gateway's owner credential.
     data = short_tempdir("mzk")
     (work / "kernel-data").symlink_to(data)
-    (data / "kerneld.json").write_text(json.dumps({"owner": OWNER, "capacity": 4 << 20}))
+    kerneld_config: dict[str, Any] = {"owner": OWNER, "capacity": 16 << 20}
+    launcher = None
+    if platform_key() == "macos":
+        # Real contained sessions, with a placeholder account. Linux has no
+        # containment, and its daemon refuses a launcher section.
+        launcher = launcher_section(bin_dir, work)
+        kerneld_config["launcher"] = launcher
+    (data / "kerneld.json").write_text(json.dumps(kerneld_config))
+    if launcher:
+        run(
+            "kerneld",
+            [kerneld_bin, "account", "enrol", ACCOUNT, "--kind", "anthropic-api-key", "--data-dir", str(data)],
+            stdin=PLACEHOLDER_CREDENTIAL + "\n",
+        )
+        say("kerneld: a launcher section and a placeholder account (macOS)")
     out = run("kerneld", [kerneld_bin, "credential", "add", "owner", "--data-dir", str(data)])
     lines = out.splitlines()
     if len(lines) < 2 or not lines[0].startswith("credential "):
@@ -630,8 +735,22 @@ def smoke(bin_dir: Path, work: Path, procs: list[Proc], pg: Postgres) -> None:
     # 3. A device that stays connected across the restart.
     live = Stream(gw, "start", "live stream")
 
-    # 4. Today's real answer to session.open.
+    # 4. session.open answers as expect.json says for this platform.
     session = open_session(gw, "open", f"smoke-open-1-{run_id}", expect)
+    if session:
+        program = launcher["harness"]["program"] if launcher else ""
+
+        def close_on_failure() -> None:
+            # A session left open leaves its contained harness running once
+            # the daemon is stopped: close it, and name anything left.
+            close_session(gw, "cleanup", session, f"smoke-close-cleanup-{run_id}", run_id)
+            left = harness_processes(program) if program else []
+            if left:
+                say(f"cleanup: harness processes left running: {left}")
+
+        cleanups.append(close_on_failure)
+        live.until(about(session, "session.open"), f"session.open for {session}")
+        say(f"open: session {session} is open")
 
     # 5. A marker, the log up to it, and the saved cursor.
     marker_a = f"smoke-mark-a-{run_id}"
@@ -651,8 +770,10 @@ def smoke(bin_dir: Path, work: Path, procs: list[Proc], pg: Postgres) -> None:
     start_kerneld("restart")
     gw.connected("restart")
 
-    # 7. The same answers after the restart.
-    open_session(gw, "after restart", f"smoke-open-2-{run_id}", expect)
+    # 7. The same answers after the restart. An admitted session is not
+    # opened twice: the one already open is checked below instead.
+    if not session:
+        open_session(gw, "after restart", f"smoke-open-2-{run_id}", expect)
     status, body = gw.command_retrying(
         "after restart", marker_a, {"method": "budget.set_cap", "value": 1001}
     )
@@ -698,6 +819,21 @@ def smoke(bin_dir: Path, work: Path, procs: list[Proc], pg: Postgres) -> None:
         )
     say(f"live stream: the stream held across the restart saw the same {len(held)} events")
 
+    if session:
+        # Step R1: the launch the stopped daemon left is recovered by
+        # containment and shown quiesced, never unavailable.
+        recovered = types([e for e in from_cursor if e.get("session") == session])
+        if recovered[:1] != ["session.quiesced"] or "session.unavailable" in recovered:
+            raise Failure("session", f"the launch the restart left was not recovered quiesced: {recovered}")
+        say("session: the launch left by the restart was recovered quiesced")
+        close_session(gw, "close", session, f"smoke-close-{run_id}", run_id)
+        cleanups.remove(close_on_failure)
+        for _ in deadline_loop("close", "the session's harness processes gone"):
+            left = harness_processes(launcher["harness"]["program"]) if launcher else []
+            if not left:
+                break
+        say("close: the session closed, and none of its processes is left")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -706,6 +842,7 @@ def main() -> int:
 
     work = short_tempdir("mzs")
     procs: list[Proc] = []
+    cleanups: list[Callable[[], None]] = []
     pg = Postgres(work)
     ok = False
     # The children run in their own sessions, and pg_ctl daemonizes the
@@ -715,7 +852,7 @@ def main() -> int:
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
     try:
-        smoke(args.bin_dir.resolve(), work, procs, pg)
+        smoke(args.bin_dir.resolve(), work, procs, pg, cleanups)
         ok = True
     except Failure as e:
         say(f"FAIL {e}")
@@ -728,6 +865,13 @@ def main() -> int:
         # A second signal does not cut the cleanup short.
         for sig in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, signal.SIG_IGN)
+        # While the daemon and the gateway still run: close what the test
+        # left open. A failure here is reported; the primary one stands.
+        for cleanup in reversed(cleanups):
+            try:
+                cleanup()
+            except Exception as e:  # noqa: BLE001 - reported, cleanup goes on
+                say(f"cleanup: {e}")
         for p in reversed(procs):
             p.stop()
         stopped = pg.stop()
@@ -738,7 +882,7 @@ def main() -> int:
             print(f"----- postgres log (last lines) -----\n{pg.log.read_text(errors='replace')[-4000:]}")
     # A cluster that would not stop is left where it is, with its files.
     if not ok or not stopped or os.environ.get("MITZO_SMOKE_KEEP") == "1":
-        linked = " (the kernel's data directory is linked from it)" if (work / "kernel-data").is_symlink() else ""
+        linked = " (the kernel's directories are linked from it)" if (work / "kernel-data").is_symlink() else ""
         say(f"kept {work}{linked}")
     else:
         remove(work)
@@ -757,9 +901,9 @@ def remove(work: Path) -> None:
 
     # onerror is deprecated from Python 3.12, which has onexc.
     handler = {"onexc": report} if sys.version_info >= (3, 12) else {"onerror": report}
-    data = work / "kernel-data"
-    if data.is_symlink():
-        shutil.rmtree(os.readlink(data), **handler)
+    for link in (work / "kernel-data", work / "launcher-root"):
+        if link.is_symlink():
+            shutil.rmtree(os.readlink(link), **handler)
     shutil.rmtree(work, **handler)
 
 

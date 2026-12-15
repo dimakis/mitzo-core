@@ -1,7 +1,7 @@
 {
-  "comment": "What session.open answers through the gateway, per platform. The smoke test fails when the real answer differs, in either direction, so a change of behaviour is made here on purpose and reviewed. Until the I4 launcher is wired into mitzo-kerneld, the daemon's self-test does not pass and every open is refused self_test. The pull request that wires it in changes macos to {\"answer\": \"admitted\"}; Linux has no containment in version 1.",
+  "comment": "What session.open answers through the gateway, per platform. The smoke test fails when the real answer differs, in either direction, so a change of behaviour is made here on purpose and reviewed. macOS runs real contained sessions (the daemon's launcher section, the fake Claude Code harness and a placeholder account), so the open is admitted; it needs an unsandboxed process, as the containment self-test applies a real profile. Linux has no containment in version 1, so its self-test does not pass and every open is refused self_test.",
   "session_open": {
     "linux": { "answer": "refused", "code": "self_test" },
-    "macos": { "answer": "refused", "code": "self_test" }
+    "macos": { "answer": "admitted" }
   }
 }
