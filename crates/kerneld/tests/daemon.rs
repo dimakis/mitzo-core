@@ -60,13 +60,7 @@ fn config_with(interrupt_stops_tools: bool) -> Config {
                 tools,
             ),
         )]),
-        accounts: BTreeMap::from([(
-            ACCOUNT.to_owned(),
-            Account {
-                kind: ACCOUNT_KIND.to_owned(),
-                expired: false,
-            },
-        )]),
+        accounts: BTreeSet::from([ACCOUNT.to_owned()]),
         services: BTreeMap::new(),
         max_id_draws: 4,
         launch_deadline_ms: 600_000,
@@ -90,6 +84,13 @@ struct Run {
     diags: Arc<Mutex<Vec<Diagnostic>>>,
 }
 
+/// The custodian has the configured account enrolled and usable.
+fn enrol(handle: &FakeHandle) {
+    handle.script(|sc| {
+        sc.accounts = BTreeMap::from([(ACCOUNT.to_owned(), Account::usable(ACCOUNT_KIND))]);
+    });
+}
+
 fn start(dir: &Path, script: impl FnOnce(&FakeHandle)) -> Run {
     start_with(dir, config(), script)
 }
@@ -105,7 +106,9 @@ fn start_polling(
     script: impl FnOnce(&FakeHandle),
 ) -> Run {
     let (backend, handle) = FakeBackend::new();
+    enrol(&handle);
     script(&handle);
+    let custodian = handle.custodian();
     let diags = Arc::new(Mutex::new(Vec::new()));
     let d = diags.clone();
     let opts = Options {
@@ -130,6 +133,7 @@ fn start_polling(
                 backend: Box::new(backend),
                 transport: Box::new(transport),
                 random: Box::new(FakeRandom::default()),
+                custodian: Box::new(custodian),
             }
         }),
     )
@@ -544,7 +548,8 @@ fn deadlines_apply_under_steady_traffic() {
 fn one_kernel_per_data_directory() {
     let (dir, _) = data_dir();
     let _run = start(dir.path(), |_| {});
-    let (backend, _) = FakeBackend::new();
+    let (backend, handle) = FakeBackend::new();
+    let custodian = handle.custodian();
     let second = Daemon::start_unattached(
         Options {
             data_dir: dir.path().to_owned(),
@@ -563,6 +568,7 @@ fn one_kernel_per_data_directory() {
                 backend: Box::new(backend),
                 transport: Box::new(transport),
                 random: Box::new(FakeRandom::default()),
+                custodian: Box::new(custodian),
             }
         }),
     );
@@ -573,13 +579,16 @@ fn one_kernel_per_data_directory() {
 }
 
 fn fake_effects() -> mitzo_kerneld::daemon::EffectsFactory {
-    let (backend, _) = FakeBackend::new();
+    let (backend, handle) = FakeBackend::new();
+    enrol(&handle);
+    let custodian = handle.custodian();
     Box::new(move || {
         let (transport, _) = FakeTransport::new();
         Effects {
             backend: Box::new(backend),
             transport: Box::new(transport),
             random: Box::new(FakeRandom::default()),
+            custodian: Box::new(custodian),
         }
     })
 }

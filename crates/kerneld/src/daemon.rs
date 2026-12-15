@@ -41,7 +41,7 @@ use mitzo_journal::{FailStop, FileStorage};
 use mitzo_kernel::admission::{Answer, Caller, Refusal};
 use mitzo_kernel::ids::{Position, SessionId};
 use mitzo_kernel::log::{DataDirLock, LockError};
-use mitzo_kernel::ports::{Backend, RandomSource, StepObserver, Transport};
+use mitzo_kernel::ports::{Backend, Custodian, RandomSource, StepObserver, Transport};
 use mitzo_kernel::record::Step;
 use mitzo_kernel::{Config, Kernel, Ports, StartError, StartReport};
 
@@ -82,6 +82,8 @@ pub struct Effects {
     pub transport: Box<dyn Transport + Send>,
     /// Draws input identifiers.
     pub random: Box<dyn RandomSource + Send>,
+    /// The enrolment interface: account status and credential issue.
+    pub custodian: Box<dyn Custodian + Send>,
 }
 
 impl std::fmt::Debug for Effects {
@@ -535,6 +537,7 @@ impl Daemon {
                     observer: Box::new(observer),
                     transport: effects.transport,
                     random: effects.random,
+                    custodian: effects.custodian,
                 };
                 let started = Kernel::start(journal, lock, latch, cfg, ports, clock());
                 let mut k = match started {

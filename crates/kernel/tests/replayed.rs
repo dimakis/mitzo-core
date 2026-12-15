@@ -35,7 +35,7 @@ fn an_untrusted_start_delivers_nothing() {
     let storage = rig.storage.clone();
     drop(rig);
     let observer = Recorder::default();
-    let (backend, _) = FakeBackend::new();
+    let (backend, handle) = FakeBackend::new();
     let (transport, _) = FakeTransport::new();
     let mut cfg = config(ROOMY);
     // Every step of the log names another owner.
@@ -50,6 +50,7 @@ fn an_untrusted_start_delivers_nothing() {
             observer: Box::new(observer.clone()),
             transport: Box::new(transport),
             random: Box::new(FakeRandom::default()),
+            custodian: Box::new(handle.custodian()),
         },
         1_000,
     );

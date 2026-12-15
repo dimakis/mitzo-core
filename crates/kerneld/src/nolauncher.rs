@@ -11,8 +11,8 @@
 use mitzo_kernel::ids::{InstanceNo, ProviderName, SessionId};
 use mitzo_kernel::op::ConnectionId;
 use mitzo_kernel::ports::{
-    Backend, BackendError, ContainOutcome, Delivery, Dest, OsRandom, Outbound, SelfTestReport,
-    Transport,
+    Account, Backend, BackendError, ContainOutcome, CredentialBlock, Custodian, Delivery, Dest,
+    IssueError, IssueRequest, OsRandom, Outbound, SelfTestReport, StatusError, Transport,
 };
 use mitzo_kernel::record::LaunchParams;
 
@@ -47,7 +47,14 @@ impl Backend for NoLauncher {
 
     fn unreserve(&mut self, _params: &LaunchParams) {}
 
-    fn launch(&mut self, _session: SessionId, _instance: InstanceNo, _params: &LaunchParams) {}
+    fn launch(
+        &mut self,
+        _session: SessionId,
+        _instance: InstanceNo,
+        _params: &LaunchParams,
+        _credentials: &[CredentialBlock],
+    ) {
+    }
 
     fn stop(&mut self, _session: SessionId, _instance: InstanceNo) {}
 
@@ -83,11 +90,30 @@ impl Transport for NoTransport {
     fn drop_connection(&mut self, _provider: &ProviderName, _connection: ConnectionId) {}
 }
 
+/// A custodian with nothing enrolled: this build has no Keychain custodian
+/// yet (revision 21, section 4.3). Every label is answered not enrolled,
+/// which is true, and an issue is answered unavailable, never with a value.
+#[derive(Debug, Default)]
+pub struct NoCustodian;
+
+const NO_CUSTODIAN: &str = "this build has no credential custodian";
+
+impl Custodian for NoCustodian {
+    fn status(&mut self, _label: &str) -> Result<Account, StatusError> {
+        Ok(Account::not_enrolled())
+    }
+
+    fn issue(&mut self, _request: &IssueRequest) -> Result<CredentialBlock, IssueError> {
+        Err(IssueError::Unavailable(NO_CUSTODIAN.into()))
+    }
+}
+
 /// The effects of this build.
 pub fn effects() -> Effects {
     Effects {
         backend: Box::new(NoLauncher),
         transport: Box::new(NoTransport),
         random: Box::new(OsRandom::default()),
+        custodian: Box::new(NoCustodian),
     }
 }

@@ -48,7 +48,7 @@ use mitzo_client_events::ids::{
 use mitzo_client_events::{InvalidEvent, LoggedEvent, Position};
 use mitzo_kernel::ids::{self as kid, InstanceNo, OwnerId, ProviderName};
 use mitzo_kernel::op::{self as kop, OpId};
-use mitzo_kernel::ports::Manifest;
+use mitzo_kernel::ports::{CredentialProfile, Manifest};
 use mitzo_kernel::record::{self as krec, Opener, Record, Step};
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kernel::state::{Session, State};
@@ -608,6 +608,23 @@ impl Mapper {
                 reason: upstream_reason(*reason),
                 resets_at: *resets_at,
             }),
+            // Section 4.3 (revision 21): the record names the credential by
+            // its label and kind and never holds its value, so neither does
+            // the event.
+            R::CredentialIssued {
+                label,
+                credential_kind,
+                profile,
+                expiry,
+                reenrolment,
+                ..
+            } => Event::RelayCredentialIssued(ce::RelayCredentialIssued {
+                label: label.clone(),
+                kind: credential_kind.clone(),
+                profile: credential_profile(*profile),
+                expiry: *expiry,
+                reenrolment: *reenrolment,
+            }),
             // Section 3.10: the first record of a new generation.
             R::StoreRotated {
                 generation,
@@ -976,6 +993,7 @@ fn kind(record: &Record) -> &'static str {
         R::BudgetDay { .. } => "budget.day",
         R::BudgetRefused { .. } => "budget.refused",
         R::UpstreamRefused { .. } => "relay.upstream_refused",
+        R::CredentialIssued { .. } => "relay.credential_issued",
         R::StoreRotated { .. } => "store.rotated",
         R::CarriedEpoch { .. } => "store.carried_epoch",
         R::CarriedAbandoned { .. } => "store.carried_abandoned",
@@ -1108,7 +1126,15 @@ fn stop_cause(c: krec::StopCause) -> Result<ce::StopCause, MapFailure> {
         K::RelayFailed => ce::StopCause::RelayFailed,
         K::Retry => ce::StopCause::Retry,
         K::InterruptCannotStop => ce::StopCause::InterruptCannotStop,
+        K::CredentialUnavailable => ce::StopCause::CredentialUnavailable,
     })
+}
+
+fn credential_profile(p: CredentialProfile) -> ce::CredentialProfile {
+    match p {
+        CredentialProfile::Model => ce::CredentialProfile::Model,
+        CredentialProfile::Github => ce::CredentialProfile::Github,
+    }
 }
 
 fn unavailable_reason(r: &krec::UnavailableReason) -> ce::UnavailableReason {
