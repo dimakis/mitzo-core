@@ -70,7 +70,8 @@ pub fn config(capacity: u64) -> Config {
             "old-key".to_owned(),
             "other-kind".to_owned(),
         ]),
-        services: BTreeMap::from([(ProviderName::new(SERVICE), BTreeSet::from([SessionId(1)]))]),
+        services: BTreeMap::from([(ProviderName::new(SERVICE), BTreeSet::new())]),
+        max_served_names: MAX_SERVED_NAMES,
         max_id_draws: 4,
         launch_deadline_ms: 10_000,
         providers: BTreeSet::from([ProviderName::new(PROVIDER)]),
@@ -91,6 +92,8 @@ pub const PROVIDER: &str = "mitzo";
 /// Section 4.3: N, the interval at which budget counts are written.
 pub const BUDGET_INTERVAL: u64 = 4;
 pub const SERVICE: &str = "seat";
+/// Section 3.8 (revision 21): names one session's grants may hold.
+pub const MAX_SERVED_NAMES: usize = 2;
 pub const HARNESS: &str = "claude-code";
 pub const ACCOUNT: &str = "acct-a";
 pub const ACCOUNT_B: &str = "acct-b";
@@ -191,7 +194,7 @@ pub struct Rig {
     /// tool of the test table but `publish`, `open_session` and an edit
     /// outside the workspace is allowed (section 3.11).
     pub open_mode: Mode,
-    next_id: u64,
+    pub next_id: u64,
 }
 
 pub const ROOMY: u64 = 4 << 20;
@@ -309,6 +312,27 @@ impl Rig {
             })) => session,
             other => panic!("open: {other:?}"),
         }
+    }
+
+    /// Revision 21: `session.serve`, as the owner.
+    pub fn serve(
+        &mut self,
+        s: SessionId,
+        name: &str,
+        deliver: bool,
+        restart: bool,
+    ) -> Result<Answer, Refusal> {
+        self.send(
+            json!({"method": "session.serve", "session": s, "name": name,
+            "deliver": deliver, "restart": restart}),
+        )
+    }
+
+    /// Revision 21: grant the test service `deliver` and `restart` in `s`,
+    /// which must be admitted. What revision 20's configured list gave.
+    pub fn serve_seat(&mut self, s: SessionId) {
+        let r = self.serve(s, SERVICE, true, true);
+        assert!(matches!(r, Ok(Answer::Admitted(_))), "serve: {r:?}");
     }
 
     /// A mode change (section 3.9), which must be admitted.

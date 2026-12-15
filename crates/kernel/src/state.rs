@@ -18,6 +18,7 @@ use crate::record::{
     Record, RefusalScope, Scope, Step, UnavailableReason, UpstreamReason,
 };
 use crate::reserve::{Ledger, ReserveConfig};
+use crate::serve::Served;
 
 /// A session's state (section 3.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +123,10 @@ pub struct Session {
     pub pause_accum: u64,
     /// Row 23: since when an operation has been awaiting approval.
     pub pause_since: Option<u64>,
+    /// Revision 21 (section 3.5, "The owner's grants"): the owner's recorded
+    /// grants, by name, three-valued for each power. A name with no owner
+    /// grant recorded is absent.
+    pub served: BTreeMap<ProviderName, Served>,
 }
 
 impl Session {
@@ -169,6 +174,7 @@ impl Session {
             backend: String::new(),
             manifest: Digest([0; 32]),
             instructions: Digest([0; 32]),
+            served: BTreeMap::new(),
         }
     }
 
@@ -211,6 +217,11 @@ pub struct State {
     /// Section 3.10: the lowest session ID a rotation's carried records
     /// say is unused.
     pub session_floor: u64,
+    /// Revision 21 (section 3.5): revision 20's configured session list has
+    /// been converted (`serve.list_converted`).
+    pub serve_list_converted: bool,
+    /// This generation began with a rotation (`store.rotated`).
+    pub rotated: bool,
     /// Rows B2 and B3: the refusals recorded, by session, scope and reason.
     pub refusals: BTreeSet<(SessionId, RefusalScope, RefusalKind)>,
     /// The reserve's allowances.
@@ -409,6 +420,8 @@ impl State {
             day_written: 0,
             refusals: BTreeSet::new(),
             session_floor: 1,
+            serve_list_converted: false,
+            rotated: false,
             ledger: Ledger::default(),
             ops: BTreeMap::new(),
             turns: BTreeMap::new(),
@@ -446,6 +459,20 @@ impl State {
             .values()
             .filter(|s| !s.state.is_final())
             .count() as u64
+    }
+
+    /// Revision 21 (section 3.5, "What a name may do in a session"): where
+    /// `name`'s `power` in `session` comes from, or none. A session that does
+    /// not exist gives nothing, so an answer built on this does not tell
+    /// whether it exists.
+    pub fn power(
+        &self,
+        session: SessionId,
+        name: &ProviderName,
+        power: crate::serve::Power,
+    ) -> Option<crate::serve::Source> {
+        let s = self.sessions.get(&session)?;
+        crate::serve::source(&s.opener, s.served.get(name), name, power)
     }
 
     /// The next session ID.
@@ -580,6 +607,7 @@ impl State {
                 opener,
                 config,
                 launched,
+                serves,
                 ..
             } => {
                 if let Some(s) = self.sessions.get_mut(session) {
@@ -641,6 +669,19 @@ impl State {
                             backend: backend.clone(),
                             manifest: *manifest,
                             instructions: *instructions,
+                            // Revision 21: `serves` on the owner's open.
+                            served: serves
+                                .iter()
+                                .map(|e| {
+                                    (
+                                        e.name.clone(),
+                                        Served {
+                                            deliver: Some(e.deliver),
+                                            restart: Some(e.restart),
+                                        },
+                                    )
+                                })
+                                .collect(),
                         },
                     );
                 }
@@ -711,6 +752,25 @@ impl State {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.mode = *mode;
                     s.policy = *policy;
+                }
+            }
+            // Revision 21 (section 3.5): `session.serve` sets both of the
+            // name's grants as given. It moves neither the session revision
+            // nor the policy revision.
+            SessionServed {
+                session,
+                name,
+                deliver,
+                restart,
+            } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.served.insert(
+                        name.clone(),
+                        Served {
+                            deliver: Some(*deliver),
+                            restart: Some(*restart),
+                        },
+                    );
                 }
             }
             OverridesChanged {
@@ -1088,7 +1148,8 @@ impl State {
             }
             BudgetCap { value, .. } => self.daily_cap = *value,
             // Section 3.10: the new generation starts from its carried list.
-            StoreRotated { .. } => {}
+            StoreRotated { .. } => self.rotated = true,
+            ServeListConverted {} => self.serve_list_converted = true,
             // Section 4.3: a record of what was handed to a launch's relay;
             // it changes no state the rows read. The reserve's ledger
             // charges it above.
