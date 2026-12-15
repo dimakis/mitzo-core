@@ -30,8 +30,24 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/admission.yml"
+  # The same filter: a merge to main that touches none of these (docs, the
+  # app) spends no macOS runner here.
   push:
     branches: [main]
+    paths:
+      - "crates/admission/**"
+      - "crates/harness/**"
+      - "crates/claude-adapter/**"
+      - "crates/claude-protocol/**"
+      - "crates/protocol-support/**"
+      - "crates/session-harness/**"
+      - "crates/containment/**"
+      - "crates/relay/**"
+      - "crates/relay-control/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/admission.yml"
   workflow_dispatch:
     inputs:
       hold_secs:
@@ -69,10 +85,12 @@ jobs:
         run: rustup toolchain install
 
       # A throwaway prefix, never a global install. The digest check is what
-      # ties the run to the manifest's harness.
+      # ties the run to the manifest's harness. --ignore-scripts: no package
+      # lifecycle script runs before that check. If the pinned build ever
+      # needed one to put its binary in place, the digest check fails closed.
       - name: Install the pinned Claude Code and check its digest
         run: |
-          npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund \
+          npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund --ignore-scripts \
             "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
           bin="$RUNNER_TEMP/claude-code/node_modules/.bin/claude"
           real="$(realpath "$bin")"
