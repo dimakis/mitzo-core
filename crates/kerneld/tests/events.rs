@@ -361,9 +361,10 @@ fn a_session_opened_launched_and_closed() {
     );
     let data = |i: usize| serde_json::to_value(&rig.events[i]).expect("encodes")["data"].clone();
     // The manifest's digest is the kernel's, prefixed; the launch digest is
-    // that of the launch parameters the kernel recorded.
+    // the one the kernel recorded on `session.opening`, never the
+    // parameters themselves.
     let session = &rig.kernel.state().sessions[&s];
-    let launch = Digest::of(&serde_json::to_vec(&session.launch).expect("encodes"));
+    let launch = session.launch.digest();
     assert_eq!(
         data(2),
         json!({

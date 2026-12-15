@@ -22,8 +22,9 @@
 //!   the event that carries them (`turn.started`, `turn.waiting`,
 //!   `turn.steer`).
 //! - **Recorded values.** Where the kernel records a value, the mapper uses
-//!   it and never computes it: an input's digest, an operation's arguments
-//!   digest and effect class, a marker directory. The values it still
+//!   it and never computes it: an input's digest, a launch's digest, an
+//!   operation's arguments digest and effect class, a marker directory. The
+//!   values it still
 //!   computes are marked interim where they are computed.
 //! - **Rotation.** A step that begins with `store.rotated` starts a new
 //!   generation: the mapper's state starts again from it, as the kernel's
@@ -86,8 +87,6 @@ pub enum MapFailure {
     },
     /// A content record without, in its step, the record it is content of.
     NoCarrier,
-    /// The record could not be encoded to compute a digest of it.
-    Encoding(String),
     /// The event built breaks the envelope's rules.
     Envelope(InvalidEvent),
 }
@@ -110,7 +109,6 @@ impl fmt::Display for MapFailure {
                 )
             }
             Self::NoCarrier => f.write_str("its step holds no record it is content of"),
-            Self::Encoding(e) => write!(f, "could not encode it: {e}"),
             Self::Envelope(e) => e.fmt(f),
         }
     }
@@ -456,7 +454,10 @@ impl Mapper {
                 instance,
                 backend,
                 manifest,
-                launch,
+                // The launch parameters stay in the kernel: a client sees
+                // only their digest, which the kernel records.
+                launch: _,
+                launch_digest,
                 instructions,
                 opener,
                 config: _,
@@ -482,16 +483,11 @@ impl Mapper {
                         });
                     }
                 };
-                // Interim until kernel note r21 settles it: the kernel
-                // records the launch parameters but not their digest, so
-                // `launch_digest` is computed here, over their encoding.
-                let rendered =
-                    serde_json::to_vec(launch).map_err(|e| MapFailure::Encoding(e.to_string()))?;
                 Event::SessionOpening(ce::SessionOpening {
                     instance: instance_no(*instance)?,
                     backend: backend.clone(),
                     manifest_digest: digest(manifest)?,
-                    launch_digest: digest(&krec::Digest::of(&rendered))?,
+                    launch_digest: digest(launch_digest)?,
                     instructions_digest: Some(digest(instructions)?),
                     mode: mode(s.mode),
                     overrides: s.overrides.iter().map(|t| t.0.clone()).collect(),
