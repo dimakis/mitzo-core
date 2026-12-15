@@ -353,6 +353,35 @@ pub fn relay_setup(r: &RelaySection, model: &str) -> Result<RelaySetup, String> 
     }))
 }
 
+/// `path` with its longest existing ancestor resolved (symlinks included,
+/// as macOS's `/var` to `/private/var`), and the rest, which does not exist
+/// yet, appended unchanged. A path that may not exist yet is compared in the
+/// same form as one that does.
+fn resolve_existing(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!("{} must be absolute", path.display()));
+    }
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        match std::fs::canonicalize(at) {
+            Ok(mut resolved) => {
+                for part in rest.iter().rev() {
+                    resolved.push(part);
+                }
+                return Ok(resolved);
+            }
+            Err(e) => match (at.parent(), at.file_name()) {
+                (Some(parent), Some(name)) => {
+                    rest.push(name.to_owned());
+                    at = parent;
+                }
+                _ => return Err(format!("{}: {e}", path.display())),
+            },
+        }
+    }
+}
+
 /// Builds everything the section names, checking the harness's digest.
 pub fn prepare(s: &LauncherSection, data_dir: &Path) -> Result<Prepared, String> {
     if !s.harness.program.is_absolute() {
@@ -360,8 +389,7 @@ pub fn prepare(s: &LauncherSection, data_dir: &Path) -> Result<Prepared, String>
     }
     let data = std::fs::canonicalize(data_dir)
         .map_err(|e| format!("data directory {}: {e}", data_dir.display()))?;
-    // The root may not exist yet; compare what exists of it.
-    let root = std::fs::canonicalize(&s.root).unwrap_or_else(|_| s.root.clone());
+    let root = resolve_existing(&s.root)?;
     if root.starts_with(&data) {
         return Err(
             "launcher.root must be outside the data directory, which every session protects".into(),
@@ -737,5 +765,30 @@ mod tests {
                 .unwrap_err()
                 .contains("outside")
         );
+
+        // Named through a symlink (macOS's /var is one), with the root not
+        // made yet: still inside.
+        let link_dir = tempfile::tempdir().unwrap();
+        let link = link_dir.path().join("data-link");
+        std::os::unix::fs::symlink(data.path(), &link).unwrap();
+        let mut through_link = section.clone();
+        through_link.root = link.join("launcher").join("not-yet");
+        let refused = prepare(&through_link, data.path()).unwrap_err();
+        assert!(refused.contains("outside"), "{refused}");
+        let refused = prepare(&section, &link).unwrap_err();
+        assert!(refused.contains("outside"), "{refused}");
+    }
+
+    #[test]
+    fn a_path_not_made_yet_resolves_through_its_existing_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(
+            resolve_existing(&link.join("a").join("b")).unwrap(),
+            real.join("a").join("b")
+        );
+        assert!(resolve_existing(Path::new("relative")).is_err());
     }
 }
