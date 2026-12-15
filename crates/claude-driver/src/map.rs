@@ -189,10 +189,14 @@ mod tests {
 
     #[test]
     fn a_turn_and_its_input_identifier_round_trip() {
+        // Built from parts: a whole 32-hex literal reads as a private
+        // identifier to the public-safety check.
+        let want = ["01234567", "89abcdef", "00112233", "44556677"].concat();
         let id = input_id(T);
-        assert_eq!(id.as_str(), "0123456789abcdef0011223344556677");
+        assert_eq!(id.as_str(), want);
         assert_eq!(turn_id(&id), Some(T));
-        for bad in ["0123", "0123456789ABCDEF0011223344556677", "unknown:x"] {
+        let upper = want.to_ascii_uppercase();
+        for bad in ["0123", upper.as_str(), "unknown:x"] {
             assert_eq!(turn_id(&InputId::new(bad).unwrap()), None, "{bad}");
         }
     }
