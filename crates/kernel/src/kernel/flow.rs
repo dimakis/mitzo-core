@@ -700,7 +700,7 @@ impl<S: Storage> Kernel<S> {
             let Some(m) = &manifest else {
                 return Err(Refusal::HarnessNotAdmitted);
             };
-            self.check_account(m, label, &s.model)?;
+            self.check_account(m, label, &s.model, now)?;
         }
         // `resume` with a changed account, on the configuration this command
         // would leave, unless the manifest declares it (rule `START-kind`).

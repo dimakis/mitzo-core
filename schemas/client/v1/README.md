@@ -83,7 +83,7 @@ that does not.
 
 ## The closed lists
 
-The list of 50 `type`s is closed, and so is every reason list in
+The list of 54 `type`s is closed, and so is every reason list in
 `common.schema.json`. A value outside them is a protocol violation by the
 kernel, and the judge checks that none is ever emitted. Unknown members are
 refused too. A few events tie one field to another, and the schema checks
@@ -95,6 +95,9 @@ those too:
   Mitzo tool, `local` for a native one.
 - `op.reconciled` has `not_applied` only with `failed`.
 - `relay.upstream_refused` has `resets_at` only with `limit_reached`.
+
+`relay.credential_issued`'s `label` is the command schema's `label`, and
+its `kind` has the same bounds (1 to 256 characters); the crate checks both.
 
 One set is open. `turn.content` is the display-only envelope of section 3.7,
 and its `data.kind` is open: `assistant`, `tool_use`, `tool_result`, `usage`
@@ -325,6 +328,33 @@ revision 20 adopts them: `session.mode_changed`,
 `store.rotated`, `provider.protocol_violation` and `turn.content`. The
 recovery event uses section 5's record name, `session.recovery_released`.
 
+Revision 21 (section 3.12) makes the closed list fifty-four. It adds four
+events, with the names and members the note gives them, and this schema
+follows:
+
+- `session.served {name, deliver, restart}`, session group, session scope
+  (section 3.5): the owner's `session.serve` set both of a name's
+  per-session grants, as given.
+- `relay.credential_issued {label, kind, profile, expiry?, reenrolment}`,
+  budget group, session scope (section 4.3): a credential was issued for
+  one profile of the session's relay, `model` or `github`. It never carries
+  the value or a digest of it, and it is not content. `expiry` is absent
+  when the credential does not expire; `reenrolment` is true for a second
+  issue in the same launch.
+- `service.grant_all_started {name, deliver, restart, expires_at}` and
+  `service.grant_all_ended {name, cause}`, installation group and scope
+  (section 3.5): an all-sessions grant began, and ended `expired`,
+  `revoked` or `replaced`.
+
+It also adds one stop cause to `session.stopping`: `credential_unavailable`
+(row S3, section 4.3). The custodian issued no credential for the launch,
+because the account was removed or expired after the open's checks, so
+nothing reached the relay.
+
+The shapes the note leaves to the schema are this schema's: `expiry` is
+optional, `kind` is an open string, and the two new closed lists are
+`credential_profile` and `grant_all_end_cause` in `common.schema.json`.
+
 The command lists follow kernel note revision 20, which spells them out: the
 refusal codes are section 3.5's code table, in its order, and the methods and
 their members are those of `crates/kernel` (`admission.rs`). The kernel's
@@ -339,3 +369,8 @@ refusal's `already_authenticated`, and the result's `answer` and
 This is version 1, marked by `c1` in cursors and `v1` in this path.
 Compatible means stricter than additive (contract section 9.1). Readers
 refuse unknown types, reasons and members, so any addition is a new version.
+The one exception is revision 21's four events and its stop cause above:
+the accepted contract adds them to version 1's own closed lists, and this
+repository's
+readers (the crate and the client's list of known types) follow in the same
+change.

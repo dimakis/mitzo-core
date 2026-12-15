@@ -26,8 +26,8 @@ use crate::op::{
     ConnectionId, OpId, OpKind, OpState, ReportKind, TurnEndReason, TurnState, UnknownReason,
 };
 use crate::ports::{
-    Account, Backend, ContainOutcome, Manifest, RandomSource, SelfTestReport, StepObserver,
-    Transport,
+    Account, AccountState, Backend, ContainOutcome, CredentialProfile, Custodian, IssueError,
+    IssueRequest, Manifest, RandomSource, SelfTestReport, StepObserver, Transport,
 };
 use crate::record::{
     Admitted, Digest, LaunchParams, Opener, Receipt, Record, Step, StopCause, UnavailableReason,
@@ -48,10 +48,12 @@ pub struct Config {
     /// Admitted launch manifests, by harness kind (sections 2 and 4.6;
     /// revision 20, "What an open names").
     pub manifests: BTreeMap<String, Manifest>,
-    /// Enrolled model accounts, by label (revision 20). Interim, see r21
-    /// question: the note names the custodian's read of accounts and leaves
-    /// its interface open; the kernel reads this view of it.
-    pub accounts: BTreeMap<String, Account>,
+    /// Labels of the owner's enrolled credentials that the kernel asks the
+    /// custodian about at each start (revision 21, section 4.3 and R6). The
+    /// kernel's view of each comes from `account.status`, refreshed at each
+    /// start and by [`Kernel::account_changed`]; the launch's
+    /// `credential.issue` is the authority.
+    pub accounts: BTreeSet<String>,
     /// Sessions configuration names for each service (decision D2; section
     /// 3.12). A service's one restart is allowed only for these.
     pub services: BTreeMap<ProviderName, BTreeSet<SessionId>>,
@@ -98,6 +100,8 @@ pub struct Ports {
     pub transport: Box<dyn Transport + Send>,
     /// Draws input identifiers (section 2, "Turn ID").
     pub random: Box<dyn RandomSource + Send>,
+    /// The enrolment interface (revision 21, section 4.3).
+    pub custodian: Box<dyn Custodian + Send>,
 }
 
 impl fmt::Debug for Ports {
@@ -198,6 +202,10 @@ pub struct Kernel<S: Storage> {
     observer: Box<dyn StepObserver + Send>,
     transport: Box<dyn Transport + Send>,
     random: Box<dyn RandomSource + Send>,
+    custodian: Box<dyn Custodian + Send>,
+    /// Section 4.3 (R6): the kernel's view of the custodian's
+    /// `account.status`, by label. The open's account checks read it.
+    accounts: BTreeMap<String, Account>,
     /// The clock of the newest step, for records written as an action
     /// leaves the gate (`steer.written`).
     last_now: u64,
@@ -266,6 +274,7 @@ impl<S: Storage + Clone> Kernel<S> {
             observer,
             transport,
             random,
+            custodian,
         } = ports;
         // Section 3.10: every charge includes a step's framing for this owner.
         cfg.reserve.step_framing = Step::framing(&cfg.owner);
@@ -307,6 +316,8 @@ impl<S: Storage + Clone> Kernel<S> {
             observer,
             transport,
             random,
+            custodian,
+            accounts: BTreeMap::new(),
             command_id: None,
             last_now: now,
             failed: None,
@@ -328,6 +339,20 @@ impl<S: Storage + Clone> Kernel<S> {
         };
         for d in start {
             kernel.diagnose(d);
+        }
+        // R6: the view of the custodian is refreshed at each kernel start,
+        // for every configured label and every label a live session runs
+        // under or has pending (an account enrolled while the kernel ran
+        // is not in the configuration).
+        let mut labels: BTreeSet<String> = kernel.cfg.accounts.clone();
+        for s in kernel.state.sessions.values() {
+            if !s.state.is_final() {
+                labels.insert(s.account.clone());
+                labels.extend(s.pending.account.clone());
+            }
+        }
+        for label in labels {
+            kernel.account_changed(&label);
         }
         // Section 3.10: a start that cannot pay for its own recovery pass
         // ends every session's processes, records nothing and admits nothing.
@@ -944,7 +969,7 @@ impl<S: Storage> Kernel<S> {
         let Some(manifest) = self.cfg.manifests.get(&config.harness).cloned() else {
             return Err(Refusal::HarnessNotAdmitted);
         };
-        self.check_account(&manifest, &config.account, &config.model)?;
+        self.check_account(&manifest, &config.account, &config.model, now)?;
         // Step 8, rule 5 (`OPEN-grant`): the opening operation's session must
         // still hold its grant.
         let opener = match opener {
@@ -1007,7 +1032,7 @@ impl<S: Storage> Kernel<S> {
             self.backend.unreserve(&launch);
             return Err(r);
         }
-        self.backend.launch(session, instance, &launch);
+        self.launch(session, instance, &launch, now)?;
         Ok(Answer::Admitted(receipt))
     }
 
@@ -1097,17 +1122,25 @@ impl<S: Storage> Kernel<S> {
 
     /// Revision 20, "What an open names": the account must be enrolled and
     /// unexpired, of a kind the manifest allows, and the model on that
-    /// kind's list.
+    /// kind's list. Revision 21 (R6): checked against the kernel's view of
+    /// the custodian's `account.status`; the launch's issue is the
+    /// authority. A `refused` account passes: no code names it, and the
+    /// relay's upstream refusal reports it (row B3).
     fn check_account(
         &self,
         manifest: &Manifest,
         account: &str,
         model: &str,
+        now: u64,
     ) -> Result<(), Refusal> {
-        let Some(a) = self.cfg.accounts.get(account) else {
+        let Some(a) = self
+            .accounts
+            .get(account)
+            .filter(|a| a.state != AccountState::NotEnrolled)
+        else {
             return Err(Refusal::AccountMissing);
         };
-        if a.expired {
+        if a.expired_at(now) {
             return Err(Refusal::AccountExpired);
         }
         let Some(models) = manifest.accounts().get(&a.kind) else {
@@ -1280,6 +1313,151 @@ impl<S: Storage> Kernel<S> {
             return Ok(());
         }
         self.stop(session, StopCause::LaunchFailed, now)
+    }
+
+    /// R6 and section 4.3: refresh the kernel's view of one label from the
+    /// custodian's `account.status`. Called at each kernel start for every
+    /// configured label and every label a session that is neither closed
+    /// nor abandoned runs under or has pending, and by the host when the
+    /// owner enrols or removes an account at the Mac. Writes nothing.
+    ///
+    /// A custodian that cannot be asked leaves the label's earlier entry,
+    /// if any, and is reported as a diagnostic: it is never taken for "not
+    /// enrolled". A label with no entry is refused `account_missing` at the
+    /// open, and the diagnostic says why.
+    pub fn account_changed(&mut self, label: &str) {
+        match self.custodian.status(label) {
+            Ok(status) => {
+                self.accounts.insert(label.to_owned(), status);
+            }
+            Err(e) => self.diagnose(Diagnostic {
+                stage: "account_status",
+                code: "custodian_unavailable",
+                session: None,
+                detail: bounded(&format!("{label}: {}", e.0)),
+            }),
+        }
+    }
+
+    /// The kernel's view of the custodian, by label (section 4.3; the
+    /// accounts read of section 3.12 is built from it). Never a secret.
+    pub fn accounts(&self) -> &BTreeMap<String, Account> {
+        &self.accounts
+    }
+
+    /// Rows S1 and S8, after `session.opening` is durable (revision 21,
+    /// section 4.3, "The launch is the authority, not the view"): ask the
+    /// custodian for one block for each profile the relay serves, make
+    /// `relay.credential_issued` durable for each, and only then hand the
+    /// blocks to the backend for the relay's enrolment frame.
+    ///
+    /// - An issue that fails, or a block that does not fit the launch, fails
+    ///   the launch at row S3 with the stop cause `credential_unavailable`,
+    ///   and nothing reaches the relay: the backend's `launch` is not
+    ///   called.
+    /// - If the record cannot be written the block is not passed, and the
+    ///   kernel goes fail-stop (section 3.10) through the one write path.
+    pub(in crate::kernel) fn launch(
+        &mut self,
+        session: SessionId,
+        instance: InstanceNo,
+        params: &LaunchParams,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let Some(s) = self.current(session, instance) else {
+            return Ok(());
+        };
+        let label = s.account.clone();
+        let model = s.model.clone();
+        let manifest = self.cfg.manifests.get(&s.harness).cloned();
+        let view_kind = self.accounts.get(&label).map(|a| a.kind.clone());
+        // Version 1 relays serve one profile, the model account. The
+        // network profiles (section 4.7) add `github` with its scope.
+        let requests = [IssueRequest {
+            label: label.clone(),
+            profile: CredentialProfile::Model,
+            session,
+            instance,
+            scope: BTreeSet::new(),
+        }];
+        let mut blocks = Vec::with_capacity(requests.len());
+        for request in &requests {
+            let issued = self.custodian.issue(request);
+            let failure = match &issued {
+                Err(IssueError::Refused(reason)) => {
+                    Some(("refused", format!("custodian refused: {reason:?}")))
+                }
+                Err(IssueError::Unavailable(why)) => Some(("unavailable", bounded(why))),
+                // The custodian checks this itself; a block that does not
+                // fit is not passed on, whoever is wrong.
+                Ok(b) if b.profile != request.profile => {
+                    Some(("block_mismatch", "block for another profile".to_owned()))
+                }
+                // A model block must be of the kind step 7 accepted from
+                // the view, and the session's model on the manifest's list
+                // for that kind: the pairing step 7 would otherwise refuse.
+                Ok(b)
+                    if request.profile == CredentialProfile::Model
+                        && (view_kind.as_deref() != Some(b.kind.as_str())
+                            || !manifest
+                                .as_ref()
+                                .and_then(|m| m.accounts().get(&b.kind))
+                                .is_some_and(|models| models.contains(&model))) =>
+                {
+                    Some(("block_mismatch", "kind or model not as admitted".to_owned()))
+                }
+                Ok(b) if b.expiry.is_some_and(|e| e <= now) => {
+                    Some(("block_expired", "issued an expired block".to_owned()))
+                }
+                Ok(_) => None,
+            };
+            if let Some((code, detail)) = failure {
+                self.diagnose(Diagnostic {
+                    stage: "credential_issue",
+                    code,
+                    session: Some(session),
+                    detail,
+                });
+                // Row S3: the launch fails; nothing reached the relay.
+                return self.stop(session, StopCause::CredentialUnavailable, now);
+            }
+            if let Ok(b) = issued {
+                blocks.push(b);
+            }
+        }
+        let records = blocks
+            .iter()
+            .map(|b| Record::CredentialIssued {
+                session,
+                instance,
+                label: label.clone(),
+                credential_kind: b.kind.clone(),
+                profile: b.profile,
+                expiry: b.expiry,
+                reenrolment: false,
+            })
+            .collect();
+        // Durable before the block is passed: a failed write is fail-stop
+        // (the one write path), and the blocks are dropped here unpassed.
+        match self.commit(records, now) {
+            Ok(_) => {
+                self.backend.launch(session, instance, params, &blocks);
+                Ok(())
+            }
+            Err(Refusal::StorageFailed) => Err(Refusal::StorageFailed),
+            // The launch's allowance pays for these records, so only a block
+            // whose record is over its bound lands here: it is not passed,
+            // and the launch fails as for an issue that failed.
+            Err(other) => {
+                self.diagnose(Diagnostic {
+                    stage: "credential_issue",
+                    code: "not_recorded",
+                    session: Some(session),
+                    detail: format!("{other:?}"),
+                });
+                self.stop(session, StopCause::CredentialUnavailable, now)
+            }
+        }
     }
 
     /// Rows S5 and S6: containment returned.

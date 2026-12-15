@@ -362,12 +362,14 @@ fn a_long_owner_is_charged_in_every_record_so_f6_still_holds() {
     let mut cfg = common::config(160 * 1024);
     cfg.owner = OwnerId::new(owner.clone());
     let (backend, handle) = FakeBackend::new();
+    common::enrol_default(&handle);
     let (mut kernel, _) = mitzo_kernel::Kernel::start(
         storage,
         mitzo_kernel::log::DataDirLock::simulated(),
         mitzo_journal::FailStop::isolated(),
         cfg,
         mitzo_kernel::Ports {
+            custodian: Box::new(handle.custodian()),
             backend: Box::new(backend),
             observer: Box::new(mitzo_kernel::fake::Recorder::default()),
             transport: Box::new(mitzo_kernel::fake::FakeTransport::new().0),
