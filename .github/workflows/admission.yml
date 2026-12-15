@@ -85,13 +85,19 @@ jobs:
         run: rustup toolchain install
 
       # A throwaway prefix, never a global install. The digest check is what
-      # ties the run to the manifest's harness. --ignore-scripts: no package
-      # lifecycle script runs before that check. If the pinned build ever
-      # needed one to put its binary in place, the digest check fails closed.
+      # ties the run to the manifest's harness. Install scripts: the pinned
+      # 2.1.322 package needs its own install script to put the native binary
+      # in place (with every script off, bin/claude.exe stays a stub and the
+      # digest check fails). So everything installs with scripts off, and then
+      # only the pinned package's own script runs (npm rebuild of that one
+      # package); no other dependency's lifecycle script ever runs. The
+      # digest check then pins the binary that script produced.
       - name: Install the pinned Claude Code and check its digest
         run: |
           npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund --ignore-scripts \
             "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+          npm rebuild --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund \
+            "@anthropic-ai/claude-code"
           bin="$RUNNER_TEMP/claude-code/node_modules/.bin/claude"
           real="$(realpath "$bin")"
           echo "claude resolves to $real"
