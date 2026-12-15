@@ -29,11 +29,13 @@
 //! Until the seam reports `initialize` answered, the instance is opening:
 //! the kernel ignores an opening instance's ordinary events, so anything
 //! else the harness says first, its exit included, is reported once as
-//! [`HarnessEvent::HandshakeFailed`] and nothing more is reported for that
-//! instance, whose queued actions are dropped unwritten. Nothing is written
-//! before the handshake completes: actions wait in the queue. After it, the
-//! worker also tells the kernel the transport is ready, so anything it held
-//! back is handed over.
+//! [`HarnessEvent::HandshakeFailed`], and the worker ends: nothing more is
+//! reported for that instance, and the kernel's later actions for it are
+//! answered [`Delivery::Full`], so they stay queued in the kernel until it
+//! takes them back at the stop. Nothing is written before the handshake
+//! completes, and the kernel is not told there is room: actions wait in the
+//! queue. Once it completes, the worker drains the queue and then tells the
+//! kernel the transport is ready, so anything it held back is handed over.
 //!
 //! ## Actions the harness could not take
 //!
@@ -400,6 +402,8 @@ enum End {
     Exited,
     /// The kernel's thread has ended.
     KernelGone,
+    /// The handshake failed, and that was reported (row S3).
+    HandshakeFailed,
 }
 
 /// The handshake's progress.
@@ -407,8 +411,6 @@ enum End {
 enum Handshake {
     Pending,
     Done,
-    /// Reported failed: nothing more is reported.
-    Failed,
 }
 
 struct Worker {
@@ -430,19 +432,27 @@ impl Worker {
         let mut seam = ClaudeSeam::open(&cfg.plan, transport, cfg.limits);
         let mut handshake = Handshake::Pending;
         let end = loop {
-            // Nothing is written before the handshake: the kernel's actions
-            // wait in the queue until it completes.
-            if handshake == Handshake::Pending {
-                if !self.current() {
-                    break End::Detached;
+            match handshake {
+                // Nothing is written before the handshake: the kernel's
+                // actions wait in the queue, and the kernel is told there
+                // is room only once the handshake completes.
+                Handshake::Pending => {
+                    if !self.current() {
+                        break End::Detached;
+                    }
                 }
-            } else if let Some(end) = self.write_actions(&mut seam, handshake) {
-                break end;
-            }
-            if self.full.swap(false, Ordering::SeqCst)
-                && self.inner.sink.transport_ready(self.session).is_err()
-            {
-                break End::KernelGone;
+                Handshake::Done => {
+                    if let Some(end) = self.write_actions(&mut seam) {
+                        break end;
+                    }
+                    // The queue has just been drained: if the kernel was
+                    // answered full, there is room now.
+                    if self.full.swap(false, Ordering::SeqCst)
+                        && self.inner.sink.transport_ready(self.session).is_err()
+                    {
+                        break End::KernelGone;
+                    }
+                }
             }
             let Some(e) = seam.next_event(cfg.poll) else {
                 continue;
@@ -456,6 +466,10 @@ impl Worker {
             End::Detached => ("detached", "the worker ended: detached or replaced"),
             End::Exited => ("ended", "the worker ended: the instance's channel closed"),
             End::KernelGone => ("kernel_gone", "the worker ended: the kernel has gone"),
+            End::HandshakeFailed => (
+                "handshake_failed",
+                "the worker ended: the handshake failed; the kernel's actions stay queued",
+            ),
         };
         self.inner.diagnose(
             "worker",
@@ -490,16 +504,18 @@ impl Worker {
     }
 
     /// Write every queued action. `Some` when the worker must end.
-    fn write_actions(&self, seam: &mut ClaudeSeam, handshake: Handshake) -> Option<End> {
+    fn write_actions(&self, seam: &mut ClaudeSeam) -> Option<End> {
         loop {
             let action = match self.rx.try_recv() {
                 Ok(a) => a,
                 Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => return Some(End::Detached),
             };
-            if handshake == Handshake::Failed {
-                // The kernel is stopping this instance (row S3).
-                continue;
+            // The receiver still yields what was buffered after its sender
+            // was dropped: a detached or replaced instance is written and
+            // reports nothing more.
+            if !self.current() {
+                return Some(End::Detached);
             }
             let reply = self.write(seam, action);
             if let Some(event) = reply {
@@ -576,40 +592,31 @@ impl Worker {
             return Some(End::Detached);
         }
         let exited = e == mitzo_harness::Event::Exited;
-        match *handshake {
-            Handshake::Failed => {
-                return exited.then_some(End::Exited);
-            }
-            Handshake::Pending => {
-                let event = if e == mitzo_harness::Event::Ready {
-                    *handshake = Handshake::Done;
-                    HarnessEvent::Ready
-                } else {
-                    *handshake = Handshake::Failed;
-                    HarnessEvent::HandshakeFailed {
-                        detail: match e {
-                            mitzo_harness::Event::Invalid { detail } => detail,
-                            mitzo_harness::Event::Exited => {
-                                "the harness exited before its handshake completed".into()
-                            }
-                            other => format!(
-                                "the harness spoke before its handshake completed: {}",
-                                event_kind(&other)
-                            ),
-                        },
-                    }
-                };
-                let ready = event == HarnessEvent::Ready;
-                if self.emit(event).is_err() {
+        if *handshake == Handshake::Pending {
+            if e == mitzo_harness::Event::Ready {
+                *handshake = Handshake::Done;
+                if self.emit(HarnessEvent::Ready).is_err() {
                     return Some(End::KernelGone);
                 }
-                // Anything queued before the handshake can go now.
-                if ready && self.inner.sink.transport_ready(self.session).is_err() {
-                    return Some(End::KernelGone);
-                }
-                return exited.then_some(End::Exited);
+                // Anything held back can go now: the next pass drains the
+                // queue, then tells the kernel there is room.
+                self.full.store(true, Ordering::SeqCst);
+                return None;
             }
-            Handshake::Done => {}
+            let detail = match e {
+                mitzo_harness::Event::Invalid { detail } => detail,
+                mitzo_harness::Event::Exited => {
+                    "the harness exited before its handshake completed".into()
+                }
+                other => format!(
+                    "the harness spoke before its handshake completed: {}",
+                    event_kind(&other)
+                ),
+            };
+            if self.emit(HarnessEvent::HandshakeFailed { detail }).is_err() {
+                return Some(End::KernelGone);
+            }
+            return Some(End::HandshakeFailed);
         }
         let event = map::event(e).unwrap_or_else(|detail| HarnessEvent::Invalid { detail });
         if self.emit(event).is_err() {

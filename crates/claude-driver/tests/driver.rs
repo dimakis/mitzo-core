@@ -27,6 +27,9 @@ struct Recorded {
     events: Vec<(SessionId, InstanceNo, HarnessEvent)>,
     ready: Vec<SessionId>,
     diagnostics: Vec<Diagnostic>,
+    /// Everything the kernel was told, in order: `event`, `ready` or
+    /// `diag:<code>`.
+    order: Vec<String>,
 }
 
 /// A kernel that records what it is told.
@@ -47,23 +50,25 @@ impl KernelSink for Kernel {
         if self.gone.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(KernelGone);
         }
-        self.rec
-            .lock()
-            .unwrap()
-            .events
-            .push((session, instance, event));
+        let mut rec = self.rec.lock().unwrap();
+        rec.events.push((session, instance, event));
+        rec.order.push("event".into());
         self.changed.notify_all();
         Ok(())
     }
 
     fn transport_ready(&self, session: SessionId) -> Result<(), KernelGone> {
-        self.rec.lock().unwrap().ready.push(session);
+        let mut rec = self.rec.lock().unwrap();
+        rec.ready.push(session);
+        rec.order.push("ready".into());
         self.changed.notify_all();
         Ok(())
     }
 
     fn diagnostic(&self, d: Diagnostic) {
-        self.rec.lock().unwrap().diagnostics.push(d);
+        let mut rec = self.rec.lock().unwrap();
+        rec.order.push(format!("diag:{}", d.code));
+        rec.diagnostics.push(d);
         self.changed.notify_all();
     }
 }
@@ -414,14 +419,29 @@ fn anything_said_before_the_handshake_fails_it_and_nothing_more_is_reported() {
         c.kernel.event(1),
         HarnessEvent::HandshakeFailed { .. }
     ));
-    // The kernel's actions for the failed instance are dropped unwritten.
-    c.send(HarnessAction::Prompt {
-        input: T,
-        frames: vec!["x".into()],
-    });
-    c.out = None;
+    // The worker ends at once, and the kernel's later actions for the
+    // failed instance are not taken: they stay queued in the kernel.
     c.until_detached();
+    assert!(
+        c.kernel
+            .rec
+            .lock()
+            .unwrap()
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "handshake_failed")
+    );
+    assert_eq!(
+        c.send(HarnessAction::Prompt {
+            input: T,
+            frames: vec!["x".into()],
+        }),
+        Delivery::Full
+    );
+    c.out = None;
+    std::thread::sleep(Duration::from_millis(100));
     assert_eq!(c.kernel.events().len(), 1);
+    assert!(c.kernel.rec.lock().unwrap().ready.is_empty());
     assert!(!c.written.lines().iter().any(|l| l["type"] == "user"));
 }
 
@@ -480,6 +500,10 @@ fn a_full_queue_is_answered_full_and_the_kernel_is_told_when_it_drains() {
     let interrupt = HarnessAction::Interrupt { turn: T };
     assert_eq!(c.send(interrupt.clone()), Delivery::Sent);
     assert_eq!(c.send(interrupt), Delivery::Full);
+    // While the handshake is pending nothing is drained, so the kernel is
+    // never told there is room.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(c.kernel.rec.lock().unwrap().ready.is_empty());
     c.say(
         json!({"type": "control_response", "response": {"subtype": "success",
         "request_id": "mitzo-initialize",
@@ -488,6 +512,143 @@ fn a_full_queue_is_answered_full_and_the_kernel_is_told_when_it_drains() {
     assert_eq!(c.kernel.event(1), HarnessEvent::Ready);
     c.kernel
         .until("transport ready", |r| r.ready.contains(&S).then_some(()));
+    // In order: the handshake, the held action drained (an interrupt with
+    // no turn is only a diagnostic), then room, once.
+    let order = c.kernel.rec.lock().unwrap().order.clone();
+    assert_eq!(order, vec!["event", "diag:not_taken", "ready"], "{order:?}");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(c.kernel.rec.lock().unwrap().ready.len(), 1);
+}
+
+/// Standard input that takes the given number of lines, then blocks until
+/// opened.
+#[derive(Clone)]
+struct Gated {
+    written: Written,
+    state: Arc<(Mutex<(usize, bool)>, Condvar)>,
+}
+
+impl Write for Gated {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let (lock, cv) = &*self.state;
+        let mut s = lock.lock().unwrap();
+        while s.0 == 0 && !s.1 {
+            s = cv.wait(s).unwrap();
+        }
+        if b.contains(&b'\n') {
+            s.0 = s.0.saturating_sub(1);
+        }
+        drop(s);
+        self.written.write(b)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn buffered_actions_of_an_instance_detached_after_its_handshake_are_not_written() {
+    let kernel = Arc::new(Kernel::default());
+    let mut cfg = DriverConfig::new(plan());
+    cfg.limits.write_timeout = WAIT;
+    let driver = Driver::new(cfg, kernel.clone());
+    let (read, mut out) = std::io::pipe().unwrap();
+    let written = Written::default();
+    // Room for `initialize` and one prompt; the prompt's write blocks the
+    // worker until the gate opens.
+    let state = Arc::new((Mutex::new((1usize, false)), Condvar::new()));
+    let stdin = Gated {
+        written: written.clone(),
+        state: state.clone(),
+    };
+    driver.attach(
+        S,
+        I,
+        InstanceIo {
+            stdin: Box::new(stdin),
+            stdout: Box::new(read),
+            pid: None,
+        },
+    );
+    written.wrote(|l| l["request"]["subtype"] == "initialize");
+    writeln!(
+        out,
+        "{}",
+        json!({"type": "control_response", "response": {"subtype": "success",
+        "request_id": "mitzo-initialize",
+        "response": {"commands": [], "pid": 1, "hook_on_failure_supported": true}}})
+    )
+    .unwrap();
+    kernel.until("ready", |r| r.ready.contains(&S).then_some(()));
+    let send = |a: HarnessAction| {
+        driver
+            .transport()
+            .try_send(S, &Dest::Harness, &Outbound::Harness(a))
+    };
+    assert_eq!(
+        send(HarnessAction::Prompt {
+            input: T,
+            frames: vec!["first".into()],
+        }),
+        Delivery::Sent
+    );
+    // The worker is now blocked writing the prompt. Queue two more actions
+    // behind it, then detach.
+    std::thread::sleep(Duration::from_millis(100));
+    for _ in 0..2 {
+        assert_eq!(
+            send(HarnessAction::Steer {
+                steer: T2,
+                frames: vec!["queued".into()],
+            }),
+            Delivery::Sent
+        );
+    }
+    driver.detach(S, I);
+    {
+        let (lock, cv) = &*state;
+        lock.lock().unwrap().1 = true;
+        cv.notify_all();
+    }
+    kernel.until("the worker's end", |r| {
+        r.diagnostics
+            .iter()
+            .any(|d| d.stage == "worker" && d.code == "detached")
+            .then_some(())
+    });
+    // Only the prompt reached the program; the buffered steers were neither
+    // written nor reported.
+    let users: Vec<Value> = written
+        .lines()
+        .into_iter()
+        .filter(|l| l["type"] == "user")
+        .collect();
+    assert_eq!(users.len(), 1, "{users:?}");
+    assert_eq!(kernel.events(), vec![HarnessEvent::Ready]);
+}
+
+#[test]
+fn queued_actions_of_an_instance_detached_before_its_handshake_are_not_written() {
+    // A queue of eight, filled while the handshake is pending; the
+    // instance is detached before it completes, so nothing is written.
+    let mut c = Claude::attached(8);
+    for _ in 0..8 {
+        c.send(HarnessAction::Steer {
+            steer: T2,
+            frames: vec!["late".into()],
+        });
+    }
+    c.driver.detach(S, I);
+    c.say(
+        json!({"type": "control_response", "response": {"subtype": "success",
+        "request_id": "mitzo-initialize",
+        "response": {"commands": [], "pid": 1, "hook_on_failure_supported": true}}}),
+    );
+    c.until_detached();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(c.kernel.events().is_empty());
+    assert!(c.kernel.rec.lock().unwrap().ready.is_empty());
 }
 
 #[test]
