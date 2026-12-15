@@ -253,8 +253,16 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
         };
 
         // 4.
-        if entry.state == State::Sending {
-            self.send(journal, &key, &mut entry, &prompt, deadline)?;
+        if entry.state == State::Sending
+            && let Some(reply) = self.send(journal, &key, &mut entry, &prompt, deadline)?
+        {
+            // An earlier attempt's turn answered while this one waited.
+            return Ok(Outcome {
+                key,
+                attempt: entry.attempt,
+                reply,
+                reused: true,
+            });
         }
         let State::Admitted { step } = entry.state else {
             return Err(StepError::Protocol(format!(
@@ -310,7 +318,12 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
         result
     }
 
-    /// Sends the attempt until it has a receipt, or fails it.
+    /// Sends the attempt until it has a receipt, or fails it. Before every
+    /// resend the reply is looked for: an earlier attempt's turn still
+    /// running (it made this one `busy`, or moved the revision so this one
+    /// was `stale`) may have answered, and a resend would then be a second
+    /// turn for the same request. Such a reply is returned, and the attempt
+    /// is recorded answered without being sent again.
     fn send(
         &mut self,
         journal: &mut Journal,
@@ -318,13 +331,24 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
         entry: &mut Entry,
         prompt: &str,
         deadline: u64,
-    ) -> Result<(), StepError> {
+    ) -> Result<Option<String>, StepError> {
         let id: GeneralId = entry
             .command
             .parse()
             .map_err(|_| StepError::Protocol(format!("bad command ID {}", entry.command)))?;
         let mut stale = 0;
+        let mut first = true;
         loop {
+            if !first
+                && let Found::Reply(reply) =
+                    self.exchange.reply(key).map_err(StepError::Exchange)?
+            {
+                entry.state = State::Answered;
+                entry.at = self.clock.now_ms();
+                journal.put(key, entry.clone()).map_err(JournalError::Io)?;
+                return Ok(Some(reply));
+            }
+            first = false;
             let answer = self
                 .deliver
                 .submit(&id, self.settings.session, entry.expect, prompt);
@@ -333,7 +357,7 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
                     entry.state = State::Admitted { step: receipt.step };
                     entry.at = self.clock.now_ms();
                     journal.put(key, entry.clone()).map_err(JournalError::Io)?;
-                    return Ok(());
+                    return Ok(None);
                 }
                 Ok(CommandResult::NoEffect) => {
                     return self.fail(journal, key, entry, "no_effect", |_| {
@@ -403,14 +427,14 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
         }
     }
 
-    fn fail(
+    fn fail<T>(
         &self,
         journal: &mut Journal,
         key: &RequestKey,
         entry: &mut Entry,
         code: &'static str,
         error: impl FnOnce(&'static str) -> StepError,
-    ) -> Result<(), StepError> {
+    ) -> Result<T, StepError> {
         entry.state = State::Failed {
             code: code.to_owned(),
         };

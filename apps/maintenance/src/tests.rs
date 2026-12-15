@@ -54,6 +54,9 @@ enum Once {
     Bump,
     /// As `Bump`, but the feed shows it only after this many more reads.
     BumpUnseen(u32),
+    /// Refuse `busy` while the hanging turn of an earlier attempt finishes
+    /// and writes its reply.
+    BusyThenEarlierAnswers,
 }
 
 #[derive(Debug)]
@@ -199,6 +202,12 @@ impl Deliver for FakeKernel {
         let mut disconnect = false;
         match w.once.pop_front() {
             Some(Once::Refuse(c)) => return refuse(c),
+            Some(Once::BusyThenEarlierAnswers) => {
+                let key = RequestKey::parse(&prompt["Maintenance request ".len()..][..64])
+                    .expect("the instruction names its key");
+                w.finish_hanging(Some(REPLY), &key);
+                return refuse(CommandRefusalCode::Busy);
+            }
             Some(Once::AdmitThenDisconnect) => disconnect = true,
             Some(Once::Bump) => {
                 let t = w.turn_id();
@@ -735,6 +744,27 @@ fn a_planted_scratch_link_is_replaced_not_followed() {
     );
 }
 
+#[test]
+fn an_earlier_turn_that_answers_while_the_next_attempt_is_busy_is_used_not_repeated() {
+    let mut rig = Rig::new();
+    rig.settings.resume_window = Duration::from_secs(30);
+    rig.world.borrow_mut().model = Model::Hang;
+    rig.run("extract these").expect_err("timed out");
+    // Past the resume window: a new attempt, which the old turn makes busy;
+    // the old turn then ends and writes the reply.
+    rig.world
+        .borrow_mut()
+        .once
+        .push_back(Once::BusyThenEarlierAnswers);
+    let out = rig.run("extract these").expect("the earlier reply");
+    assert!(out.reused);
+    assert_eq!(out.attempt, 2);
+    assert_eq!(out.reply, REPLY);
+    assert_eq!(rig.turns(), 1, "no second turn for the same request");
+    assert_eq!(rig.world.borrow().submits, 2);
+    assert_eq!(rig.entry("extract these").state, State::Answered);
+}
+
 mod transport {
     //! The real clients over the client wire, against an in-process
     //! transport server: the envelope a submit carries, refusals mapped to
@@ -803,6 +833,7 @@ mod transport {
         server: Server,
         kernel: Arc<Kernel>,
         connects: Arc<Mutex<u32>>,
+        ends: Arc<Mutex<Vec<UnixStream>>>,
     }
 
     impl Rig {
@@ -841,15 +872,18 @@ mod transport {
                 server,
                 kernel,
                 connects: Arc::new(Mutex::new(0)),
+                ends: Arc::new(Mutex::new(Vec::new())),
             }
         }
 
         fn connector(&self) -> Connector {
             let server = self.server.clone();
             let connects = self.connects.clone();
+            let ends = self.ends.clone();
             Box::new(move || {
                 *connects.lock().expect("lock") += 1;
                 let (ours, theirs) = UnixStream::pair()?;
+                ends.lock().expect("lock").push(theirs.try_clone()?);
                 server.attach(theirs)?;
                 Ok(ours)
             })
@@ -857,6 +891,13 @@ mod transport {
 
         fn connects(&self) -> u32 {
             *self.connects.lock().expect("lock")
+        }
+
+        /// Drops every connection made so far, from the server's side.
+        fn cut(&self) {
+            for end in self.ends.lock().expect("lock").drain(..) {
+                end.shutdown(std::net::Shutdown::Both).expect("shutdown");
+            }
         }
     }
 
@@ -964,16 +1005,28 @@ mod transport {
             Duration::from_secs(5),
         );
         f.read(&read("7")).expect("a page");
-        rig.server.shutdown(Duration::from_millis(100));
-        assert!(matches!(f.read(&read("7")), Err(FeedError::Unavailable(_))));
-        let rig2 = Rig::new();
-        let mut f = SocketFeed::new(
-            rig2.connector(),
+        rig.cut();
+        // The same feed: the lost connection is noticed (closed, or a read
+        // that fails once) and a new one is made.
+        let ok = (0..3).any(|_| f.read(&read("7")).is_ok());
+        assert!(ok, "the feed never read again");
+        assert_eq!(rig.connects(), 2);
+    }
+
+    #[test]
+    fn the_kernel_connection_connects_again_after_a_lost_connection() {
+        let rig = Rig::new();
+        let mut k = ServiceConnection::new(
+            rig.connector(),
             name(),
             SECRET.into(),
             Duration::from_secs(5),
         );
-        f.read(&read("7")).expect("a page");
-        assert_eq!(rig2.connects(), 1);
+        let id: GeneralId = "maint-x-1-0".parse().expect("id");
+        k.submit(&id, SessionId(7), 4, "p").expect("admitted");
+        rig.cut();
+        let ok = (0..3).any(|_| k.submit(&id, SessionId(7), 4, "p").is_ok());
+        assert!(ok, "the connection was never made again");
+        assert_eq!(rig.connects(), 2);
     }
 }
