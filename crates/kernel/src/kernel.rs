@@ -30,7 +30,8 @@ use crate::ports::{
     Transport,
 };
 use crate::record::{
-    Admitted, Digest, Opener, Receipt, Record, Step, StopCause, UnavailableReason, Unit,
+    Admitted, Digest, LaunchParams, Opener, Receipt, Record, Step, StopCause, UnavailableReason,
+    Unit,
 };
 use crate::reserve::{Ledger, Payer, ReserveConfig};
 use crate::state::{Session, SessionState, State};
@@ -961,11 +962,12 @@ impl<S: Storage> Kernel<S> {
         let session = self.state.next_session();
         let instance = InstanceNo(1);
         let backend = self.backend.kind().to_owned();
-        let opening = |launch| Record::SessionOpening {
+        let opening = |launch: LaunchParams| Record::SessionOpening {
             session,
             instance,
             backend: backend.clone(),
             manifest: manifest.digest(),
+            launch_digest: launch.digest(),
             launch,
             instructions: config.instructions,
             opener: Some(opener.clone()),
