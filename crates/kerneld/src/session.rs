@@ -54,8 +54,6 @@ use mitzo_relay::{BaseUrl, Credential, CredentialKind, RelayConfig, RequestPolic
 use ring::digest::{SHA256, digest};
 use serde::Deserialize;
 
-use crate::custodian::FileCustodian;
-
 /// The harness kind an open names for Claude Code (section 4.6).
 pub const HARNESS: &str = "claude-code";
 
@@ -394,7 +392,8 @@ mod mac {
     use mitzo_kernel::ports::{ContainOutcome, Dest, HarnessEvent, OsRandom};
     use mitzo_launcher::{Launcher, LauncherConfig, Reporter, SessionIo};
 
-    use super::{FileCustodian, LauncherSection, Prepared};
+    use super::{LauncherSection, Prepared};
+    use crate::custodian::FileCustodian;
     use crate::daemon::{Diagnostic, DiagnosticSink, Drive, Effects, EffectsFactory, KernelHandle};
 
     /// Where reports go: the kernel's thread, once the daemon has made it.
