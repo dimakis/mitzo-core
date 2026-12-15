@@ -561,6 +561,29 @@ impl Mapper {
                 deliver: *deliver,
                 restart: *restart,
             }),
+            // Revision 21 (section 3.5): the installation's all-sessions
+            // grants. Installation events: no session.
+            R::GrantAllStarted {
+                name,
+                deliver,
+                restart,
+                expires_at,
+            } => Event::ServiceGrantAllStarted(ce::ServiceGrantAllStarted {
+                name: name_of(name)?,
+                deliver: *deliver,
+                restart: *restart,
+                expires_at: *expires_at,
+            }),
+            R::GrantAllEnded { name, cause } => {
+                Event::ServiceGrantAllEnded(ce::ServiceGrantAllEnded {
+                    name: name_of(name)?,
+                    cause: match cause {
+                        krec::GrantAllEndCause::Expired => ce::GrantAllEndCause::Expired,
+                        krec::GrantAllEndCause::Revoked => ce::GrantAllEndCause::Revoked,
+                        krec::GrantAllEndCause::Replaced => ce::GrantAllEndCause::Replaced,
+                    },
+                })
+            }
             R::OverridesChanged { tools, policy, .. } => {
                 Event::SessionOverridesChanged(ce::SessionOverridesChanged {
                     tools: tools.iter().map(|t| t.0.clone()).collect(),
@@ -1013,6 +1036,8 @@ fn kind(record: &Record) -> &'static str {
         R::OverridesChanged { .. } => "session.overrides_changed",
         R::SessionServed { .. } => "session.served",
         R::ServeListConverted {} => "serve.list_converted",
+        R::GrantAllStarted { .. } => "service.grant_all_started",
+        R::GrantAllEnded { .. } => "service.grant_all_ended",
         R::GrantRevoked { .. } => "grant.revoked",
         R::BudgetCap { .. } => "budget.cap",
         R::BudgetSession { .. } => "budget.session",

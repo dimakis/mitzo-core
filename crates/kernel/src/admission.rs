@@ -95,6 +95,28 @@ pub enum Command {
         /// The `restart` grant.
         restart: bool,
     },
+    /// Revision 21 (section 3.5): a time-boxed grant of `deliver`,
+    /// `restart` or both to a named service across all sessions. Owner
+    /// only; about the installation, so it names the store generation and no
+    /// session revision. `expires_at` is mandatory.
+    #[serde(rename = "service.grant_all")]
+    GrantAll {
+        /// A configured name.
+        name: ProviderName,
+        /// Whether it gives `deliver`.
+        deliver: bool,
+        /// Whether it gives `restart`.
+        restart: bool,
+        /// When it lapses, in milliseconds since the Unix epoch.
+        expires_at: u64,
+    },
+    /// Revision 21 (section 3.5): end a name's all-sessions grant. Owner
+    /// only.
+    #[serde(rename = "service.revoke_all")]
+    RevokeAll {
+        /// A configured name.
+        name: ProviderName,
+    },
     /// A mode change (section 3.9).
     #[serde(rename = "session.set_mode")]
     SetMode {
@@ -275,6 +297,8 @@ impl Command {
         match self {
             Self::SessionOpen { .. } => Method::SessionOpen,
             Self::Serve { .. } => Method::Serve,
+            Self::GrantAll { .. } => Method::GrantAll,
+            Self::RevokeAll { .. } => Method::RevokeAll,
             Self::SetMode { .. } => Method::SetMode,
             Self::SetOverrides { .. } => Method::SetOverrides,
             Self::Close { .. } => Method::Close,
@@ -297,7 +321,11 @@ impl Command {
     /// The session it is about.
     pub fn session_id(&self) -> Option<SessionId> {
         match self {
-            Self::SessionOpen { .. } | Self::SetDailyCap { .. } | Self::Rotate {} => None,
+            Self::SessionOpen { .. }
+            | Self::SetDailyCap { .. }
+            | Self::Rotate {}
+            | Self::GrantAll { .. }
+            | Self::RevokeAll { .. } => None,
             Self::SetMode { session, .. }
             | Self::Serve { session, .. }
             | Self::SetOverrides { session, .. }
@@ -382,6 +410,11 @@ impl Command {
             Self::SubmitTurn { start, seed, .. } => {
                 !(*start == Some(StartKind::Resume) && seed.is_some())
             }
+            // Revision 21: an all-sessions grant sets `deliver`, `restart`
+            // or both; one that sets neither grants nothing.
+            Self::GrantAll {
+                deliver, restart, ..
+            } => *deliver || *restart,
             // Section 4.6: write roots the policy can compare paths with.
             // Revision 21: `serves` names each name once, since each entry
             // sets both of that name's grants.
