@@ -24,6 +24,11 @@ use crate::journal::{Journal, JournalError, State};
 use crate::ports::{Clock, Deliver, FeedError, StateFeed};
 use crate::step::{Settings, Step, StepError, command_id};
 
+fn command_prefix(request: &str, attempt: u32) -> String {
+    let id = command_id(&RequestKey::of(request), attempt, 0);
+    id[..id.len() - 16].to_owned()
+}
+
 const SESSION: u64 = 7;
 const REPLY: &str = r#"{"operations":[]}"#;
 
@@ -47,6 +52,8 @@ enum Once {
     AdmitThenDisconnect,
     /// Another caller moves the session's revision first.
     Bump,
+    /// As `Bump`, but the feed shows it only after this many more reads.
+    BumpUnseen(u32),
 }
 
 #[derive(Debug)]
@@ -62,6 +69,11 @@ struct World {
     submits: u32,
     feed_down: u32,
     next_turn: u128,
+    /// Events the kernel wrote that the feed does not show yet.
+    unseen: Vec<LoggedEvent>,
+    reveal_after: u32,
+    /// A refusal the feed gives once, for a read after a cursor.
+    refuse_cursor: Option<String>,
 }
 
 impl World {
@@ -78,6 +90,9 @@ impl World {
             submits: 0,
             feed_down: 0,
             next_turn: 1,
+            unseen: Vec::new(),
+            reveal_after: 0,
+            refuse_cursor: None,
         };
         // The owner's own earlier turn: the session has a revision.
         let t = w.turn_id();
@@ -190,6 +205,15 @@ impl Deliver for FakeKernel {
                 w.started(t.clone(), Origin::Owner, None);
                 w.ended(t, TurnEndReason::Completed);
             }
+            Some(Once::BumpUnseen(reads)) => {
+                let t = w.turn_id();
+                w.started(t.clone(), Origin::Owner, None);
+                w.ended(t, TurnEndReason::Completed);
+                let n = w.events.len();
+                let moved: Vec<_> = w.events.drain(n - 2..).collect();
+                w.unseen = moved;
+                w.reveal_after = reads;
+            }
             None => {}
         }
         // Step 5 before step 6: a duplicate is found whatever the revision.
@@ -235,6 +259,18 @@ impl StateFeed for FakeFeed {
         if w.feed_down > 0 {
             w.feed_down -= 1;
             return Err(FeedError::Unavailable("down".into()));
+        }
+        if w.reveal_after > 0 {
+            w.reveal_after -= 1;
+            if w.reveal_after == 0 {
+                let unseen = std::mem::take(&mut w.unseen);
+                w.events.extend(unseen);
+            }
+        }
+        if params.after != mitzo_client_events::After::Start
+            && let Some(code) = w.refuse_cursor.take()
+        {
+            return Err(FeedError::Refused(code));
         }
         let after = match params.after {
             mitzo_client_events::After::Start => Cursor::Start,
@@ -338,7 +374,11 @@ fn a_request_is_answered_by_one_turn() {
     assert_eq!(rig.turns(), 1);
     let e = rig.entry("extract these");
     assert_eq!(e.state, State::Answered);
-    assert_eq!(e.command, command_id(&RequestKey::of("extract these"), 1));
+    assert!(
+        e.command.starts_with(&command_prefix("extract these", 1)),
+        "{}",
+        e.command
+    );
     let request = fs::read_to_string(rig.exchange.request_path(&RequestKey::of("extract these")))
         .expect("request file");
     assert_eq!(request, "extract these");
@@ -403,7 +443,11 @@ fn stale_means_not_admitted_and_the_same_id_names_the_new_revision() {
     assert_eq!(out.attempt, 1);
     assert_eq!(rig.turns(), 1);
     let e = rig.entry("extract these");
-    assert_eq!(e.command, command_id(&RequestKey::of("extract these"), 1));
+    assert!(
+        e.command.starts_with(&command_prefix("extract these", 1)),
+        "{}",
+        e.command
+    );
 }
 
 #[test]
@@ -588,4 +632,348 @@ fn the_instruction_names_both_files_by_absolute_path() {
     assert!(text.starts_with(&format!("Maintenance request {key}.")));
     assert!(text.contains(&rig.exchange.request_path(&key).display().to_string()));
     assert!(text.contains(&rig.exchange.reply_path(&key).display().to_string()));
+}
+
+#[test]
+fn a_lost_journal_never_reuses_an_admitted_command_id() {
+    let rig = Rig::new();
+    rig.run("extract these").expect("a reply");
+    let first = rig.entry("extract these").command;
+    // The journal is lost and the reply is gone; the same request returns,
+    // at a later revision. The kernel still holds the first ID.
+    fs::remove_file(rig.state.join("journal.json")).expect("rm journal");
+    fs::remove_file(rig.exchange.reply_path(&RequestKey::of("extract these"))).expect("rm");
+    rig.world.borrow_mut().once.push_back(Once::Bump);
+    let out = rig.run("extract these").expect("a new turn, not mismatch");
+    assert_eq!(out.attempt, 1);
+    assert_ne!(rig.entry("extract these").command, first);
+    assert_eq!(rig.turns(), 2);
+}
+
+#[test]
+fn pruning_forgets_old_final_entries_and_the_next_attempt_gets_a_fresh_id() {
+    let rig = Rig::new();
+    rig.run("extract these").expect("a reply");
+    let first = rig.entry("extract these").command;
+    fs::remove_file(rig.exchange.reply_path(&RequestKey::of("extract these"))).expect("rm");
+    rig.clock
+        .sleep(Duration::from_millis(crate::journal::KEEP_FINAL_MS + 1));
+    rig.run("extract these").expect("a reply");
+    let again = rig.entry("extract these");
+    assert_eq!(again.attempt, 1, "the old entry was pruned");
+    assert_ne!(again.command, first);
+}
+
+#[test]
+fn stale_waits_for_the_feed_to_show_the_new_revision() {
+    let rig = Rig::new();
+    rig.world.borrow_mut().once.push_back(Once::BumpUnseen(3));
+    let before = rig.clock.now_ms();
+    let out = rig.run("extract these").expect("a reply");
+    assert_eq!(out.attempt, 1);
+    assert_eq!(rig.turns(), 1);
+    assert!(rig.clock.now_ms() > before, "it waited rather than spun");
+    assert_eq!(
+        rig.world.borrow().submits,
+        2,
+        "one stale send, one admitted"
+    );
+}
+
+#[test]
+fn a_feed_that_never_shows_the_new_revision_times_out_and_sends_no_more() {
+    let rig = Rig::new();
+    rig.world
+        .borrow_mut()
+        .once
+        .push_back(Once::BumpUnseen(u32::MAX));
+    let err = rig.run("extract these").expect_err("timed out");
+    assert!(matches!(err, StepError::TimedOut));
+    assert_eq!(rig.world.borrow().submits, 1);
+    assert_eq!(rig.entry("extract these").state, State::Sending);
+}
+
+#[test]
+fn a_rotated_cursor_is_read_again_from_the_start() {
+    let rig = Rig::new();
+    rig.run("first request").expect("a reply");
+    rig.world.borrow_mut().refuse_cursor = Some("history_rotated".into());
+    let out = rig.run("second request").expect("a reply");
+    assert_eq!(out.reply, REPLY);
+    assert_eq!(rig.turns(), 2);
+}
+
+#[test]
+fn an_exchange_folder_that_is_a_link_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("x");
+    fs::create_dir_all(root.join("requests")).expect("mkdir");
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("mkdir");
+    std::os::unix::fs::symlink(&elsewhere, root.join("replies")).expect("link");
+    assert!(Exchange::open(&root).is_err());
+}
+
+#[test]
+fn a_planted_scratch_link_is_replaced_not_followed() {
+    let rig = Rig::new();
+    let key = RequestKey::of("extract these");
+    let victim = rig.exchange.root().join("victim");
+    fs::write(&victim, "keep me").expect("write");
+    let scratch = rig
+        .exchange
+        .request_path(&key)
+        .with_extension("txt.partial");
+    std::os::unix::fs::symlink(&victim, &scratch).expect("link");
+    rig.exchange
+        .write_request(&key, "extract these")
+        .expect("written");
+    assert_eq!(fs::read_to_string(&victim).expect("read"), "keep me");
+    assert_eq!(
+        fs::read_to_string(rig.exchange.request_path(&key)).expect("read"),
+        "extract these"
+    );
+}
+
+mod transport {
+    //! The real clients over the client wire, against an in-process
+    //! transport server: the envelope a submit carries, refusals mapped to
+    //! their codes, and a lost connection made again.
+
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use mitzo_client_events::event::{Event, TurnEndReason, TurnEnded};
+    use mitzo_client_events::fake::FakeSource;
+    use mitzo_client_events::{
+        After, Filter, Hub, HubConfig, Name, ReadRules, ServiceGrant, SessionId as EvSessionId,
+        TurnId,
+    };
+    use mitzo_client_transport::ids::{GeneralId, SessionId};
+    use mitzo_client_transport::wire::{
+        Admitted, CallerName, Command, CommandParams, CommandRefusal, CommandResult, ReadParams,
+        Receipt,
+    };
+    use mitzo_client_transport::{
+        Authenticated, ClientError, CredentialKey, Server, ServerConfig, Service,
+    };
+
+    use crate::feed::SocketFeed;
+    use crate::ports::{Connector, Deliver, FeedError, ServiceConnection, StateFeed};
+
+    const SECRET: &str = "service-secret";
+
+    #[derive(Default)]
+    struct Kernel {
+        received: Mutex<Vec<CommandParams>>,
+    }
+
+    impl Service for Kernel {
+        fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
+            match caller {
+                CallerName::Service(n) if n.as_str() == "maintenance" && credential == SECRET => {
+                    Some(Authenticated {
+                        credential: CredentialKey(1),
+                        owner: "owner-1".parse().ok()?,
+                        generation: 3,
+                    })
+                }
+                _ => None,
+            }
+        }
+
+        fn command(
+            &self,
+            _caller: &CallerName,
+            params: CommandParams,
+        ) -> Result<CommandResult, CommandRefusal> {
+            let receipt = Receipt {
+                command: params.id.clone(),
+                step: 9,
+                admitted: Admitted::Applied,
+            };
+            self.received.lock().expect("lock").push(params);
+            Ok(CommandResult::Admitted { receipt })
+        }
+    }
+
+    struct Rig {
+        server: Server,
+        kernel: Arc<Kernel>,
+        connects: Arc<Mutex<u32>>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let source = Arc::new(FakeSource::new(1, 1_000));
+            for s in ["7", "8"] {
+                source
+                    .append(vec![(
+                        Some(EvSessionId::new(s).expect("id")),
+                        Event::TurnEnded(TurnEnded {
+                            turn: TurnId::from_bits(1),
+                            reason: TurnEndReason::Completed,
+                        }),
+                    )])
+                    .expect("append");
+            }
+            let rules = ReadRules {
+                opened_by_self: false,
+                services: BTreeMap::from([(
+                    Name::new("maintenance").expect("name"),
+                    ServiceGrant {
+                        sessions: BTreeSet::from([EvSessionId::new("7").expect("id")]),
+                        installation_events: false,
+                    },
+                )]),
+            };
+            let hub = Hub::new(source, rules, HubConfig::default());
+            let kernel = Arc::new(Kernel::default());
+            let server = Server::new(
+                kernel.clone(),
+                hub,
+                ServerConfig::default(),
+                Arc::new(|_| {}),
+            );
+            Self {
+                server,
+                kernel,
+                connects: Arc::new(Mutex::new(0)),
+            }
+        }
+
+        fn connector(&self) -> Connector {
+            let server = self.server.clone();
+            let connects = self.connects.clone();
+            Box::new(move || {
+                *connects.lock().expect("lock") += 1;
+                let (ours, theirs) = UnixStream::pair()?;
+                server.attach(theirs)?;
+                Ok(ours)
+            })
+        }
+
+        fn connects(&self) -> u32 {
+            *self.connects.lock().expect("lock")
+        }
+    }
+
+    fn name() -> Name {
+        Name::new("maintenance").expect("name")
+    }
+
+    fn read(session: &str) -> ReadParams {
+        ReadParams {
+            after: After::Start,
+            filter: Some(Filter {
+                session: Some(EvSessionId::new(session).expect("id")),
+                groups: None,
+            }),
+            limit: Some(10),
+        }
+    }
+
+    #[test]
+    fn a_submit_carries_the_authenticated_envelope_and_connects_only_when_used() {
+        let rig = Rig::new();
+        let mut k = ServiceConnection::new(
+            rig.connector(),
+            name(),
+            SECRET.into(),
+            Duration::from_secs(5),
+        );
+        assert_eq!(
+            rig.connects(),
+            0,
+            "nothing connected before the first submit"
+        );
+        let id: GeneralId = "maint-x-1-0".parse().expect("id");
+        let answer = k
+            .submit(&id, SessionId(7), 4, "read the request")
+            .expect("admitted");
+        assert!(matches!(answer, CommandResult::Admitted { .. }));
+        let got = rig.kernel.received.lock().expect("lock").clone();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].owner.to_string(), "owner-1");
+        assert_eq!(got[0].generation, 3);
+        assert_eq!(
+            got[0].command,
+            Command::SubmitTurn {
+                session: SessionId(7),
+                expect: 4,
+                prompt: "read the request".into(),
+                start: None,
+                seed: None,
+                operation: None,
+            }
+        );
+        k.submit(&id, SessionId(7), 4, "read the request")
+            .expect("admitted");
+        assert_eq!(rig.connects(), 1, "one connection is reused");
+    }
+
+    #[test]
+    fn a_wrong_credential_is_a_caller_refusal() {
+        let rig = Rig::new();
+        let mut k = ServiceConnection::new(
+            rig.connector(),
+            name(),
+            "wrong".into(),
+            Duration::from_secs(5),
+        );
+        let id: GeneralId = "maint-x-1-0".parse().expect("id");
+        assert!(matches!(
+            k.submit(&id, SessionId(7), 4, "p"),
+            Err(ClientError::Caller(_))
+        ));
+    }
+
+    #[test]
+    fn the_feed_reads_its_session_and_maps_a_refusal_to_its_code() {
+        let rig = Rig::new();
+        let mut f = SocketFeed::new(
+            rig.connector(),
+            name(),
+            SECRET.into(),
+            Duration::from_secs(5),
+        );
+        let page = f.read(&read("7")).expect("a page");
+        assert_eq!(page.events.len(), 1);
+        assert_eq!(
+            f.read(&read("8")),
+            Err(FeedError::Refused("forbidden".into()))
+        );
+        let mut wrong = SocketFeed::new(
+            rig.connector(),
+            name(),
+            "wrong".into(),
+            Duration::from_secs(5),
+        );
+        assert!(matches!(wrong.read(&read("7")), Err(FeedError::Refused(_))));
+    }
+
+    #[test]
+    fn the_feed_connects_again_after_a_lost_connection() {
+        let rig = Rig::new();
+        let mut f = SocketFeed::new(
+            rig.connector(),
+            name(),
+            SECRET.into(),
+            Duration::from_secs(5),
+        );
+        f.read(&read("7")).expect("a page");
+        rig.server.shutdown(Duration::from_millis(100));
+        assert!(matches!(f.read(&read("7")), Err(FeedError::Unavailable(_))));
+        let rig2 = Rig::new();
+        let mut f = SocketFeed::new(
+            rig2.connector(),
+            name(),
+            SECRET.into(),
+            Duration::from_secs(5),
+        );
+        f.read(&read("7")).expect("a page");
+        assert_eq!(rig2.connects(), 1);
+    }
 }

@@ -65,8 +65,7 @@ fn default_poll() -> u64 {
     2000
 }
 
-/// The checked configuration.
-#[derive(Debug)]
+/// The checked configuration. Its `Debug` form leaves out both credentials.
 pub struct Config {
     /// The kernel's socket.
     pub kernel_socket: PathBuf,
@@ -92,6 +91,25 @@ pub struct Config {
     pub resume_window: Duration,
     /// The wait between two reads.
     pub poll: Duration,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("kernel_socket", &self.kernel_socket)
+            .field("feed_socket", &self.feed_socket)
+            .field("service", &self.service)
+            .field("kernel_credential", &"<redacted>")
+            .field("feed_credential", &"<redacted>")
+            .field("session", &self.session)
+            .field("model", &self.model)
+            .field("exchange", &self.exchange)
+            .field("state_dir", &self.state_dir)
+            .field("deadline", &self.deadline)
+            .field("resume_window", &self.resume_window)
+            .field("poll", &self.poll)
+            .finish()
+    }
 }
 
 /// Reads and checks `path`.
@@ -122,6 +140,11 @@ pub fn load(path: &Path) -> Result<Config, String> {
     }
     if f.deadline_seconds == 0 || f.poll_ms == 0 {
         return Err("deadline_seconds and poll_ms are at least 1".into());
+    }
+    // An attempt must be carried on for at least as long as one step can
+    // wait on it; a shorter window would replace a turn still running.
+    if f.resume_window_seconds < f.deadline_seconds {
+        return Err("resume_window_seconds is at least deadline_seconds".into());
     }
     Ok(Config {
         kernel_socket: f.kernel_socket,
@@ -207,6 +230,22 @@ mod tests {
         assert!(config(d.path(), |v| v["model"] = " ".into()).is_err());
         assert!(config(d.path(), |v| v["extra"] = 1.into()).is_err());
         assert!(config(d.path(), |v| v["poll_ms"] = 0.into()).is_err());
+        assert!(config(d.path(), |v| v["resume_window_seconds"] = 0.into()).is_err());
+        assert!(
+            config(d.path(), |v| {
+                v["deadline_seconds"] = 600.into();
+                v["resume_window_seconds"] = 599.into();
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn debug_never_shows_a_credential() {
+        let d = tempfile::tempdir().unwrap();
+        let text = format!("{:?}", config(d.path(), |_| {}).unwrap());
+        assert!(!text.contains("kernel-secret") && !text.contains("feed-secret"));
+        assert!(text.contains("<redacted>"));
     }
 
     #[test]

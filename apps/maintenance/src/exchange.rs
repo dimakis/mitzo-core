@@ -111,9 +111,37 @@ impl Exchange {
                 "the exchange root must be an absolute path",
             ));
         }
-        fs::create_dir_all(root.join("requests"))?;
-        fs::create_dir_all(root.join("replies"))?;
-        Ok(Self { root })
+        for dir in ["requests", "replies"] {
+            match fs::create_dir(root.join(dir)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    fs::create_dir_all(&root)?;
+                    fs::create_dir(root.join(dir))?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let x = Self { root };
+        x.check_dirs()?;
+        Ok(x)
+    }
+
+    /// The session can write in the exchange, so both folders are checked
+    /// to be real folders, never links, before each use.
+    fn check_dirs(&self) -> io::Result<()> {
+        for dir in ["requests", "replies"] {
+            if !fs::symlink_metadata(self.root.join(dir))?
+                .file_type()
+                .is_dir()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("the exchange's {dir} is not a real folder"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The exchange's root.
@@ -135,13 +163,21 @@ impl Exchange {
     /// durable, then renamed into place, so the session never reads half of
     /// it. Writing the same request again is harmless.
     pub fn write_request(&self, key: &RequestKey, text: &str) -> io::Result<()> {
+        self.check_dirs()?;
         let path = self.request_path(key);
         let scratch = path.with_extension("txt.partial");
+        // Whatever is at the scratch name (a left-over, or a link someone
+        // planted) is removed, and a new file is made there: never opened
+        // through a link, never truncating another file.
+        match fs::remove_file(&scratch) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         {
             let mut f = OpenOptions::new()
                 .write(true)
-                .create(true)
-                .truncate(true)
+                .create_new(true)
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(&scratch)?;
             f.write_all(text.as_bytes())?;
@@ -153,6 +189,7 @@ impl Exchange {
 
     /// What is where the reply to `key` would be.
     pub fn reply(&self, key: &RequestKey) -> io::Result<Found> {
+        self.check_dirs()?;
         let path = self.reply_path(key);
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
@@ -166,9 +203,11 @@ impl Exchange {
             return Ok(Found::Bad(BadReply::TooLarge));
         }
         // O_NOFOLLOW: a link swapped in after the check is refused, not read.
+        // O_NONBLOCK: a pipe swapped in does not hold the open; the file's
+        // type is checked again on the open descriptor below.
         let f = match OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&path)
         {
             Ok(f) => f,

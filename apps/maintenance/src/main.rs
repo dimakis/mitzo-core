@@ -16,6 +16,7 @@ use std::process::ExitCode;
 
 use mitzo_maintenance::config;
 use mitzo_maintenance::feed::SocketFeed;
+use mitzo_maintenance::ports::socket_connector;
 use mitzo_maintenance::{
     Exchange, Journal, ServiceConnection, Settings, Step, StepError, SystemClock,
 };
@@ -68,15 +69,20 @@ fn main() -> ExitCode {
             return fail(3, e.code(), &e.to_string());
         }
     };
-    let mut deliver = match ServiceConnection::connect(
-        &cfg.kernel_socket,
+    // Both connect on first use: a reply already written is returned with
+    // neither the kernel nor the feed. Each call is bounded by the deadline.
+    let mut deliver = ServiceConnection::new(
+        socket_connector(cfg.kernel_socket),
         cfg.service.clone(),
-        &cfg.kernel_credential,
-    ) {
-        Ok(c) => c,
-        Err(e) => return fail(3, "kernel_unreachable", &e.to_string()),
-    };
-    let mut feed = SocketFeed::new(cfg.feed_socket, cfg.service, cfg.feed_credential);
+        cfg.kernel_credential,
+        cfg.deadline,
+    );
+    let mut feed = SocketFeed::new(
+        socket_connector(cfg.feed_socket),
+        cfg.service,
+        cfg.feed_credential,
+        cfg.deadline,
+    );
     let settings = Settings {
         session: cfg.session,
         deadline: cfg.deadline,

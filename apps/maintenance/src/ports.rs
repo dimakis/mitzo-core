@@ -12,7 +12,8 @@
 //!   `event.read`'s.
 //! - [`Clock`] gives the time and waits, so tests can run on a fake one.
 
-use std::path::Path;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mitzo_client_events::Name;
@@ -75,25 +76,82 @@ impl Clock for SystemClock {
     }
 }
 
-/// A connection to the kernel as a named service.
-#[derive(Debug)]
-pub struct ServiceConnection {
+/// Makes a new connection to a peer: the kernel's socket, or the feed's.
+pub type Connector = Box<dyn FnMut() -> std::io::Result<UnixStream> + Send>;
+
+/// A connector to the Unix socket at `path`.
+pub fn socket_connector(path: PathBuf) -> Connector {
+    Box::new(move || UnixStream::connect(&path))
+}
+
+/// Connects with read and write timeouts, so a peer that
+/// accepts and never answers ends a call as a lost connection rather than
+/// holding the step (and its journal lock) for ever.
+pub fn connect_with_timeout(
+    connect: &mut Connector,
+    timeout: Duration,
+) -> Result<Client, ClientError> {
+    let stream = connect().map_err(ClientError::Io)?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .and_then(|()| stream.set_write_timeout(Some(timeout)))
+        .map_err(ClientError::Io)?;
+    Client::from_stream(stream).map_err(ClientError::Io)
+}
+
+struct Connected {
     client: Client,
     owner: GeneralId,
     generation: u64,
 }
 
+/// The kernel, as a named service. Nothing is connected until the first
+/// submit, so a step that finds its reply already written needs no kernel.
+/// A lost connection is made again on the next submit.
+pub struct ServiceConnection {
+    connect: Connector,
+    name: Name,
+    credential: String,
+    timeout: Duration,
+    conn: Option<Connected>,
+}
+
+impl std::fmt::Debug for ServiceConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServiceConnection")
+            .field("name", &self.name)
+            .field("credential", &"<redacted>")
+            .field("timeout", &self.timeout)
+            .field("connected", &self.conn.is_some())
+            .finish()
+    }
+}
+
 impl ServiceConnection {
-    /// Connects to the kernel's socket and authenticates as
-    /// `service:<name>`.
-    pub fn connect(socket: &Path, name: Name, credential: &str) -> Result<Self, ClientError> {
-        let client = Client::connect(socket).map_err(ClientError::Io)?;
-        let auth = client.authenticate(CallerName::Service(name), credential)?;
-        Ok(Self {
-            client,
-            owner: auth.owner,
-            generation: auth.generation,
-        })
+    /// The kernel reached through `connect`, as `service:<name>`; every
+    /// call is bounded by `timeout`.
+    pub fn new(connect: Connector, name: Name, credential: String, timeout: Duration) -> Self {
+        Self {
+            connect,
+            name,
+            credential,
+            timeout,
+            conn: None,
+        }
+    }
+
+    fn connected(&mut self) -> Result<&Connected, ClientError> {
+        if self.conn.as_ref().is_none_or(|c| c.client.is_closed()) {
+            let client = connect_with_timeout(&mut self.connect, self.timeout)?;
+            let auth =
+                client.authenticate(CallerName::Service(self.name.clone()), &self.credential)?;
+            self.conn = Some(Connected {
+                client,
+                owner: auth.owner,
+                generation: auth.generation,
+            });
+        }
+        self.conn.as_ref().ok_or(ClientError::Disconnected)
     }
 }
 
@@ -105,10 +163,11 @@ impl Deliver for ServiceConnection {
         expect: u64,
         prompt: &str,
     ) -> Result<CommandResult, ClientError> {
-        self.client.command(&CommandParams {
+        let c = self.connected()?;
+        let answer = c.client.command(&CommandParams {
             id: id.clone(),
-            owner: self.owner.clone(),
-            generation: self.generation,
+            owner: c.owner.clone(),
+            generation: c.generation,
             command: Command::SubmitTurn {
                 session,
                 expect,
@@ -117,6 +176,10 @@ impl Deliver for ServiceConnection {
                 seed: None,
                 operation: None,
             },
-        })
+        });
+        if matches!(answer, Err(ClientError::Disconnected | ClientError::Io(_))) {
+            self.conn = None;
+        }
+        answer
     }
 }

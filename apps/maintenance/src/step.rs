@@ -116,6 +116,12 @@ pub enum StepError {
     TimedOut,
     /// The kernel's answers do not fit what this client knows.
     Protocol(String),
+    /// No turn is found at the attempt's receipt step in the session's
+    /// events. The attempt is ended.
+    TurnNotFound {
+        /// The receipt's step.
+        step: u64,
+    },
 }
 
 impl StepError {
@@ -139,6 +145,7 @@ impl StepError {
             Self::BadReply(b) => b.code(),
             Self::TimedOut => "timed_out",
             Self::Protocol(_) => "protocol",
+            Self::TurnNotFound { .. } => "turn_not_found",
         }
     }
 }
@@ -233,7 +240,7 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
                 let expect = seen.revision.ok_or(StepError::SessionStateUnknown)?;
                 let entry = Entry {
                     attempt,
-                    command: command_id(&key, attempt),
+                    command: command_id(&key, attempt, fresh_nonce()?),
                     expect,
                     from: seen.cursor,
                     since: start,
@@ -257,7 +264,21 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
         };
 
         // 5.
-        let reason = self.wait_for_end(journal, entry.from, step, deadline)?;
+        let reason = match self.wait_for_end(journal, entry.from, step, deadline) {
+            Ok(reason) => reason,
+            // The attempt's turn can no longer be found (its history was
+            // rotated away, say): end the attempt, so the next step makes a
+            // new one rather than waiting on it until the resume window.
+            Err(e @ StepError::TurnNotFound { .. }) => {
+                entry.state = State::Failed {
+                    code: e.code().to_owned(),
+                };
+                entry.at = self.clock.now_ms();
+                journal.put(&key, entry).map_err(JournalError::Io)?;
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
         let now = self.clock.now_ms();
         let found = self.exchange.reply(&key).map_err(StepError::Exchange)?;
         let (state, result) = match found {
@@ -344,7 +365,16 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
                         return Err(StepError::Refused { code: code.code() });
                     }
                     // Not admitted: the same ID may name the new revision.
-                    let seen = self.advance(journal, deadline)?;
+                    // The feed can lag the kernel: until it shows a newer
+                    // revision, wait rather than resend the same one.
+                    let mut seen = self.advance(journal, deadline)?;
+                    while seen.revision == Some(entry.expect) {
+                        if self.clock.now_ms() >= deadline {
+                            return Err(StepError::TimedOut);
+                        }
+                        self.clock.sleep(self.settings.poll);
+                        seen = self.advance(journal, deadline)?;
+                    }
                     entry.expect = seen.revision.ok_or(StepError::SessionStateUnknown)?;
                     entry.from = seen.cursor;
                     entry.at = self.clock.now_ms();
@@ -404,7 +434,7 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
         after: Cursor,
         deadline: u64,
     ) -> Result<mitzo_client_transport::wire::ReadResult, StepError> {
-        let params = ReadParams {
+        let mut params = ReadParams {
             after: After::from(after),
             filter: Some(self.filter()),
             limit: Some(PAGE),
@@ -412,6 +442,16 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
         loop {
             match self.feed.read(&params) {
                 Ok(page) => return Ok(page),
+                // A cursor from before a rotation (decision E3), or from a
+                // feed that was reset: read the session again from the
+                // start of what is served. Every reader here tolerates
+                // events it has seen before.
+                Err(FeedError::Refused(code))
+                    if (code == "history_rotated" || code == "cursor_ahead")
+                        && params.after != After::Start =>
+                {
+                    params.after = After::Start;
+                }
                 Err(FeedError::Refused(code)) => return Err(StepError::FeedRefused(code)),
                 Err(FeedError::Unavailable(why)) => {
                     if self.clock.now_ms() >= deadline {
@@ -474,9 +514,7 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
                     _ => {}
                 }
                 if turn.is_none() && e.position.seq > step {
-                    return Err(StepError::Protocol(format!(
-                        "no turn started at the receipt's step {step}"
-                    )));
+                    return Err(StepError::TurnNotFound { step });
                 }
             }
             let caught_up = page.events.is_empty() || page.next == page.head;
@@ -499,9 +537,23 @@ fn note(seen: &mut Seen, e: &LoggedEvent) {
 }
 
 /// The command ID of a request's attempt: a prefix, the key's first 32
-/// hexadecimal digits and the attempt's number.
-pub fn command_id(key: &RequestKey, attempt: u32) -> String {
-    format!("maint-{}-{attempt}", &key.as_str()[..32])
+/// hexadecimal digits, the attempt's number and a random nonce.
+///
+/// The kernel keeps every admitted command ID for good, but this journal
+/// forgets final entries after a while and can be lost. Without the nonce,
+/// a request that came back afterwards would reuse an admitted ID with a
+/// different revision, and be refused `mismatch`.
+pub fn command_id(key: &RequestKey, attempt: u32, nonce: u64) -> String {
+    format!("maint-{}-{attempt}-{nonce:016x}", &key.as_str()[..32])
+}
+
+fn fresh_nonce() -> Result<u64, StepError> {
+    use ring::rand::SecureRandom;
+    let mut b = [0u8; 8];
+    ring::rand::SystemRandom::new()
+        .fill(&mut b)
+        .map_err(|_| StepError::Protocol("no random nonce for a command ID".into()))?;
+    Ok(u64::from_be_bytes(b))
 }
 
 fn ms(d: Duration) -> u64 {
