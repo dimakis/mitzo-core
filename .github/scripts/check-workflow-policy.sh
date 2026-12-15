@@ -27,7 +27,15 @@ fi
 # Each `uses: actions/setup-*` step, with the lines of its step (until the
 # next step at the same indentation or a shallower line).
 while IFS= read -r file; do
-  awk -v file="$file" '
+  awk -v file="$file" -v sq="'" '
+    BEGIN {
+      # An optional quote, single or double: YAML allows either around a
+      # key or a value. Built from a variable so every awk accepts it.
+      Q = "[\"" sq "]?"
+      USES = Q "uses" Q ":[[:space:]]*" Q "actions/setup-"
+      USES_PREFIX = "^.*uses" Q ":[[:space:]]*" Q
+      OPT_OUT = "^[[:space:]]*" Q "package-manager-cache" Q ":[[:space:]]*" Q "false" Q "[[:space:]]*(#.*)?$"
+    }
     function close_step() {
       if (in_step) {
         if (action !~ /^actions\/setup-node@/) {
@@ -48,15 +56,16 @@ while IFS= read -r file; do
         close_step()
       }
       if (is_item) { item_indent = indent }
-      if ($0 ~ /uses:[[:space:]]*actions\/setup-/) {
+      # The key and the value may each be quoted, as YAML allows.
+      if ($0 ~ USES) {
         close_step()
         in_step = 1
         step_indent = item_indent
         line = NR
         action = $0
-        sub(/^.*uses:[[:space:]]*/, "", action)
+        sub(USES_PREFIX, "", action)
         opted_out = 0
-      } else if (in_step && $0 ~ /^[[:space:]]*package-manager-cache:[[:space:]]*false[[:space:]]*$/) {
+      } else if (in_step && $0 ~ OPT_OUT) {
         opted_out = 1
       }
     }

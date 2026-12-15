@@ -93,6 +93,34 @@ jobs:
 YAML
 )" "another setup action fails"
 
+expect fail "$(case_dir double-quoted <<'YAML'
+jobs:
+  client:
+    steps:
+      - uses: "actions/setup-node@v5"
+        with:
+          node-version-file: apps/client/.nvmrc
+YAML
+)" "a double-quoted setup-node without the opt-out fails"
+
+expect fail "$(case_dir single-quoted-other <<'YAML'
+jobs:
+  go:
+    steps:
+      - uses: 'actions/setup-go@v5'
+YAML
+)" "a single-quoted other setup action fails"
+
+expect pass "$(case_dir quoted-opted-out <<'YAML'
+jobs:
+  client:
+    steps:
+      - "uses": "actions/setup-node@v5"
+        with:
+          "package-manager-cache": "false" # no npm cache
+YAML
+)" "a quoted setup-node with a quoted opt-out passes"
+
 expect fail "$(case_dir cache-action <<'YAML'
 jobs:
   build:
