@@ -16,8 +16,8 @@ use mitzo_kernel::log::DataDirLock;
 use mitzo_kernel::op::{ConnectionId, OpId, OpState, TurnState};
 use mitzo_kernel::policy::{Mark, ToolSpec};
 use mitzo_kernel::ports::{
-    Account, Capabilities, Dest, HarnessAction, HarnessEvent, Manifest, Outbound, ProviderAction,
-    ProviderMsg,
+    Account, AccountState, Capabilities, Dest, HarnessAction, HarnessEvent, Manifest, Outbound,
+    ProviderAction, ProviderMsg,
 };
 use mitzo_kernel::record::{Digest, Mode, Receipt, SessionConfig};
 use mitzo_kernel::reserve::ReserveConfig;
@@ -32,41 +32,43 @@ pub fn manifest() -> Digest {
     Digest::of(b"manifest")
 }
 
+/// What the fake custodian has enrolled, unless a test scripts otherwise
+/// (section 4.3).
+pub fn enrolled() -> BTreeMap<String, Account> {
+    BTreeMap::from([
+        (ACCOUNT.to_owned(), Account::usable(ACCOUNT_KIND)),
+        (ACCOUNT_B.to_owned(), Account::usable(ACCOUNT_KIND)),
+        (
+            "old-key".to_owned(),
+            Account {
+                state: AccountState::Expired,
+                ..Account::usable(ACCOUNT_KIND)
+            },
+        ),
+        ("other-kind".to_owned(), Account::usable("chatgpt-oauth")),
+    ])
+}
+
+/// Give a fresh fake its enrolled accounts, unless the test scripted some.
+pub fn enrol_default(handle: &FakeHandle) {
+    handle.script(|s| {
+        if s.accounts.is_empty() {
+            s.accounts = enrolled();
+        }
+    });
+}
+
 pub fn config(capacity: u64) -> Config {
     Config {
         owner: OwnerId::new(OWNER),
         capacity,
         reserve: ReserveConfig::default(),
         manifests: BTreeMap::from([(HARNESS.to_owned(), test_manifest(true))]),
-        accounts: BTreeMap::from([
-            (
-                ACCOUNT.to_owned(),
-                Account {
-                    kind: ACCOUNT_KIND.to_owned(),
-                    expired: false,
-                },
-            ),
-            (
-                ACCOUNT_B.to_owned(),
-                Account {
-                    kind: ACCOUNT_KIND.to_owned(),
-                    expired: false,
-                },
-            ),
-            (
-                "old-key".to_owned(),
-                Account {
-                    kind: ACCOUNT_KIND.to_owned(),
-                    expired: true,
-                },
-            ),
-            (
-                "other-kind".to_owned(),
-                Account {
-                    kind: "chatgpt-oauth".to_owned(),
-                    expired: false,
-                },
-            ),
+        accounts: BTreeSet::from([
+            ACCOUNT.to_owned(),
+            ACCOUNT_B.to_owned(),
+            "old-key".to_owned(),
+            "other-kind".to_owned(),
         ]),
         services: BTreeMap::from([(ProviderName::new(SERVICE), BTreeSet::new())]),
         max_served_names: MAX_SERVED_NAMES,
@@ -225,6 +227,7 @@ impl Rig {
         capacity: u64,
         at: u64,
     ) -> Result<Self, StartError> {
+        enrol_default(&handle);
         let events = Recorder::default();
         let (transport, transport_handle) = FakeTransport::new();
         let random = FakeRandom::default();
@@ -234,6 +237,7 @@ impl Rig {
             FailStop::isolated(),
             config(capacity),
             Ports {
+                custodian: Box::new(handle.custodian()),
                 backend: Box::new(backend),
                 observer: Box::new(events.clone()),
                 transport: Box::new(transport),
@@ -619,6 +623,7 @@ impl Rig {
         let (transport, transport_handle) = FakeTransport::new();
         let random = FakeRandom::default();
         let (backend, handle) = FakeBackend::new();
+        enrol_default(&handle);
         let mut cfg = config(ROOMY);
         f(&mut cfg);
         let (kernel, report) = Kernel::start(
@@ -627,6 +632,7 @@ impl Rig {
             FailStop::isolated(),
             cfg,
             Ports {
+                custodian: Box::new(handle.custodian()),
                 backend: Box::new(backend),
                 observer: Box::new(events.clone()),
                 transport: Box::new(transport),

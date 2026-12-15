@@ -665,6 +665,52 @@ async fn a_cursor_ahead_of_the_log_gets_the_kernels_refusal() {
     assert_eq!(r["code"], "cursor_ahead", "{r}");
 }
 
+/// After a rotation the kernel refuses the gateway's resume cursor
+/// `history_rotated`. The gateway resumes after `first_cursor` once, rather
+/// than retrying the refused cursor for ever, so live events reach devices
+/// again (kernel note revision 21; decision E3).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_live_relay_resumes_after_a_rotation() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    // The subscription relays session 1 live, so its resume cursor is there.
+    let mut stream = rig.events(Some(&cookie), "start", None).await;
+    rig.open_session("1");
+    stream.next_kernel().await;
+    stream.next_kernel().await;
+    drop(stream);
+    // Steps it never relayed, then a rotation past its cursor while it is
+    // connected, then the connection drops, as on a kernel restart.
+    rig.source
+        .append(vec![(
+            None,
+            Event::KernelStarted(mitzo_client_events::event::KernelStarted { epoch: 1 }),
+        )])
+        .unwrap();
+    let rotated = rig.source.rotate(digest(9));
+    rig.server.revoke_credential(CredentialKey(1));
+    // A device reading on from store.rotated gets the next step live, which
+    // only the gateway's one subscription delivers.
+    let mut stream = rig
+        .events(Some(&cookie), &rotated.position.to_string(), None)
+        .await;
+    rig.open_session("2");
+    let next = tokio::time::timeout(WAIT, stream.next_kernel())
+        .await
+        .expect("the live relay resumed");
+    assert_eq!(event_type(&next), "session.opening");
+    // It was refused once, not on every retry.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let refused = rig
+        .diags
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|d| d.code == "subscribe_refused")
+        .count();
+    assert!(refused <= 1, "refused {refused} times");
+}
+
 /// Brief test 6, at the gateway: a login's expiry refuses that device and
 /// changes nothing else. No command reaches the kernel, the log gains
 /// nothing, and after signing in again the same owner's command is admitted.
@@ -876,4 +922,65 @@ async fn the_status_is_connected_again_after_a_reconnect() {
     // Stays connected once the subscription has settled.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(me(&rig, cookie.clone()).await, "connected");
+}
+
+/// An app with no kernel behind it, serving `client` if given.
+fn bare_app(client: Option<crate::client_files::ClientFiles>) -> Arc<App> {
+    let diag: DiagnosticSink = Arc::new(|_| {});
+    let kernel = Kernel::with_timing(
+        Arc::new(|| Err(std::io::Error::other("no kernel"))),
+        OWNER_SECRET.into(),
+        diag.clone(),
+        TIMING,
+    );
+    let mut app = App::new(
+        kernel,
+        Logins::Memory(MemoryLogins::default()),
+        PassphraseHash::hash_with(PASSPHRASE, 1_000).unwrap(),
+        24,
+        diag,
+    );
+    app.client = client;
+    Arc::new(app)
+}
+
+fn assert_security_headers(r: &axum::response::Response, what: &str) {
+    let h = r.headers();
+    assert_eq!(
+        h[header::CONTENT_SECURITY_POLICY],
+        crate::client_files::CONTENT_SECURITY_POLICY,
+        "{what}"
+    );
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{what}");
+    assert_eq!(h[header::REFERRER_POLICY], "no-referrer", "{what}");
+    assert_eq!(h[header::X_FRAME_OPTIONS], "DENY", "{what}");
+}
+
+/// Every response, the page, the API and a refusal alike, carries the
+/// security headers; without a client, a page route is 404.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_response_carries_the_security_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<html>app</html>").unwrap();
+    let files = crate::client_files::ClientFiles::load(dir.path()).unwrap();
+    let app = bare_app(Some(files));
+    for (path, status) in [
+        ("/", StatusCode::OK),
+        ("/chat/v1.2", StatusCode::OK),
+        ("/api/me", StatusCode::UNAUTHORIZED),
+        ("/api/events?after=start", StatusCode::UNAUTHORIZED),
+    ] {
+        let r = router(app.clone())
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), status, "{path}");
+        assert_security_headers(&r, path);
+    }
+    let r = router(bare_app(None))
+        .oneshot(Request::get("/sign-in").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_security_headers(&r, "no client");
 }

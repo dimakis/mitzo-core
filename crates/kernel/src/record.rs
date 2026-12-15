@@ -321,6 +321,9 @@ pub enum StopCause {
     /// Row T4 (revision 20): a cancel with a native operation in flight, on
     /// a harness whose manifest declares `interrupt_stops_tools` off.
     InterruptCannotStop,
+    /// Row S3 (revision 21, section 4.3): the custodian issued no
+    /// credential for the launch, so nothing reached the relay.
+    CredentialUnavailable,
 }
 
 /// Why a session is unavailable (row S6; section 3.12's closed list,
@@ -614,6 +617,32 @@ pub enum Record {
         /// Its unit.
         unit: Unit,
     },
+    /// Section 4.3 (revision 21): the custodian issued a credential for a
+    /// launch's relay; the client event `relay.credential_issued`, in the
+    /// Budget group. Never the value or a digest of it. Durable **before**
+    /// the block is passed to the relay. The first issue for each profile
+    /// of a launch is paid by the launch's allowance.
+    #[serde(rename = "relay.credential_issued")]
+    CredentialIssued {
+        /// The session.
+        session: SessionId,
+        /// The launch the block is for.
+        instance: InstanceNo,
+        /// The enrolled credential, by its label.
+        label: String,
+        /// Its kind; the event's `kind` (`kind` is this log's record tag,
+        /// as for `op_kind`).
+        credential_kind: String,
+        /// The profile the block is for.
+        profile: crate::ports::CredentialProfile,
+        /// When it expires, in the kernel's milliseconds, if it does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expiry: Option<u64>,
+        /// Whether it is a re-enrolment: a second issue for the same launch
+        /// (`github-app-token` only).
+        reenrolment: bool,
+    },
+
     /// Row B1 and step R1: a session's written budget count, with the day's
     /// count as of the same step; the client event `budget.count`. Row B1
     /// writes one when the session's or the day's count reaches a multiple
@@ -1366,6 +1395,7 @@ impl Record {
             | OverridesChanged { session, .. }
             | GrantRevoked { session, .. }
             | BudgetSession { session, .. }
+            | CredentialIssued { session, .. }
             | BudgetRefused { session, .. }
             | UpstreamRefused { session, .. }
             | OpProposed { session, .. }

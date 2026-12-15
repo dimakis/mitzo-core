@@ -43,7 +43,9 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
 3. **Passphrase.** `mitzo-gateway passphrase` reads the owner's passphrase
    and prints the hash for `passphrase_hash`.
 4. **Configuration.** `gateway.json`, described in the `config` module.
-   `tls` is required unless `listen` is a loopback address.
+   `tls` is required unless `listen` is a loopback address. `client_dir`
+   names the built client (`apps/client/dist`), which the gateway serves from
+   its own origin with a strict content security policy.
 5. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
    daemon. Restarting it stops no turn; devices reconnect from their cursors.
 

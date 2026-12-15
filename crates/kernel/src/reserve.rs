@@ -53,6 +53,10 @@ pub struct ReserveConfig {
     pub upstream_reasons: u64,
     /// Further kernel starts the reserve always keeps room for.
     pub further_starts: u64,
+    /// Profiles a launch's relay serves, each issued one credential block
+    /// recorded as `relay.credential_issued` (section 4.3). Version 1
+    /// launches serve one, `model`.
+    pub relay_profiles: u64,
     /// Configured providers: one violation record each per start.
     pub providers: u64,
     /// Records of one recovery pass, for one live session (steps R1 to R5a).
@@ -74,6 +78,7 @@ impl Default for ReserveConfig {
             budget_reasons: 4,
             upstream_reasons: 4,
             further_starts: 2,
+            relay_profiles: 1,
             providers: 1,
             recovery_pass: 4,
             step_framing: 0,
@@ -89,10 +94,13 @@ impl ReserveConfig {
 
     /// A launch (rows S1 and S8): opening and open; stopping; quiesced or
     /// unavailable; marker removal; the containment journal's five records;
-    /// one violation record for the instance; one budget refusal and one
-    /// upstream refusal per reason for relay requests outside a turn.
+    /// from revision 21, one `relay.credential_issued` for each profile the
+    /// relay serves (section 4.3); one violation record for the instance;
+    /// one budget refusal and one upstream refusal per reason for relay
+    /// requests outside a turn.
     pub fn launch(&self) -> u64 {
-        (2 + 1 + 1 + 1 + 5 + 1 + self.budget_reasons + self.upstream_reasons) * self.record()
+        (2 + 1 + 1 + 1 + 5 + self.relay_profiles + 1 + self.budget_reasons + self.upstream_reasons)
+            * self.record()
     }
 
     /// A session (row S1): its close (receipt, request and close) or its
@@ -350,6 +358,15 @@ impl Ledger {
                 session, instance, ..
             }
             | UpstreamRefused {
+                session, instance, ..
+            } => Payer::Launch(*session, *instance),
+            // Section 4.3 (revision 21): the first issue for each profile of
+            // a launch is paid by the launch's allowance; a re-enrolment
+            // from free space.
+            CredentialIssued {
+                reenrolment: true, ..
+            } => Payer::Admission,
+            CredentialIssued {
                 session, instance, ..
             } => Payer::Launch(*session, *instance),
         }

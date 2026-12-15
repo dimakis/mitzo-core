@@ -17,6 +17,7 @@ use std::io::BufRead;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use mitzo_gateway::client_files::ClientFiles;
 use mitzo_gateway::config::{self, Config};
 use mitzo_gateway::http::{App, router};
 use mitzo_gateway::kernel::Kernel;
@@ -97,13 +98,17 @@ async fn serve(cfg: Config) -> Result<(), String> {
     let pump = kernel
         .start_subscription()
         .map_err(|e| format!("start the subscription: {e}"))?;
-    let app = Arc::new(App::new(
+    let mut app = App::new(
         kernel,
         Logins::Postgres(store),
         cfg.passphrase,
         cfg.login_hours,
         diag,
-    ));
+    );
+    if let Some(dir) = &cfg.client_dir {
+        app.client = Some(ClientFiles::load(dir)?);
+    }
+    let app = Arc::new(app);
     let service = router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
     let handle = axum_server::Handle::new();
     let shutdown = handle.clone();
