@@ -25,5 +25,5 @@ webpki-roots = "1"
 zeroize = "1"
 
 [dev-dependencies]
-rcgen = "0.13"
+rcgen = "0.14"
 tempfile = "3"
