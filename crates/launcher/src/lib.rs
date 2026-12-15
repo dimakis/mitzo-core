@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `self_test` (step R1) | Rebinds the quarantined relay ports; runs the **real** containment self-test; only if it passes, runs containment's recovery over its launch journal (once) and admits the containment instance with its proof. A failed self-test is reported failed: nothing launches and nothing is ended by membership (R0). |
 //! | `reserve` (rows S1, S8) | Reserves a relay port outside the quarantine (held listening, so nothing else can take it) and makes the session's directories. Refused unless admitted. |
-//! | `launch` | On a worker thread: starts the session's relay on the reserved listener, then the gated launch of the configured program. Reports [`Reporter::launched`] with the program's standard input and output, or [`Reporter::launch_failed`]. |
+//! | `launch` | On a worker thread: starts the session's relay on the reserved listener, its credential made by [`RelaySetup`] from the blocks the kernel issued for the launch, then the gated launch of the configured program. Reports [`Reporter::launched`] with the program's standard input and output, or [`Reporter::launch_failed`]. |
 //! | `stop` (rows S3, S4, S7) | On a worker thread: stops the relay answering, holds its port bound and not listening, ends the session by containment, and reports [`Reporter::contained`]. Answers for every instance: one not running here (never launched, failed, an earlier end not quiesced, the owner's retry) is answered from containment's launch journal, and an unfinished one is ended again by membership. Never quiesced without a record or a clean scan. |
 //! | `recover` (step R1) | Answers from containment's recovery report for that launch. |
 //! | `cleanup` (row S5) | Removes the launch's markers. |
@@ -51,7 +51,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mitzo_kernel::ids::{InstanceNo, SessionId};
-use mitzo_kernel::ports::ContainOutcome;
+use mitzo_kernel::ports::{ContainOutcome, CredentialBlock};
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -94,10 +94,19 @@ pub const RESERVED_ENV: &[&str] = &[
 ];
 
 /// Makes the relay configuration for one launch: its credential, upstream,
-/// model policy and budget. Given the launch's name (the relay's name) and
-/// the stand-in the session will present.
+/// model policy and budget. Given the launch's name (the relay's name), the
+/// stand-in the session will present, and the credential blocks the
+/// custodian issued for this launch (revision 21, section 4.3), each
+/// already recorded as `relay.credential_issued`. The relay's credential is
+/// made from those blocks, and their values go nowhere else.
 pub type RelaySetup = Arc<
-    dyn Fn(&str, mitzo_relay::StandIn) -> Result<mitzo_relay::RelayConfig, String> + Send + Sync,
+    dyn Fn(
+            &str,
+            mitzo_relay::StandIn,
+            &[CredentialBlock],
+        ) -> Result<mitzo_relay::RelayConfig, String>
+        + Send
+        + Sync,
 >;
 
 /// How the launcher runs.

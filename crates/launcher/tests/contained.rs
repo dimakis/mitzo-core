@@ -36,7 +36,9 @@ mod mac {
     use mitzo_containment::macos::self_is_sandboxed;
     use mitzo_containment::terminate::EndPolicy;
     use mitzo_kernel::ids::{InstanceNo, SessionId};
-    use mitzo_kernel::ports::{Backend, ContainOutcome};
+    use mitzo_kernel::ports::{
+        Backend, ContainOutcome, CredentialBlock, CredentialProfile, Secret,
+    };
     use mitzo_launcher::{
         Diagnostic, Launcher, LauncherConfig, Program, RelaySetup, Reporter, SessionIo,
     };
@@ -48,6 +50,18 @@ mod mac {
     const WAIT: Duration = Duration::from_secs(60);
     /// The hung program's child writes its PID here, in the working directory.
     const CHILD_PID: &str = "child.pid";
+
+    /// The blocks the kernel passes to a launch: one model credential, the
+    /// stub upstream's.
+    fn issued() -> Vec<CredentialBlock> {
+        vec![CredentialBlock {
+            profile: CredentialProfile::Model,
+            kind: "anthropic-api-key".into(),
+            expiry: None,
+            metadata: Default::default(),
+            value: Secret::new(STUB_CREDENTIAL),
+        }]
+    }
 
     // ---------------------------------------------------- inside a session
 
@@ -228,13 +242,18 @@ mod mac {
         let stub =
             Arc::new(StubUpstream::start(messages_responder(REPLY)).map_err(|e| e.to_string())?);
         let upstream = stub.upstream().map_err(|e| e.to_string())?;
-        let relay: RelaySetup = Arc::new(move |name, stand_in| {
+        let relay: RelaySetup = Arc::new(move |name, stand_in, blocks| {
             if relay_fails {
                 return Err("relay refused by the test".into());
             }
+            // The relay's credential is the launch's issued model block.
+            let block = blocks
+                .iter()
+                .find(|b| b.profile == CredentialProfile::Model)
+                .ok_or("no model credential was issued")?;
             let credential = Credential::enrol(
                 CredentialKind::AnthropicApiKey,
-                STUB_CREDENTIAL.as_bytes(),
+                block.value.expose().as_bytes(),
                 None,
                 SystemTime::now(),
             )
@@ -355,7 +374,7 @@ mod mac {
         let mut r = rig_with(root, gate, &["hang"], false, never)?;
         r.self_test()?;
         let params = r.launcher.reserve(S, I, &[]).map_err(|e| e.0)?;
-        r.launcher.launch(S, I, &params);
+        r.launcher.launch(S, I, &params, &issued());
         let io = match r.next()? {
             Report::Launched(_, _, io) => io,
             other => return Err(format!("expected launched, got {other:?}")),
@@ -394,7 +413,7 @@ mod mac {
         r.self_test()?;
         let params = r.launcher.reserve(S, I, &[]).map_err(|e| e.0)?;
         let port = params.reservation.clone().ok_or("no reservation")?;
-        r.launcher.launch(S, I, &params);
+        r.launcher.launch(S, I, &params, &issued());
         let io = match r.next()? {
             Report::Launched(s, i, io) if (s, i) == (S, I) => io,
             other => return Err(format!("expected launched, got {other:?}")),
@@ -449,7 +468,7 @@ mod mac {
         }
         let i2 = InstanceNo(2);
         let params2 = r.launcher.reserve(S, i2, &[]).map_err(|e| e.0)?;
-        r.launcher.launch(S, i2, &params2);
+        r.launcher.launch(S, i2, &params2, &issued());
         match r.next()? {
             Report::Failed(s, i, why)
                 if (s, i) == (S, i2) && why.contains("refused by the test") => {}
@@ -486,7 +505,7 @@ mod mac {
             let mut r = rig(root, gate, &["hang"], false)?;
             r.self_test()?;
             params = r.launcher.reserve(S, I, &[]).map_err(|e| e.0)?;
-            r.launcher.launch(S, I, &params);
+            r.launcher.launch(S, I, &params, &issued());
             let io = match r.next()? {
                 Report::Launched(_, _, io) => io,
                 other => return Err(format!("expected launched, got {other:?}")),

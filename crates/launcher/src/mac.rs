@@ -24,7 +24,7 @@ use mitzo_containment::recovery::{RecoveryAction, recover};
 use mitzo_containment::session::SessionId as LaunchId;
 use mitzo_containment::terminate::{EndOutcome, EndPolicy, terminate};
 use mitzo_kernel::ids::{InstanceNo, SessionId};
-use mitzo_kernel::ports::{Backend, BackendError, ContainOutcome, SelfTestReport};
+use mitzo_kernel::ports::{Backend, BackendError, ContainOutcome, CredentialBlock, SelfTestReport};
 use mitzo_kernel::record::LaunchParams;
 use mitzo_relay::{AccessLog, JsonLinesLog, Relay, RelayHandle, StandIn};
 
@@ -470,11 +470,19 @@ impl Inner {
         session: SessionId,
         instance: InstanceNo,
         params: LaunchParams,
+        credentials: &[CredentialBlock],
         listener: Option<TcpListener>,
         containment: Option<Arc<Contained>>,
     ) {
         let key = (session, instance);
-        let started = self.start(session, instance, &params, listener, containment);
+        let started = self.start(
+            session,
+            instance,
+            &params,
+            credentials,
+            listener,
+            containment,
+        );
         let mut launches = lock(&self.launches);
         let stop = matches!(launches.get(&key), Some(Slot::Launching { stop: true }));
         let killed = self.killed.load(Ordering::SeqCst);
@@ -525,6 +533,7 @@ impl Inner {
         session: SessionId,
         instance: InstanceNo,
         params: &LaunchParams,
+        credentials: &[CredentialBlock],
         listener: Option<TcpListener>,
         containment: Option<Arc<Contained>>,
     ) -> Result<(Live, SessionIo), (String, ContainOutcome)> {
@@ -558,7 +567,7 @@ impl Inner {
                 return Err(release("stand-in: random generation failed".into()));
             }
         };
-        let relay = match (self.cfg.relay)(&name, stand_in.clone())
+        let relay = match (self.cfg.relay)(&name, stand_in.clone(), credentials)
             .and_then(|config| {
                 Relay::on_listener(listener, config, Arc::clone(&self.access))
                     .map_err(|e| format!("relay: {e}"))
@@ -842,7 +851,13 @@ impl Backend for Launcher {
         self.release(params);
     }
 
-    fn launch(&mut self, session: SessionId, instance: InstanceNo, params: &LaunchParams) {
+    fn launch(
+        &mut self,
+        session: SessionId,
+        instance: InstanceNo,
+        params: &LaunchParams,
+        credentials: &[CredentialBlock],
+    ) {
         let inner = &self.inner;
         let listener = params
             .reservation
@@ -851,8 +866,16 @@ impl Backend for Launcher {
         let containment = lock(&inner.containment).clone();
         lock(&inner.launches).insert((session, instance), Slot::Launching { stop: false });
         let (worker, params) = (Arc::clone(inner), params.clone());
+        let credentials = credentials.to_vec();
         inner.worker("launcher-launch", session, move || {
-            worker.launch_worker(session, instance, params, listener, containment);
+            worker.launch_worker(
+                session,
+                instance,
+                params,
+                &credentials,
+                listener,
+                containment,
+            );
         });
     }
 
