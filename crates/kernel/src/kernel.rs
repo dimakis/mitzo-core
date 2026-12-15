@@ -54,9 +54,17 @@ pub struct Config {
     /// start and by [`Kernel::account_changed`]; the launch's
     /// `credential.issue` is the authority.
     pub accounts: BTreeSet<String>,
-    /// Sessions configuration names for each service (decision D2; section
-    /// 3.12). A service's one restart is allowed only for these.
+    /// The configured service names (section 3.5, "What a name may do in a
+    /// session"). Revision 21: configuration no longer names sessions for a
+    /// service. Each name's set is revision 20's configured list, read only
+    /// to be converted once, at a start, into `session.served` records with
+    /// `deliver` and `restart` (section 3.5, "The installation's
+    /// configuration no longer names sessions"); it grants nothing itself,
+    /// and is empty once the operator has dropped it.
     pub services: BTreeMap<ProviderName, BTreeSet<SessionId>>,
+    /// Section 3.8 (revision 21): the number of names one session's grants
+    /// may hold; over it, the open or `session.serve` is refused `limit`.
+    pub max_served_names: usize,
     /// Section 2, "Turn ID": how many draws an input's identifier may take
     /// before the command is refused `identifier_unavailable`.
     pub max_id_draws: u32,
@@ -300,6 +308,12 @@ impl<S: Storage + Clone> Kernel<S> {
             }
             state.apply_step(&cfg.reserve, *pos, step);
         }
+        // Step R0: only a log every step of which passed is replayed to the
+        // observer, so an untrusted start delivers nothing.
+        let mut observer = observer;
+        for (pos, step) in &replayed.steps {
+            observer.replayed(*pos, step);
+        }
         let start = start_diagnostics(&replayed);
         let mut kernel = Self {
             epoch: Epoch(state.max_epoch.0 + 1),
@@ -364,7 +378,8 @@ impl<S: Storage + Clone> Kernel<S> {
         }
         let recovered = kernel
             .recover_sessions(now)
-            .and_then(|report| kernel.resume_counts(now).map(|()| report));
+            .and_then(|report| kernel.resume_counts(now).map(|()| report))
+            .and_then(|report| kernel.convert_configured_serves(now).map(|()| report));
         let self_test = match recovered {
             Ok(report) => report,
             Err(Refusal::StorageFailed) => {
@@ -676,6 +691,11 @@ impl<S: Storage> Kernel<S> {
         if !crate::record::command_id_valid(&env.id.0) || !env.command.validate() {
             return Err(Refusal::Invalid);
         }
+        // Revision 21 (section 3.5): a name in `serves`, or the name of a
+        // `session.serve`, that is not a configured name is `invalid`.
+        if !self.names_configured(&env.command) {
+            return Err(Refusal::Invalid);
+        }
         // Step 3 (rule `ROLE-send`).
         if env.owner != self.cfg.owner {
             return Err(Refusal::Forbidden);
@@ -754,8 +774,12 @@ impl<S: Storage> Kernel<S> {
             subject,
         };
         let plan = match &env.command {
-            Command::SessionOpen { config, opened_for } => {
-                return self.open_session(caller, config, *opened_for, admitted, now);
+            Command::SessionOpen {
+                config,
+                opened_for,
+                serves,
+            } => {
+                return self.open_session(caller, config, *opened_for, serves, admitted, now);
             }
             Command::Rotate {} => return self.rotate_store(&env.id, now),
             Command::SubmitTurn { .. }
@@ -826,13 +850,16 @@ impl<S: Storage> Kernel<S> {
                 },
             ) => Err(Refusal::Invalid),
             (Caller::Owner, _) => Ok(()),
+            // Revision 21: `serves` is the owner's grant; a provider changes
+            // no grant (the role table: a provider cannot change a grant).
             (
                 Caller::Provider(_),
                 Command::SessionOpen {
                     opened_for: Some(_),
+                    serves,
                     ..
                 },
-            ) => Ok(()),
+            ) if serves.is_empty() => Ok(()),
             // Row T9 and rule `ROLE-send`: a service steers as itself, and
             // never names an operation; a provider may.
             (
@@ -858,8 +885,9 @@ impl<S: Storage> Kernel<S> {
             // role authority, decided here at step 3, before duplicates, the
             // revision or the session's existence are looked at: a session it
             // may not reach is `forbidden` whether or not it exists, and
-            // nothing else about it is told (section 3.6, step 3; interim,
-            // see r21 question, in `provider_may_reach`).
+            // nothing else about it is told (section 3.6, step 3; revision 21,
+            // section 3.5, "Where such input may go": only where the name
+            // holds `deliver`, in `provider_may_reach`).
             (
                 Caller::Service(name) | Caller::Provider(name),
                 Command::SubmitTurn {
@@ -871,7 +899,8 @@ impl<S: Storage> Kernel<S> {
             ) => self.reach(name, *session),
             // Decision D2: the one restart a service may send sets a fresh
             // start and a seed, nothing else, names the session revision, and
-            // is for a session configuration names for that service.
+            // is for a session where the service holds `restart`, which only
+            // the owner's grant gives (revision 21, section 3.5).
             (
                 Caller::Service(name),
                 Command::Restart {
@@ -883,10 +912,9 @@ impl<S: Storage> Kernel<S> {
                     account: None,
                 },
             ) if self
-                .cfg
-                .services
-                .get(name)
-                .is_some_and(|sessions| sessions.contains(session)) =>
+                .state
+                .power(*session, name, crate::serve::Power::Restart)
+                .is_some() =>
             {
                 Ok(())
             }
@@ -906,6 +934,114 @@ impl<S: Storage> Kernel<S> {
         }
     }
 
+    /// Step 2 (revision 21, section 3.5): every name a command grants to is
+    /// a configured name. A name acts in one namespace, as `service:x` and
+    /// as `provider:x` alike, so a configured service or provider is one.
+    fn names_configured(&self, cmd: &Command) -> bool {
+        let configured =
+            |n: &ProviderName| self.cfg.services.contains_key(n) || self.cfg.providers.contains(n);
+        match cmd {
+            Command::SessionOpen { serves, .. } => serves.iter().all(|e| configured(&e.name)),
+            Command::Serve { name, .. } => configured(name),
+            _ => true,
+        }
+    }
+
+    /// Revision 21 (section 3.5, "The installation's configuration no
+    /// longer names sessions"): revision 20's configured list is converted
+    /// **once**, at the first start that finds it, into `session.served`
+    /// records with `deliver` and `restart`, for each listed session that
+    /// exists, is neither closed nor abandoned, and has no owner grant
+    /// recorded for that name, so the list never overrides the owner. The
+    /// conversion carries no read. Then `serve.list_converted` is recorded,
+    /// and no later start converts anything: a session opened afterwards
+    /// under an ID the list names gets nothing from it. A generation that
+    /// began with a rotation converts nothing either: a rotation needs every
+    /// session closed, so none of its sessions predates revision 21.
+    ///
+    /// A conversion that would take a session past the configured number
+    /// of names (section 3.8), or that the free space cannot hold, is not
+    /// written and is reported; the session is left without the grant. A
+    /// list still configured after its conversion is reported at each start,
+    /// so the operator drops it.
+    fn convert_configured_serves(&mut self, now: u64) -> Result<(), Refusal> {
+        let listed = self.cfg.services.values().any(|s| !s.is_empty());
+        if !listed {
+            return Ok(());
+        }
+        if self.state.serve_list_converted || self.state.rotated {
+            self.diagnose(Diagnostic {
+                stage: "serve_conversion",
+                code: "list_not_read",
+                session: None,
+                detail: "the configured session list was converted at an earlier start, \
+                         or this generation began with a rotation; drop it"
+                    .to_owned(),
+            });
+            return Ok(());
+        }
+        let pending: Vec<(ProviderName, SessionId)> = self
+            .cfg
+            .services
+            .iter()
+            .flat_map(|(name, sessions)| sessions.iter().map(move |s| (name.clone(), *s)))
+            .filter(|(name, sid)| {
+                self.state
+                    .sessions
+                    .get(sid)
+                    .is_some_and(|s| !s.state.is_final() && !s.served.contains_key(name))
+            })
+            .collect();
+        for (name, session) in pending {
+            // Section 3.8: the names one session's grants may hold.
+            let full = self
+                .state
+                .sessions
+                .get(&session)
+                .is_some_and(|s| s.served.len() >= self.cfg.max_served_names);
+            if full {
+                self.diagnose(Diagnostic {
+                    stage: "serve_conversion",
+                    code: "not_converted",
+                    session: Some(session),
+                    detail: format!("{name}: {:?}", Refusal::Limit),
+                });
+                continue;
+            }
+            let served = Record::SessionServed {
+                session,
+                name: name.clone(),
+                deliver: true,
+                restart: true,
+            };
+            match self.commit(vec![served], now) {
+                Ok(_) => {}
+                Err(Refusal::StorageFailed) => return Err(Refusal::StorageFailed),
+                Err(other) => self.diagnose(Diagnostic {
+                    stage: "serve_conversion",
+                    code: "not_converted",
+                    session: Some(session),
+                    detail: format!("{name}: {other:?}"),
+                }),
+            }
+        }
+        match self.commit(vec![Record::ServeListConverted {}], now) {
+            Ok(_) => Ok(()),
+            Err(Refusal::StorageFailed) => Err(Refusal::StorageFailed),
+            // Not recorded: the next start converts again, and finds the
+            // sessions converted now already granted.
+            Err(other) => {
+                self.diagnose(Diagnostic {
+                    stage: "serve_conversion",
+                    code: "marker_not_recorded",
+                    session: None,
+                    detail: format!("{other:?}"),
+                });
+                Ok(())
+            }
+        }
+    }
+
     /// Row S1, with revision 20's open: a harness kind, an account and a
     /// model, and a budget that is always a number. A provider's open for an
     /// operation it serves is section 3.5's rules 3 and 5 (`OPEN-*`).
@@ -914,6 +1050,7 @@ impl<S: Storage> Kernel<S> {
         caller: &Caller,
         config: &crate::record::SessionConfig,
         opened_for: Option<OpId>,
+        serves: &[crate::serve::ServeEntry],
         admitted: impl Fn(Admitted) -> Record,
         now: u64,
     ) -> Result<Answer, Refusal> {
@@ -973,8 +1110,13 @@ impl<S: Storage> Kernel<S> {
             }
             None => Opener::Owner,
         };
-        // Step 9: budget, reservation, capacity, in that order. Row S1: the
-        // session's budget and the daily cap have room (section 4.3).
+        // Step 9: the limits, budget, reservation, capacity, in that order.
+        // Section 3.8 (revision 21): the names one session's grants may hold.
+        if serves.len() > self.cfg.max_served_names {
+            return Err(Refusal::Limit);
+        }
+        // Row S1: the session's budget and the daily cap have room (section
+        // 4.3).
         if config.budget == 0 || !self.cap_has_room(now) {
             return Err(Refusal::Budget);
         }
@@ -992,6 +1134,7 @@ impl<S: Storage> Kernel<S> {
             opener: Some(opener.clone()),
             config: Some(Box::new(config.clone())),
             launched: None,
+            serves: serves.to_vec(),
         };
         let probe = vec![
             admitted(Admitted::Opened { session }),
@@ -1189,6 +1332,35 @@ impl<S: Storage> Kernel<S> {
                         session: sid,
                         mode: *mode,
                         policy,
+                    }],
+                    Then::Nothing,
+                ),
+            },
+            // Revision 21 (section 3.5, "The owner's grants"): decided by the
+            // session's state alone, recorded in every state but final, and
+            // paid from free space like a change of mode. Only a command that
+            // sets exactly the values already recorded is `no_effect`; setting
+            // false where the power was unset is a change.
+            Command::Serve {
+                name,
+                deliver,
+                restart,
+                ..
+            } => match &s.state {
+                St::Closed | St::Abandoned => Plan::Refuse(Refusal::Closed),
+                _ if s.served.get(name).is_some_and(|g| g.is(*deliver, *restart)) => Plan::NoEffect,
+                // Section 3.8: a name new to the session's grants must fit.
+                _ if !s.served.contains_key(name)
+                    && s.served.len() >= self.cfg.max_served_names =>
+                {
+                    Plan::Refuse(Refusal::Limit)
+                }
+                _ => with(
+                    vec![Record::SessionServed {
+                        session: sid,
+                        name: name.clone(),
+                        deliver: *deliver,
+                        restart: *restart,
                     }],
                     Then::Nothing,
                 ),

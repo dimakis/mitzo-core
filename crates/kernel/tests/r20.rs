@@ -419,10 +419,10 @@ fn a_configuration_restart_of_an_open_session_stops_it_and_records_the_patch() {
 // ---- Decision D2: the one restart a service may send ------------------------
 
 #[test]
-fn d2_a_service_may_restart_a_configured_session_with_a_fresh_seed_and_nothing_else() {
+fn d2_a_service_may_restart_a_session_it_holds_restart_for_with_a_fresh_seed_and_nothing_else() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
-    assert_eq!(s, SessionId(1), "the session configuration names");
+    rig.serve_seat(s);
     let seeded = |rev| json!({"method": "session.restart", "session": s, "expect": rev, "start": "fresh", "seed": "seat"});
     // Not while a turn exists: a service never cancels anyone's turn.
     let t = rig.turn(s, "busy");
@@ -442,7 +442,7 @@ fn d2_a_service_may_restart_a_configured_session_with_a_fresh_seed_and_nothing_e
     assert_eq!(p.start, Some((StartKind::Fresh, svc.clone())));
     assert_eq!(p.seed.as_ref().map(|x| x.supplier.clone()), Some(svc));
     assert_eq!(rig.send_as(&service(), seeded(old)), Err(Refusal::Stale));
-    // A session configuration does not name for the service.
+    // A session where the owner granted it no `restart` (revision 21).
     let other = rig.open_ready();
     assert_eq!(
         rig.send_as(
@@ -457,6 +457,7 @@ fn d2_a_service_may_restart_a_configured_session_with_a_fresh_seed_and_nothing_e
 fn d2_a_service_never_replaces_what_the_owner_has_pending() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
+    rig.serve_seat(s);
     quiesced(&mut rig, s);
     let svc = |rig: &mut Rig| {
         rig.send_as(
@@ -478,6 +479,7 @@ fn d2_a_service_never_replaces_what_the_owner_has_pending() {
     // service's seed and origin stand.
     let mut rig = Rig::new();
     let s = rig.open_ready();
+    rig.serve_seat(s);
     quiesced(&mut rig, s);
     receipt(svc(&mut rig));
     receipt(svc(&mut rig));
@@ -501,6 +503,7 @@ fn d2_a_service_never_replaces_what_the_owner_has_pending() {
 fn a_submits_origin_comes_from_the_caller_and_every_role_names_the_revision() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
+    rig.serve_seat(s);
     let old = rig.rev(s);
     receipt(rig.send_as(
         &service(),
@@ -887,6 +890,7 @@ fn every_cancelled_operation_carries_a_value_from_its_own_list() {
 fn a_restart_after_a_close_was_requested_is_refused_closed() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
+    rig.serve_seat(s);
     // A stop-only restart, then a close while the session is stopping: the
     // close is recorded and waits.
     receipt(rig.send(json!({"method": "session.restart", "session": s, "expect": rig.rev(s)})));
@@ -918,6 +922,7 @@ fn a_restart_after_a_close_was_requested_is_refused_closed() {
 fn a_providers_submit_naming_no_operation_is_forbidden_and_a_services_is_admitted() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
+    rig.serve_seat(s);
     let rev = rig.rev(s);
     assert_eq!(
         rig.send_as(
@@ -977,6 +982,7 @@ fn a_seed_is_bounded_by_its_escaped_size() {
 fn a_command_id_is_the_callers_own_and_another_caller_cannot_collide_or_probe() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
+    rig.serve_seat(s);
     let rev = rig.rev(s);
     let submit = json!({"method": "turn.submit", "session": s, "expect": rev, "prompt": "go"});
     let raw = rig.raw("shared-id", submit.clone());
@@ -1044,18 +1050,13 @@ fn a_command_id_that_would_encode_longer_than_it_is_is_invalid() {
 
 // ---- A provider's input for an operation it serves (section 3.5) ------------
 
-/// A kernel whose configuration names session 2 for the provider (and for
-/// a second provider, `other`), with session 1 holding a `post` operation
-/// dispatched to the provider, and session 2 open with no turn.
+/// A kernel where the owner granted the provider (and a second provider,
+/// `other`) `deliver` in session 2 (revision 21), with session 1 holding a
+/// `post` operation dispatched to the provider, and session 2 open with no
+/// turn.
 fn provider_rig() -> (Rig, SessionId, SessionId, mitzo_kernel::op::OpId) {
     let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
         c.providers.insert(ProviderName::new("other"));
-        for name in [common::PROVIDER, "other"] {
-            c.services.insert(
-                ProviderName::new(name),
-                [SessionId(2)].into_iter().collect(),
-            );
-        }
     });
     let a = rig.open_ready();
     rig.connect();
@@ -1065,6 +1066,9 @@ fn provider_rig() -> (Rig, SessionId, SessionId, mitzo_kernel::op::OpId) {
     assert_eq!(rig.op_state(op), OpState::Dispatching);
     let b = rig.open_ready();
     assert_eq!(b, SessionId(2));
+    for name in [common::PROVIDER, "other"] {
+        receipt(rig.serve(b, name, true, false));
+    }
     (rig, a, b, op)
 }
 
@@ -1150,11 +1154,10 @@ fn origin_a_providers_submit_for_an_operation_that_does_not_check_is_forbidden()
     assert!(rig.session(b).turn.is_none());
 }
 
-/// CEN-023027B309E8: the note does not say which sessions a provider may
-/// put input into; the kernel admits only a session its configuration names
-/// for the provider (see r21 question). A valid operation is not enough.
+/// CEN-023027B309E8, and revision 21 (E1): a provider's input goes only to a
+/// session where its name holds `deliver`. A valid operation is not enough.
 #[test]
-fn origin_a_providers_input_goes_only_to_a_session_configured_for_it() {
+fn origin_a_providers_input_goes_only_to_a_session_where_it_holds_deliver() {
     let (mut rig, _, _, op) = provider_rig();
     let provider = Caller::Provider(provider());
     let c = rig.open_ready();
@@ -1166,19 +1169,15 @@ fn origin_a_providers_input_goes_only_to_a_session_configured_for_it() {
     assert_eq!(rig.events.steps().len(), steps);
 }
 
-/// CEN-33821031E77C (see r21 question): a service's input goes only to a
-/// session the configuration names for it; another session is `forbidden`,
-/// with nothing written. The steer half is in the steer slice's tests.
+/// CEN-33821031E77C, and revision 21 (E1): a service's input goes only to a
+/// session where it holds `deliver`; another session is `forbidden`, with
+/// nothing written. The steer half is in the steer slice's tests.
 #[test]
-fn origin_a_services_submit_goes_only_to_a_session_configured_for_it() {
+fn origin_a_services_submit_goes_only_to_a_session_where_it_holds_deliver() {
     let mut rig = Rig::new();
     let named = rig.open_ready();
     let other = rig.open_ready();
-    assert_eq!(
-        named,
-        SessionId(1),
-        "the session configured for the service"
-    );
+    rig.serve_seat(named);
     let steps = rig.events.steps().len();
     let rev = rig.rev(other);
     assert_eq!(
@@ -1212,11 +1211,7 @@ fn step_3_an_unreachable_session_is_forbidden_before_its_existence_or_revision_i
     let mut rig = Rig::new();
     let named = rig.open_ready();
     let other = rig.open_ready();
-    assert_eq!(
-        named,
-        SessionId(1),
-        "the session configured for the service"
-    );
+    rig.serve_seat(named);
     let submit = |s: SessionId, expect: u64| json!({"method": "turn.submit", "session": s, "expect": expect, "prompt": "hi"});
     let good = rig.rev(other).0;
     let steps = rig.events.steps().len();

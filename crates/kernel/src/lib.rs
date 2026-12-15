@@ -34,6 +34,8 @@
 //!   another (section 3.5, rules `OPEN-*`), the budget rows B1 to B5 over
 //!   the relay's control channel, and log rotation with its closed carried
 //!   list (section 3.10, rules `ROT-*`).
+//! - [`serve`]: what a configured name may do in a session (revision 21,
+//!   rule `SERVE`): read, deliver and restart, and where each comes from.
 //!
 //! # What is not built yet
 //!
@@ -54,6 +56,7 @@ pub mod policy;
 pub mod ports;
 pub mod record;
 pub mod reserve;
+pub mod serve;
 pub mod state;
 
 pub use admission::{Answer, Caller, Command, CommandEnvelope, Refusal};
