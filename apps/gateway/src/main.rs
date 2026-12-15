@@ -152,7 +152,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
     };
     if let Some(feed) = feed {
         feed.hub.shutdown();
-        feed.server.shutdown();
+        feed.server.shutdown(std::time::Duration::from_secs(1));
     }
     tokio::task::spawn_blocking(move || pump.stop())
         .await

@@ -57,7 +57,7 @@ struct Feed {
 impl Drop for Feed {
     fn drop(&mut self) {
         self.feed.hub.shutdown();
-        self.feed.server.shutdown();
+        self.feed.server.shutdown(Duration::from_millis(100));
     }
 }
 
@@ -188,7 +188,7 @@ fn a_stale_socket_is_replaced_and_any_other_file_is_left_alone() {
         socket,
         services: BTreeMap::new(),
     };
-    f.feed.server.shutdown();
+    f.feed.server.shutdown(Duration::from_millis(100));
     let again = service_feed::start(
         &config(socket.clone()),
         rig.app.kernel.clone(),
@@ -206,6 +206,6 @@ fn a_stale_socket_is_replaced_and_any_other_file_is_left_alone() {
     assert_eq!(std::fs::read_to_string(plain).unwrap(), "keep me");
     if let Ok(a) = again {
         a.hub.shutdown();
-        a.server.shutdown();
+        a.server.shutdown(Duration::from_millis(100));
     }
 }
