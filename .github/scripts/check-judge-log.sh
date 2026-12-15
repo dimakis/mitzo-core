@@ -4,7 +4,7 @@
 # that prints workflow commands, prints the judge's output for real, and adds
 # controls; it also plants a host-only secret the judge must never print.
 # Usage: check-judge-log.sh REPO RUN_ID RUN_ATTEMPT JOB_NAME
-# (gh with GH_TOKEN allowed actions: read and checks: read)
+# (gh and curl, with GH_TOKEN allowed actions: read and checks: read)
 #
 # Fails unless:
 # - the test's output is in the log (it ran);
@@ -36,13 +36,19 @@ if [[ ! "$job" =~ ^[0-9]+$ ]]; then
 fi
 
 # The log is published when the job completes; allow it some time. The
-# endpoint redirects to a short-lived download URL, which gh follows.
+# endpoint redirects to a short-lived signed download URL; curl follows it
+# without sending the token there. (gh refuses to print a log holding terminal
+# escape sequences, which cargo's colours put in it.)
 for attempt_no in $(seq 12); do
-  if gh api "repos/$repo/actions/jobs/$job/logs" >"$work/log" 2>"$work/err" && [[ -s "$work/log" ]]; then
+  if curl --silent --show-error --fail --location --max-time 60 \
+      --header "Authorization: Bearer $GH_TOKEN" \
+      --header "Accept: application/vnd.github+json" \
+      --output "$work/log" "${GITHUB_API_URL:-https://api.github.com}/repos/$repo/actions/jobs/$job/logs" 2>"$work/err" &&
+    [[ -s "$work/log" ]]; then
     break
   fi
   if ((attempt_no == 12)); then
-    # gh's message names the HTTP status; it holds no log content.
+    # curl's message names the HTTP status; it holds no log content.
     echo "::error::Could not download the log of job $job: $(head -c 300 "$work/err" | tr '\n' ' ')"
     exit 1
   fi
