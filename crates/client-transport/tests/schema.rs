@@ -523,4 +523,42 @@ fn the_schema_samples_decode_as_the_schema_says() {
         };
         assert!(refused, "refused sample accepted ({}): {params}", s["why"]);
     }
+
+    let refusals = schema("examples/read-refusals.json");
+    let valid = refusals["valid"].as_array().unwrap();
+    let mut codes = BTreeSet::new();
+    let mut members = BTreeSet::new();
+    for s in valid {
+        members.extend(keys(s));
+        let r: mitzo_client_transport::wire::ReadRefusal = serde_json::from_value(s.clone())
+            .unwrap_or_else(|e| panic!("accepted sample refused: {e}: {s}"));
+        r.check()
+            .unwrap_or_else(|e| panic!("accepted sample refused: {e}: {s}"));
+        assert_eq!(&serde_json::to_value(&r).unwrap(), s, "round trip");
+        codes.insert(s["code"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        codes,
+        ReadRefusalCode::CODES
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect(),
+        "a sample of every read refusal code"
+    );
+    let methods = schema("event-methods.schema.json");
+    assert_eq!(
+        members,
+        keys(&defs(&methods)["refusal"]["properties"]),
+        "the samples use every member the schema names"
+    );
+    for s in refusals["invalid"].as_array().unwrap() {
+        let params = &s["params"];
+        let refused = match serde_json::from_value::<mitzo_client_transport::wire::ReadRefusal>(
+            params.clone(),
+        ) {
+            Err(_) => true,
+            Ok(r) => r.check().is_err(),
+        };
+        assert!(refused, "refused sample accepted ({}): {params}", s["why"]);
+    }
 }
