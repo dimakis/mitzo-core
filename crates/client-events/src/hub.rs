@@ -489,8 +489,17 @@ impl Hub {
     /// Where a read or a subscription starts. `first` is the earliest cursor
     /// the source still serves after a rotation ([`EventSource::first_cursor`]):
     /// `start` begins there, at `store.rotated`, and an earlier cursor is
-    /// refused `history_rotated`.
+    /// refused `history_rotated`. A `first` past the head breaks seam rule 6
+    /// and is reported as `read_failed`, like the seam's other breaches.
     fn resolve(after: After, head: Cursor, first: Option<Position>) -> Result<Cursor, ReadRefusal> {
+        if let Some(f) = first
+            && Cursor::At(f) > head
+        {
+            return Err(broken(
+                "first_cursor_ahead",
+                format!("first_cursor {f} is past the head {head}"),
+            ));
+        }
         match after {
             After::Start => Ok(first.map_or(Cursor::Start, Cursor::At)),
             After::Head => Ok(head),

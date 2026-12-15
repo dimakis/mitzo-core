@@ -813,6 +813,55 @@ fn seam_violations_are_reported_as_read_failed() {
     );
 }
 
+/// Seam rule 6: a first_cursor past the head is a fault in the source,
+/// reported as read_failed, not a page past the head that the client's next
+/// read would see as cursor_ahead.
+#[test]
+fn a_first_cursor_past_the_head_is_reported_as_read_failed() {
+    struct Ahead(FakeSource);
+    impl EventSource for Ahead {
+        fn read_after(&self, after: Cursor, limit: usize) -> Result<Vec<LoggedEvent>, SourceError> {
+            self.0.read_after(after, limit)
+        }
+        fn head(&self) -> Cursor {
+            self.0.head()
+        }
+        fn session_opened_by(&self, s: &SessionId) -> Option<Principal> {
+            self.0.session_opened_by(s)
+        }
+        fn first_cursor(&self) -> Option<Position> {
+            Some(Position::new(99, 0))
+        }
+    }
+    let src = Ahead(FakeSource::new(1, 0));
+    src.0.append(vec![i(kernel_started(1))]).unwrap();
+    let hub = Hub::new(Arc::new(src), ReadRules::default(), HubConfig::default());
+    let failed = |r: Result<(), ReadRefusal>| matches!(r, Err(ReadRefusal::ReadFailed(e)) if e.stage == "first_cursor_ahead");
+    for after in [
+        After::Start,
+        After::Head,
+        After::Cursor(Position::new(1, 0)),
+    ] {
+        let read = hub.read(
+            &Reader::Owner,
+            &ReadRequest {
+                after,
+                filter: Filter::all(),
+                limit: None,
+            },
+        );
+        assert!(failed(read.map(|_| ())), "read after {after:?}");
+        let sub = hub.subscribe(
+            &Reader::Owner,
+            &SubscribeRequest {
+                after,
+                filter: Filter::all(),
+            },
+        );
+        assert!(failed(sub.map(|_| ())), "subscribe after {after:?}");
+    }
+}
+
 #[test]
 fn a_service_subscription_gets_only_what_it_may_read() {
     let (src, hub) = setup(ReadRules::default(), HubConfig::default());
