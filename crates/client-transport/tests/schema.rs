@@ -118,6 +118,7 @@ fn kernel_commands() -> Vec<K> {
             start: Some(mitzo_kernel::record::StartKind::Fresh),
             seed: Some("s".into()),
             operation: Some(op),
+            expect_policy: None,
         },
         K::SteerTurn {
             session: s,
@@ -125,6 +126,7 @@ fn kernel_commands() -> Vec<K> {
             instance: InstanceNo(1),
             text: "t".into(),
             operation: Some(op),
+            expect_policy: None,
         },
         K::CancelTurn { session: s, turn },
         K::Approve {
@@ -175,6 +177,10 @@ fn on_the_wire(c: &K) -> bool {
         // `session.open`: the kernel admits them; the client schema adds them
         // in its own reviewed change (schemas are a protected path).
         K::Serve { .. } => false,
+        // Kernel note r21's all-sessions grant (section 3.5): kernel-only
+        // until the client schema adds `service.grant_all` and
+        // `service.revoke_all`.
+        K::GrantAll { .. } | K::RevokeAll { .. } => false,
     }
 }
 
@@ -186,7 +192,16 @@ fn kernel_only_commands_are_not_on_the_wire() {
         deliver: true,
         restart: false,
     };
-    for c in [K::Rotate {}, serve] {
+    let grant_all = K::GrantAll {
+        name: mitzo_kernel::ids::ProviderName::new("x"),
+        deliver: true,
+        restart: false,
+        expires_at: 1,
+    };
+    let revoke_all = K::RevokeAll {
+        name: mitzo_kernel::ids::ProviderName::new("x"),
+    };
+    for c in [K::Rotate {}, serve, grant_all, revoke_all] {
         let k = serde_json::to_value(&c).unwrap();
         let method = k["method"].as_str().unwrap();
         assert!(!on_the_wire(&c));

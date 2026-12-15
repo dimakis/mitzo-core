@@ -23,13 +23,21 @@
 //!   only.
 //! - `database` is a PostgreSQL connection string; the connection is not
 //!   encrypted, so it names a local socket or loopback.
+//! - `service_feed` (optional) starts the content-free session state feed
+//!   for named services (see `service_feed`):
+//!   `{"socket": "/abs/feed.sock", "services": [{"name": "maintenance",
+//!   "credential_file": "/path", "sessions": ["7"]}]}`. Each credential file
+//!   must be readable by its owner only.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use mitzo_client_events::{Name, SessionId};
 use serde::Deserialize;
 
 use crate::passphrase::PassphraseHash;
+use crate::service_feed::{FeedConfig, FeedService};
 
 /// The longest a login may last, in hours (30 days).
 pub const MAX_LOGIN_HOURS: u32 = 720;
@@ -57,6 +65,50 @@ struct FileConfig {
     login_hours: u32,
     #[serde(default)]
     client_dir: Option<PathBuf>,
+    #[serde(default)]
+    service_feed: Option<FileFeed>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileFeed {
+    socket: PathBuf,
+    services: Vec<FileFeedService>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileFeedService {
+    name: String,
+    credential_file: PathBuf,
+    sessions: Vec<String>,
+}
+
+fn feed(f: FileFeed) -> Result<FeedConfig, String> {
+    if !f.socket.is_absolute() {
+        return Err("service_feed.socket must be an absolute path".into());
+    }
+    let mut services = BTreeMap::new();
+    for s in f.services {
+        let name =
+            Name::new(&s.name).map_err(|e| format!("service_feed name {:?}: {e}", s.name))?;
+        let sessions = s
+            .sessions
+            .iter()
+            .map(|id| SessionId::new(id).map_err(|e| format!("service_feed session {id:?}: {e}")))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        let service = FeedService {
+            credential: read_secret(&s.credential_file)?,
+            sessions,
+        };
+        if services.insert(name, service).is_some() {
+            return Err(format!("service_feed names {:?} twice", s.name));
+        }
+    }
+    Ok(FeedConfig {
+        socket: f.socket,
+        services,
+    })
 }
 
 /// The checked configuration.
@@ -78,6 +130,8 @@ pub struct Config {
     pub login_hours: u32,
     /// The built client to serve, if any.
     pub client_dir: Option<PathBuf>,
+    /// The service state feed, if any.
+    pub service_feed: Option<FeedConfig>,
 }
 
 /// Reads and checks `path`.
@@ -105,6 +159,7 @@ pub fn load(path: &Path) -> Result<Config, String> {
         passphrase,
         login_hours: f.login_hours,
         client_dir: f.client_dir,
+        service_feed: f.service_feed.map(feed).transpose()?,
     })
 }
 
@@ -164,6 +219,64 @@ mod tests {
         assert_eq!(c.kernel_credential, "secret");
         assert!(config(d.path(), "0.0.0.0:8443", false, 0o600).is_err());
         assert!(config(d.path(), "0.0.0.0:8443", true, 0o600).is_ok());
+    }
+
+    fn with_feed(dir: &Path, feed: serde_json::Value) -> Result<Config, String> {
+        let cred = write(dir, "cred", "secret\n", 0o600);
+        let hash = PassphraseHash::hash("correct horse battery").unwrap();
+        let v = serde_json::json!({
+            "listen": "127.0.0.1:8443",
+            "kernel_socket": dir.join("kernel.sock"),
+            "kernel_credential_file": cred,
+            "database": "host=localhost dbname=mitzo",
+            "passphrase_hash": hash.to_string(),
+            "login_hours": 24,
+            "service_feed": feed,
+        });
+        load(&write(dir, "gateway.json", &v.to_string(), 0o600))
+    }
+
+    fn service(dir: &Path, name: &str, mode: u32, sessions: &[&str]) -> serde_json::Value {
+        let file = write(dir, &format!("feed-{name}"), "feed-secret\n", mode);
+        serde_json::json!({"name": name, "credential_file": file, "sessions": sessions})
+    }
+
+    #[test]
+    fn a_service_feed_block_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let feed = serde_json::json!({
+            "socket": d.path().join("feed.sock"),
+            "services": [service(d.path(), "maintenance", 0o600, &["7", "9"])],
+        });
+        let c = with_feed(d.path(), feed).unwrap();
+        let f = c.service_feed.expect("a feed");
+        let s = &f.services[&Name::new("maintenance").unwrap()];
+        assert_eq!(s.credential, "feed-secret");
+        assert_eq!(s.sessions.len(), 2);
+        assert!(
+            config(d.path(), "127.0.0.1:8443", false, 0o600)
+                .unwrap()
+                .service_feed
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_bad_service_feed_block_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let ok = service(p, "maintenance", 0o600, &["7"]);
+        let cases = [
+            serde_json::json!({"socket": "feed.sock", "services": [ok.clone()]}),
+            serde_json::json!({"socket": p.join("f.sock"), "services": [ok.clone(), ok.clone()]}),
+            serde_json::json!({"socket": p.join("f.sock"), "services": [service(p, "maintenance", 0o600, &["x"])]}),
+            serde_json::json!({"socket": p.join("f.sock"), "services": [service(p, "Bad Name", 0o600, &["7"])]}),
+            serde_json::json!({"socket": p.join("f.sock"), "services": [service(p, "open", 0o644, &["7"])]}),
+            serde_json::json!({"socket": p.join("f.sock"), "services": [ok], "extra": 1}),
+        ];
+        for feed in cases {
+            assert!(with_feed(p, feed.clone()).is_err(), "{feed}");
+        }
     }
 
     #[test]

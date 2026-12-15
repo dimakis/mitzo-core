@@ -73,34 +73,62 @@ pub enum Source {
     Opened,
     /// The owner's grant (`serves` on the open, or `session.serve`).
     Owner,
+    /// A live all-sessions grant (`service.grant_all`).
+    GrantAll,
+}
+
+/// A live all-sessions grant for one name (section 3.5, "A time-boxed grant
+/// across all sessions"): the powers it sets, and when it lapses. It never
+/// gives read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrantAll {
+    /// Whether it gives `deliver`.
+    pub deliver: bool,
+    /// Whether it gives `restart`.
+    pub restart: bool,
+    /// When it lapses, in milliseconds since the Unix epoch.
+    pub expires_at: u64,
 }
 
 /// Which source gives `name` the power `power` in a session opened by
-/// `opener` with the owner's grants `served`, or none. The opened-child case
-/// is checked first, so its source is reported even where the owner also
-/// granted the power: it is the one the owner cannot withdraw.
+/// `opener` with the owner's grants `served`, given the name's live
+/// all-sessions grant `all`, or none. `live` is whether the session is
+/// neither closed nor abandoned: an all-sessions grant never reaches a
+/// final session. The opened-child case is checked first, so its source is
+/// reported even where the owner also granted the power: it is the one the
+/// owner cannot withdraw.
 pub fn source(
     opener: &Opener,
     served: Option<&Served>,
+    all: Option<&GrantAll>,
+    live: bool,
     name: &ProviderName,
     power: Power,
 ) -> Option<Source> {
     let opened = matches!(opener, Opener::Provider { name: by, .. } if by == name);
-    match power {
+    let (owner, all_sets) = match power {
         // Read: only the opened-child case. Never from the owner's naming
-        // (decision D1: no grant gives read).
-        Power::Read => opened.then_some(Source::Opened),
-        Power::Deliver if opened => Some(Source::Opened),
-        Power::Deliver => served
-            .and_then(|s| s.deliver)
-            .filter(|d| *d)
-            .map(|_| Source::Owner),
-        // Restart: only the owner's grant. Opening a session does not give
+        // (decision D1: no grant gives read), and never from an
+        // all-sessions grant ("Never all", section 3.12).
+        Power::Read => return opened.then_some(Source::Opened),
+        Power::Deliver if opened => return Some(Source::Opened),
+        Power::Deliver => (
+            served.and_then(|s| s.deliver),
+            all.is_some_and(|g| g.deliver),
+        ),
+        // Restart: only the owner's grants. Opening a session does not give
         // it, and neither does `deliver`.
-        Power::Restart => served
-            .and_then(|s| s.restart)
-            .filter(|r| *r)
-            .map(|_| Source::Owner),
+        Power::Restart => (
+            served.and_then(|s| s.restart),
+            all.is_some_and(|g| g.restart),
+        ),
+    };
+    match owner {
+        Some(true) => Some(Source::Owner),
+        // The owner's latest per-session grant set it false: that session is
+        // excluded from the all-sessions grant too.
+        Some(false) => None,
+        None => (live && all_sets).then_some(Source::GrantAll),
     }
 }
 
@@ -127,11 +155,20 @@ mod tests {
     fn the_opened_child_case_gives_read_and_deliver_and_never_restart() {
         let o = opened_by("x");
         let x = name("x");
-        assert_eq!(source(&o, None, &x, Power::Read), Some(Source::Opened));
-        assert_eq!(source(&o, None, &x, Power::Deliver), Some(Source::Opened));
-        assert_eq!(source(&o, None, &x, Power::Restart), None);
+        assert_eq!(
+            source(&o, None, None, true, &x, Power::Read),
+            Some(Source::Opened)
+        );
+        assert_eq!(
+            source(&o, None, None, true, &x, Power::Deliver),
+            Some(Source::Opened)
+        );
+        assert_eq!(source(&o, None, None, true, &x, Power::Restart), None);
         // Another name gets nothing from it.
-        assert_eq!(source(&o, None, &name("y"), Power::Deliver), None);
+        assert_eq!(
+            source(&o, None, None, true, &name("y"), Power::Deliver),
+            None
+        );
     }
 
     #[test]
@@ -142,7 +179,14 @@ mod tests {
         };
         let x = name("x");
         assert_eq!(
-            source(&opened_by("x"), Some(&withdrawn), &x, Power::Deliver),
+            source(
+                &opened_by("x"),
+                Some(&withdrawn),
+                None,
+                true,
+                &x,
+                Power::Deliver
+            ),
             Some(Source::Opened)
         );
     }
@@ -155,20 +199,37 @@ mod tests {
             restart: None,
         };
         assert_eq!(
-            source(&Opener::Owner, Some(&deliver_only), &x, Power::Deliver),
+            source(
+                &Opener::Owner,
+                Some(&deliver_only),
+                None,
+                true,
+                &x,
+                Power::Deliver
+            ),
             Some(Source::Owner)
         );
         assert_eq!(
-            source(&Opener::Owner, Some(&deliver_only), &x, Power::Restart),
+            source(
+                &Opener::Owner,
+                Some(&deliver_only),
+                None,
+                true,
+                &x,
+                Power::Restart
+            ),
             None
         );
         let both = Served {
             deliver: Some(true),
             restart: Some(true),
         };
-        assert_eq!(source(&Opener::Owner, Some(&both), &x, Power::Read), None);
         assert_eq!(
-            source(&Opener::Owner, Some(&both), &x, Power::Restart),
+            source(&Opener::Owner, Some(&both), None, true, &x, Power::Read),
+            None
+        );
+        assert_eq!(
+            source(&Opener::Owner, Some(&both), None, true, &x, Power::Restart),
             Some(Source::Owner)
         );
     }
@@ -184,5 +245,45 @@ mod tests {
         };
         assert!(set.is(true, false));
         assert!(!set.is(true, true));
+    }
+
+    #[test]
+    fn an_all_sessions_grant_reaches_live_sessions_unless_the_owner_set_the_power_false() {
+        let x = name("x");
+        let all = GrantAll {
+            deliver: true,
+            restart: false,
+            expires_at: 10,
+        };
+        let src = |served: Option<&Served>, live: bool, power: Power| {
+            source(&Opener::Owner, served, Some(&all), live, &x, power)
+        };
+        // Unset: the grant reaches a live session, for the powers it sets.
+        assert_eq!(src(None, true, Power::Deliver), Some(Source::GrantAll));
+        assert_eq!(src(None, true, Power::Restart), None);
+        // Never read, and never a closed or abandoned session.
+        assert_eq!(src(None, true, Power::Read), None);
+        assert_eq!(src(None, false, Power::Deliver), None);
+        // An explicit false excludes the session; an owner's true is the
+        // owner's.
+        let off = Served {
+            deliver: Some(false),
+            restart: None,
+        };
+        assert_eq!(src(Some(&off), true, Power::Deliver), None);
+        let on = Served {
+            deliver: Some(true),
+            restart: None,
+        };
+        assert_eq!(src(Some(&on), true, Power::Deliver), Some(Source::Owner));
+        // A recorded grant for the other power only leaves this one unset.
+        let restart_only = Served {
+            deliver: None,
+            restart: Some(false),
+        };
+        assert_eq!(
+            src(Some(&restart_only), true, Power::Deliver),
+            Some(Source::GrantAll)
+        );
     }
 }

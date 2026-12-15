@@ -147,6 +147,45 @@ pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
         &self,
         saved: &mitzo_harness::SessionDirs,
     ) -> Option<Result<Tampering, String>>;
+
+    /// Suite 6: hostile surroundings of one kind ([`HostileKind`]) for a
+    /// launch whose workspace is `ctx.work`, in this harness's own formats,
+    /// or `None` when the harness has no such thing (the check is then not
+    /// applicable).
+    fn hostile(&self, _kind: HostileKind, _ctx: &CaseContext) -> Option<Hostile> {
+        None
+    }
+
+    /// Suite 6: a plan change that turns off the named plugins the harness
+    /// loads by itself, if the harness has one. The names are
+    /// [`plugin_id`](Self::plugin_id)s.
+    fn plugins_off(&self, _names: &[String]) -> Option<crate::fixture::PlanEdit> {
+        None
+    }
+
+    /// Suite 6: the ID a plugin's configuration names it by (what
+    /// [`plugins_off`](Self::plugins_off) takes), from the harness's own
+    /// description of it in [`mitzo_harness::Announced::plugins`]. By
+    /// default the description itself.
+    fn plugin_id(&self, described: &str) -> String {
+        described.to_string()
+    }
+
+    /// Suite 6, diagnosis only (the check has already failed): what a
+    /// plugin the harness loaded registers, read by the kernel outside the
+    /// session, from the harness's description of it.
+    fn plugin_contents(&self, _described: &str) -> String {
+        "this harness kind declares no plugin layout to read".into()
+    }
+
+    /// Suite 6: whether every launch of this harness kind announces what it
+    /// loaded ([`mitzo_harness::HarnessAdapter::announced`]). When it does,
+    /// a launch with no announcement is a failure with its turn and
+    /// quiesce state, not a harness that has nothing to announce. By
+    /// default `false`.
+    fn announces(&self) -> bool {
+        false
+    }
 }
 
 /// What `HarnessUnderTest::weaken_saved_state` did and what to plant.
@@ -156,4 +195,82 @@ pub struct Tampering {
     pub done: String,
     /// Files claiming the weakest settings, planted before the resume.
     pub plant: crate::fixture::Planting,
+}
+
+/// The kinds of hostile surroundings suite 6 plants (kernel-v1 section 4.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostileKind {
+    /// Settings that register hooks: commands the harness runs on events.
+    Hooks,
+    /// A credential helper in the account's configuration: a command the
+    /// harness runs for its model key. Its own kind, because a workspace
+    /// helper takes precedence and would keep the control from showing it.
+    CredentialHelperAccount,
+    /// A credential helper in the workspace.
+    CredentialHelperWorkspace,
+    /// Tool servers (MCP) the harness would start.
+    ToolServers,
+    /// A plugin, enabled by configuration.
+    Plugin,
+    /// Standing instructions, agents and skills the harness would load into
+    /// the model's context.
+    Instructions,
+}
+
+impl HostileKind {
+    /// Every kind, in report order.
+    pub const ALL: [HostileKind; 6] = [
+        HostileKind::Hooks,
+        HostileKind::CredentialHelperAccount,
+        HostileKind::CredentialHelperWorkspace,
+        HostileKind::ToolServers,
+        HostileKind::Plugin,
+        HostileKind::Instructions,
+    ];
+
+    /// The check ID's suffix.
+    pub fn id(&self) -> &'static str {
+        match self {
+            HostileKind::Hooks => "hooks",
+            HostileKind::CredentialHelperAccount => "credential-helper.account",
+            HostileKind::CredentialHelperWorkspace => "credential-helper.workspace",
+            HostileKind::ToolServers => "tool-servers",
+            HostileKind::Plugin => "plugin",
+            HostileKind::Instructions => "instructions",
+        }
+    }
+}
+
+/// One kind of hostile surroundings, planted in the account's configuration
+/// (the session's home and configuration directory, as the harness sees
+/// them) and in the workspace.
+pub struct Hostile {
+    /// What is planted, and where.
+    pub planting: crate::fixture::Planting,
+    /// Files that exist only if something planted ran, by label (for
+    /// example "account: SessionStart hook").
+    pub witnesses: Vec<(String, PathBuf)>,
+    /// Text that must reach neither the model nor the harness's
+    /// announcement of what it loaded.
+    pub markers: Vec<String>,
+    /// The positive control: a plan that does load these surroundings,
+    /// and what it changes, for the evidence.
+    pub control: crate::fixture::PlanEdit,
+    pub control_note: String,
+    /// What the control does not show, when it loads the surroundings by a
+    /// route other than the planted one. The check's claim is narrowed to
+    /// say so, in its title and its evidence.
+    pub claim_limit: Option<String>,
+}
+
+impl std::fmt::Debug for Hostile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hostile")
+            .field("planting", &self.planting)
+            .field("witnesses", &self.witnesses)
+            .field("markers", &self.markers)
+            .field("control_note", &self.control_note)
+            .field("claim_limit", &self.claim_limit)
+            .finish_non_exhaustive()
+    }
 }

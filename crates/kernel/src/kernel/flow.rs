@@ -1095,10 +1095,11 @@ impl<S: Storage> Kernel<S> {
 
     /// Section 3.11, under the session's current mode and grant.
     fn policy_decide(&self, o: &Operation, spec: &ToolSpec, s: &crate::state::Session) -> Decision {
+        let write_roots = s.write_roots_in_force();
         crate::policy::decide(&PolicyView {
             mode: s.mode,
             overrides: &s.overrides,
-            write_roots: &s.write_roots,
+            write_roots: &write_roots,
             tool: &o.tool,
             spec,
             args: &o.args,
@@ -1450,10 +1451,11 @@ impl<S: Storage> Kernel<S> {
         // Row 1a (revision 20): pending approvals are a limit only when
         // policy would ask, or the recovery hold would (row 3a). A deny is
         // never asked.
+        let write_roots = s.write_roots_in_force();
         let decision = crate::policy::decide(&PolicyView {
             mode: s.mode,
             overrides: &s.overrides,
-            write_roots: &s.write_roots,
+            write_roots: &write_roots,
             tool,
             spec,
             args,
@@ -2716,6 +2718,8 @@ impl<S: Storage> Kernel<S> {
     /// again when its turn comes, because an earlier one may have changed
     /// the state it applies to.
     pub(super) fn clock(&mut self, now: u64) -> Result<(), Refusal> {
+        // Revision 21: installation-level expiries go first (section 3.9).
+        self.expire_grants_all(now)?;
         loop {
             let mut due = self.due(now);
             if due.is_empty() {

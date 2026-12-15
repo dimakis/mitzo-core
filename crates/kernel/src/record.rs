@@ -265,7 +265,10 @@ pub enum Opener {
 /// The backend's launch parameters, as it rendered them (section 2). On
 /// macOS: the profile's digest and parameters, the relay's port and the boot
 /// identity. The kernel records them and never interprets them, except the
-/// reservation, which it keeps quarantined (section 3.5).
+/// reservation, which it keeps quarantined (section 3.5), and the session's
+/// working directory ([`LaunchParams::WORK_DIR`]), which its policy treats as
+/// a write root (section 4: the write roots are the workspace and the
+/// session's own directories).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchParams {
     /// The backend's named parameters.
@@ -279,6 +282,20 @@ pub struct LaunchParams {
 }
 
 impl LaunchParams {
+    /// The named parameter a backend sets to the session's working
+    /// directory, the workspace its sandbox lets it write, resolved.
+    pub const WORK_DIR: &'static str = "work_dir";
+
+    /// The session's working directory, if the backend named one that the
+    /// policy can compare paths with ([`crate::policy::write_root_valid`]).
+    /// One that is not is ignored: it widens nothing.
+    pub fn work_dir(&self) -> Option<&str> {
+        self.values
+            .get(Self::WORK_DIR)
+            .map(String::as_str)
+            .filter(|d| crate::policy::write_root_valid(d))
+    }
+
     /// Revision 21 (I2): `launch_digest`, the SHA-256 of these parameters
     /// in the manifest digest's canonical encoding: fields in a fixed order
     /// and maps sorted, serialised as JSON.
@@ -555,6 +572,28 @@ pub enum Record {
         deliver: bool,
         /// The `restart` grant.
         restart: bool,
+    },
+    /// Revision 21 (section 3.5): an all-sessions grant began, admitted by
+    /// `service.grant_all`. An installation event.
+    #[serde(rename = "service.grant_all_started")]
+    GrantAllStarted {
+        /// The configured name.
+        name: ProviderName,
+        /// Whether it gives `deliver`.
+        deliver: bool,
+        /// Whether it gives `restart`.
+        restart: bool,
+        /// When it lapses, in milliseconds since the Unix epoch.
+        expires_at: u64,
+    },
+    /// Revision 21 (section 3.5): an all-sessions grant ended. An
+    /// installation event, paid for when the grant was admitted.
+    #[serde(rename = "service.grant_all_ended")]
+    GrantAllEnded {
+        /// The configured name.
+        name: ProviderName,
+        /// Why.
+        cause: GrantAllEndCause,
     },
     /// A change to the grant's named-tool overrides (section 3.11).
     #[serde(rename = "session.overrides_changed")]
@@ -1143,6 +1182,19 @@ pub enum Record {
     },
 }
 
+/// Why an all-sessions grant ended (section 3.5). A closed list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantAllEndCause {
+    /// Its expiry passed, by the rule that the clock goes first, including
+    /// while the kernel was down.
+    Expired,
+    /// The owner's `service.revoke_all`.
+    Revoked,
+    /// A new `service.grant_all` for the same name, in the same step.
+    Replaced,
+}
+
 /// A session's configuration: exactly the payload of `session.open`
 /// (section 3.5, rule 1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1273,6 +1325,10 @@ pub enum Method {
     SessionOpen,
     /// Revision 21: `session.serve`.
     Serve,
+    /// Revision 21: `service.grant_all`.
+    GrantAll,
+    /// Revision 21: `service.revoke_all`.
+    RevokeAll,
     /// A mode change.
     SetMode,
     /// A change to the named-tool overrides.
@@ -1329,6 +1385,8 @@ impl Record {
             | BudgetDayCount { .. }
             | ServeListConverted {}
             | StoreRotated { .. }
+            | GrantAllStarted { .. }
+            | GrantAllEnded { .. }
             | CarriedEpoch { .. }
             | CarriedBudget { .. }
             | ProviderViolation { .. } => None,

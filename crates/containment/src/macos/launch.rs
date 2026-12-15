@@ -294,7 +294,7 @@ pub struct EndError {
 }
 
 /// Hook called after each boundary (tests use it to simulate a kernel crash).
-pub type Failpoint = Box<dyn Fn(Boundary)>;
+pub type Failpoint = Box<dyn Fn(Boundary) + Send + Sync>;
 
 /// Gated launch and termination for one kernel.
 pub struct Containment<J: LaunchJournal> {

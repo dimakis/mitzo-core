@@ -64,6 +64,7 @@ fn config_with(interrupt_stops_tools: bool) -> Config {
         services: BTreeMap::new(),
         max_id_draws: 4,
         max_served_names: 4,
+        max_grant_all_ms: 3_600_000,
         launch_deadline_ms: 600_000,
         providers: BTreeSet::from([ProviderName::new("mitzo")]),
         provider_deadline_ms: 600_000,
@@ -128,7 +129,7 @@ fn start_polling(
     };
     let daemon = Daemon::start_unattached(
         opts,
-        Box::new(move || {
+        Box::new(move |_kernel| {
             let (transport, _) = FakeTransport::new();
             Effects {
                 backend: Box::new(backend),
@@ -563,7 +564,7 @@ fn one_kernel_per_data_directory() {
             clock: system_clock(),
             diagnostics: Arc::new(|_| {}),
         },
-        Box::new(move || {
+        Box::new(move |_kernel| {
             let (transport, _) = FakeTransport::new();
             Effects {
                 backend: Box::new(backend),
@@ -583,7 +584,7 @@ fn fake_effects() -> mitzo_kerneld::daemon::EffectsFactory {
     let (backend, handle) = FakeBackend::new();
     enrol(&handle);
     let custodian = handle.custodian();
-    Box::new(move || {
+    Box::new(move |_kernel| {
         let (transport, _) = FakeTransport::new();
         Effects {
             backend: Box::new(backend),
@@ -722,4 +723,101 @@ fn store_rotate_is_local_and_needs_the_daemon_stopped() {
         })
         .map(|_| ()),
     );
+}
+
+/// The kernel's view of `label`, read on its thread.
+fn view(daemon: &Daemon, label: &str) -> Option<Account> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let label = label.to_owned();
+    daemon
+        .kernel()
+        .drive(Box::new(move |k, _now| {
+            let _sent = tx.send(k.accounts().get(&label).cloned());
+        }))
+        .expect("the kernel runs");
+    rx.recv().expect("an answer")
+}
+
+/// Waits until the kernel's view of `label` satisfies `ok`.
+fn view_becomes(daemon: &Daemon, label: &str, ok: impl Fn(Option<&Account>) -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let now = view(daemon, label);
+        if ok(now.as_ref()) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "view of {label}: {now:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// R6: an enrolment and a removal at the Mac, while the daemon runs,
+/// refresh the kernel's view of that label through the file custodian.
+#[test]
+fn the_view_follows_enrolments_made_while_the_daemon_runs() {
+    use mitzo_kernel::ports::{AccountState, Secret};
+    use mitzo_kerneld::custodian::{AccountStore, Enrolment, FileCustodian};
+
+    let (dir, _secret) = data_dir();
+    let store = AccountStore::new(dir.path());
+    let enrolment = |expiry_ms| Enrolment {
+        kind: "anthropic-api-key".into(),
+        models: BTreeSet::new(),
+        expiry_ms,
+        value: Secret::new("mitzo-daemon-test-credential-value"),
+    };
+    // Enrolled before the start: the kernel's start reads it.
+    store.enrol("early", &enrolment(None)).unwrap();
+    let mut kernel = config();
+    kernel.accounts = BTreeSet::from(["early".to_owned()]);
+    let data = dir.path().to_owned();
+    let (backend, _handle) = FakeBackend::new();
+    let daemon = Daemon::start_unattached(
+        Options {
+            data_dir: dir.path().to_owned(),
+            kernel,
+            hub: HubConfig::default(),
+            server: ServerConfig::default(),
+            tick: Duration::from_millis(20),
+            credential_poll: Duration::from_millis(40),
+            latch: FailStop::isolated(),
+            clock: system_clock(),
+            diagnostics: Arc::new(|_| {}),
+        },
+        Box::new(move |_kernel| {
+            let (transport, _) = FakeTransport::new();
+            Effects {
+                backend: Box::new(backend),
+                transport: Box::new(transport),
+                random: Box::new(FakeRandom::default()),
+                custodian: Box::new(FileCustodian::system(&data)),
+            }
+        }),
+    )
+    .expect("starts");
+    view_becomes(&daemon, "early", |a| {
+        a.is_some_and(|a| a.state == AccountState::Usable)
+    });
+
+    // Enrolled while it runs: the first poll after it refreshes the view.
+    assert_eq!(view(&daemon, "late"), None);
+    store.enrol("late", &enrolment(None)).unwrap();
+    view_becomes(&daemon, "late", |a| {
+        a.is_some_and(|a| a.kind == "anthropic-api-key" && a.state == AccountState::Usable)
+    });
+
+    // Enrolled again with a past expiry: the changed file is seen.
+    store.enrol("late", &enrolment(Some(1))).unwrap();
+    view_becomes(&daemon, "late", |a| {
+        a.is_some_and(|a| a.state == AccountState::Expired)
+    });
+
+    // Removed: the view says not enrolled, never keeps the old entry.
+    store.remove("late").unwrap();
+    view_becomes(&daemon, "late", |a| {
+        a.is_some_and(|a| a.state == AccountState::NotEnrolled)
+    });
 }

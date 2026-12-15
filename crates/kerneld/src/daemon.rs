@@ -22,7 +22,7 @@
 //!   `read_failed`, a structured diagnostic names the step, and commands
 //!   keep running.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -47,6 +47,7 @@ use mitzo_kernel::{Config, Kernel, Ports, StartError, StartReport};
 
 use crate::convert;
 use crate::credentials;
+use crate::custodian::AccountStore;
 use crate::events::Mapper;
 use crate::source::EventStore;
 
@@ -92,8 +93,10 @@ impl std::fmt::Debug for Effects {
     }
 }
 
-/// Makes the effects on the kernel's own thread.
-pub type EffectsFactory = Box<dyn FnOnce() -> Effects + Send>;
+/// Makes the effects on the kernel's own thread, given a handle to that
+/// thread: the backend's and the harness driver's reports go back into the
+/// kernel through it ([`KernelHandle::drive`]), from their own threads.
+pub type EffectsFactory = Box<dyn FnOnce(KernelHandle) -> Effects + Send>;
 
 /// The clock: milliseconds since the Unix epoch.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -217,6 +220,17 @@ impl std::fmt::Debug for Req {
 }
 
 impl KernelHandle {
+    /// A handle to no kernel thread: every call answers [`KernelGone`]. For
+    /// effects made where nothing runs a kernel thread (`store rotate`),
+    /// whose reports have nowhere to go.
+    pub fn detached() -> Self {
+        let (tx, _gone) = mpsc::channel();
+        Self {
+            tx,
+            generation: Arc::default(),
+        }
+    }
+
     /// Admits a command (section 3.6). Returns once its step is durable, or
     /// with the refusal.
     pub fn command(
@@ -251,9 +265,16 @@ impl KernelHandle {
 
 /// What the kernel's observer hands the publisher.
 enum Note {
-    Step(Position, Box<Step>),
+    Step(Position, Box<Step>, Origin),
     StorageFailed,
     Barrier(Sender<()>),
+}
+
+/// Whether a step was written now or replayed at a start.
+#[derive(Debug, Clone, Copy)]
+enum Origin {
+    Live,
+    Replayed,
 }
 
 /// The kernel's observer: hands every step to the publisher and never
@@ -279,11 +300,15 @@ impl ChannelObserver {
 
 impl StepObserver for ChannelObserver {
     fn durable(&mut self, position: Position, step: &Step) {
-        self.send(Note::Step(position, Box::new(step.clone())));
+        self.send(Note::Step(position, Box::new(step.clone()), Origin::Live));
     }
 
     fn replayed(&mut self, position: Position, step: &Step) {
-        self.send(Note::Step(position, Box::new(step.clone())));
+        self.send(Note::Step(
+            position,
+            Box::new(step.clone()),
+            Origin::Replayed,
+        ));
     }
 
     fn storage_failed(&mut self, _sessions: &[SessionId]) {
@@ -528,10 +553,11 @@ impl Daemon {
             let (diag, failing) = (Arc::clone(&diag), Arc::clone(&failing));
             let ended = Arc::clone(&kernel_ended);
             let tick = opts.tick;
+            let handle = kernel.clone();
             threads.push(spawn("kerneld-kernel", move || {
                 // Set however the thread ends, a panic included.
                 let _ended = Ended(ended);
-                let effects = effects();
+                let effects = effects(handle);
                 let ports = Ports {
                     backend: effects.backend,
                     observer: Box::new(observer),
@@ -595,6 +621,17 @@ impl Daemon {
             let (poll, diag) = (opts.credential_poll, Arc::clone(&diag));
             threads.push(spawn("kerneld-credentials", move || {
                 watch_credentials(&creds, &issued, &server, &stop, poll, &diag);
+            })?);
+        }
+
+        // The account watch (R6, section 4.3): an enrolment or removal at
+        // the Mac refreshes the kernel's view of that label.
+        {
+            let stop = Arc::clone(&stop);
+            let accounts = AccountStore::new(&opts.data_dir);
+            let (poll, diag, kernel) = (opts.credential_poll, Arc::clone(&diag), kernel.clone());
+            threads.push(spawn("kerneld-accounts", move || {
+                watch_accounts(&accounts, &kernel, &stop, poll, &diag);
             })?);
         }
 
@@ -705,6 +742,49 @@ fn published(notes: &Sender<Note>) {
     }
 }
 
+/// Of `total` diagnostics ever made, `forwarded` already reported and the
+/// newest `held` still kept: how many were lost unreported, and how many of
+/// the kept ones to skip as already reported. `None` when nothing is new.
+fn unforwarded(total: u64, forwarded: u64, held: usize) -> Option<(u64, usize)> {
+    let new = total.saturating_sub(forwarded);
+    if new == 0 {
+        return None;
+    }
+    let shown = usize::try_from(new).unwrap_or(usize::MAX).min(held);
+    Some((new - shown as u64, held - shown))
+}
+
+/// Hands the kernel's own diagnostics (why a session stopped, why a report
+/// was refused) to the daemon's sink, each once, in order. The kernel keeps
+/// only the newest of them in memory; if more arrived since the last call
+/// than it keeps, the count of those lost is reported instead.
+fn forward_diagnostics(k: &Kernel<FileStorage>, forwarded: &mut u64, diag: &DiagnosticSink) {
+    let total: u64 = k.diagnostic_counts().values().sum();
+    let held = k.diagnostics();
+    let Some((dropped, skip)) = unforwarded(total, *forwarded, held.len()) else {
+        return;
+    };
+    if dropped > 0 {
+        diag(Diagnostic {
+            stage: "kernel",
+            code: "diagnostics_dropped",
+            session: None,
+            step: None,
+            detail: format!("{dropped} kernel diagnostics were not kept"),
+        });
+    }
+    for d in held.iter().skip(skip) {
+        diag(Diagnostic {
+            stage: d.stage,
+            code: d.code,
+            session: d.session.map(|s| s.0.to_string()),
+            step: None,
+            detail: d.detail.clone(),
+        });
+    }
+    *forwarded = total;
+}
+
 fn run_kernel(
     k: &mut Kernel<FileStorage>,
     rx: &Receiver<Req>,
@@ -715,7 +795,9 @@ fn run_kernel(
     diag: &DiagnosticSink,
 ) {
     let mut last_tick = Instant::now();
+    let mut forwarded = 0;
     loop {
+        forward_diagnostics(k, &mut forwarded, diag);
         if k.failed().is_some() {
             return;
         }
@@ -772,7 +854,28 @@ fn publish(
     let mut failed = false;
     for note in rx {
         match note {
-            Note::Step(pos, step) => {
+            Note::Step(pos, step, origin) => {
+                // A violation's detail is in the log only: its event carries
+                // the instance alone, and the kernel diagnoses only the
+                // violations it counts after the first. Name it here, once:
+                // when it is written, not again at each start's replay.
+                let live = matches!(origin, Origin::Live);
+                for r in step.records.iter().filter(|_| live) {
+                    if let mitzo_kernel::record::Record::AdapterViolation {
+                        session,
+                        instance,
+                        detail,
+                    } = r
+                    {
+                        diag(Diagnostic {
+                            stage: "harness",
+                            code: "protocol_violation",
+                            session: Some(session.0.to_string()),
+                            step: Some(pos.0),
+                            detail: format!("instance {instance}: {detail}"),
+                        });
+                    }
+                }
                 if failed {
                     continue;
                 }
@@ -840,6 +943,66 @@ fn watch_credentials(
     }
 }
 
+/// Refreshes the kernel's view of each label whose account file changed,
+/// appeared or went away since the last poll (R6: "the view refreshes at
+/// enrol and remove at the Mac"). The first poll refreshes every enrolled
+/// label once, so an enrolment made while the daemon started is not
+/// missed. A refresh writes nothing. An unreadable store is reported and
+/// read again at the next poll, never taken for an empty one.
+fn watch_accounts(
+    accounts: &AccountStore,
+    kernel: &KernelHandle,
+    stop: &AtomicBool,
+    poll: Duration,
+    diag: &DiagnosticSink,
+) {
+    let step = Duration::from_millis(20).min(poll);
+    let mut seen: BTreeMap<String, [u8; 32]> = BTreeMap::new();
+    let mut waited = poll;
+    while !stop.load(Ordering::SeqCst) {
+        if waited < poll {
+            thread::sleep(step);
+            waited += step;
+            continue;
+        }
+        waited = Duration::ZERO;
+        let now = match accounts.fingerprints() {
+            Ok(f) => f,
+            Err(e) => {
+                diag(Diagnostic {
+                    stage: "accounts",
+                    code: "store_unreadable",
+                    session: None,
+                    step: None,
+                    detail: e.to_string(),
+                });
+                continue;
+            }
+        };
+        let changed: Vec<String> = now
+            .iter()
+            .filter(|(l, f)| seen.get(*l) != Some(*f))
+            .map(|(l, _)| l.clone())
+            .chain(seen.keys().filter(|l| !now.contains_key(*l)).cloned())
+            .collect();
+        if changed.is_empty() {
+            continue;
+        }
+        let refresh = changed.clone();
+        let drive: Drive = Box::new(move |k, _now| {
+            for label in &refresh {
+                k.account_changed(label);
+            }
+        });
+        if kernel.drive(drive).is_err() {
+            // The kernel's thread has ended; the daemon is stopping or
+            // exiting, and the next start reads every label again.
+            return;
+        }
+        seen = now;
+    }
+}
+
 fn revoke_removed(
     creds: &credentials::Store,
     issued: &Issued,
@@ -871,5 +1034,22 @@ fn revoke_removed(
         // from now on, so once its connections are closed it is done with.
         server.revoke_credential(mitzo_client_transport::CredentialKey(id));
         lock(issued).remove(&id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unforwarded;
+
+    #[test]
+    fn diagnostics_are_forwarded_once_and_losses_are_counted() {
+        // Nothing new.
+        assert_eq!(unforwarded(3, 3, 3), None);
+        // Two new, all kept: skip the one already reported.
+        assert_eq!(unforwarded(3, 1, 3), Some((0, 1)));
+        // Ten new, four kept: six lost, none of the kept skipped.
+        assert_eq!(unforwarded(10, 0, 4), Some((6, 0)));
+        // A total behind what was forwarded is never negative.
+        assert_eq!(unforwarded(1, 5, 1), None);
     }
 }

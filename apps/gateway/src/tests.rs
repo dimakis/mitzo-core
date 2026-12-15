@@ -984,3 +984,7 @@ async fn every_response_carries_the_security_headers() {
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     assert_security_headers(&r, "no client");
 }
+
+// ----- The service state feed (decision D1, route (b)) -----
+
+mod feed;

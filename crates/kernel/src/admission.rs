@@ -23,8 +23,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{
-    CommandId, Generation, InstanceNo, OwnerId, ProviderName, SessionId, SessionRevision, ToolName,
-    TurnId,
+    CommandId, Generation, InstanceNo, OwnerId, PolicyRevision, ProviderName, SessionId,
+    SessionRevision, ToolName, TurnId,
 };
 use crate::op::{ApprovalId, OpId};
 use crate::record::{Method, Mode, Receipt, Scope, SessionConfig, StartKind, Subject};
@@ -94,6 +94,28 @@ pub enum Command {
         deliver: bool,
         /// The `restart` grant.
         restart: bool,
+    },
+    /// Revision 21 (section 3.5): a time-boxed grant of `deliver`,
+    /// `restart` or both to a named service across all sessions. Owner
+    /// only; about the installation, so it names the store generation and no
+    /// session revision. `expires_at` is mandatory.
+    #[serde(rename = "service.grant_all")]
+    GrantAll {
+        /// A configured name.
+        name: ProviderName,
+        /// Whether it gives `deliver`.
+        deliver: bool,
+        /// Whether it gives `restart`.
+        restart: bool,
+        /// When it lapses, in milliseconds since the Unix epoch.
+        expires_at: u64,
+    },
+    /// Revision 21 (section 3.5): end a name's all-sessions grant. Owner
+    /// only.
+    #[serde(rename = "service.revoke_all")]
+    RevokeAll {
+        /// A configured name.
+        name: ProviderName,
     },
     /// A mode change (section 3.9).
     #[serde(rename = "session.set_mode")]
@@ -212,6 +234,10 @@ pub enum Command {
         /// the input's origin is that operation's session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         operation: Option<OpId>,
+        /// Revision 21 (section 3.6, step 6): the policy revision the sender
+        /// decided under, optional; `stale` if named and not current.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_policy: Option<PolicyRevision>,
     },
     /// Row T9. Names the turn and the instance, whoever sends it (section
     /// 3.6, step 6, revision 20).
@@ -228,6 +254,10 @@ pub enum Command {
         /// Rule `ORIGIN`: a provider names the operation it is serving.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         operation: Option<OpId>,
+        /// Revision 21 (section 3.6, step 6): the policy revision the sender
+        /// decided under, optional; `stale` if named and not current.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_policy: Option<PolicyRevision>,
     },
     /// Rows T4 and T8. Names the turn's ID, not a revision (section 2).
     #[serde(rename = "turn.cancel")]
@@ -275,6 +305,8 @@ impl Command {
         match self {
             Self::SessionOpen { .. } => Method::SessionOpen,
             Self::Serve { .. } => Method::Serve,
+            Self::GrantAll { .. } => Method::GrantAll,
+            Self::RevokeAll { .. } => Method::RevokeAll,
             Self::SetMode { .. } => Method::SetMode,
             Self::SetOverrides { .. } => Method::SetOverrides,
             Self::Close { .. } => Method::Close,
@@ -297,7 +329,11 @@ impl Command {
     /// The session it is about.
     pub fn session_id(&self) -> Option<SessionId> {
         match self {
-            Self::SessionOpen { .. } | Self::SetDailyCap { .. } | Self::Rotate {} => None,
+            Self::SessionOpen { .. }
+            | Self::SetDailyCap { .. }
+            | Self::Rotate {}
+            | Self::GrantAll { .. }
+            | Self::RevokeAll { .. } => None,
             Self::SetMode { session, .. }
             | Self::Serve { session, .. }
             | Self::SetOverrides { session, .. }
@@ -328,6 +364,19 @@ impl Command {
             | Self::SetSessionBudget { expect, .. }
             | Self::SubmitTurn { expect, .. } => Some(*expect),
             Self::Restart { expect, .. } => *expect,
+            _ => None,
+        }
+    }
+
+    /// Revision 21 (section 3.6, step 6, from the rooms design): the policy
+    /// revision a submit or a steer optionally names. A mode change makes a
+    /// new policy revision and does not move the session revision, so a
+    /// sender whose decision depended on the mode names this.
+    pub fn expected_policy(&self) -> Option<PolicyRevision> {
+        match self {
+            Self::SubmitTurn { expect_policy, .. } | Self::SteerTurn { expect_policy, .. } => {
+                *expect_policy
+            }
             _ => None,
         }
     }
@@ -382,6 +431,11 @@ impl Command {
             Self::SubmitTurn { start, seed, .. } => {
                 !(*start == Some(StartKind::Resume) && seed.is_some())
             }
+            // Revision 21: an all-sessions grant sets `deliver`, `restart`
+            // or both; one that sets neither grants nothing.
+            Self::GrantAll {
+                deliver, restart, ..
+            } => *deliver || *restart,
             // Section 4.6: write roots the policy can compare paths with.
             // Revision 21: `serves` names each name once, since each entry
             // sets both of that name's grants.
