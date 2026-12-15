@@ -75,6 +75,7 @@ fn kernel_config(f: FileConfig) -> Config {
         accounts: Default::default(),
         services: Default::default(),
         max_id_draws: 8,
+        max_served_names: 16,
         launch_deadline_ms: 60_000,
         providers: Default::default(),
         provider_deadline_ms: 60_000,

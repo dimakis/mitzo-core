@@ -73,15 +73,10 @@ fn config(steering: bool) -> Config {
         capacity: 4 << 20,
         reserve: ReserveConfig::default(),
         manifests: manifests(steering),
-        accounts: BTreeMap::from([(
-            ACCOUNT.to_owned(),
-            Account {
-                kind: ACCOUNT_KIND.to_owned(),
-                expired: false,
-            },
-        )]),
+        accounts: BTreeSet::from([ACCOUNT.to_owned()]),
         services: BTreeMap::new(),
         max_id_draws: 4,
+        max_served_names: 4,
         launch_deadline_ms: 10_000,
         providers: BTreeSet::from([ProviderName::new(PROVIDER)]),
         provider_deadline_ms: 5_000,
@@ -125,7 +120,10 @@ impl Rig {
         // digest). Only a restart that names no start kind reads them.
         let mapper = Mapper::new(cfg.owner.clone(), reserve(&cfg), BTreeMap::new());
         let recorder = Recorder::default();
-        let (backend, _handle) = FakeBackend::new();
+        let (backend, handle) = FakeBackend::new();
+        handle.script(|sc| {
+            sc.accounts = BTreeMap::from([(ACCOUNT.to_owned(), Account::usable(ACCOUNT_KIND))]);
+        });
         let (transport, _transport) = FakeTransport::new();
         let (kernel, _report) = Kernel::start(
             SimStorage::new(),
@@ -137,6 +135,7 @@ impl Rig {
                 observer: Box::new(recorder.clone()),
                 transport: Box::new(transport),
                 random: Box::new(FakeRandom::default()),
+                custodian: Box::new(handle.custodian()),
             },
             1_000,
         )
@@ -344,19 +343,22 @@ fn a_session_opened_launched_and_closed() {
             row("c1.1.0", "kernel.self_test", None),
             // c1.2.0 is the open's `command.admitted`.
             row("c1.2.1", "session.opening", Some(1)),
-            row("c1.3.0", "session.open", Some(2)),
-            // c1.4.2 is the prompt's `content.input`, in turn.started.
-            row("c1.4.1", "turn.started", Some(3)),
-            row("c1.5.0", "turn.content", Some(3)),
-            row("c1.6.0", "op.proposed", Some(3)),
-            row("c1.7.0", "op.dispatching", Some(3)),
-            row("c1.8.0", "op.completed", Some(3)),
-            row("c1.9.0", "turn.ended", Some(4)),
-            row("c1.10.1", "session.close_requested", Some(5)),
-            row("c1.10.2", "session.stopping", Some(5)),
-            row("c1.11.0", "session.quiesced", Some(6)),
-            row("c1.12.0", "session.cleaned_up", Some(6)),
-            row("c1.13.0", "session.closed", Some(7)),
+            // The launch's credential, durable before the block is passed
+            // (revision 21, section 4.3). It does not move the revision.
+            row("c1.3.0", "relay.credential_issued", Some(1)),
+            row("c1.4.0", "session.open", Some(2)),
+            // c1.5.2 is the prompt's `content.input`, in turn.started.
+            row("c1.5.1", "turn.started", Some(3)),
+            row("c1.6.0", "turn.content", Some(3)),
+            row("c1.7.0", "op.proposed", Some(3)),
+            row("c1.8.0", "op.dispatching", Some(3)),
+            row("c1.9.0", "op.completed", Some(3)),
+            row("c1.10.0", "turn.ended", Some(4)),
+            row("c1.11.1", "session.close_requested", Some(5)),
+            row("c1.11.2", "session.stopping", Some(5)),
+            row("c1.12.0", "session.quiesced", Some(6)),
+            row("c1.13.0", "session.cleaned_up", Some(6)),
+            row("c1.14.0", "session.closed", Some(7)),
         ]
     );
     let data = |i: usize| serde_json::to_value(&rig.events[i]).expect("encodes")["data"].clone();
@@ -374,6 +376,11 @@ fn a_session_opened_launched_and_closed() {
             "instructions_digest": wire(Digest::of(b"instructions")),
             "mode": "auto", "overrides": [], "opened_by": "owner", "start_kind": "fresh",
         })
+    );
+    // The credential is named by its label and kind, never its value.
+    assert_eq!(
+        data(3),
+        json!({"label": ACCOUNT, "kind": ACCOUNT_KIND, "profile": "model", "reenrolment": false})
     );
     // The digests and the class are the ones the kernel recorded.
     let records = rig.records();
@@ -397,32 +404,32 @@ fn a_session_opened_launched_and_closed() {
     assert_eq!(class, EffectClass::ReadOnly);
     assert_eq!(wire(args_digest), wire_digest(r#"{"file_path":"x"}"#));
     assert_eq!(
-        data(4),
+        data(5),
         json!({"turn": wire_turn(t), "origin": "owner", "input_digest": wire(input),
                "content": {"prompt": "hello"}})
     );
     assert_eq!(
-        data(5),
+        data(6),
         json!({"turn": wire_turn(t), "kind": "assistant", "content": {"body": "hi"}})
     );
     assert_eq!(
-        data(6),
+        data(7),
         json!({"op": "g1.1", "turn": wire_turn(t), "instance": 1, "tool_call_id": "c1",
                "tool": "Read", "kind": "native", "class": "read_only", "policy_revision": 1,
                "arguments_digest": wire(args_digest),
                "content": {"arguments": {"file_path": "x"}}})
     );
     assert_eq!(
-        data(7),
+        data(8),
         json!({"op": "g1.1", "policy_revision": 1, "target": {"instance": 1}})
     );
-    assert_eq!(data(8)["content"], json!({"result": "data"}));
-    assert_eq!(data(8)["result"]["length"], 4);
+    assert_eq!(data(9)["content"], json!({"result": "data"}));
+    assert_eq!(data(9)["result"]["length"], 4);
     assert_eq!(
-        data(9),
+        data(10),
         json!({"turn": wire_turn(t), "reason": "completed"})
     );
-    assert_eq!(data(11), json!({"cause": "close"}));
+    assert_eq!(data(12), json!({"cause": "close"}));
 }
 
 /// (b): every event serializes, its `session` is the session's number in
@@ -462,6 +469,24 @@ fn every_event_serializes_with_a_decimal_session() {
     assert_eq!(sessions, BTreeSet::from(["1".to_owned(), "2".to_owned()]));
 }
 
+/// Revision 21 (section 3.5): the owner's `session.serve` is the client's
+/// `session.served`, with the name and both grants as recorded.
+#[test]
+fn a_serve_grant_is_session_served() {
+    let mut rig = Rig::new(false);
+    let (s, _, _, _) = rig.open();
+    let (_, _, ev) = rig.admitted(json!({"method": "session.serve", "session": s,
+        "name": PROVIDER, "deliver": true, "restart": false}));
+    assert_eq!(
+        summary(&ev).iter().map(|r| r.1).collect::<Vec<_>>(),
+        vec!["session.served"]
+    );
+    assert_eq!(
+        serde_json::to_value(&ev[0]).unwrap()["data"],
+        json!({"name": PROVIDER, "deliver": true, "restart": false})
+    );
+}
+
 /// (c): rule `EV-command-id`: every event of a command's step carries the
 /// command's ID, and a command's events are those of its receipt's step.
 /// A step no command caused (a harness report) carries none.
@@ -471,6 +496,13 @@ fn a_commands_events_are_those_of_its_receipts_step() {
     let (s, receipt, id, events) = rig.open();
     assert_eq!(receipt.command, CommandId::new(id.clone()));
     assert_eq!(summary(&events)[0].1, "session.opening");
+    // The open also writes the launch's credential, as a step of its own
+    // after the receipt's (revision 21, section 4.3).
+    let (events, launch): (Vec<_>, Vec<_>) = events
+        .into_iter()
+        .partition(|e| e.position.seq == receipt.at.0);
+    assert_eq!(summary(&launch)[0].1, "relay.credential_issued");
+    assert!(launch.iter().all(|e| e.position.seq > receipt.at.0));
     for e in &events {
         assert_eq!(e.position.seq, receipt.at.0);
         assert_eq!(e.command_id.as_ref().map(|c| c.as_str()), Some(id.as_str()));
@@ -509,12 +541,12 @@ fn seeds_prompts_steers_and_approvals_are_joined_to_their_events() {
     let rev = rig.rev(s);
     let (_, _, ev) = rig.admitted(json!({"method": "session.restart", "session": s,
         "expect": rev, "start": "fresh", "seed": "be brief"}));
-    // c1.4.0 is the receipt, c1.4.1 the seed's `content.seed`.
+    // c1.5.0 is the receipt, c1.5.1 the seed's `content.seed`.
     assert_eq!(
         summary(&ev),
         vec![
-            row("c1.4.2", "session.restart_requested", Some(3)),
-            row("c1.4.3", "session.stopping", Some(3)),
+            row("c1.5.2", "session.restart_requested", Some(3)),
+            row("c1.5.3", "session.stopping", Some(3)),
         ]
     );
     assert!(matches!(
@@ -529,8 +561,10 @@ fn seeds_prompts_steers_and_approvals_are_joined_to_their_events() {
     assert_eq!(
         summary(&ev),
         vec![
-            row("c1.7.1", "session.opening", Some(6)),
-            row("c1.7.2", "turn.waiting", Some(6)),
+            row("c1.8.1", "session.opening", Some(6)),
+            row("c1.8.2", "turn.waiting", Some(6)),
+            // The new instance's credential, before its launch.
+            row("c1.9.0", "relay.credential_issued", Some(6)),
         ]
     );
     let input = json!({"turn": wire_turn(t), "origin": "owner", "input_digest": wire_digest("go"),
@@ -545,8 +579,8 @@ fn seeds_prompts_steers_and_approvals_are_joined_to_their_events() {
     assert_eq!(
         summary(&ev),
         vec![
-            row("c1.8.0", "session.open", Some(7)),
-            row("c1.8.1", "turn.started", Some(7)),
+            row("c1.10.0", "session.open", Some(7)),
+            row("c1.10.1", "turn.started", Some(7)),
         ]
     );
     assert_eq!(serde_json::to_value(&ev[1]).unwrap()["data"], input);
@@ -558,8 +592,8 @@ fn seeds_prompts_steers_and_approvals_are_joined_to_their_events() {
     assert_eq!(
         summary(&ev),
         vec![
-            row("c1.9.1", "turn.steer", Some(7)),
-            row("c1.10.0", "steer.written", Some(7)),
+            row("c1.11.1", "turn.steer", Some(7)),
+            row("c1.12.0", "steer.written", Some(7)),
         ]
     );
     assert_eq!(
@@ -583,9 +617,9 @@ fn seeds_prompts_steers_and_approvals_are_joined_to_their_events() {
     assert_eq!(
         summary(&ev),
         vec![
-            row("c1.11.0", "turn.ended", Some(9)),
-            row("c1.11.1", "turn.started", Some(9)),
-            row("c1.11.2", "steer.became_turn", Some(9)),
+            row("c1.13.0", "turn.ended", Some(9)),
+            row("c1.13.1", "turn.started", Some(9)),
+            row("c1.13.2", "steer.became_turn", Some(9)),
         ]
     );
     assert_eq!(
@@ -617,8 +651,8 @@ fn seeds_prompts_steers_and_approvals_are_joined_to_their_events() {
     assert_eq!(
         summary(&ev),
         vec![
-            row("c1.12.0", "op.proposed", Some(9)),
-            row("c1.13.0", "op.awaiting_approval", Some(9)),
+            row("c1.14.0", "op.proposed", Some(9)),
+            row("c1.15.0", "op.awaiting_approval", Some(9)),
         ]
     );
     assert_eq!(
@@ -638,7 +672,7 @@ fn seeds_prompts_steers_and_approvals_are_joined_to_their_events() {
     );
     assert_eq!(
         summary(&ev),
-        vec![row("c1.14.1", "op.dispatching", Some(9))]
+        vec![row("c1.16.1", "op.dispatching", Some(9))]
     );
     match &ev[0].event {
         Event::OpDispatching(d) => {
@@ -921,6 +955,7 @@ fn the_kernel_internal_records_are_a_closed_list_never_published() {
             day_count: 8,
             unit: Unit::Requests,
         },
+        Record::ServeListConverted {},
     ];
     let kinds: BTreeSet<String> = internal
         .iter()

@@ -48,7 +48,7 @@ use mitzo_client_events::ids::{
 use mitzo_client_events::{InvalidEvent, LoggedEvent, Position};
 use mitzo_kernel::ids::{self as kid, InstanceNo, OwnerId, ProviderName};
 use mitzo_kernel::op::{self as kop, OpId};
-use mitzo_kernel::ports::Manifest;
+use mitzo_kernel::ports::{CredentialProfile, Manifest};
 use mitzo_kernel::record::{self as krec, Opener, Record, Step};
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kernel::state::{Session, State};
@@ -123,16 +123,20 @@ impl fmt::Display for MapFailure {
 /// - `store.carried_epoch`, `store.carried_abandoned`,
 ///   `store.carried_budget`: section 3.10's carried list, the state a new
 ///   generation starts from, handed over by a rotation and not a change of
-///   their own.
+///   their own;
+/// - `serve.list_converted`: a start has converted revision 20's configured
+///   serve list once; the grants themselves are its `session.served`
+///   records, which are events.
 ///
 /// Not on it, though they have no event of their own: `command.admitted`,
 /// which a client gets as the command's receipt, and the content records,
 /// which a client reads inside the event that carries them.
-pub const NOT_PUBLISHED: [&str; 4] = [
+pub const NOT_PUBLISHED: [&str; 5] = [
     "budget.day_count",
     "store.carried_epoch",
     "store.carried_abandoned",
     "store.carried_budget",
+    "serve.list_converted",
 ];
 
 /// A step that could not be mapped.
@@ -462,7 +466,17 @@ impl Mapper {
                 opener,
                 config: _,
                 launched,
+                serves,
             } => {
+                // Grants given on the open have no member in the client's
+                // `session.opening`, and the wire's open carries none, so a
+                // record with some cannot be represented honestly.
+                if !serves.is_empty() {
+                    return Err(MapFailure::NoClientValue {
+                        field: "serves",
+                        value: "grants on session.opening",
+                    });
+                }
                 let s = self.session(*session)?;
                 // The same on every instance: the record names it on the
                 // first, the state keeps it.
@@ -536,6 +550,17 @@ impl Mapper {
                 mode: mode(*m),
                 policy_revision: policy.0,
             }),
+            // Revision 21 (section 3.5): a name's grants in the session.
+            R::SessionServed {
+                name,
+                deliver,
+                restart,
+                ..
+            } => Event::SessionServed(ce::SessionServed {
+                name: name_of(name)?,
+                deliver: *deliver,
+                restart: *restart,
+            }),
             R::OverridesChanged { tools, policy, .. } => {
                 Event::SessionOverridesChanged(ce::SessionOverridesChanged {
                     tools: tools.iter().map(|t| t.0.clone()).collect(),
@@ -608,6 +633,23 @@ impl Mapper {
                 reason: upstream_reason(*reason),
                 resets_at: *resets_at,
             }),
+            // Section 4.3 (revision 21): the record names the credential by
+            // its label and kind and never holds its value, so neither does
+            // the event.
+            R::CredentialIssued {
+                label,
+                credential_kind,
+                profile,
+                expiry,
+                reenrolment,
+                ..
+            } => Event::RelayCredentialIssued(ce::RelayCredentialIssued {
+                label: label.clone(),
+                kind: credential_kind.clone(),
+                profile: credential_profile(*profile),
+                expiry: *expiry,
+                reenrolment: *reenrolment,
+            }),
             // Section 3.10: the first record of a new generation.
             R::StoreRotated {
                 generation,
@@ -621,6 +663,7 @@ impl Mapper {
             // state like any record, so an abandoned session keeps its
             // revisions across a rotation.
             R::BudgetDayCount { .. }
+            | R::ServeListConverted {}
             | R::CarriedEpoch { .. }
             | R::CarriedAbandoned { .. }
             | R::CarriedBudget { .. } => {
@@ -968,6 +1011,8 @@ fn kind(record: &Record) -> &'static str {
         R::ContentSeed { .. } => "content.seed",
         R::ModeChanged { .. } => "session.mode_changed",
         R::OverridesChanged { .. } => "session.overrides_changed",
+        R::SessionServed { .. } => "session.served",
+        R::ServeListConverted {} => "serve.list_converted",
         R::GrantRevoked { .. } => "grant.revoked",
         R::BudgetCap { .. } => "budget.cap",
         R::BudgetSession { .. } => "budget.session",
@@ -976,6 +1021,7 @@ fn kind(record: &Record) -> &'static str {
         R::BudgetDay { .. } => "budget.day",
         R::BudgetRefused { .. } => "budget.refused",
         R::UpstreamRefused { .. } => "relay.upstream_refused",
+        R::CredentialIssued { .. } => "relay.credential_issued",
         R::StoreRotated { .. } => "store.rotated",
         R::CarriedEpoch { .. } => "store.carried_epoch",
         R::CarriedAbandoned { .. } => "store.carried_abandoned",
@@ -1108,7 +1154,15 @@ fn stop_cause(c: krec::StopCause) -> Result<ce::StopCause, MapFailure> {
         K::RelayFailed => ce::StopCause::RelayFailed,
         K::Retry => ce::StopCause::Retry,
         K::InterruptCannotStop => ce::StopCause::InterruptCannotStop,
+        K::CredentialUnavailable => ce::StopCause::CredentialUnavailable,
     })
+}
+
+fn credential_profile(p: CredentialProfile) -> ce::CredentialProfile {
+    match p {
+        CredentialProfile::Model => ce::CredentialProfile::Model,
+        CredentialProfile::Github => ce::CredentialProfile::Github,
+    }
 }
 
 fn unavailable_reason(r: &krec::UnavailableReason) -> ce::UnavailableReason {

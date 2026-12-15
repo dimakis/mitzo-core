@@ -10,11 +10,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mitzo_client_events::{After, Cursor, HubConfig, LoggedEvent};
+use mitzo_client_events::{After, Cursor, HubConfig, LoggedEvent, Position};
 use mitzo_client_transport::ids::Digest;
 use mitzo_client_transport::wire::{
     Admitted, CallerName, Command, CommandParams, CommandResult, Mode, ReadParams, ReadRefusalCode,
-    SessionConfig,
+    SessionConfig, SubscribeParams,
 };
 use mitzo_client_transport::{Client, ClientError, ServerConfig};
 use mitzo_journal::FailStop;
@@ -60,15 +60,10 @@ fn config_with(interrupt_stops_tools: bool) -> Config {
                 tools,
             ),
         )]),
-        accounts: BTreeMap::from([(
-            ACCOUNT.to_owned(),
-            Account {
-                kind: ACCOUNT_KIND.to_owned(),
-                expired: false,
-            },
-        )]),
+        accounts: BTreeSet::from([ACCOUNT.to_owned()]),
         services: BTreeMap::new(),
         max_id_draws: 4,
+        max_served_names: 4,
         launch_deadline_ms: 600_000,
         providers: BTreeSet::from([ProviderName::new("mitzo")]),
         provider_deadline_ms: 600_000,
@@ -90,6 +85,13 @@ struct Run {
     diags: Arc<Mutex<Vec<Diagnostic>>>,
 }
 
+/// The custodian has the configured account enrolled and usable.
+fn enrol(handle: &FakeHandle) {
+    handle.script(|sc| {
+        sc.accounts = BTreeMap::from([(ACCOUNT.to_owned(), Account::usable(ACCOUNT_KIND))]);
+    });
+}
+
 fn start(dir: &Path, script: impl FnOnce(&FakeHandle)) -> Run {
     start_with(dir, config(), script)
 }
@@ -105,7 +107,9 @@ fn start_polling(
     script: impl FnOnce(&FakeHandle),
 ) -> Run {
     let (backend, handle) = FakeBackend::new();
+    enrol(&handle);
     script(&handle);
+    let custodian = handle.custodian();
     let diags = Arc::new(Mutex::new(Vec::new()));
     let d = diags.clone();
     let opts = Options {
@@ -130,6 +134,7 @@ fn start_polling(
                 backend: Box::new(backend),
                 transport: Box::new(transport),
                 random: Box::new(FakeRandom::default()),
+                custodian: Box::new(custodian),
             }
         }),
     )
@@ -544,7 +549,8 @@ fn deadlines_apply_under_steady_traffic() {
 fn one_kernel_per_data_directory() {
     let (dir, _) = data_dir();
     let _run = start(dir.path(), |_| {});
-    let (backend, _) = FakeBackend::new();
+    let (backend, handle) = FakeBackend::new();
+    let custodian = handle.custodian();
     let second = Daemon::start_unattached(
         Options {
             data_dir: dir.path().to_owned(),
@@ -563,6 +569,7 @@ fn one_kernel_per_data_directory() {
                 backend: Box::new(backend),
                 transport: Box::new(transport),
                 random: Box::new(FakeRandom::default()),
+                custodian: Box::new(custodian),
             }
         }),
     );
@@ -573,13 +580,16 @@ fn one_kernel_per_data_directory() {
 }
 
 fn fake_effects() -> mitzo_kerneld::daemon::EffectsFactory {
-    let (backend, _) = FakeBackend::new();
+    let (backend, handle) = FakeBackend::new();
+    enrol(&handle);
+    let custodian = handle.custodian();
     Box::new(move || {
         let (transport, _) = FakeTransport::new();
         Effects {
             backend: Box::new(backend),
             transport: Box::new(transport),
             random: Box::new(FakeRandom::default()),
+            custodian: Box::new(custodian),
         }
     })
 }
@@ -659,20 +669,57 @@ fn store_rotate_is_local_and_needs_the_daemon_stopped() {
     assert_eq!(g, after);
 
     // Decision B: the current generation only. Its first event is the
-    // rotation, and a cursor from the earlier generation is refused rather
-    // than resumed at the rotation with the rest skipped unseen.
+    // rotation.
     let current = read_all(&c, After::Start);
     assert_eq!(
         types(&current).first().map(String::as_str),
         Some("store.rotated")
     );
-    assert!(current[0].position > old_head);
-    match c.read(&ReadParams {
-        after: Cursor::At(old_head).into(),
-        filter: None,
-        limit: None,
-    }) {
-        Err(ClientError::Read(r)) => assert_eq!(r.code, ReadRefusalCode::ReadFailed),
+    let rotated = current[0].position;
+    assert!(rotated > old_head);
+
+    // Decision E3, through the seam's first_cursor: the old generation's
+    // events are not held, so the earliest cursor served is the fallback
+    // just before `store.rotated`, after every event of the old
+    // generation's last step. From it the read goes on, with store.rotated
+    // first.
+    let first_cursor = Position::new(rotated.seq - 1, u32::MAX);
+    assert!(old_head < first_cursor);
+    let page = c
+        .read(&ReadParams {
+            after: Cursor::At(first_cursor).into(),
+            filter: None,
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(
+        types(&page.events).first().map(String::as_str),
+        Some("store.rotated")
+    );
+
+    // An earlier cursor is refused history_rotated with that first cursor,
+    // for a read and a subscription, rather than resumed at the rotation
+    // with the rest of the old generation skipped unseen.
+    let check = |r: Result<(), ClientError>| match r {
+        Err(ClientError::Read(r)) => {
+            assert_eq!(r.code, ReadRefusalCode::HistoryRotated);
+            assert_eq!(r.first_cursor, Some(first_cursor));
+        }
         other => panic!("an earlier generation's cursor: {other:?}"),
-    }
+    };
+    check(
+        c.read(&ReadParams {
+            after: Cursor::At(old_head).into(),
+            filter: None,
+            limit: None,
+        })
+        .map(|_| ()),
+    );
+    check(
+        c.subscribe(&SubscribeParams {
+            after: Cursor::At(old_head).into(),
+            filter: None,
+        })
+        .map(|_| ()),
+    );
 }

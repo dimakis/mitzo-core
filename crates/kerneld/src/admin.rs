@@ -90,6 +90,7 @@ pub fn rotate(
             observer: Box::new(NullObserver),
             transport: effects.transport,
             random: effects.random,
+            custodian: effects.custodian,
         },
         now,
     )
