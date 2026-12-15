@@ -514,10 +514,21 @@ impl Kernel {
                         "subscribe_refused",
                         format!("{}: {:?}", r.code.code(), r.detail),
                     );
-                    if r.code == ReadRefusalCode::CursorAhead {
-                        // The log is not the one this cursor came from. The
-                        // devices' own cursors decide what they read.
-                        after = After::Head;
+                    match (r.code, r.first_cursor) {
+                        (ReadRefusalCode::CursorAhead, _) => {
+                            // The log is not the one this cursor came from.
+                            // The devices' own cursors decide what they read.
+                            after = After::Head;
+                        }
+                        (ReadRefusalCode::HistoryRotated, Some(first)) => {
+                            // The log was rotated past this cursor (kernel
+                            // note revision 21; decision E3). Relay from the
+                            // earliest cursor still served, which starts with
+                            // store.rotated. A device behind it is refused on
+                            // its own read and reads current state.
+                            after = After::Cursor(first);
+                        }
+                        _ => {}
                     }
                     self.sleep_unless_stopped();
                     continue;

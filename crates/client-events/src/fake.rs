@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::cursor::{Cursor, Position};
-use crate::event::{Event, Group};
+use crate::event::{Event, Group, StoreRotated};
 use crate::hub::Hub;
-use crate::ids::{Principal, SessionId};
+use crate::ids::{Digest, Principal, SessionId};
 use crate::logged::{InvalidEvent, LoggedEvent};
 use crate::source::{EventSource, SourceError};
 
@@ -21,6 +21,10 @@ struct State {
     revisions: HashMap<SessionId, u64>,
     openers: HashMap<SessionId, Principal>,
     fail_reads: Option<SourceError>,
+    /// The log generation, from 1.
+    generation: u64,
+    /// After a rotation, the old generation's last record.
+    first_cursor: Option<Position>,
 }
 
 /// An in-memory log. Each [`FakeSource::append`] is one durable step.
@@ -41,6 +45,8 @@ impl FakeSource {
                 revisions: HashMap::new(),
                 openers: HashMap::new(),
                 fail_reads: None,
+                generation: 1,
+                first_cursor: None,
             }),
         }
     }
@@ -148,6 +154,39 @@ impl FakeSource {
     pub fn all(&self) -> Vec<LoggedEvent> {
         self.lock().events.clone()
     }
+
+    /// Rotates the log, as the kernel's offline rotation command does
+    /// (kernel note revision 21, section 3.10): the old generation stops
+    /// being served, and the new one starts with `store.rotated`, whose
+    /// sequence number continues the old one's. Returns that event. A hub
+    /// built over this source afterwards refuses a cursor before the old
+    /// generation's last record `history_rotated`.
+    ///
+    /// # Panics
+    ///
+    /// If the log is empty: a generation always has a last record.
+    pub fn rotate(&self, previous_digest: Digest) -> LoggedEvent {
+        let mut st = self.lock();
+        let last = st
+            .events
+            .last()
+            .expect("a rotated generation has a last record")
+            .position;
+        st.generation += 1;
+        let generation = st.generation;
+        st.first_cursor = Some(last);
+        st.events.clear();
+        let step = vec![(
+            None,
+            Event::StoreRotated(StoreRotated {
+                generation,
+                previous_digest,
+            }),
+        )];
+        Self::append_locked(&mut st, step)
+            .expect("store.rotated is an installation event")
+            .remove(0)
+    }
 }
 
 fn moves_revision(e: &Event) -> bool {
@@ -179,5 +218,9 @@ impl EventSource for FakeSource {
 
     fn session_opened_by(&self, session: &SessionId) -> Option<Principal> {
         self.lock().openers.get(session).cloned()
+    }
+
+    fn first_cursor(&self) -> Option<Position> {
+        self.lock().first_cursor
     }
 }
