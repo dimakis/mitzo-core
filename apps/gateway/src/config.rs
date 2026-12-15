@@ -8,10 +8,13 @@
 //!   "kernel_credential_file": "/path/to/owner-credential",
 //!   "database": "host=/path/to/socket-dir dbname=mitzo user=mitzo_gateway",
 //!   "passphrase_hash": "pbkdf2-sha256$600000$...$...",
-//!   "login_hours": 24
+//!   "login_hours": 24,
+//!   "client_dir": "/path/to/apps/client/dist"
 //! }
 //! ```
 //!
+//! - `client_dir` (optional) is the built client, served from the gateway's
+//!   own origin.
 //! - `tls` is required unless `listen` is a loopback address: the login
 //!   cookie is `Secure`, and a phone reaches the gateway over the network.
 //! - `kernel_credential_file` holds the owner credential printed by
@@ -52,6 +55,8 @@ struct FileConfig {
     database: String,
     passphrase_hash: String,
     login_hours: u32,
+    #[serde(default)]
+    client_dir: Option<PathBuf>,
 }
 
 /// The checked configuration.
@@ -71,6 +76,8 @@ pub struct Config {
     pub passphrase: PassphraseHash,
     /// How long a device's login lasts.
     pub login_hours: u32,
+    /// The built client to serve, if any.
+    pub client_dir: Option<PathBuf>,
 }
 
 /// Reads and checks `path`.
@@ -97,6 +104,7 @@ pub fn load(path: &Path) -> Result<Config, String> {
         database: f.database,
         passphrase,
         login_hours: f.login_hours,
+        client_dir: f.client_dir,
     })
 }
 

@@ -1,0 +1,25 @@
+{
+  "about": "Samples of event-methods.schema.json#/$defs/refusal, the data of a refused event.read or event.subscribe: every one in valid is accepted, every one in invalid is refused, for the reason given.",
+  "valid": [
+    {"code": "invalid", "detail": "limit must be at least 1"},
+    {"code": "forbidden"},
+    {"code": "unknown_session"},
+    {"code": "cursor_ahead", "head": "c1.40.2"},
+    {"code": "cursor_ahead", "head": "start"},
+    {"code": "history_rotated", "first_cursor": "c1.1200.0"},
+    {"code": "history_rotated", "first_cursor": "c1.0.0"},
+    {"code": "limit"},
+    {"code": "read_failed"}
+  ],
+  "invalid": [
+    {"why": "history_rotated carries first_cursor", "params": {"code": "history_rotated"}},
+    {"why": "first_cursor is a position, never start", "params": {"code": "history_rotated", "first_cursor": "start"}},
+    {"why": "first_cursor is a canonical cursor", "params": {"code": "history_rotated", "first_cursor": "c1.01.0"}},
+    {"why": "first_cursor only with history_rotated", "params": {"code": "cursor_ahead", "head": "c1.40.2", "first_cursor": "c1.3.0"}},
+    {"why": "first_cursor only with history_rotated", "params": {"code": "read_failed", "first_cursor": "c1.3.0"}},
+    {"why": "head only with cursor_ahead", "params": {"code": "history_rotated", "first_cursor": "c1.3.0", "head": "c1.40.2"}},
+    {"why": "cursor_ahead carries head", "params": {"code": "cursor_ahead"}},
+    {"why": "the list of codes is closed", "params": {"code": "rotated"}},
+    {"why": "no other members", "params": {"code": "limit", "retry_after": 5}}
+  ]
+}

@@ -170,6 +170,7 @@
             "forbidden",
             "unknown_session",
             "cursor_ahead",
+            "history_rotated",
             "limit",
             "read_failed"
           ]
@@ -179,12 +180,16 @@
         },
         "head": {
           "$ref": "common.schema.json#/$defs/cursor_or_start"
+        },
+        "first_cursor": {
+          "$ref": "common.schema.json#/$defs/cursor",
+          "description": "The old generation's last record, just before store.rotated: the earliest cursor this log still serves. A read after it returns store.rotated first (kernel note revision 21, sections 3.10 and 3.12; decision E3)."
         }
       },
       "required": [
         "code"
       ],
-      "description": "Why a read or subscription was refused, carried as the JSON-RPC error's data. head is present with cursor_ahead.",
+      "description": "Why a read or subscription was refused, carried as the JSON-RPC error's data. head is present exactly with cursor_ahead; first_cursor exactly with history_rotated, for a cursor before the current generation (version 1 serves only the current generation).",
       "allOf": [
         {
           "if": {
@@ -206,6 +211,30 @@
             "not": {
               "required": [
                 "head"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "history_rotated"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "required": [
+              "first_cursor"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "first_cursor"
               ]
             }
           }
