@@ -470,7 +470,8 @@ service is cut over to it (section 9, slices 28 to 30).
 ### 3.7 Knowledge
 
 - **A session's standing instructions are compiled when an instance is
-  launched**, from the latest verified publication, the seat's charter if it
+  launched**, from the latest verified publication for the session's
+  audience (section 3.10), the seat's charter if it
   has one, and the chat's profile. The kernel records their digest in the
   launch record, and the chat's information sheet shows the publication's
   revision.
@@ -571,14 +572,15 @@ the backend's operations.
 | **Write** | Saves an entry, or a new revision of one, as a draft, with its provenance and its audience. A write carries a request ID and, for a revision, the revision it expects; a repeated write returns the same revision, and a stale one is refused as a conflict. | Accept anything. |
 | **Accept** | Makes a draft revision accepted knowledge. Only the owner's command makes this call, and only through the gateway (rule 5); the services process never does. The Markdown backend carries it out as a reviewed merge, so acceptance there is the same act as today. | Accept a revision that is no longer the latest draft of its entry. |
 | **Read** | Returns one entry at one revision, if the caller's audience allows it. | Return an entry above the caller's audience. |
-| **List** | Returns every accepted entry, at one revision of the store, with a cursor to page. This is what builds the verified publication of section 3.7, and the publication's builder is the only caller that lists the whole store. | Skip an entry silently. A page it cannot read is an error. |
+| **List** | Returns every accepted entry at or below the caller's audience, at one revision of the store, with a cursor to page. This is what builds the verified publication of section 3.7, one for each audience (below), and the publication's builder is the only caller that lists. | Skip an entry silently. A page it cannot read is an error. |
 | **Search** | Returns entries that match a query, each with its revision, an excerpt and a summary of its provenance, filtered by the caller's audience. The answer names the backend and the revision of the store it read. | Return an empty answer for a store it could not read. That is an error with a reason (rule 3). |
 | **Provenance** | Returns, for one entry and revision, its sources, the period it applies to, when it was last verified, who changed it and why, and its audience. | Invent a date or a source. What is unknown is returned as unknown. |
 | **Export and import** | Moves every entry with all its revisions, provenance and audience to another backend, with counts and hashes equal before and after. | Drop a revision or an audience. |
 
 **Consolidation is not a backend operation.** It needs judgement, which a
 backend does not have. It is done above the backend: a turn that reads
-with list, read and search, and writes its proposals with write, as
+with read and search, within its own session's audience, and writes its
+proposals with write, as
 drafts that cite the entries they would change: merge two entries, retire
 a stale one, promote a repeated note into curated guidance. Its output is
 drafts for the owner to accept, never accepted changes. In version 1 it is
@@ -635,9 +637,16 @@ so this point follows revision 21 if it changes.
     never public. Today's files carry no labels, so the existing store is
     readable by the owner alone until its entries are labelled, and
     labelling them is part of moving the knowledge store to the new
-    application (section 8.4). The verified publication of section 3.7 is
-    built by its own builder's rules, as it is today, and is not widened
-    by this.
+    application (section 8.4).
+- **A publication is built for an audience, and holds nothing above it.**
+  The publication of section 3.7 reaches every session it is compiled
+  into and is served by a read-only tool in every mode, so it cannot hold
+  an entry that some of those sessions may not read. Its builder lists
+  with one audience and keeps only the entries at or below it. There is
+  one publication for each audience that sessions are given, and a
+  session receives the one for its own audience; a session with no
+  audience set receives the public one. An entry for the owner only, or
+  with no valid label, is in no publication.
 - **The application's configuration names one backend at a time.**
 - **One conformance suite** (slice 32) runs every backend operation, the
   revision, audience and request-ID rules, and an export and import,
@@ -1739,7 +1748,7 @@ switches to the new application (section 8.4), beyond the slices above.
 | 29 | **Work items: the service on its own.** Lifted out of today's app into its own process, still on its existing single-file store, with its interface unchanged. Nothing moves to PostgreSQL here. | Today's app and the new application both use it through the same interface and see the same items, from that one store. Every change still names the revision it expects, and a conflict is still refused. With today's app stopped, the new application's Work tab and tools still work. |
 | 30 | **Work items: the migration and the cut-over.** The items move from the service's single-file store to its PostgreSQL database, and the service is cut over to it | Every item, revision, update and artifact is in the new store, with counts equal and every artifact's hash equal. An edit made in the old store during the move is either moved or refused, never lost. After the cut-over the old store is read-only, and can be put back. |
 | 31 | **A seat's ledgers** | A seat shows its five ledgers. What needs the owner, workers and merge queue are computed, and no agent writes a row of them. Decisions and incidents are updates on the seat's own work item, each with a revision. Every seat has such an item: an existing seat's is the one today's app keeps for it, and a new seat gets one when it is made. Today's decisions and incidents entries are converted into updates on that item, in their order and with their dates and authors, with counts equal before and after; today's ledgers are then read-only. |
-| 32 | **The knowledge store's interface**, with the Markdown backend as the default, and its tools for agents and the owner | One conformance suite runs write, accept, read, list, search, provenance, export and import against every backend, and the Markdown backend passes it. A repeated write with the same request ID returns the same revision; a write naming a stale revision is refused as a conflict. Accept is refused from the services process and accepted only from an owner's command through the gateway, and only for the latest draft. Nothing a write or a consolidation turn does changes an accepted entry. List returns every accepted entry exactly once across its pages, and the publication built from it equals the accepted store. Read, list and search never return an entry above the caller's audience; a tool call that names a wider audience than its session's gets the session's, and a session with none gets public entries only. A backend that cannot enforce audiences refuses any entry that is not public. A store that cannot be read is an error with its reason, never an empty answer. Provenance returns unknown where it does not know. An export from one backend imported into another has equal counts and hashes, with every revision, provenance and audience. Nothing in the new application reads the Markdown backend's files outside the backend. A commit that today's app makes to those files appears as a new revision on the next read, list or search. An entry merged to the accepted branch outside the application is listed as accepted; one committed to any other branch is a draft. An entry with a missing or invalid audience label is returned to the owner only, never to a session, whatever audience the session has. A change of backend is refused until the owner has recorded that today's app is retired. |
+| 32 | **The knowledge store's interface**, with the Markdown backend as the default, and its tools for agents and the owner | One conformance suite runs write, accept, read, list, search, provenance, export and import against every backend, and the Markdown backend passes it. A repeated write with the same request ID returns the same revision; a write naming a stale revision is refused as a conflict. Accept is refused from the services process and accepted only from an owner's command through the gateway, and only for the latest draft. Nothing a write or a consolidation turn does changes an accepted entry. List returns every accepted entry at or below its audience exactly once across its pages, and the publication built for an audience equals the accepted entries at or below that audience. An owner-only entry, and an unlabelled one, appear in no publication, and a session given the public audience finds neither in its instructions or through the read-only tool. Read, list and search never return an entry above the caller's audience; a tool call that names a wider audience than its session's gets the session's, and a session with none gets public entries only. A backend that cannot enforce audiences refuses any entry that is not public. A store that cannot be read is an error with its reason, never an empty answer. Provenance returns unknown where it does not know. An export from one backend imported into another has equal counts and hashes, with every revision, provenance and audience. Nothing in the new application reads the Markdown backend's files outside the backend. A commit that today's app makes to those files appears as a new revision on the next read, list or search. An entry merged to the accepted branch outside the application is listed as accepted; one committed to any other branch is a draft. An entry with a missing or invalid audience label is returned to the owner only, never to a session, whatever audience the session has. A change of backend is refused until the owner has recorded that today's app is retired. |
 | 33 | **Zero to hero** | On a clean machine, the checklist walks every step of section 4.12, from install to a room in which an agent has posted and a work item with a linked chat. With the work-item service unreachable, the Work tab says it is unavailable and why, never an empty list, and the steps before it stay usable. Each step's done state is computed from the state it needs, and an expired account makes step 2 not done again. Every empty screen in section 4.12 shows its text and its one action. Every failure in section 4.12 is produced from a fixture and shows its own reason and next action, and a failure in one step leaves the steps that do not depend on it usable. The installer's first knowledge publication is verified and empty, so a first chat opens with no warning about it. |
 
 The rows of section 8.4 marked "to slice", and rooms, are not sliced here.
