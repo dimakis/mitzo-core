@@ -96,13 +96,15 @@ async fn serve(cfg: Config) -> Result<(), String> {
         cfg.kernel_credential,
         diag.clone(),
     );
-    // Subscribed before the pump starts, so the feed misses no live event.
-    let live = kernel.live();
+    // Subscribed before the pump starts, so the feed misses no live event,
+    // and only when there is a feed: an unread receiver would hold the last
+    // live batches, content included, for as long as the gateway runs.
+    let live = cfg.service_feed.is_some().then(|| kernel.live());
     let pump = kernel
         .start_subscription()
         .map_err(|e| format!("start the subscription: {e}"))?;
-    let feed = match &cfg.service_feed {
-        Some(feed_cfg) => {
+    let feed = match (&cfg.service_feed, live) {
+        (Some(feed_cfg), Some(live)) => {
             let feed = service_feed::start(feed_cfg, kernel.clone(), diag.clone())?;
             tokio::spawn(service_feed::bridge(feed.hub.clone(), live));
             eprintln!(
@@ -111,7 +113,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
             );
             Some(feed)
         }
-        None => None,
+        _ => None,
     };
     let mut app = App::new(
         kernel,
@@ -151,8 +153,13 @@ async fn serve(cfg: Config) -> Result<(), String> {
         }
     };
     if let Some(feed) = feed {
-        feed.hub.shutdown();
-        feed.server.shutdown(std::time::Duration::from_secs(1));
+        // Blocking: it waits out the grace and joins the feed's threads.
+        tokio::task::spawn_blocking(move || {
+            feed.hub.shutdown();
+            feed.server.shutdown(std::time::Duration::from_secs(1));
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     }
     tokio::task::spawn_blocking(move || pump.stop())
         .await

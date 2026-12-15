@@ -6,11 +6,13 @@ use std::time::Instant;
 
 use mitzo_client_events::event::{InputContent, TurnStarted};
 use mitzo_client_events::{After, Event, Filter, Name, Origin, TurnId};
-use mitzo_client_transport::wire::{CommandRefusalCode, ReadParams, ReadRefusalCode};
-use mitzo_client_transport::{Client, ClientError};
+use mitzo_client_transport::wire::{
+    CommandRefusalCode, EndReason, ReadParams, ReadRefusalCode, SubscribeParams,
+};
+use mitzo_client_transport::{Client, ClientError, SubscriptionMessage};
 
 use super::*;
-use crate::kernel::Status;
+use crate::kernel::{Live, Status};
 use crate::service_feed::{self, FeedConfig, FeedService};
 
 const FEED_SECRET: &str = "feed-secret";
@@ -177,35 +179,149 @@ fn the_feed_refuses_every_command_and_forwards_none() {
     assert!(rig.service.received().is_empty());
 }
 
-#[test]
-fn a_stale_socket_is_replaced_and_any_other_file_is_left_alone() {
-    let rig = Rig::new();
-    let f = feed(&rig);
-    let socket = f.socket.clone();
-    let dir = socket.parent().unwrap().to_owned();
-    // The same path again: a socket file left there is removed and bound anew.
-    let config = |socket: std::path::PathBuf| FeedConfig {
+fn bare(socket: std::path::PathBuf) -> FeedConfig {
+    FeedConfig {
         socket,
         services: BTreeMap::new(),
-    };
-    f.feed.server.shutdown(Duration::from_millis(100));
-    let again = service_feed::start(
-        &config(socket.clone()),
-        rig.app.kernel.clone(),
-        Arc::new(|_| {}),
-    );
-    assert!(again.is_ok(), "{:?}", again.as_ref().err());
-    let plain = dir.join("plain");
-    std::fs::write(&plain, "keep me").unwrap();
-    let refused = service_feed::start(
-        &config(plain.clone()),
-        rig.app.kernel.clone(),
-        Arc::new(|_| {}),
-    );
-    assert!(refused.is_err());
-    assert_eq!(std::fs::read_to_string(plain).unwrap(), "keep me");
-    if let Ok(a) = again {
-        a.hub.shutdown();
-        a.server.shutdown(Duration::from_millis(100));
     }
+}
+
+fn stop(f: service_feed::Feed) {
+    f.hub.shutdown();
+    f.server.shutdown(Duration::from_millis(100));
+}
+
+#[test]
+fn a_stale_socket_nobody_answers_is_replaced() {
+    let rig = Rig::new();
+    connected(&rig);
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("feed.sock");
+    // A socket file left behind with nobody listening on it.
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    assert!(socket.exists());
+    let f = service_feed::start(
+        &bare(socket.clone()),
+        rig.app.kernel.clone(),
+        Arc::new(|_| {}),
+    )
+    .expect("the stale socket is replaced");
+    assert!(
+        Client::connect(&socket).is_ok(),
+        "the new feed serves there"
+    );
+    stop(f);
+}
+
+#[test]
+fn a_socket_still_served_is_never_replaced() {
+    let rig = Rig::new();
+    let f = feed(&rig);
+    let second = service_feed::start(
+        &bare(f.socket.clone()),
+        rig.app.kernel.clone(),
+        Arc::new(|_| {}),
+    );
+    let Err(why) = second else {
+        panic!("a second feed took over a live socket");
+    };
+    assert!(why.contains("another process"), "{why}");
+    service(&f.socket, "maintenance", FEED_SECRET).expect("the first feed still serves");
+}
+
+#[test]
+fn any_other_file_is_left_alone() {
+    let rig = Rig::new();
+    connected(&rig);
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("plain");
+    std::fs::write(&plain, "keep me").unwrap();
+    assert!(
+        service_feed::start(
+            &bare(plain.clone()),
+            rig.app.kernel.clone(),
+            Arc::new(|_| {})
+        )
+        .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(plain).unwrap(), "keep me");
+}
+
+fn subscribe(c: &Client, session: &str) -> mitzo_client_transport::ClientSubscription {
+    c.subscribe(&SubscribeParams {
+        after: After::Head,
+        filter: Some(Filter {
+            session: Some(EvSessionId::new(session).unwrap()),
+            groups: None,
+        }),
+    })
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_subscription_sees_live_state_without_content() {
+    let rig = Rig::new();
+    rig.open_session("7");
+    let f = feed(&rig);
+    tokio::spawn(service_feed::bridge(
+        f.feed.hub.clone(),
+        rig.app.kernel.live(),
+    ));
+    let c = service(&f.socket, "maintenance", FEED_SECRET).unwrap();
+    let sub = subscribe(&c, "7");
+    started(&rig, "7", "a live private prompt");
+    let until = Instant::now() + WAIT;
+    loop {
+        assert!(Instant::now() < until, "the live event never arrived");
+        let got = tokio::task::block_in_place(|| sub.recv_timeout(Duration::from_millis(100)));
+        match got {
+            Some(SubscriptionMessage::Batch(events)) => {
+                if let Some(e) = events
+                    .iter()
+                    .find(|e| matches!(e.event, Event::TurnStarted(_)))
+                {
+                    let Event::TurnStarted(t) = &e.event else {
+                        unreachable!()
+                    };
+                    assert_eq!(t.content, None, "content is never forwarded");
+                    let text = serde_json::to_string(&events).unwrap();
+                    assert!(!text.contains("private prompt"), "{text}");
+                    break;
+                }
+            }
+            None => {}
+            Some(other) => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_possible_gap_ends_service_subscriptions_so_they_read_on() {
+    let rig = Rig::new();
+    rig.open_session("7");
+    let f = feed(&rig);
+    let (tx, rx) = tokio::sync::broadcast::channel(4);
+    let bridge = tokio::spawn(service_feed::bridge(f.feed.hub.clone(), rx));
+    let c = service(&f.socket, "maintenance", FEED_SECRET).unwrap();
+    let sub = subscribe(&c, "7");
+    tx.send(Live::Resubscribed).unwrap();
+    let until = Instant::now() + WAIT;
+    loop {
+        assert!(Instant::now() < until, "the subscription was not ended");
+        let got = tokio::task::block_in_place(|| sub.recv_timeout(Duration::from_millis(100)));
+        match got {
+            Some(SubscriptionMessage::End(end)) => {
+                assert_eq!(end.reason, EndReason::RulesChanged);
+                break;
+            }
+            None | Some(SubscriptionMessage::Batch(_)) => {}
+            Some(other) => panic!("{other:?}"),
+        }
+    }
+    // When the gateway's live channel closes, the bridge ends.
+    drop(tx);
+    tokio::time::timeout(WAIT, bridge)
+        .await
+        .expect("the bridge ended")
+        .unwrap();
 }

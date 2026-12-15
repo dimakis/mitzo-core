@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mitzo_client_events::{
-    After, Cursor, EventSource, Hub, HubConfig, LoggedEvent, Name, Principal, ReadRules,
+    After, Cursor, EventSource, Hub, HubConfig, LoggedEvent, Name, Position, Principal, ReadRules,
     ServiceGrant, SessionId, SourceError,
 };
 use mitzo_client_transport::ids::GeneralId;
@@ -90,18 +90,31 @@ impl FeedConfig {
 }
 
 /// The gateway's kernel connection as the hub's event source.
-#[derive(Debug)]
 pub struct KernelSource {
     kernel: Kernel,
     head: Mutex<Cursor>,
+    first: Mutex<Option<Position>>,
+    diag: DiagnosticSink,
+}
+
+impl std::fmt::Debug for KernelSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KernelSource")
+            .field("kernel", &self.kernel)
+            .field("head", &self.head)
+            .field("first", &self.first)
+            .finish_non_exhaustive()
+    }
 }
 
 impl KernelSource {
-    /// A source reading through `kernel`.
-    pub fn new(kernel: Kernel) -> Self {
+    /// A source reading through `kernel`, reporting failures to `diag`.
+    pub fn new(kernel: Kernel, diag: DiagnosticSink) -> Self {
         Self {
             kernel,
             head: Mutex::new(Cursor::Start),
+            first: Mutex::new(None),
+            diag,
         }
     }
 
@@ -111,16 +124,27 @@ impl KernelSource {
             *h = head;
         }
     }
-}
 
-fn source_error(e: &ReadError) -> SourceError {
-    let detail = match e {
-        ReadError::Gateway(code) => code_str(*code).to_owned(),
-        ReadError::Refused(r) => r.code.code().to_owned(),
-    };
-    SourceError {
-        stage: "gateway_kernel_read",
-        detail,
+    /// Turns a failed kernel read into the hub's error. A `history_rotated`
+    /// refusal records the kernel's first served cursor, so the hub tells a
+    /// service `history_rotated {first_cursor}` itself (decision E3) rather
+    /// than `read_failed`.
+    fn source_error(&self, stage: &'static str, e: &ReadError) -> SourceError {
+        let detail = match e {
+            ReadError::Gateway(code) => code_str(*code).to_owned(),
+            ReadError::Refused(r) => {
+                if let Some(first) = r.first_cursor {
+                    *self.first.lock().unwrap_or_else(PoisonError::into_inner) = Some(first);
+                }
+                r.code.code().to_owned()
+            }
+        };
+        (self.diag)(Diagnostic {
+            stage: "service_feed",
+            code: stage,
+            detail: detail.clone(),
+        });
+        SourceError { stage, detail }
     }
 }
 
@@ -133,22 +157,31 @@ impl EventSource for KernelSource {
                 filter: None,
                 limit: Some(u64::try_from(limit).unwrap_or(u64::MAX)),
             })
-            .map_err(|e| source_error(&e))?;
+            .map_err(|e| self.source_error("kernel_read_failed", &e))?;
         self.note_head(page.head);
         Ok(page.events)
     }
 
     fn head(&self) -> Cursor {
-        // One small read asks the kernel; if it cannot answer, the last head
-        // seen is still a true lower bound, and the next read catches up.
-        if let Ok(page) = self.kernel.read(&ReadParams {
+        // One small read asks the kernel. If it cannot answer, the failure is
+        // reported and the last head seen is returned: the hub then reads
+        // from the kernel again on the next request, which fails the same
+        // way while the kernel is unreachable.
+        match self.kernel.read(&ReadParams {
             after: After::Head,
             filter: None,
             limit: Some(1),
         }) {
-            self.note_head(page.head);
+            Ok(page) => self.note_head(page.head),
+            Err(e) => {
+                self.source_error("kernel_head_failed", &e);
+            }
         }
         *self.head.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn first_cursor(&self) -> Option<Position> {
+        *self.first.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn session_opened_by(&self, _session: &SessionId) -> Option<Principal> {
@@ -239,12 +272,13 @@ pub struct Feed {
     pub hub: Hub,
 }
 
-/// Starts the feed on `config.socket`. A socket left by an earlier run of
-/// the gateway is removed first; any other file there is an error.
+/// Starts the feed on `config.socket`. A stale socket left by an earlier
+/// run of the gateway (one nobody answers on) is removed first; a socket
+/// still being served, or any other file there, is an error.
 pub fn start(config: &FeedConfig, kernel: Kernel, diag: DiagnosticSink) -> Result<Feed, String> {
     remove_stale_socket(&config.socket)?;
     let hub = Hub::new(
-        Arc::new(KernelSource::new(kernel.clone())),
+        Arc::new(KernelSource::new(kernel.clone(), diag.clone())),
         config.rules(),
         HubConfig::default(),
     );
@@ -288,8 +322,19 @@ pub async fn bridge(hub: Hub, mut live: broadcast::Receiver<Live>) {
 fn remove_stale_socket(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::FileTypeExt;
     match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_socket() => std::fs::remove_file(path)
-            .map_err(|e| format!("remove the stale socket {}: {e}", path.display())),
+        // A socket someone still answers on belongs to a running gateway:
+        // never unlink it. Only one that refuses a connection is stale.
+        Ok(m) if m.file_type().is_socket() => match std::os::unix::net::UnixStream::connect(path) {
+            Ok(_) => Err(format!(
+                "another process is serving {}; not replacing it",
+                path.display()
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                std::fs::remove_file(path)
+                    .map_err(|e| format!("remove the stale socket {}: {e}", path.display()))
+            }
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        },
         Ok(_) => Err(format!(
             "{} exists and is not a socket; not removing it",
             path.display()
