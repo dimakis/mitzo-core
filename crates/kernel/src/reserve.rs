@@ -305,7 +305,7 @@ impl Ledger {
                 session, instance, ..
             } => Payer::Launch(*session, *instance),
             SessionClosed { session }
-            | SessionAbandoned { session }
+            | SessionAbandoned { session, .. }
             | CloseRequested { session }
             | GrantRevoked { session, .. } => Payer::Session(*session),
             RestartRequested { .. }
@@ -318,7 +318,14 @@ impl Ledger {
             // first of a day, are paid for when due, from free space (row
             // B1 refuses `capacity` if they cannot be); a count step R1
             // resumes is paid for by the start's share.
-            BudgetCount { resumed: true, .. } => Payer::Start,
+            BudgetCount { resumed: true, .. } | BudgetDayCount { .. } => Payer::Start,
+            // Section 3.10: the carried records are written by the rotation
+            // itself, into a new generation that must hold them; no
+            // allowance pays for them.
+            StoreRotated { .. }
+            | CarriedEpoch { .. }
+            | CarriedAbandoned { .. }
+            | CarriedBudget { .. } => Payer::Start,
             BudgetCount { .. } | BudgetDay { .. } => Payer::Admission,
             // A refusal in a turn is paid for by the turn's allowance, and
             // outside a turn by the launch's: one for each reason.
@@ -350,6 +357,11 @@ impl Ledger {
         match record {
             Record::OpProposed { op, .. } => {
                 self.ops.insert(*op, cfg.operation());
+            }
+            // An abandoned session carried into a new generation keeps room
+            // for its one owed record, as it did in the old one.
+            Record::CarriedAbandoned { session, .. } => {
+                self.kept.insert(*session, cfg.abandoned_keeps());
             }
             Record::TurnStarted { turn, .. } | Record::TurnWaiting { turn, .. } => {
                 self.turns.entry(*turn).or_insert(cfg.turn());
@@ -423,7 +435,7 @@ impl Ledger {
                     }
                 }
             }
-            Record::SessionAbandoned { session } => {
+            Record::SessionAbandoned { session, .. } => {
                 self.launches.retain(|(s, _), _| s != session);
                 if let Some(left) = self.sessions.remove(session) {
                     self.kept.insert(*session, left.min(cfg.abandoned_keeps()));
@@ -479,6 +491,7 @@ mod tests {
             backend: "fake".into(),
             manifest: Digest::of(b"m"),
             launch: LaunchParams::default(),
+            launch_digest: LaunchParams::default().digest(),
             instructions: Digest::of(b"i"),
             opener: None,
             config: None,
@@ -523,6 +536,7 @@ mod tests {
             &cfg,
             &Record::SessionAbandoned {
                 session: SessionId(1),
+                marker_dir: None,
             },
             Some(InstanceNo(1)),
         );
@@ -545,6 +559,7 @@ mod tests {
             &cfg,
             &Record::SessionAbandoned {
                 session: SessionId(1),
+                marker_dir: None,
             },
             Some(InstanceNo(1)),
         );

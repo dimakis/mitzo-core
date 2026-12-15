@@ -17,7 +17,7 @@ are here. The kernel that uses them is not yet.
 |---|---|
 | One fixed owner per installation | Multiple users and organisations |
 | macOS only | Linux and other platforms |
-| Claude Code only, over its stdio protocol | Other agent harnesses |
+| Claude Code, over its stdio protocol, as the release gate; Codex as a second harness, admitted as its own manifest when its suites pass | Further agent harnesses |
 | A fixed set of tool providers, configured at start | Providers registered at run time |
 | One grant per session, revocable | Narrower grants for sub-agents |
 | Ask, Agent and Auto permission modes | Further modes |
@@ -30,7 +30,8 @@ changes cannot edit.
 ## Layout
 
 ```
-Cargo.toml            Rust workspace; every crate lives under crates/
+Cargo.toml            Rust workspace: the kernel's crates under crates/, the
+                      application's gateway under apps/
 rust-toolchain.toml   pinned toolchain
 crates/
   containment/        per-session process containment (macOS)
@@ -65,6 +66,13 @@ crates/
                       event list, cursors, per-role read rules, event.read
                       and event.subscribe with bounded subscriber buffers,
                       over an event source the kernel implements
+  client-transport/   the client wire v1 over one Unix socket: line-framed
+                      JSON-RPC 2.0, caller authentication, commands with
+                      receipts, event read and subscribe; server and client
+apps/                 the application on the kernel; it may depend on crates/,
+                      never the reverse (a test enforces it)
+  gateway/            device sign-in, commands forwarded unchanged under the
+                      owner's role, the kernel's events relayed by cursor
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenario runner, scenarios, reference model,
@@ -87,6 +95,10 @@ The judge must not be weakened by the code it judges. So `contract/`,
   revision. Whatever a pull request changes under `judge/`, it is judged by
   the pinned judge, not its own. See
   [`judge/README.md`](judge/README.md).
+- `docs/kernel.md`, the public copy of the kernel contract, is code-owned in
+  the same way. A change to it needs the owner's approval, and it changes
+  only by a reviewed copy of a later accepted revision of the kernel design
+  note.
 
 The judge's runner is in place, but no scenarios are defined yet, so the judge
 only checks that the candidate builds and says plainly that this is not

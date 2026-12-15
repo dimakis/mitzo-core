@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use mitzo_client_events::event::*;
 use mitzo_client_events::{Digest, Name, OperationId, Origin, Principal, SessionId, TurnId};
 use serde_json::json;
@@ -10,8 +12,16 @@ pub fn sid(s: &str) -> SessionId {
     SessionId::new(s).unwrap()
 }
 
-pub fn tid(s: &str) -> TurnId {
-    TurnId::new(s).unwrap()
+/// The turn a test names `label`. A turn ID is 32 hex digits; the test's
+/// label is hashed into one at run time, the same label giving the same ID
+/// within a run.
+pub fn tid(label: &str) -> TurnId {
+    let half = |salt: u8| {
+        let mut h = DefaultHasher::new();
+        (salt, label).hash(&mut h);
+        u128::from(h.finish())
+    };
+    TurnId::from_bits((half(1) << 64) | half(2))
 }
 
 pub fn oid(s: &str) -> OperationId {

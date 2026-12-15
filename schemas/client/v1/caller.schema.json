@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/client/v1/caller.schema.json",
+  "title": "Mitzo kernel caller authentication, version 1",
+  "description": "caller.authenticate: the first request on a connection, which says who is calling (section 3.6, step 1, and 'Callers' credentials'). Its params, its result and the caller refusal. The JSON-RPC 2.0 envelope is the transport's.",
+  "$defs": {
+    "caller": {
+      "type": "string",
+      "pattern": "^(owner|service:[a-z0-9][a-z0-9_-]{0,62}|provider:[a-z0-9][a-z0-9_-]{0,62})$",
+      "description": "A configured caller and the role it connects in (section 3.5, the role table). One credential for each: a process that holds a provider's credential and a service's of the same name opens a connection for each."
+    },
+    "caller.authenticate.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "caller": {
+          "$ref": "#/$defs/caller"
+        },
+        "credential": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "The secret the owner made for this caller at the machine, with a local command of the kernel's. Never made, read or changed over the wire."
+        }
+      },
+      "required": [
+        "caller",
+        "credential"
+      ]
+    },
+    "caller.authenticate.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "caller": {
+          "$ref": "#/$defs/caller",
+          "description": "Who this connection now is, for its whole life."
+        },
+        "owner": {
+          "$ref": "common.schema.json#/$defs/id",
+          "description": "The installation's owner, which every command names."
+        },
+        "generation": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "The current store generation, which every command names. A rotation is told by store.rotated."
+        }
+      },
+      "required": [
+        "caller",
+        "generation",
+        "owner"
+      ]
+    },
+    "refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The caller refusal, carried as the JSON-RPC error's data. unauthenticated: the caller or its credential is not one the kernel holds, the params are malformed, or a request other than caller.authenticate came first; the caller learns nothing else, not even whether an ID exists (step 1). already_authenticated: the connection has already authenticated; it stays the caller it was.",
+      "properties": {
+        "code": {
+          "enum": [
+            "unauthenticated",
+            "already_authenticated"
+          ]
+        }
+      },
+      "required": [
+        "code"
+      ]
+    }
+  }
+}

@@ -7,6 +7,7 @@
 
 mod flow;
 mod relay;
+mod rotation;
 
 pub use relay::{Clock, RelayLink};
 
@@ -29,7 +30,8 @@ use crate::ports::{
     Transport,
 };
 use crate::record::{
-    Admitted, Digest, Opener, Receipt, Record, Step, StopCause, UnavailableReason, Unit,
+    Admitted, Digest, LaunchParams, Opener, Receipt, Record, Step, StopCause, UnavailableReason,
+    Unit,
 };
 use crate::reserve::{Ledger, Payer, ReserveConfig};
 use crate::state::{Session, SessionState, State};
@@ -477,6 +479,7 @@ impl<S: Storage> Kernel<S> {
                         (false, _) => Record::SessionUnavailable {
                             session: id,
                             reason: UnavailableReason::SelfTest,
+                            marker_dir: s.launch.marker_dir.clone(),
                         },
                         // R1/R5a: shown quiesced.
                         (true, ContainOutcome::Quiesced) => Record::SessionQuiesced {
@@ -488,16 +491,19 @@ impl<S: Storage> Kernel<S> {
                         (true, ContainOutcome::Rebooted) => Record::SessionUnavailable {
                             session: id,
                             reason: UnavailableReason::NotQuiesced,
+                            marker_dir: s.launch.marker_dir.clone(),
                         },
                         (true, ContainOutcome::MembershipUnknown(_)) => {
                             Record::SessionUnavailable {
                                 session: id,
                                 reason: UnavailableReason::MembershipUnknown,
+                                marker_dir: s.launch.marker_dir.clone(),
                             }
                         }
                         (true, ContainOutcome::Unavailable(_)) => Record::SessionUnavailable {
                             session: id,
                             reason: UnavailableReason::NotQuiesced,
+                            marker_dir: s.launch.marker_dir.clone(),
                         },
                     };
                     let quiesced = matches!(record, Record::SessionQuiesced { .. });
@@ -726,6 +732,7 @@ impl<S: Storage> Kernel<S> {
             Command::SessionOpen { config, opened_for } => {
                 return self.open_session(caller, config, *opened_for, admitted, now);
             }
+            Command::Rotate {} => return self.rotate_store(&env.id, now),
             Command::SubmitTurn { .. }
             | Command::SteerTurn { .. }
             | Command::CancelTurn { .. }
@@ -949,11 +956,12 @@ impl<S: Storage> Kernel<S> {
         let session = self.state.next_session();
         let instance = InstanceNo(1);
         let backend = self.backend.kind().to_owned();
-        let opening = |launch| Record::SessionOpening {
+        let opening = |launch: LaunchParams| Record::SessionOpening {
             session,
             instance,
             backend: backend.clone(),
             manifest: manifest.digest(),
+            launch_digest: launch.digest(),
             launch,
             instructions: config.instructions,
             opener: Some(opener.clone()),
@@ -1222,7 +1230,10 @@ impl<S: Storage> Kernel<S> {
             // Row S11.
             Command::Abandon { .. } => match &s.state {
                 St::Unavailable(_) => with(
-                    vec![Record::SessionAbandoned { session: sid }],
+                    vec![Record::SessionAbandoned {
+                        session: sid,
+                        marker_dir: s.launch.marker_dir.clone(),
+                    }],
                     Then::Nothing,
                 ),
                 St::Closed | St::Abandoned => Plan::NoEffect,
@@ -1345,7 +1356,19 @@ impl<S: Storage> Kernel<S> {
             detail: bounded(why),
         });
         // Row S6: the clean-up is not done and the reservation stays.
-        self.commit(vec![Record::SessionUnavailable { session, reason }], now)?;
+        let marker_dir = self
+            .state
+            .sessions
+            .get(&session)
+            .and_then(|s| s.launch.marker_dir.clone());
+        self.commit(
+            vec![Record::SessionUnavailable {
+                session,
+                reason,
+                marker_dir,
+            }],
+            now,
+        )?;
         Ok(())
     }
 

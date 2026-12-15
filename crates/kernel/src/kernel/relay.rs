@@ -46,6 +46,13 @@ pub(crate) struct Counts {
 }
 
 impl Counts {
+    /// Section 3.10: after a rotation no session of the old generation can
+    /// ask again; the day's count is kept, as it is carried.
+    pub(crate) fn forget_sessions(&mut self) {
+        self.sessions.clear();
+        self.launches.clear();
+    }
+
     /// A session's count.
     pub(crate) fn session(&self, sid: SessionId) -> u64 {
         self.sessions.get(&sid).copied().unwrap_or(0)
@@ -183,22 +190,21 @@ impl<S: Storage> Kernel<S> {
         };
         let day_s = day_string(day);
         let day_count = self.state.day_written + n;
-        let mut records = vec![Record::BudgetCount {
-            session: None,
+        // The day's count is kernel-internal (`budget.day_count`); each
+        // session's is its own `budget.count`, a client event.
+        let mut records = vec![Record::BudgetDayCount {
             day: day_s.clone(),
-            session_count: None,
             day_count,
             unit: Unit::Requests,
-            resumed: true,
         }];
         let mut sessions = BTreeMap::new();
         for s in self.state.sessions.values().filter(|s| !s.state.is_final()) {
             let count = s.count_written + n;
             sessions.insert(s.id, count);
             records.push(Record::BudgetCount {
-                session: Some(s.id),
+                session: s.id,
                 day: day_s.clone(),
-                session_count: Some(count),
+                session_count: count,
                 day_count,
                 unit: Unit::Requests,
                 resumed: true,
@@ -259,7 +265,7 @@ impl<S: Storage> Kernel<S> {
         // since the channel's calls may come from several threads, an ID
         // below the newest is not taken as a violation, only one in flight.
         if !ask.is_valid() || launch.unreported.contains(&ask.id) {
-            self.relay_violation(session, "invalid ask", now);
+            self.relay_broke_protocol(session, "invalid ask", now);
             return Answer::No(NoReason::GateClosed);
         }
         launch.last_ask = launch.last_ask.max(ask.id);
@@ -303,9 +309,9 @@ impl<S: Storage> Kernel<S> {
         }
         if count.is_multiple_of(n) || day_count.is_multiple_of(n) {
             records.push(Record::BudgetCount {
-                session: Some(session),
+                session,
                 day: day_string(day),
-                session_count: Some(count),
+                session_count: count,
                 day_count,
                 unit: Unit::Requests,
                 resumed: false,
@@ -360,7 +366,7 @@ impl<S: Storage> Kernel<S> {
             && report.amount == 1
             && launch.unreported.remove(&report.id);
         if !valid {
-            self.relay_violation(session, "report for no yes", now);
+            self.relay_broke_protocol(session, "report for no yes", now);
             return;
         }
         let kind = match report.outcome {
@@ -603,7 +609,7 @@ impl<S: Storage> Kernel<S> {
 
     /// The relay broke its channel's protocol: it has failed, and its
     /// session stops (row S4, cause `relay_failed`).
-    fn relay_violation(&mut self, session: SessionId, detail: &str, now: u64) {
+    fn relay_broke_protocol(&mut self, session: SessionId, detail: &str, now: u64) {
         self.relay_diagnostic(session, "relay_protocol", detail.to_owned());
         let stoppable = self
             .state

@@ -394,6 +394,71 @@ fn hold_case_d_a_mitzo_result_recorded_and_never_delivered() {
     assert_eq!(shown(&rig, next), vec![post]);
 }
 
+// ---- Revision 21, R24: a failure recorded `not_applied` ------------------
+
+/// A Mitzo operation's failure, with or without the provider's no-apply
+/// record.
+fn failure(op: OpId, not_applied: bool) -> ProviderMsg {
+    ProviderMsg::Result {
+        op,
+        ok: false,
+        content: "failed".into(),
+        not_applied,
+    }
+}
+
+#[test]
+fn r24_a_not_applied_failure_in_a_cancelled_turn_is_not_at_risk_after_recovery() {
+    // The history section 5 names: a `not_applied` failure in a turn that
+    // was cancelled, then a recovery from the log, with no ask raised for
+    // the hold. The same history without the flag asks (case (b)).
+    for not_applied in [false, true] {
+        let (mut rig, s, t) = ready(Mode::Auto);
+        let post = call(&mut rig, s, "k_effectful");
+        rig.provider_msg(failure(post, not_applied))
+            .expect("result");
+        assert_eq!(rig.op_state(post), OpState::Failed);
+        receipt(rig.cancel(s, t));
+        rig.turn_result(s, t, true);
+        let mut rig = rig.restart().expect("restarts");
+        assert_eq!(rig.kernel.state().ops[&post].not_applied, not_applied);
+        rig.turn(s, "resume");
+        let i = rig.instance(s);
+        rig.ready(s, i);
+        let next = call(&mut rig, s, "n_shell");
+        if not_applied {
+            assert_eq!(said(&rig, next), Said::Allow);
+        } else {
+            assert_eq!(said(&rig, next), Said::Ask);
+            assert_eq!(shown(&rig, next), vec![post]);
+        }
+    }
+}
+
+#[test]
+fn r24_an_unknown_outcome_reconciled_not_applied_is_not_at_risk() {
+    // The other history: an operation that became `outcome_unknown`, then
+    // was reconciled `failed` with `not_applied` by row 18. Without the
+    // flag the reconciled failure is still at risk (case (d)).
+    for not_applied in [false, true] {
+        let (mut rig, s, _) = ready(Mode::Auto);
+        let post = call(&mut rig, s, "k_effectful");
+        rig.at(rig.now + PROVIDER_DEADLINE);
+        assert!(matches!(rig.op_state(post), OpState::OutcomeUnknown { .. }));
+        rig.provider_msg(failure(post, not_applied))
+            .expect("result");
+        assert_eq!(rig.op_state(post), OpState::Failed);
+        assert!(rig.kernel.state().ops[&post].reconciled);
+        let next = call(&mut rig, s, "n_shell");
+        if not_applied {
+            assert_eq!(said(&rig, next), Said::Allow);
+        } else {
+            assert_eq!(said(&rig, next), Said::Ask);
+            assert_eq!(shown(&rig, next), vec![post]);
+        }
+    }
+}
+
 #[test]
 fn a_returned_result_in_a_completed_turn_is_not_at_risk() {
     let (mut rig, s, t) = ready(Mode::Auto);

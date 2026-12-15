@@ -1,0 +1,69 @@
+# mitzo-gateway
+
+The application's gateway (step I3 of the first v1 integration slice;
+`docs/app.md` sections 3.1 to 3.3, 3.5 and 3.8). It signs the owner's devices
+in, forwards their commands to the kernel daemon unchanged under the owner's
+role, and relays the kernel's events to them by cursor. It is an application
+crate: nothing under `crates/` may depend on it (`tests/dependency_direction.rs`).
+
+## What it keeps
+
+One PostgreSQL table, `gateway.device_logins` (`migrations/0001_device_logins.sql`):
+a device's name, the SHA-256 of its login token and the login's expiry.
+Sessions, turns, operations, approvals and content live only in the kernel's
+log; the gateway copies none of it.
+
+## What it never does
+
+- Compose a command. A command is made on the device (its command ID and the
+  revision it expects) and forwarded as made; a lost answer is retried by the
+  device with the same ID, and the kernel returns the original receipt.
+- Change a session when a device disconnects, or when a login expires or is
+  signed out. That only ends the device's own requests and event stream.
+- Acknowledge, snapshot or resynchronise events. A device catches up from its
+  own cursor (`after`, or `Last-Event-ID` on reconnect).
+
+## Interface
+
+See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`,
+`GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`.
+Answers are the kernel's own shapes (`{"result": …}`, `{"refused": …}`) or the
+gateway's closed list of codes (`{"gateway": {"code": …}}`).
+
+## Setting it up
+
+1. **Database.** Once, as a PostgreSQL administrator:
+   `psql -v ON_ERROR_STOP=1 -d mitzo -f migrations/provision.sql` (one role,
+   `mitzo_gateway`, and one schema it owns, `gateway`). The gateway applies its
+   migration itself at start-up.
+2. **Kernel credential.** At the machine:
+   `mitzo-kerneld credential add owner --data-dir DIR`, and put the printed
+   secret in a file only its owner can read (`chmod 600`). This is the
+   gateway's credential at the kernel, not a device's login.
+3. **Passphrase.** `mitzo-gateway passphrase` reads the owner's passphrase
+   and prints the hash for `passphrase_hash`.
+4. **Configuration.** `gateway.json`, described in the `config` module.
+   `tls` is required unless `listen` is a loopback address.
+5. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
+   daemon. Restarting it stops no turn; devices reconnect from their cursors.
+
+## Reaching it from the phone
+
+The same route as today's Mitzo: the machine and the phone are on the owner's
+Tailscale network, and the phone opens the machine's tailnet name over HTTPS.
+The gateway listens on that interface with `tls` set to a certificate for the
+tailnet name, made and trusted on the phone exactly as today's Mitzo
+onboarding describes (its "Generate HTTPS certificate" step). Nothing is
+exposed to the public internet, and no new route is introduced. The login
+cookie is `Secure`, `HttpOnly` and `SameSite=Strict`.
+
+## Tests
+
+`cargo test -p mitzo-gateway` runs the gateway end to end over the real
+client transport with a fake command service, without a database. The
+PostgreSQL store's tests need a server:
+
+```
+MITZO_GATEWAY_TEST_DATABASE='host=localhost user=postgres dbname=postgres' \
+  cargo test -p mitzo-gateway -- --ignored
+```

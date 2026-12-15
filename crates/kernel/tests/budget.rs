@@ -147,7 +147,7 @@ fn b1_a_yes_moves_the_count_and_a_count_is_written_every_n() {
     ));
     assert!(matches!(
         &steps[1].1.records[..],
-        [Record::BudgetCount { session: Some(x), session_count: Some(c), day_count, resumed: false, .. }]
+        [Record::BudgetCount { session: x, session_count: c, day_count, resumed: false, .. }]
             if *x == s && *c == N && *day_count == N
     ));
     // Every budget record names its unit.
@@ -549,17 +549,37 @@ fn step_r1_writes_each_resumed_count_before_any_ask_is_answered() {
     let mut relay = Relay::of(&rig, s);
     assert_eq!(relay.ask(&mut rig), Answer::Yes);
     let rig = rig.restart().expect("restarts");
+    // One step: the day's count, kernel-internal, and each session's count,
+    // its own `budget.count` (a client event, so it names its session).
     let resumed: Vec<Record> = records(&rig)
         .into_iter()
-        .filter(|r| matches!(r, Record::BudgetCount { resumed: true, .. }))
+        .filter(|r| {
+            matches!(
+                r,
+                Record::BudgetCount { resumed: true, .. } | Record::BudgetDayCount { .. }
+            )
+        })
         .collect();
     assert!(matches!(
         &resumed[..],
         [
-            Record::BudgetCount { session: None, day_count: d, .. },
-            Record::BudgetCount { session: Some(x), session_count: Some(c), .. },
+            Record::BudgetDayCount { day_count: d, .. },
+            Record::BudgetCount { session: x, session_count: c, .. },
         ] if *d == N && *x == s && *c == N
     ));
+    let step = rig
+        .events
+        .steps()
+        .into_iter()
+        .find(|(_, st)| {
+            st.records
+                .iter()
+                .any(|r| matches!(r, Record::BudgetDayCount { .. }))
+        })
+        .expect("the resumed counts' step");
+    assert_eq!(step.1.records.len(), 2, "written in one step");
+    let kind = serde_json::to_value(&step.1.records[0]).unwrap();
+    assert_eq!(kind["kind"], "budget.day_count");
     assert_eq!(rig.kernel.session_count(s), N);
     assert_eq!(rig.kernel.day_count(), N);
     assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
