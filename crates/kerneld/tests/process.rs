@@ -1,0 +1,266 @@
+//! The built `mitzo-kerneld` binary as its own process: its credential
+//! command, its real Unix socket, and a kill and restart, with
+//! `mitzo-client-transport` as the client. Brief tests 4 and 8 against the
+//! process that ships.
+//!
+//! This build has no session launcher (step I4): its self-test does not
+//! pass, so every `session.open` is refused `self_test`, and test 4 is run
+//! on the installation's record. The session variant of test 4 runs with
+//! the kernel's fake backend in `tests/daemon.rs`
+//! (`a_kernel_restart_keeps_the_record`).
+//!
+//! Binding a Unix socket needs a host that allows it; CI does.
+
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command as Process, Stdio};
+use std::time::{Duration, Instant};
+
+use mitzo_client_events::{After, Cursor, LoggedEvent};
+use mitzo_client_transport::ids::Digest;
+use mitzo_client_transport::wire::{
+    CallerName, Command, CommandParams, CommandResult, Mode, ReadParams, SessionConfig,
+};
+use mitzo_client_transport::{Client, ClientError};
+
+const BIN: &str = env!("CARGO_BIN_EXE_mitzo-kerneld");
+const OWNER: &str = "owner";
+const WAIT: Duration = Duration::from_secs(20);
+
+/// A running `mitzo-kerneld serve`, killed when dropped.
+struct Served {
+    child: Child,
+}
+
+impl Served {
+    fn start(dir: &Path) -> Self {
+        let socket = dir.join("kernel.sock");
+        let child = Process::new(BIN)
+            .args(["serve", "--data-dir"])
+            .arg(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("the binary starts");
+        let mut served = Self { child };
+        // Ready when it accepts a connection. The file alone proves
+        // nothing: a killed daemon leaves its socket file behind, and the
+        // next one removes it and binds again.
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Some(status) = served.child.try_wait().unwrap() {
+                panic!("mitzo-kerneld serve exited: {status}");
+            }
+            if UnixStream::connect(&socket).is_ok() {
+                return served;
+            }
+            assert!(Instant::now() < deadline, "not listening after {WAIT:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// SIGKILL: a crash, with nothing written on the way out.
+    fn kill(mut self) {
+        self.child.kill().expect("killed");
+        self.child.wait().expect("reaped");
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _gone = self.child.kill();
+        let _reaped = self.child.wait();
+    }
+}
+
+/// Under `/tmp` where it can be: a socket's path is bounded (about 104
+/// bytes), and a host's own temporary directory can be long.
+fn data_dir() -> tempfile::TempDir {
+    let dir = tempfile::Builder::new()
+        .prefix("kd")
+        .tempdir_in("/tmp")
+        .or_else(|_| tempfile::tempdir())
+        .unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(
+        dir.path().join("kerneld.json"),
+        format!(r#"{{"owner": "{OWNER}", "capacity": 4194304}}"#),
+    )
+    .unwrap();
+    dir
+}
+
+/// `mitzo-kerneld credential add owner`: the secret is the second line of
+/// its output.
+fn add_credential(dir: &Path) -> String {
+    let out = Process::new(BIN)
+        .args(["credential", "add", "owner", "--data-dir"])
+        .arg(dir)
+        .output()
+        .expect("the binary runs");
+    assert!(
+        out.status.success(),
+        "credential add: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let mut lines = text.lines();
+    assert!(lines.next().unwrap().starts_with("credential "), "{text}");
+    lines.next().expect("the secret").trim().to_owned()
+}
+
+fn socket(dir: &Path) -> PathBuf {
+    dir.join("kernel.sock")
+}
+
+fn owner(dir: &Path, secret: &str) -> (Client, u64) {
+    let c = Client::connect(&socket(dir)).expect("connects to the socket");
+    let ok = c.authenticate(CallerName::Owner, secret).expect("owner");
+    assert_eq!(ok.owner.as_str(), OWNER);
+    (c, ok.generation)
+}
+
+fn cap(id: &str, generation: u64, value: u64) -> CommandParams {
+    CommandParams {
+        id: id.parse().unwrap(),
+        owner: OWNER.parse().unwrap(),
+        generation,
+        command: Command::SetDailyCap { value: Some(value) },
+    }
+}
+
+fn read_all(c: &Client, after: After) -> Vec<LoggedEvent> {
+    let mut out = Vec::new();
+    let mut after = after;
+    loop {
+        let page = c
+            .read(&ReadParams {
+                after,
+                filter: None,
+                limit: None,
+            })
+            .unwrap();
+        out.extend(page.events);
+        if page.next == page.head {
+            return out;
+        }
+        after = page.next.into();
+    }
+}
+
+fn types(events: &[LoggedEvent]) -> Vec<String> {
+    events
+        .iter()
+        .map(|e| {
+            serde_json::to_value(e).unwrap()["type"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// Brief tests 4 and 8 against the binary: a credential made with its
+/// command, the real socket, and a SIGKILL and restart between.
+#[test]
+fn the_binary_keeps_its_record_and_answers_once_across_a_kill() {
+    let dir = data_dir();
+    let secret = add_credential(dir.path());
+    let served = Served::start(dir.path());
+    let (c, generation) = owner(dir.path(), &secret);
+
+    // This build launches nothing, and says so.
+    let open = c.command(&CommandParams {
+        command: Command::SessionOpen {
+            config: SessionConfig {
+                harness: "claude-code".into(),
+                account: "acct-a".into(),
+                model: "model-a".into(),
+                instructions: Digest([7; 32]),
+                mode: Mode::Agent,
+                overrides: None,
+                budget: 100,
+                grant_expiry: None,
+                write_roots: Some(vec!["/workspace".into()]),
+            },
+            opened_for: None,
+        },
+        ..cap("open-1", generation, 0)
+    });
+    match open {
+        Err(ClientError::Command(r)) => assert_eq!(r.code.code(), "self_test", "{r:?}"),
+        other => panic!("session.open on a build with no launcher: {other:?}"),
+    }
+
+    // Test 8: the same command ID twice is one effect and one receipt.
+    let first = c.command(&cap("cap-1", generation, 40)).unwrap();
+    let CommandResult::Admitted { receipt } = first else {
+        panic!("{first:?}")
+    };
+    assert_eq!(
+        c.command(&cap("cap-1", generation, 40)).unwrap(),
+        CommandResult::Duplicate {
+            receipt: receipt.clone()
+        }
+    );
+    // A connection that drops mid-send: half a command line, then gone.
+    {
+        let mut raw = UnixStream::connect(socket(dir.path())).unwrap();
+        let auth = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "caller.authenticate",
+            "params": {"caller": "owner", "credential": secret}});
+        raw.write_all(format!("{auth}\n").as_bytes()).unwrap();
+        let cmd = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "command",
+            "params": serde_json::to_value(cap("cap-2", generation, 41)).unwrap()})
+        .to_string();
+        raw.write_all(&cmd.as_bytes()[..cmd.len() / 2]).unwrap();
+    }
+    assert_eq!(
+        c.command(&cap("cap-1", generation, 40)).unwrap(),
+        CommandResult::Duplicate {
+            receipt: receipt.clone()
+        }
+    );
+
+    // Test 4: what a client read before the kill, and its cursor.
+    let before = read_all(&c, After::Start);
+    let t = types(&before);
+    assert_eq!(
+        t.first().map(String::as_str),
+        Some("kernel.started"),
+        "{t:?}"
+    );
+    assert!(t.contains(&"budget.cap".to_owned()), "{t:?}");
+    let cursor: Cursor = before.last().unwrap().position.into();
+
+    drop(c);
+    served.kill();
+    let _served = Served::start(dir.path());
+    let (c, generation) = owner(dir.path(), &secret);
+
+    // The record is intact, and from the cursor there is no gap and no
+    // duplicate: only the restart's own events.
+    let again = read_all(&c, After::Start);
+    assert_eq!(&again[..before.len()], &before[..]);
+    let after = read_all(&c, cursor.into());
+    assert_eq!(&again[before.len()..], &after[..]);
+    assert!(after.iter().all(|e| Cursor::At(e.position) > cursor));
+    let t = types(&after);
+    assert_eq!(
+        t.first().map(String::as_str),
+        Some("kernel.started"),
+        "{t:?}"
+    );
+
+    // Test 8 after the restart: the original receipt, still one effect, and
+    // nothing from the half-sent command.
+    assert_eq!(
+        c.command(&cap("cap-1", generation, 40)).unwrap(),
+        CommandResult::Duplicate { receipt }
+    );
+    let all = read_all(&c, After::Start);
+    let caps = types(&all).iter().filter(|t| *t == "budget.cap").count();
+    assert_eq!(caps, 1, "{:?}", types(&all));
+}

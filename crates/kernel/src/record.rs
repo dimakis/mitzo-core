@@ -556,6 +556,28 @@ pub enum Record {
         /// The `restart` grant.
         restart: bool,
     },
+    /// Revision 21 (section 3.5): an all-sessions grant began, admitted by
+    /// `service.grant_all`. An installation event.
+    #[serde(rename = "service.grant_all_started")]
+    GrantAllStarted {
+        /// The configured name.
+        name: ProviderName,
+        /// Whether it gives `deliver`.
+        deliver: bool,
+        /// Whether it gives `restart`.
+        restart: bool,
+        /// When it lapses, in milliseconds since the Unix epoch.
+        expires_at: u64,
+    },
+    /// Revision 21 (section 3.5): an all-sessions grant ended. An
+    /// installation event, paid for when the grant was admitted.
+    #[serde(rename = "service.grant_all_ended")]
+    GrantAllEnded {
+        /// The configured name.
+        name: ProviderName,
+        /// Why.
+        cause: GrantAllEndCause,
+    },
     /// A change to the grant's named-tool overrides (section 3.11).
     #[serde(rename = "session.overrides_changed")]
     OverridesChanged {
@@ -1143,6 +1165,19 @@ pub enum Record {
     },
 }
 
+/// Why an all-sessions grant ended (section 3.5). A closed list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantAllEndCause {
+    /// Its expiry passed, by the rule that the clock goes first, including
+    /// while the kernel was down.
+    Expired,
+    /// The owner's `service.revoke_all`.
+    Revoked,
+    /// A new `service.grant_all` for the same name, in the same step.
+    Replaced,
+}
+
 /// A session's configuration: exactly the payload of `session.open`
 /// (section 3.5, rule 1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1273,6 +1308,10 @@ pub enum Method {
     SessionOpen,
     /// Revision 21: `session.serve`.
     Serve,
+    /// Revision 21: `service.grant_all`.
+    GrantAll,
+    /// Revision 21: `service.revoke_all`.
+    RevokeAll,
     /// A mode change.
     SetMode,
     /// A change to the named-tool overrides.
@@ -1329,6 +1368,8 @@ impl Record {
             | BudgetDayCount { .. }
             | ServeListConverted {}
             | StoreRotated { .. }
+            | GrantAllStarted { .. }
+            | GrantAllEnded { .. }
             | CarriedEpoch { .. }
             | CarriedBudget { .. }
             | ProviderViolation { .. } => None,

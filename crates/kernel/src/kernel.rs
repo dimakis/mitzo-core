@@ -65,6 +65,9 @@ pub struct Config {
     /// Section 3.8 (revision 21): the number of names one session's grants
     /// may hold; over it, the open or `session.serve` is refused `limit`.
     pub max_served_names: usize,
+    /// Section 3.8 (revision 21): the longest an all-sessions grant may last,
+    /// in milliseconds from the time it is decided; longer is `limit`.
+    pub max_grant_all_ms: u64,
     /// Section 2, "Turn ID": how many draws an input's identifier may take
     /// before the command is refused `identifier_unavailable`.
     pub max_id_draws: u32,
@@ -308,6 +311,12 @@ impl<S: Storage + Clone> Kernel<S> {
             }
             state.apply_step(&cfg.reserve, *pos, step);
         }
+        // Step R0: only a log every step of which passed is replayed to the
+        // observer, so an untrusted start delivers nothing.
+        let mut observer = observer;
+        for (pos, step) in &replayed.steps {
+            observer.replayed(*pos, step);
+        }
         let start = start_diagnostics(&replayed);
         let mut kernel = Self {
             epoch: Epoch(state.max_epoch.0 + 1),
@@ -373,6 +382,10 @@ impl<S: Storage + Clone> Kernel<S> {
         let recovered = kernel
             .recover_sessions(now)
             .and_then(|report| kernel.resume_counts(now).map(|()| report))
+            // Revision 21 (section 3.5): an all-sessions grant whose expiry
+            // passed while the kernel was down is recorded ended before any
+            // command is admitted.
+            .and_then(|report| kernel.expire_grants_all(now).map(|()| report))
             .and_then(|report| kernel.convert_configured_serves(now).map(|()| report));
         let self_test = match recovered {
             Ok(report) => report,
@@ -776,6 +789,22 @@ impl<S: Storage> Kernel<S> {
                 return self.open_session(caller, config, *opened_for, serves, admitted, now);
             }
             Command::Rotate {} => return self.rotate_store(&env.id, now),
+            Command::GrantAll {
+                name,
+                deliver,
+                restart,
+                expires_at,
+            } => {
+                let grant = crate::serve::GrantAll {
+                    deliver: *deliver,
+                    restart: *restart,
+                    expires_at: *expires_at,
+                };
+                return self.grant_all(name, grant, admitted(Admitted::Applied), now);
+            }
+            Command::RevokeAll { name } => {
+                return self.revoke_all(name, admitted(Admitted::Applied), now);
+            }
             Command::SubmitTurn { .. }
             | Command::SteerTurn { .. }
             | Command::CancelTurn { .. }
@@ -936,9 +965,102 @@ impl<S: Storage> Kernel<S> {
             |n: &ProviderName| self.cfg.services.contains_key(n) || self.cfg.providers.contains(n);
         match cmd {
             Command::SessionOpen { serves, .. } => serves.iter().all(|e| configured(&e.name)),
-            Command::Serve { name, .. } => configured(name),
+            Command::Serve { name, .. }
+            | Command::GrantAll { name, .. }
+            | Command::RevokeAll { name } => configured(name),
             _ => true,
         }
+    }
+
+    /// Revision 21 (section 3.5, "A time-boxed grant across all sessions"):
+    /// `service.grant_all`, decided after duplicate and mismatch handling
+    /// (steps 4 and 5), so an identical retry of an admitted grant gets its
+    /// original receipt even after its expiry. Step 7: an expiry at or
+    /// before the time the command is decided is `invalid`. Step 9: one
+    /// further ahead than the configured maximum is `limit`; and the start,
+    /// its receipt and its one end must be paid for now (`capacity`). A live
+    /// grant for the name is replaced in the same step, ended `replaced`
+    /// with the end it already paid for.
+    fn grant_all(
+        &mut self,
+        name: &ProviderName,
+        grant: crate::serve::GrantAll,
+        receipt: Record,
+        now: u64,
+    ) -> Result<Answer, Refusal> {
+        if grant.expires_at <= now {
+            return Err(Refusal::Invalid);
+        }
+        if grant.expires_at - now > self.cfg.max_grant_all_ms {
+            return Err(Refusal::Limit);
+        }
+        let mut records = vec![receipt];
+        if self.state.grant_all.contains_key(name) {
+            records.push(Record::GrantAllEnded {
+                name: name.clone(),
+                cause: crate::record::GrantAllEndCause::Replaced,
+            });
+        }
+        records.push(Record::GrantAllStarted {
+            name: name.clone(),
+            deliver: grant.deliver,
+            restart: grant.restart,
+            expires_at: grant.expires_at,
+        });
+        let answer = receipt_of(&records);
+        self.commit(records, now)?;
+        Ok(Answer::Admitted(answer))
+    }
+
+    /// Revision 21 (section 3.5): `service.revoke_all` ends a name's live
+    /// all-sessions grant (`revoked`); its receipt is paid now, the end by
+    /// the grant. With no live grant it is `no_effect`. Nothing in flight is
+    /// cancelled: only later commands lose the power.
+    fn revoke_all(
+        &mut self,
+        name: &ProviderName,
+        receipt: Record,
+        now: u64,
+    ) -> Result<Answer, Refusal> {
+        if !self.state.grant_all.contains_key(name) {
+            return Ok(Answer::NoEffect);
+        }
+        let records = vec![
+            receipt,
+            Record::GrantAllEnded {
+                name: name.clone(),
+                cause: crate::record::GrantAllEndCause::Revoked,
+            },
+        ];
+        let answer = receipt_of(&records);
+        self.commit(records, now)?;
+        Ok(Answer::Admitted(answer))
+    }
+
+    /// Revision 21 (section 3.5; rule `CLOCK-first`, section 3.9): every
+    /// all-sessions grant whose expiry is due by `now` is recorded ended
+    /// `expired`, in expiry order, before any step for a session and before
+    /// any installation command is judged. Each end was paid for when its
+    /// grant was admitted.
+    pub(super) fn expire_grants_all(&mut self, now: u64) -> Result<(), Refusal> {
+        let mut due: Vec<(u64, ProviderName)> = self
+            .state
+            .grant_all
+            .iter()
+            .filter(|(_, g)| g.expires_at <= now)
+            .map(|(n, g)| (g.expires_at, n.clone()))
+            .collect();
+        due.sort();
+        for (_, name) in due {
+            self.commit(
+                vec![Record::GrantAllEnded {
+                    name,
+                    cause: crate::record::GrantAllEndCause::Expired,
+                }],
+                now,
+            )?;
+        }
+        Ok(())
     }
 
     /// Revision 21 (section 3.5, "The installation's configuration no
