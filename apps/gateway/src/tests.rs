@@ -923,3 +923,64 @@ async fn the_status_is_connected_again_after_a_reconnect() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(me(&rig, cookie.clone()).await, "connected");
 }
+
+/// An app with no kernel behind it, serving `client` if given.
+fn bare_app(client: Option<crate::client_files::ClientFiles>) -> Arc<App> {
+    let diag: DiagnosticSink = Arc::new(|_| {});
+    let kernel = Kernel::with_timing(
+        Arc::new(|| Err(std::io::Error::other("no kernel"))),
+        OWNER_SECRET.into(),
+        diag.clone(),
+        TIMING,
+    );
+    let mut app = App::new(
+        kernel,
+        Logins::Memory(MemoryLogins::default()),
+        PassphraseHash::hash_with(PASSPHRASE, 1_000).unwrap(),
+        24,
+        diag,
+    );
+    app.client = client;
+    Arc::new(app)
+}
+
+fn assert_security_headers(r: &axum::response::Response, what: &str) {
+    let h = r.headers();
+    assert_eq!(
+        h[header::CONTENT_SECURITY_POLICY],
+        crate::client_files::CONTENT_SECURITY_POLICY,
+        "{what}"
+    );
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{what}");
+    assert_eq!(h[header::REFERRER_POLICY], "no-referrer", "{what}");
+    assert_eq!(h[header::X_FRAME_OPTIONS], "DENY", "{what}");
+}
+
+/// Every response, the page, the API and a refusal alike, carries the
+/// security headers; without a client, a page route is 404.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_response_carries_the_security_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<html>app</html>").unwrap();
+    let files = crate::client_files::ClientFiles::load(dir.path()).unwrap();
+    let app = bare_app(Some(files));
+    for (path, status) in [
+        ("/", StatusCode::OK),
+        ("/chat/v1.2", StatusCode::OK),
+        ("/api/me", StatusCode::UNAUTHORIZED),
+        ("/api/events?after=start", StatusCode::UNAUTHORIZED),
+    ] {
+        let r = router(app.clone())
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), status, "{path}");
+        assert_security_headers(&r, path);
+    }
+    let r = router(bare_app(None))
+        .oneshot(Request::get("/sign-in").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_security_headers(&r, "no client");
+}

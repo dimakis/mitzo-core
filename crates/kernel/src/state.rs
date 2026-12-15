@@ -1089,6 +1089,10 @@ impl State {
             BudgetCap { value, .. } => self.daily_cap = *value,
             // Section 3.10: the new generation starts from its carried list.
             StoreRotated { .. } => {}
+            // Section 4.3: a record of what was handed to a launch's relay;
+            // it changes no state the rows read. The reserve's ledger
+            // charges it above.
+            CredentialIssued { .. } => {}
             CarriedEpoch {
                 epoch,
                 next_session,
