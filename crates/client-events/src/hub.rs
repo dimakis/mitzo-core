@@ -24,7 +24,7 @@ use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use crate::cursor::{After, Cursor};
+use crate::cursor::{After, Cursor, Position};
 use crate::event::Event;
 use crate::ids::{Principal, SessionId};
 use crate::logged::LoggedEvent;
@@ -72,6 +72,15 @@ pub enum ReadRefusal {
         /// The head.
         head: Cursor,
     },
+    /// The cursor is before the current log generation, which is all
+    /// version 1 serves (kernel note revision 21, sections 3.10 and 3.12;
+    /// decision E3). The client reads current state, then reads after
+    /// `first_cursor`.
+    HistoryRotated {
+        /// The old generation's last record, just before `store.rotated`:
+        /// the earliest cursor still served.
+        first_cursor: Position,
+    },
     /// Too many live subscriptions.
     Limit,
     /// The source failed, or broke the seam's rules. Diagnostic detail stays
@@ -87,6 +96,7 @@ impl ReadRefusal {
             ReadRefusal::Forbidden => "forbidden",
             ReadRefusal::UnknownSession => "unknown_session",
             ReadRefusal::CursorAhead { .. } => "cursor_ahead",
+            ReadRefusal::HistoryRotated { .. } => "history_rotated",
             ReadRefusal::Limit => "limit",
             ReadRefusal::ReadFailed(_) => "read_failed",
         }
@@ -98,6 +108,7 @@ impl ReadRefusal {
         "forbidden",
         "unknown_session",
         "cursor_ahead",
+        "history_rotated",
         "limit",
         "read_failed",
     ];
@@ -108,6 +119,10 @@ impl fmt::Display for ReadRefusal {
         match self {
             ReadRefusal::Invalid(why) => write!(f, "invalid: {why}"),
             ReadRefusal::CursorAhead { head } => write!(f, "cursor_ahead: the head is {head}"),
+            ReadRefusal::HistoryRotated { first_cursor } => write!(
+                f,
+                "history_rotated: the earliest cursor served is {first_cursor}"
+            ),
             ReadRefusal::ReadFailed(e) => write!(f, "read_failed: {e}"),
             other => f.write_str(other.code()),
         }
@@ -501,12 +516,30 @@ impl Hub {
         Ok(())
     }
 
-    fn resolve(after: After, head: Cursor) -> Result<Cursor, ReadRefusal> {
+    /// Where a read or a subscription starts. `first` is the earliest cursor
+    /// the source still serves after a rotation ([`EventSource::first_cursor`]):
+    /// `start` begins there, at `store.rotated`, and an earlier cursor is
+    /// refused `history_rotated`. A `first` past the head breaks seam rule 6
+    /// and is reported as `read_failed`, like the seam's other breaches.
+    fn resolve(after: After, head: Cursor, first: Option<Position>) -> Result<Cursor, ReadRefusal> {
+        if let Some(f) = first
+            && Cursor::At(f) > head
+        {
+            return Err(broken(
+                "first_cursor_ahead",
+                format!("first_cursor {f} is past the head {head}"),
+            ));
+        }
         match after {
-            After::Start => Ok(Cursor::Start),
+            After::Start => Ok(first.map_or(Cursor::Start, Cursor::At)),
             After::Head => Ok(head),
             After::Cursor(p) if Cursor::At(p) > head => Err(ReadRefusal::CursorAhead { head }),
-            After::Cursor(p) => Ok(Cursor::At(p)),
+            After::Cursor(p) => match first {
+                Some(first_cursor) if p < first_cursor => {
+                    Err(ReadRefusal::HistoryRotated { first_cursor })
+                }
+                _ => Ok(Cursor::At(p)),
+            },
         }
     }
 
@@ -520,7 +553,7 @@ impl Hub {
             Some(n) => n.min(self.inner.config.max_page),
         };
         let head = self.inner.source.head();
-        let start = Self::resolve(req.after, head)?;
+        let start = Self::resolve(req.after, head, self.inner.source.first_cursor())?;
         let (events, next) = self.scan(reader, &rules, &req.filter, start, head, limit)?;
         // After a failure, nothing more will come: a read that reaches the
         // head with nothing left to give is not told "nothing more yet".
@@ -654,7 +687,7 @@ impl Hub {
         // published after is buffered, and the delivery skips those that
         // catch-up already covers.
         let head = self.inner.source.head();
-        let start = Self::resolve(req.after, head)?;
+        let start = Self::resolve(req.after, head, self.inner.source.first_cursor())?;
         let floor = *shared.live_floor.get_or_init(|| head);
         Ok(Subscription {
             hub: self.clone(),

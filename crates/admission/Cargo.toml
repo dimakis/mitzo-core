@@ -1,0 +1,28 @@
+[package]
+name = "mitzo-admission"
+description = "The launch manifest's admission suites (kernel-v1 section 4.6): the mediation matrix and a full session, per harness kind, against a scripted stub model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "mitzo-admission"
+path = "src/bin/mitzo-admission.rs"
+
+[dependencies]
+libc = "0.2"
+mitzo-claude-adapter = { path = "../claude-adapter" }
+mitzo-claude-protocol = { path = "../claude-protocol" }
+mitzo-harness = { path = "../harness" }
+mitzo-relay = { path = "../relay" }
+mitzo-session-harness = { path = "../session-harness" }
+ring = "0.17"
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
