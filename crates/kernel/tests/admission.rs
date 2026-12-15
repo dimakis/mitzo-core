@@ -44,13 +44,13 @@ fn step_3_another_owner_and_a_provider_without_an_operation_are_refused() {
     .unwrap();
     assert_eq!(
         rig.kernel.command(&Caller::Owner, &raw, 0),
-        Err(Refusal::Unauthorized)
+        Err(Refusal::Forbidden)
     );
     // Section 3.5, rule 4: a provider opens a session only for an approved
     // operation; without `opened_for` it is refused.
     let provider = Caller::Provider(ProviderName::new("mitzo"));
     let r = rig.send_as(&provider, json!({"method": "budget.set_cap", "value": 3}));
-    assert_eq!(r, Err(Refusal::Unauthorized));
+    assert_eq!(r, Err(Refusal::Forbidden));
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn steps_4_and_5_a_duplicate_gets_its_receipt_and_a_mismatch_is_refused() {
     let s = rig.open_ready();
     let in_session = rig.raw(
         "same",
-        json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "auto"}),
+        json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "agent"}),
     );
     assert!(matches!(
         rig.kernel.command(&Caller::Owner, &in_session, 0),
@@ -99,7 +99,7 @@ fn step_6_a_stale_generation_or_revision_is_refused() {
     );
     let s = rig.open();
     let old = rig.rev(s);
-    rig.kernel.launch_ready(s, InstanceNo(1), 0).expect("ready");
+    rig.ready(s, InstanceNo(1));
     assert_ne!(rig.rev(s), old, "row S2 moves the session revision");
     let r = rig.send(json!({"method": "session.close", "session": s, "expect": old}));
     assert_eq!(r, Err(Refusal::Stale));
@@ -111,7 +111,7 @@ fn step_7_no_effect_writes_nothing_and_a_retry_after_a_change_is_stale() {
     let s = rig.open_ready();
     let rev = rig.rev(s);
     let steps = rig.events.steps().len();
-    let same = json!({"method": "session.set_mode", "session": s, "expect": rev, "mode": "agent"});
+    let same = json!({"method": "session.set_mode", "session": s, "expect": rev, "mode": "auto"});
     let raw = rig.raw("m1", same);
     assert_eq!(
         rig.kernel.command(&Caller::Owner, &raw, 0),
@@ -138,7 +138,7 @@ fn a_mode_change_makes_a_new_policy_revision_and_not_a_new_session_revision() {
     let (rev, policy) = (rig.rev(s), rig.session(s).policy);
     receipt(
         rig.send(
-            json!({"method": "session.set_mode", "session": s, "expect": rev, "mode": "auto"}),
+            json!({"method": "session.set_mode", "session": s, "expect": rev, "mode": "agent"}),
         ),
     );
     assert_eq!(rig.rev(s), rev);
@@ -159,22 +159,21 @@ fn row_s1_opens_and_row_s2_makes_it_open() {
         rig.kinds().last().map(String::as_str),
         Some("session.opening")
     );
-    rig.kernel.launch_ready(s, InstanceNo(1), 0).unwrap();
+    rig.ready(s, InstanceNo(1));
     assert_eq!(rig.session(s).state, SessionState::Open);
 }
 
 #[test]
 fn row_s1_refuses_an_unadmitted_manifest_and_a_failed_reservation() {
     let mut rig = Rig::new();
-    let cfg = json!({"manifest": mitzo_kernel::record::Digest::of(b"other"),
-        "instructions": mitzo_kernel::record::Digest::of(b"i"), "mode": "ask"});
+    let mut cfg = common::open_config();
+    cfg["harness"] = json!("codex");
     assert_eq!(
         rig.send(json!({"method": "session.open", "config": cfg})),
-        Err(Refusal::Manifest)
+        Err(Refusal::HarnessNotAdmitted)
     );
     rig.backend.script(|s| s.reserve_fails = true);
-    let cfg = json!({"manifest": common::manifest(),
-        "instructions": mitzo_kernel::record::Digest::of(b"i"), "mode": "ask"});
+    let cfg = common::open_config();
     assert_eq!(
         rig.send(json!({"method": "session.open", "config": cfg})),
         Err(Refusal::Reservation)
@@ -234,7 +233,7 @@ fn row_s3_a_close_while_opening_stops_the_launch() {
     receipt(rig.send(json!({"method": "session.close", "session": s, "expect": rig.rev(s)})));
     assert_eq!(rig.session(s).state, SessionState::Stopping);
     // A late launch report for the stopping instance changes nothing.
-    rig.kernel.launch_ready(s, InstanceNo(1), 0).unwrap();
+    rig.ready(s, InstanceNo(1));
     assert_eq!(rig.session(s).state, SessionState::Stopping);
 }
 
@@ -313,7 +312,7 @@ fn abandon_and_restart_follow_the_command_table() {
         rig.send(json!({"method": "session.abandon", "session": s, "expect": rig.rev(s)})),
         Err(Refusal::NotUnavailable)
     );
-    rig.kernel.launch_ready(s, InstanceNo(1), 0).unwrap();
+    rig.ready(s, InstanceNo(1));
     receipt(rig.send(json!({"method": "session.restart", "session": s, "expect": rig.rev(s)})));
     rig.kernel
         .containment_returned(s, InstanceNo(1), ContainOutcome::Quiesced, 0)
@@ -330,14 +329,14 @@ fn abandon_and_restart_follow_the_command_table() {
 #[test]
 fn the_grants_own_expiry_is_a_revocation_by_the_clock() {
     let mut rig = Rig::new();
-    let cfg = json!({"manifest": common::manifest(),
-        "instructions": mitzo_kernel::record::Digest::of(b"i"), "mode": "auto",
-        "grant_expiry": 5_000});
+    let mut cfg = common::open_config();
+    cfg["mode"] = json!("auto");
+    cfg["grant_expiry"] = json!(5_000);
     let r = receipt(rig.send(json!({"method": "session.open", "config": cfg})));
     let mitzo_kernel::record::Admitted::Opened { session: s } = r.admitted else {
         panic!("opened")
     };
-    rig.kernel.launch_ready(s, InstanceNo(1), 0).unwrap();
+    rig.ready(s, InstanceNo(1));
     rig.kernel.tick(4_999).unwrap();
     assert!(!rig.session(s).revoked);
     rig.kernel.tick(5_000).unwrap();
@@ -370,5 +369,5 @@ fn the_daily_cap_and_a_session_budget_are_set_by_command() {
     receipt(rig.send(
         json!({"method": "budget.set_session", "session": s, "expect": rig.rev(s), "value": 7}),
     ));
-    assert_eq!(rig.session(s).budget, Some(7));
+    assert_eq!(rig.session(s).budget, 7);
 }

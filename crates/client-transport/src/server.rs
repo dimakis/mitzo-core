@@ -1,0 +1,874 @@
+//! The server: one Unix-domain socket, a thread for each connection and one
+//! for each subscription.
+//!
+//! What it promises:
+//!
+//! - **Who is calling is the connection's.** Nothing but
+//!   `caller.authenticate` is read before it succeeds, and a failure says
+//!   `unauthenticated` and nothing else (section 3.6, step 1). A connection
+//!   authenticates once.
+//! - **A command's answer is the service's.** The server decodes and checks
+//!   the params against the schema (step 2), then hands them to the
+//!   [`Service`], which admits the command and returns only once its record
+//!   is durable. The server writes nothing of its own.
+//! - **Going away changes nothing.** A closed connection ends its
+//!   subscriptions and nothing else: the server never sends the service a
+//!   command on a client's behalf.
+//! - **A subscriber never slows the kernel.** Events come from the
+//!   [`Hub`]'s bounded buffers on the subscription's own thread; a slow
+//!   client is dropped by the hub (`event.end {lagged}`), not waited for.
+//! - **Failures are visible.** Every unexpected failure is reported through
+//!   the diagnostics callback with a stable stage and code, without content
+//!   or credentials.
+
+use std::collections::HashMap;
+use std::io::{self, BufReader};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use mitzo_client_events::hub::Delivery;
+use mitzo_client_events::{Filter, Hub, ReadRequest, SubscribeRequest, Subscription};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::frame::{self, Line};
+use crate::ids::GeneralId;
+use crate::rpc::{self, BadRequest, Request, RequestId};
+use crate::wire::{
+    AuthenticateParams, AuthenticateResult, CallerName, CallerRefusal, CallerRefusalCode,
+    CommandParams, CommandRefusal, CommandRefusalCode, CommandResult, EndReason, EventBatch,
+    EventEnd, FailingReason, KernelFailing, ReadParams, ReadRefusal, ReadResult, SubscribeParams,
+    SubscribeResult, UnsubscribeParams, UnsubscribeResult, check_filter, check_filter_json, method,
+};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Which credential a connection authenticated with, so that removing it
+/// closes the connection. Opaque to the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CredentialKey(pub u64);
+
+/// A successful authentication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Authenticated {
+    /// The credential it used.
+    pub credential: CredentialKey,
+    /// The installation's owner.
+    pub owner: GeneralId,
+    /// The current store generation.
+    pub generation: u64,
+}
+
+/// What the server needs from the kernel.
+pub trait Service: Send + Sync + 'static {
+    /// Checks a caller's credential. `None` for an unknown caller or a wrong
+    /// credential; the server tells the client nothing more.
+    fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated>;
+
+    /// Admits a command from an authenticated caller (section 3.6, steps 3
+    /// to 10; step 2's schema check is the server's). Returns a receipt only
+    /// once its record is durable.
+    fn command(
+        &self,
+        caller: &CallerName,
+        params: CommandParams,
+    ) -> Result<CommandResult, CommandRefusal>;
+}
+
+/// An unexpected failure, for the kernel's diagnostics. Carries no content
+/// and no credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    /// The failing stage, for example `connection_read`.
+    pub stage: &'static str,
+    /// A stable code, for example `line_too_long`.
+    pub code: &'static str,
+    /// The connection, numbered by the server; 0 for the listener.
+    pub connection: u64,
+    /// What went wrong.
+    pub detail: String,
+}
+
+/// Where diagnostics go.
+pub type DiagnosticSink = Arc<dyn Fn(Diagnostic) + Send + Sync>;
+
+/// The server's limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerConfig {
+    /// The longest line read, in bytes, not counting its `\n`.
+    pub max_line: usize,
+    /// How long a write to a client may block before the connection is
+    /// closed.
+    pub write_timeout: Duration,
+    /// How often a subscription's thread looks for an unsubscribe or a
+    /// closed connection while no events arrive.
+    pub poll: Duration,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            max_line: 4 * 1024 * 1024,
+            write_timeout: Duration::from_secs(30),
+            poll: Duration::from_millis(200),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Writer {
+    stream: Mutex<UnixStream>,
+}
+
+impl Writer {
+    fn send(&self, msg: &Value) -> io::Result<()> {
+        frame::write_line(&mut *lock(&self.stream), msg)
+    }
+}
+
+#[derive(Debug)]
+struct SubHandle {
+    stop: Arc<AtomicBool>,
+}
+
+/// A connection's revocation gate. [`Server::revoke_credential`] sets
+/// `revoked` first, then takes `running`'s write side, which waits for a
+/// request in progress. A request takes `running`'s read side and only then
+/// reads `revoked`, so a request that starts after a revocation began is
+/// refused, and one already running finishes before the revocation returns.
+#[derive(Debug, Default)]
+struct Gate {
+    revoked: AtomicBool,
+    running: RwLock<()>,
+}
+
+#[derive(Debug)]
+struct Conn {
+    /// A clone used to close the connection from outside its thread.
+    control: UnixStream,
+    writer: Arc<Writer>,
+    credential: Option<CredentialKey>,
+    /// The connection's revocation gate.
+    revoked: Arc<Gate>,
+    subs: HashMap<GeneralId, SubHandle>,
+    next_sub: u64,
+}
+
+struct Inner {
+    service: Arc<dyn Service>,
+    hub: Hub,
+    config: ServerConfig,
+    diag: DiagnosticSink,
+    path: Mutex<Option<PathBuf>>,
+    conns: Mutex<HashMap<u64, Conn>>,
+    next_conn: AtomicU64,
+    stopping: AtomicBool,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Inner {
+    fn report(&self, stage: &'static str, code: &'static str, connection: u64, detail: String) {
+        (self.diag)(Diagnostic {
+            stage,
+            code,
+            connection,
+            detail,
+        });
+    }
+
+    fn close_conn(&self, id: u64) {
+        if let Some(c) = lock(&self.conns).get(&id) {
+            close_stream(self, id, &c.control);
+        }
+    }
+}
+
+fn close_stream(inner: &Inner, id: u64, s: &UnixStream) {
+    if let Err(e) = s.shutdown(std::net::Shutdown::Both)
+        && e.kind() != io::ErrorKind::NotConnected
+    {
+        inner.report("connection_close", "shutdown_failed", id, e.to_string());
+    }
+}
+
+/// The transport's server. Dropping it does not stop it; call
+/// [`Server::shutdown`].
+#[derive(Clone)]
+pub struct Server {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server")
+            .field("path", &self.path())
+            .field("connections", &self.connection_count())
+            .finish()
+    }
+}
+
+impl Server {
+    /// Binds the socket at `path` and starts accepting. The path must not
+    /// exist: the daemon removes a stale socket once it holds its data
+    /// directory's lock. The socket is made readable and writable by its
+    /// owner only; the directory that holds it must be the owner's alone, so
+    /// that the moment between bind and that change exposes nothing.
+    pub fn bind(
+        path: &Path,
+        service: Arc<dyn Service>,
+        hub: Hub,
+        config: ServerConfig,
+        diag: DiagnosticSink,
+    ) -> io::Result<Self> {
+        let server = Self::new(service, hub, config, diag);
+        server.listen(path)?;
+        Ok(server)
+    }
+
+    /// A server that is not listening yet: [`Server::listen`] binds its
+    /// socket, and [`Server::attach`] serves a connected stream.
+    pub fn new(
+        service: Arc<dyn Service>,
+        hub: Hub,
+        config: ServerConfig,
+        diag: DiagnosticSink,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                service,
+                hub,
+                config,
+                diag,
+                path: Mutex::new(None),
+                conns: Mutex::new(HashMap::new()),
+                next_conn: AtomicU64::new(1),
+                stopping: AtomicBool::new(false),
+                threads: Mutex::new(Vec::new()),
+            }),
+        }
+    }
+
+    /// Binds the socket at `path` and starts accepting (see
+    /// [`Server::bind`]). A server listens on one socket.
+    pub fn listen(&self, path: &Path) -> io::Result<()> {
+        let mut slot = lock(&self.inner.path);
+        if slot.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "the server is already listening",
+            ));
+        }
+        let listener = UnixListener::bind(path)?;
+        // The accept loop polls; a listener that cannot be made non-blocking
+        // would accept nothing, so that fails here, where the caller can act.
+        let ready = listener
+            .set_nonblocking(true)
+            .and_then(|()| std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)));
+        if let Err(e) = ready {
+            if let Err(r) = std::fs::remove_file(path) {
+                self.inner
+                    .report("listen", "socket_remove_failed", 0, r.to_string());
+            }
+            return Err(e);
+        }
+        *slot = Some(path.to_owned());
+        drop(slot);
+        let acc = Arc::clone(&self.inner);
+        let t = thread::Builder::new()
+            .name("transport-accept".into())
+            .spawn(move || accept_loop(&acc, &listener))?;
+        lock(&self.inner.threads).push(t);
+        Ok(())
+    }
+
+    /// Serves one already connected stream, as if it had been accepted.
+    /// For a caller in the same process, and for tests where binding a
+    /// socket is not possible.
+    pub fn attach(&self, stream: UnixStream) -> io::Result<()> {
+        if self.inner.stopping.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "the server is shutting down",
+            ));
+        }
+        let id = self.inner.next_conn.fetch_add(1, Ordering::SeqCst);
+        start_conn(&self.inner, id, stream)
+    }
+
+    /// The socket's path, once listening.
+    pub fn path(&self) -> Option<PathBuf> {
+        lock(&self.inner.path).clone()
+    }
+
+    /// Open connections.
+    pub fn connection_count(&self) -> usize {
+        lock(&self.inner.conns).len()
+    }
+
+    /// Closes every connection that authenticated with `key`. Remove the
+    /// credential from the store first: authenticating and recording the
+    /// key happen under one lock, so a connection either authenticated
+    /// before (and is closed here) or is refused.
+    ///
+    /// When this returns, no request of those connections is running and
+    /// none can start: a request still buffered or queued on the socket is
+    /// refused `unauthenticated`, never handed to the service.
+    pub fn revoke_credential(&self, key: CredentialKey) {
+        let hit: Vec<(u64, Arc<Gate>, UnixStream)> = {
+            let conns = lock(&self.inner.conns);
+            conns
+                .iter()
+                .filter(|(_, c)| c.credential == Some(key))
+                .filter_map(|(id, c)| {
+                    // Refused from now on, before waiting for what runs.
+                    c.revoked.revoked.store(true, Ordering::SeqCst);
+                    match c.control.try_clone() {
+                        Ok(s) => Some((*id, Arc::clone(&c.revoked), s)),
+                        Err(e) => {
+                            // Still revoked below through the gate; only the
+                            // close is lost, and the next read ends it anyway.
+                            self.inner
+                                .report("revoke", "control_clone_failed", *id, e.to_string());
+                            None
+                        }
+                    }
+                })
+                .collect()
+        };
+        for (id, gate, control) in hit {
+            // Waits for a running request of this connection to finish.
+            drop(gate.running.write().unwrap_or_else(PoisonError::into_inner));
+            close_stream(&self.inner, id, &control);
+        }
+    }
+
+    /// Tells every authenticated connection `kernel.failing {storage}`
+    /// (section 3.10). An unauthenticated one learns nothing (step 1). The
+    /// kernel records nothing of it and exits next.
+    pub fn kernel_failing(&self) {
+        let msg = rpc::notification(
+            method::KERNEL_FAILING,
+            to_value(&KernelFailing {
+                reason: FailingReason::Storage,
+            }),
+        );
+        let writers: Vec<(u64, Arc<Writer>)> = lock(&self.inner.conns)
+            .iter()
+            .filter(|(_, c)| c.credential.is_some())
+            .map(|(id, c)| (*id, Arc::clone(&c.writer)))
+            .collect();
+        for (id, w) in writers {
+            if let Err(e) = w.send(&msg) {
+                self.inner
+                    .report("kernel_failing", "write_failed", id, e.to_string());
+            }
+        }
+    }
+
+    /// Stops accepting, waits up to `grace` for subscriptions to finish
+    /// (after the hub's own shutdown they end with `event.end {shutdown}`),
+    /// then closes every connection and removes the socket.
+    pub fn shutdown(&self, grace: Duration) {
+        if self.inner.stopping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // The accept loop polls `stopping`; nothing needs waking.
+        let path = self.path();
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline
+            && lock(&self.inner.conns).values().any(|c| !c.subs.is_empty())
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        for (id, c) in lock(&self.inner.conns).iter() {
+            close_stream(&self.inner, *id, &c.control);
+        }
+        let threads: Vec<_> = lock(&self.inner.threads).drain(..).collect();
+        for t in threads {
+            if t.join().is_err() {
+                self.inner
+                    .report("shutdown", "thread_panicked", 0, String::new());
+            }
+        }
+        if let Some(p) = &path
+            && let Err(e) = std::fs::remove_file(p)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            self.inner
+                .report("shutdown", "socket_remove_failed", 0, e.to_string());
+        }
+    }
+}
+
+fn to_value(v: &impl Serialize) -> Value {
+    serde_json::to_value(v).unwrap_or_else(|e| unreachable!("wire types encode: {e}"))
+}
+
+/// Accepts until the server stops. The listener does not block (`listen`
+/// made it so), so the loop
+/// sees `stopping` within one poll, whatever happened to the socket file.
+fn accept_loop(inner: &Arc<Inner>, listener: &UnixListener) {
+    while !inner.stopping.load(Ordering::SeqCst) {
+        let stream = match listener.accept() {
+            Ok((s, _)) => s,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(inner.config.poll);
+                continue;
+            }
+            Err(e) => {
+                inner.report("accept", "accept_failed", 0, e.to_string());
+                // A persistent error must not spin.
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+        // An accepted stream inherits nothing it needs from the listener;
+        // the connection's reads block.
+        if let Err(e) = stream.set_nonblocking(false) {
+            inner.report("accept", "blocking_failed", 0, e.to_string());
+            continue;
+        }
+        let id = inner.next_conn.fetch_add(1, Ordering::SeqCst);
+        if let Err(e) = start_conn(inner, id, stream) {
+            inner.report("accept", "connection_setup_failed", id, e.to_string());
+        }
+    }
+}
+
+fn start_conn(inner: &Arc<Inner>, id: u64, stream: UnixStream) -> io::Result<()> {
+    stream.set_write_timeout(Some(inner.config.write_timeout))?;
+    let control = stream.try_clone()?;
+    let writer = Arc::new(Writer {
+        stream: Mutex::new(stream.try_clone()?),
+    });
+    let revoked = Arc::new(Gate::default());
+    // Checked, registered and spawned under the connections lock: shutdown
+    // sets `stopping` and then closes every registered connection under the
+    // same lock, so a connection either is refused here or is closed there,
+    // and its thread is in `threads` before shutdown drains them.
+    let mut conns = lock(&inner.conns);
+    if inner.stopping.load(Ordering::SeqCst) {
+        drop(conns);
+        close_stream(inner, id, &control);
+        return Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "the server is shutting down",
+        ));
+    }
+    conns.insert(
+        id,
+        Conn {
+            control,
+            writer: Arc::clone(&writer),
+            credential: None,
+            revoked: Arc::clone(&revoked),
+            subs: HashMap::new(),
+            next_sub: 1,
+        },
+    );
+    let me = Arc::clone(inner);
+    let spawned = thread::Builder::new()
+        .name(format!("transport-conn-{id}"))
+        .spawn(move || {
+            run_conn(&me, id, stream, &writer, revoked);
+            end_conn(&me, id);
+        });
+    match spawned {
+        Ok(t) => {
+            let mut threads = lock(&inner.threads);
+            threads.retain(|t| !t.is_finished());
+            threads.push(t);
+            Ok(())
+        }
+        Err(e) => {
+            drop(conns);
+            end_conn(inner, id);
+            Err(e)
+        }
+    }
+}
+
+fn end_conn(inner: &Inner, id: u64) {
+    if let Some(c) = lock(&inner.conns).remove(&id) {
+        for s in c.subs.values() {
+            s.stop.store(true, Ordering::SeqCst);
+        }
+        close_stream(inner, id, &c.control);
+    }
+}
+
+/// Per-connection state on its own thread.
+struct Session {
+    id: u64,
+    caller: Option<CallerName>,
+    /// The connection's revocation gate (see [`Gate`]).
+    revoked: Arc<Gate>,
+}
+
+fn run_conn(
+    inner: &Arc<Inner>,
+    id: u64,
+    stream: UnixStream,
+    writer: &Arc<Writer>,
+    revoked: Arc<Gate>,
+) {
+    let mut reader = BufReader::new(stream);
+    let mut session = Session {
+        id,
+        caller: None,
+        revoked,
+    };
+    loop {
+        let line = match frame::read_line(&mut reader, inner.config.max_line) {
+            Ok(Line::Line(l)) => l,
+            Ok(Line::Closed) => return,
+            Ok(Line::TooLong) => {
+                inner.report(
+                    "connection_read",
+                    "line_too_long",
+                    id,
+                    format!("a line passed {} bytes; closing", inner.config.max_line),
+                );
+                return;
+            }
+            Err(e) => {
+                // A client that goes away mid-message is not a kernel fault,
+                // but it is reported: its command was never read.
+                inner.report("connection_read", "read_failed", id, e.to_string());
+                return;
+            }
+        };
+        let answer = match rpc::parse_request(&line) {
+            Err(BadRequest::Parse) => rpc::parse_error(),
+            Err(BadRequest::Invalid { id: rid, why }) => match session.caller {
+                None => caller_refusal(&rid, CallerRefusalCode::Unauthenticated),
+                Some(_) => command_refusal(
+                    &rid,
+                    CommandRefusal {
+                        code: CommandRefusalCode::Invalid,
+                        detail: Some(why.into()),
+                    },
+                ),
+            },
+            Ok(req) => match dispatch(inner, &mut session, writer, req) {
+                Some(a) => a,
+                // Already written (a subscription's result).
+                None => continue,
+            },
+        };
+        if let Err(e) = writer.send(&answer) {
+            inner.report("connection_write", "write_failed", id, e.to_string());
+            return;
+        }
+    }
+}
+
+fn caller_refusal(id: &RequestId, code: CallerRefusalCode) -> Value {
+    rpc::refusal(id, to_value(&CallerRefusal { code }))
+}
+
+fn command_refusal(id: &RequestId, r: CommandRefusal) -> Value {
+    rpc::refusal(id, to_value(&r))
+}
+
+fn read_refusal(id: &RequestId, r: ReadRefusal) -> Value {
+    rpc::refusal(id, to_value(&r))
+}
+
+fn invalid(detail: impl Into<String>) -> CommandRefusal {
+    CommandRefusal {
+        code: CommandRefusalCode::Invalid,
+        detail: Some(detail.into()),
+    }
+}
+
+/// The answer to one request, or `None` if it was already written.
+fn dispatch(
+    inner: &Arc<Inner>,
+    session: &mut Session,
+    writer: &Arc<Writer>,
+    req: Request,
+) -> Option<Value> {
+    let rid = &req.id;
+    if req.method == method::AUTHENTICATE {
+        return Some(authenticate(inner, session, req));
+    }
+    let Some(caller) = session.caller.clone() else {
+        // Step 1: nothing else is read before authenticating.
+        return Some(caller_refusal(rid, CallerRefusalCode::Unauthenticated));
+    };
+    // Held for the whole request: a revocation waits for it, and one that
+    // has happened refuses it, even if it was already buffered.
+    let gate = Arc::clone(&session.revoked);
+    let _running = gate.running.read().unwrap_or_else(PoisonError::into_inner);
+    if gate.revoked.load(Ordering::SeqCst) {
+        return Some(caller_refusal(rid, CallerRefusalCode::Unauthenticated));
+    }
+    Some(match req.method.as_str() {
+        method::COMMAND => {
+            let params: CommandParams = match serde_json::from_value(req.params) {
+                Ok(p) => p,
+                Err(e) => return Some(command_refusal(rid, invalid(e.to_string()))),
+            };
+            if let Err(why) = params.check() {
+                return Some(command_refusal(rid, invalid(why)));
+            }
+            match inner.service.command(&caller, params) {
+                Ok(result) => rpc::result(rid, to_value(&result)),
+                Err(r) => command_refusal(rid, r),
+            }
+        }
+        method::EVENT_READ => read(inner, session.id, &caller, rid, req.params),
+        method::EVENT_SUBSCRIBE => {
+            return subscribe(inner, session.id, &caller, writer, rid, req.params);
+        }
+        method::EVENT_UNSUBSCRIBE => {
+            let p: UnsubscribeParams = match serde_json::from_value(req.params) {
+                Ok(p) => p,
+                Err(e) => return Some(read_refusal(rid, ReadRefusal::invalid(e.to_string()))),
+            };
+            // An unknown or already ended subscription: nothing to do.
+            if let Some(c) = lock(&inner.conns).get_mut(&session.id)
+                && let Some(s) = c.subs.remove(&p.subscription)
+            {
+                s.stop.store(true, Ordering::SeqCst);
+            }
+            rpc::result(rid, to_value(&UnsubscribeResult {}))
+        }
+        other => command_refusal(rid, invalid(format!("unknown method {other:?}"))),
+    })
+}
+
+fn authenticate(inner: &Arc<Inner>, session: &mut Session, req: Request) -> Value {
+    let rid = &req.id;
+    if session.caller.is_some() {
+        return caller_refusal(rid, CallerRefusalCode::AlreadyAuthenticated);
+    }
+    let Ok(params) = serde_json::from_value::<AuthenticateParams>(req.params) else {
+        return caller_refusal(rid, CallerRefusalCode::Unauthenticated);
+    };
+    if !params.check() {
+        return caller_refusal(rid, CallerRefusalCode::Unauthenticated);
+    }
+    // Checked and recorded under one lock, so a revocation either sees this
+    // connection or happened before the check (Server::revoke_credential).
+    let mut conns = lock(&inner.conns);
+    let Some(ok) = inner
+        .service
+        .authenticate(&params.caller, &params.credential)
+    else {
+        drop(conns);
+        inner.report(
+            "authenticate",
+            "refused",
+            session.id,
+            format!("caller {} was refused", params.caller),
+        );
+        return caller_refusal(rid, CallerRefusalCode::Unauthenticated);
+    };
+    let Some(c) = conns.get_mut(&session.id) else {
+        // Closed meanwhile.
+        return caller_refusal(rid, CallerRefusalCode::Unauthenticated);
+    };
+    c.credential = Some(ok.credential);
+    drop(conns);
+    session.caller = Some(params.caller.clone());
+    rpc::result(
+        rid,
+        to_value(&AuthenticateResult {
+            caller: params.caller,
+            owner: ok.owner,
+            generation: ok.generation,
+        }),
+    )
+}
+
+fn read(inner: &Inner, conn: u64, caller: &CallerName, rid: &RequestId, params: Value) -> Value {
+    if let Err(why) = check_filter_json(&params) {
+        return read_refusal(rid, ReadRefusal::invalid(why));
+    }
+    let p: ReadParams = match serde_json::from_value(params) {
+        Ok(p) => p,
+        Err(e) => return read_refusal(rid, ReadRefusal::invalid(e.to_string())),
+    };
+    if let Err(why) = check_filter(&p.filter) {
+        return read_refusal(rid, ReadRefusal::invalid(why));
+    }
+    let limit = match p.limit {
+        None => None,
+        Some(0) => return read_refusal(rid, ReadRefusal::invalid("limit is at least 1")),
+        Some(n) => Some(usize::try_from(n).unwrap_or(usize::MAX)),
+    };
+    let req = ReadRequest {
+        after: p.after,
+        filter: p.filter.unwrap_or_else(Filter::all),
+        limit,
+    };
+    match inner.hub.read(&caller.reader(), &req) {
+        Ok(page) => rpc::result(
+            rid,
+            to_value(&ReadResult {
+                events: page.events,
+                next: page.next,
+                head: page.head,
+            }),
+        ),
+        Err(r) => {
+            if let mitzo_client_events::ReadRefusal::ReadFailed(e) = &r {
+                inner.report("event_read", "read_failed", conn, e.to_string());
+            }
+            read_refusal(rid, ReadRefusal::from_hub(&r))
+        }
+    }
+}
+
+fn subscribe(
+    inner: &Arc<Inner>,
+    conn: u64,
+    caller: &CallerName,
+    writer: &Arc<Writer>,
+    rid: &RequestId,
+    params: Value,
+) -> Option<Value> {
+    if let Err(why) = check_filter_json(&params) {
+        return Some(read_refusal(rid, ReadRefusal::invalid(why)));
+    }
+    let p: SubscribeParams = match serde_json::from_value(params) {
+        Ok(p) => p,
+        Err(e) => return Some(read_refusal(rid, ReadRefusal::invalid(e.to_string()))),
+    };
+    if let Err(why) = check_filter(&p.filter) {
+        return Some(read_refusal(rid, ReadRefusal::invalid(why)));
+    }
+    let req = SubscribeRequest {
+        after: p.after,
+        filter: p.filter.unwrap_or_else(Filter::all),
+    };
+    let sub = match inner.hub.subscribe(&caller.reader(), &req) {
+        Ok(s) => s,
+        Err(r) => {
+            if let mitzo_client_events::ReadRefusal::ReadFailed(e) = &r {
+                inner.report("event_subscribe", "read_failed", conn, e.to_string());
+            }
+            return Some(read_refusal(rid, ReadRefusal::from_hub(&r)));
+        }
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let sub_id = {
+        let mut conns = lock(&inner.conns);
+        // Gone: the connection closed meanwhile.
+        let c = conns.get_mut(&conn)?;
+        let n = c.next_sub;
+        c.next_sub += 1;
+        let sub_id: GeneralId = format!("sub-{n}")
+            .parse()
+            .unwrap_or_else(|e| unreachable!("sub-<n> is an id: {e}"));
+        c.subs.insert(
+            sub_id.clone(),
+            SubHandle {
+                stop: Arc::clone(&stop),
+            },
+        );
+        sub_id
+    };
+    // The result goes out before any batch: the thread starts after it.
+    let result = rpc::result(
+        rid,
+        to_value(&SubscribeResult {
+            subscription: sub_id.clone(),
+            head: sub.floor(),
+        }),
+    );
+    if let Err(e) = writer.send(&result) {
+        inner.report("connection_write", "write_failed", conn, e.to_string());
+        inner.close_conn(conn);
+        return None;
+    }
+    let me = Arc::clone(inner);
+    let w = Arc::clone(writer);
+    let spawned = thread::Builder::new()
+        .name(format!("transport-sub-{conn}"))
+        .spawn(move || run_subscription(&me, conn, &sub_id, sub, &stop, &w));
+    match spawned {
+        Ok(t) => {
+            let mut threads = lock(&inner.threads);
+            threads.retain(|t| !t.is_finished());
+            threads.push(t);
+        }
+        Err(e) => {
+            inner.report("event_subscribe", "thread_failed", conn, e.to_string());
+            inner.close_conn(conn);
+        }
+    }
+    None
+}
+
+fn run_subscription(
+    inner: &Inner,
+    conn: u64,
+    sub_id: &GeneralId,
+    mut sub: Subscription,
+    stop: &AtomicBool,
+    writer: &Writer,
+) {
+    let end = |reason: EndReason, resume_after| {
+        rpc::notification(
+            method::EVENT_END,
+            to_value(&EventEnd {
+                subscription: sub_id.clone(),
+                reason,
+                resume_after,
+            }),
+        )
+    };
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            // Unsubscribed, or the connection closed: dropping `sub` ends it.
+            break;
+        }
+        let msg = match sub.next(Some(inner.config.poll)) {
+            Ok(None) => continue,
+            Ok(Some(Delivery::Events(events))) => rpc::notification(
+                method::EVENT_BATCH,
+                to_value(&EventBatch {
+                    subscription: sub_id.clone(),
+                    events,
+                }),
+            ),
+            Ok(Some(Delivery::Dropped { resume_after })) => end(EndReason::Lagged, resume_after),
+            Ok(Some(Delivery::Closed {
+                reason,
+                resume_after,
+            })) => {
+                let reason = match reason {
+                    mitzo_client_events::CloseReason::Shutdown => EndReason::Shutdown,
+                    mitzo_client_events::CloseReason::RulesChanged => EndReason::RulesChanged,
+                };
+                end(reason, resume_after)
+            }
+            Err(e) => {
+                inner.report("event_subscribe", "read_failed", conn, e.to_string());
+                end(EndReason::ReadFailed, sub.cursor())
+            }
+        };
+        let last = msg["method"] == json!(method::EVENT_END);
+        if let Err(e) = writer.send(&msg) {
+            inner.report("connection_write", "write_failed", conn, e.to_string());
+            inner.close_conn(conn);
+            break;
+        }
+        if last {
+            break;
+        }
+    }
+    if let Some(c) = lock(&inner.conns).get_mut(&conn) {
+        c.subs.remove(sub_id);
+    }
+}
