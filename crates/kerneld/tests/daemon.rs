@@ -10,11 +10,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mitzo_client_events::{After, Cursor, HubConfig, LoggedEvent};
+use mitzo_client_events::{After, Cursor, HubConfig, LoggedEvent, Position};
 use mitzo_client_transport::ids::Digest;
 use mitzo_client_transport::wire::{
     Admitted, CallerName, Command, CommandParams, CommandResult, Mode, ReadParams, ReadRefusalCode,
-    SessionConfig,
+    SessionConfig, SubscribeParams,
 };
 use mitzo_client_transport::{Client, ClientError, ServerConfig};
 use mitzo_journal::FailStop;
@@ -659,20 +659,57 @@ fn store_rotate_is_local_and_needs_the_daemon_stopped() {
     assert_eq!(g, after);
 
     // Decision B: the current generation only. Its first event is the
-    // rotation, and a cursor from the earlier generation is refused rather
-    // than resumed at the rotation with the rest skipped unseen.
+    // rotation.
     let current = read_all(&c, After::Start);
     assert_eq!(
         types(&current).first().map(String::as_str),
         Some("store.rotated")
     );
-    assert!(current[0].position > old_head);
-    match c.read(&ReadParams {
-        after: Cursor::At(old_head).into(),
-        filter: None,
-        limit: None,
-    }) {
-        Err(ClientError::Read(r)) => assert_eq!(r.code, ReadRefusalCode::ReadFailed),
+    let rotated = current[0].position;
+    assert!(rotated > old_head);
+
+    // Decision E3, through the seam's first_cursor: the old generation's
+    // events are not held, so the earliest cursor served is the fallback
+    // just before `store.rotated`, after every event of the old
+    // generation's last step. From it the read goes on, with store.rotated
+    // first.
+    let first_cursor = Position::new(rotated.seq - 1, u32::MAX);
+    assert!(old_head < first_cursor);
+    let page = c
+        .read(&ReadParams {
+            after: Cursor::At(first_cursor).into(),
+            filter: None,
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(
+        types(&page.events).first().map(String::as_str),
+        Some("store.rotated")
+    );
+
+    // An earlier cursor is refused history_rotated with that first cursor,
+    // for a read and a subscription, rather than resumed at the rotation
+    // with the rest of the old generation skipped unseen.
+    let check = |r: Result<(), ClientError>| match r {
+        Err(ClientError::Read(r)) => {
+            assert_eq!(r.code, ReadRefusalCode::HistoryRotated);
+            assert_eq!(r.first_cursor, Some(first_cursor));
+        }
         other => panic!("an earlier generation's cursor: {other:?}"),
-    }
+    };
+    check(
+        c.read(&ReadParams {
+            after: Cursor::At(old_head).into(),
+            filter: None,
+            limit: None,
+        })
+        .map(|_| ()),
+    );
+    check(
+        c.subscribe(&SubscribeParams {
+            after: Cursor::At(old_head).into(),
+            filter: None,
+        })
+        .map(|_| ()),
+    );
 }

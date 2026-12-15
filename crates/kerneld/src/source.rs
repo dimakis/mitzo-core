@@ -4,17 +4,28 @@
 //!
 //! The events are held in memory, rebuilt at each start from the steps the
 //! kernel replays. Version 1 serves the current generation only (the seat's
-//! decision B): after a rotation nothing from before it is replayed, and a
-//! cursor from an earlier generation is refused. The wire has no
-//! `history_rotated` code yet (kernel note r21 proposes it), so the refusal
-//! is `read_failed`; the kernel's diagnostic has stage `history_rotated`
-//! and names the first cursor held. A client can read again from the start.
+//! decision B): after a rotation nothing from before it is replayed. The
+//! store reports the rotation through the seam's
+//! [`first_cursor`](EventSource::first_cursor) (seam rule 6; decision E3),
+//! and the hub refuses an earlier cursor `history_rotated` with that
+//! `first_cursor`, which the wire carries to the client.
+//!
+//! The old generation's last event position is not known here: its events
+//! are not replayed, and `store.rotated` records only the digest of its
+//! last record. So the first cursor is the seam's documented fallback,
+//! `(S - 1, u32::MAX)` where `store.rotated` is at step `S`. Sequence
+//! numbers run on across a rotation, so the old generation's last step is
+//! `S - 1` and each of its events is at or before that cursor. That loses
+//! nothing: a client whose cursor is inside step `S - 1` is refused, and
+//! reads again from the start, which begins at `store.rotated`.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mitzo_client_events::event::Event;
-use mitzo_client_events::{Cursor, EventSource, LoggedEvent, Principal, SessionId, SourceError};
+use mitzo_client_events::{
+    Cursor, EventSource, LoggedEvent, Position, Principal, SessionId, SourceError,
+};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -65,29 +76,12 @@ impl EventStore {
 
 impl EventSource for EventStore {
     fn read_after(&self, after: Cursor, limit: usize) -> Result<Vec<LoggedEvent>, SourceError> {
+        // A cursor before `first_cursor` does not reach here: the hub
+        // refuses it `history_rotated` first.
         let st = lock(&self.st);
-        let from = match after {
-            Cursor::Start => 0,
-            Cursor::At(p) => {
-                // Positions run on across a rotation, so a cursor before a
-                // rotated log's first event is from an earlier generation.
-                // Its events are not held: resuming at the rotation would
-                // skip them unseen, so the read is refused.
-                if let Some(first) = st.events.first()
-                    && matches!(first.event, Event::StoreRotated(_))
-                    && p < first.position
-                {
-                    return Err(SourceError {
-                        stage: "history_rotated",
-                        detail: format!(
-                            "cursor {p} is from an earlier log generation; the first cursor held is {}",
-                            first.position
-                        ),
-                    });
-                }
-                st.events.partition_point(|e| e.position <= p)
-            }
-        };
+        let from = st
+            .events
+            .partition_point(|e| Cursor::At(e.position) <= after);
         Ok(st.events[from..].iter().take(limit).cloned().collect())
     }
 
@@ -100,5 +94,17 @@ impl EventSource for EventStore {
 
     fn session_opened_by(&self, session: &SessionId) -> Option<Principal> {
         lock(&self.st).openers.get(session).cloned()
+    }
+
+    fn first_cursor(&self) -> Option<Position> {
+        let st = lock(&self.st);
+        let first = st.events.first()?;
+        if !matches!(first.event, Event::StoreRotated(_)) {
+            return None;
+        }
+        // A rotated generation follows one with at least one record, so
+        // `store.rotated` is never at step 0.
+        let seq = first.position.seq.checked_sub(1)?;
+        Some(Position::new(seq, u32::MAX))
     }
 }
