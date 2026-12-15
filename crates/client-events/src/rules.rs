@@ -22,9 +22,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::event::{Event, Group, Scope};
+use crate::event::{Event, Group, Scope, present};
 use crate::ids::{Name, Principal, SessionId};
 use crate::logged::LoggedEvent;
 
@@ -200,15 +201,38 @@ impl ReadRules {
 }
 
 /// What a reader asks for, on top of the read rules.
+///
+/// Decoding refuses what the schema's `filter` refuses: an unknown member, a
+/// `null` member, a session not in the session ID's form, and a group named
+/// twice.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
     /// Only this session's events. Installation events are then left out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub session: Option<SessionId>,
     /// Only these groups. Absent: every group the reader may read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "unique_groups",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub groups: Option<BTreeSet<Group>>,
+}
+
+/// A filter's `groups`: present, and with no group twice (`uniqueItems`).
+fn unique_groups<'de, D: Deserializer<'de>>(d: D) -> Result<Option<BTreeSet<Group>>, D::Error> {
+    let list = Vec::<Group>::deserialize(d)?;
+    let n = list.len();
+    let set: BTreeSet<Group> = list.into_iter().collect();
+    if set.len() != n {
+        return Err(D::Error::custom("filter.groups names a group twice"));
+    }
+    Ok(Some(set))
 }
 
 impl Filter {

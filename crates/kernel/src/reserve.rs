@@ -318,7 +318,7 @@ impl Ledger {
             // first of a day, are paid for when due, from free space (row
             // B1 refuses `capacity` if they cannot be); a count step R1
             // resumes is paid for by the start's share.
-            BudgetCount { resumed: true, .. } => Payer::Start,
+            BudgetCount { resumed: true, .. } | BudgetDayCount { .. } => Payer::Start,
             // Section 3.10: the carried records are written by the rotation
             // itself, into a new generation that must hold them; no
             // allowance pays for them.
@@ -491,6 +491,7 @@ mod tests {
             backend: "fake".into(),
             manifest: Digest::of(b"m"),
             launch: LaunchParams::default(),
+            launch_digest: LaunchParams::default().digest(),
             instructions: Digest::of(b"i"),
             opener: None,
             config: None,

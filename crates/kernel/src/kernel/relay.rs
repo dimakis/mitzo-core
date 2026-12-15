@@ -190,22 +190,21 @@ impl<S: Storage> Kernel<S> {
         };
         let day_s = day_string(day);
         let day_count = self.state.day_written + n;
-        let mut records = vec![Record::BudgetCount {
-            session: None,
+        // The day's count is kernel-internal (`budget.day_count`); each
+        // session's is its own `budget.count`, a client event.
+        let mut records = vec![Record::BudgetDayCount {
             day: day_s.clone(),
-            session_count: None,
             day_count,
             unit: Unit::Requests,
-            resumed: true,
         }];
         let mut sessions = BTreeMap::new();
         for s in self.state.sessions.values().filter(|s| !s.state.is_final()) {
             let count = s.count_written + n;
             sessions.insert(s.id, count);
             records.push(Record::BudgetCount {
-                session: Some(s.id),
+                session: s.id,
                 day: day_s.clone(),
-                session_count: Some(count),
+                session_count: count,
                 day_count,
                 unit: Unit::Requests,
                 resumed: true,
@@ -310,9 +309,9 @@ impl<S: Storage> Kernel<S> {
         }
         if count.is_multiple_of(n) || day_count.is_multiple_of(n) {
             records.push(Record::BudgetCount {
-                session: Some(session),
+                session,
                 day: day_string(day),
-                session_count: Some(count),
+                session_count: count,
                 day_count,
                 unit: Unit::Requests,
                 resumed: false,
