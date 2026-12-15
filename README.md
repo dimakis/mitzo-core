@@ -61,8 +61,9 @@ crates/
                       plans and the neutral command and event set shared by
                       the kernel, the adapters and the admission suites
   admission/          the launch manifest's admission suites 4 (mediation
-                      matrix) and 5 (full session), per harness kind,
-                      against a scripted stub model: `mitzo-admission`
+                      matrix), 5 (full session) and 6 (hostile
+                      surroundings), per harness kind, against a scripted
+                      stub model: `mitzo-admission`
   claude-driver/      the kernel's Claude Code driver: one worker per harness
                       instance, the kernel's harness actions and adapter
                       events to and from the admitted seam; never blocks the
