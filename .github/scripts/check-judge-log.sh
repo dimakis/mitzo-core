@@ -35,17 +35,18 @@ if [[ ! "$job" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
-# The log is published when the job completes; allow it a little time.
-for attempt_no in 1 2 3 4 5 6; do
+# The log is published when the job completes; allow it some time. The
+# endpoint redirects to a short-lived download URL, which gh follows.
+for attempt_no in $(seq 12); do
   if gh api "repos/$repo/actions/jobs/$job/logs" >"$work/log" 2>"$work/err" && [[ -s "$work/log" ]]; then
     break
   fi
-  if ((attempt_no == 6)); then
-    echo "::error::Could not download the log of job $job"
-    sed 's/^/  | /' "$work/err"
+  if ((attempt_no == 12)); then
+    # gh's message names the HTTP status; it holds no log content.
+    echo "::error::Could not download the log of job $job: $(head -c 300 "$work/err" | tr '\n' ' ')"
     exit 1
   fi
-  sleep 10
+  sleep 15
 done
 gh api --paginate "repos/$repo/check-runs/$job/annotations" \
   --jq '.[] | [.annotation_level, .title // "", .message] | join(" ")' >"$work/annotations"
