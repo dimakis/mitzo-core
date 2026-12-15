@@ -77,6 +77,8 @@ struct World {
     reveal_after: u32,
     /// A refusal the feed gives once, for a read after a cursor.
     refuse_cursor: Option<String>,
+    /// The most events one read examines, as the hub's `max_scan`.
+    scan_cap: Option<usize>,
 }
 
 impl World {
@@ -96,6 +98,7 @@ impl World {
             unseen: Vec::new(),
             reveal_after: 0,
             refuse_cursor: None,
+            scan_cap: None,
         };
         // The owner's own earlier turn: the session has a revision.
         let t = w.turn_id();
@@ -122,6 +125,25 @@ impl World {
             event,
         });
         self.seq
+    }
+
+    /// Another session's steps, which a filtered read examines and skips.
+    fn noise(&mut self, steps: u64) {
+        for r in 1..=steps {
+            self.seq += 1;
+            self.events.push(LoggedEvent {
+                position: Position::new(self.seq, 0),
+                epoch: 1,
+                at: 0,
+                session: Some(mitzo_client_events::SessionId::from_number(SESSION + 1)),
+                session_revision: Some(r),
+                command_id: None,
+                event: Event::TurnEnded(TurnEnded {
+                    turn: TurnId::from_bits(1),
+                    reason: TurnEndReason::Completed,
+                }),
+            });
+        }
     }
 
     fn started(&mut self, turn: TurnId, origin: Origin, command: Option<&str>) -> u64 {
@@ -287,18 +309,31 @@ impl StateFeed for FakeFeed {
             mitzo_client_events::After::Head => panic!("a step never reads from the head"),
         };
         let limit = usize::try_from(params.limit.unwrap_or(500)).expect("limit");
-        let events: Vec<_> = w
+        let session = params.filter.as_ref().and_then(|f| f.session.clone());
+        // As the hub does: examine at most `scan_cap` events after the
+        // cursor, return those of the filtered session, and put `next` past
+        // everything examined.
+        let scanned: Vec<_> = w
             .events
             .iter()
             .filter(|e| Cursor::At(e.position) > after)
-            .take(limit)
-            .cloned()
+            .take(w.scan_cap.unwrap_or(usize::MAX))
             .collect();
+        let mut events = Vec::new();
+        let mut next = after;
+        for e in scanned {
+            if events.len() == limit {
+                break;
+            }
+            next = Cursor::At(e.position);
+            if session.is_none() || e.session == session {
+                events.push(e.clone());
+            }
+        }
         let head = w
             .events
             .last()
             .map_or(Cursor::Start, |e| Cursor::At(e.position));
-        let next = events.last().map_or(after, |e| Cursor::At(e.position));
         Ok(ReadResult { events, next, head })
     }
 }
@@ -763,6 +798,29 @@ fn an_earlier_turn_that_answers_while_the_next_attempt_is_busy_is_used_not_repea
     assert_eq!(rig.turns(), 1, "no second turn for the same request");
     assert_eq!(rig.world.borrow().submits, 2);
     assert_eq!(rig.entry("extract these").state, State::Answered);
+}
+
+#[test]
+fn an_empty_page_below_the_head_is_read_on_from_at_once() {
+    let rig = Rig::new();
+    {
+        // Many of another session's events between two of this session's
+        // owner turns, and a feed that scans only ten events per read.
+        let mut w = rig.world.borrow_mut();
+        w.noise(25);
+        let t = w.turn_id();
+        w.started(t.clone(), Origin::Owner, None);
+        w.ended(t, TurnEndReason::Completed);
+        w.scan_cap = Some(10);
+    }
+    let out = rig.run("extract these").expect("a reply");
+    assert_eq!(out.attempt, 1);
+    assert_eq!(
+        rig.world.borrow().submits,
+        1,
+        "the first send named the current revision"
+    );
+    assert_eq!(rig.clock.now_ms(), 0, "no poll was slept on an empty page");
 }
 
 mod transport {

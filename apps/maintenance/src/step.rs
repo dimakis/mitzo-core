@@ -495,7 +495,7 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
             for e in &page.events {
                 note(&mut seen, e);
             }
-            let done = page.events.is_empty() || page.next == page.head;
+            let done = caught_up(seen.cursor, &page);
             seen.cursor = page.next;
             if done {
                 break;
@@ -541,9 +541,9 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
                     return Err(StepError::TurnNotFound { step });
                 }
             }
-            let caught_up = page.events.is_empty() || page.next == page.head;
+            let done = caught_up(cursor, &page);
             cursor = page.next;
-            if caught_up {
+            if done {
                 journal.set_seen(seen).map_err(JournalError::Io)?;
                 if self.clock.now_ms() >= deadline {
                     return Err(StepError::TimedOut);
@@ -552,6 +552,16 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
             }
         }
     }
+}
+
+/// Whether a read has reached the head. An empty page is not enough: the
+/// feed scans a bounded number of the installation's events per read, and
+/// returns an empty page with `next` below the head when none of them were
+/// this session's. Such a page is read on from at once. A page that made no
+/// progress at all is treated as caught up, so a feed that never advances
+/// cannot spin the step.
+fn caught_up(after: Cursor, page: &mitzo_client_transport::wire::ReadResult) -> bool {
+    page.next == page.head || (page.events.is_empty() && page.next <= after)
 }
 
 fn note(seen: &mut Seen, e: &LoggedEvent) {
