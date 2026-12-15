@@ -253,6 +253,9 @@ impl<S: Storage> Kernel<S> {
             launch: launch.clone(),
             launch_digest: launch.digest(),
             instructions: s.instructions,
+            // Row S8: a later instance; the owner's grants are the session's,
+            // recorded on instance 1 and by `session.served`.
+            serves: Vec::new(),
             opener: None,
             config: None,
             launched: Some(LaunchStart {

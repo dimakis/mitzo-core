@@ -63,9 +63,13 @@ fn kernel_commands() -> Vec<K> {
         write_roots: ["/w".to_owned()].into(),
     };
     let all = vec![
+        // `serves` (kernel note r21, section 3.5) is left empty, so it is not
+        // encoded: the client schema does not carry it yet (see
+        // `on_the_wire`).
         K::SessionOpen {
             config,
             opened_for: Some(op),
+            serves: Vec::new(),
         },
         K::SetMode {
             session: s,
@@ -167,20 +171,45 @@ fn on_the_wire(c: &K) -> bool {
         // r20 names no command for a rotation, and the kernel marks it a
         // question for r21, so the client wire does not carry it yet.
         K::Rotate {} => false,
+        // Kernel note r21's `session.serve` (section 3.5), with `serves` on
+        // `session.open`: the kernel admits them; the client schema adds them
+        // in its own reviewed change (schemas are a protected path).
+        K::Serve { .. } => false,
+        // Kernel note r21's all-sessions grant (section 3.5): kernel-only
+        // until the client schema adds `service.grant_all` and
+        // `service.revoke_all`.
+        K::GrantAll { .. } | K::RevokeAll { .. } => false,
     }
 }
 
 #[test]
 fn kernel_only_commands_are_not_on_the_wire() {
-    let k = serde_json::to_value(K::Rotate {}).unwrap();
-    let method = k["method"].as_str().unwrap();
-    assert!(!on_the_wire(&K::Rotate {}));
-    assert!(!Command::METHODS.contains(&method));
-    let cmd = schema("command.schema.json");
-    assert!(
-        defs(&cmd).get(method).is_none(),
-        "{method} is in the schema now: move it to on_the_wire's true arm"
-    );
+    let serve = K::Serve {
+        session: KSession(1),
+        name: mitzo_kernel::ids::ProviderName::new("x"),
+        deliver: true,
+        restart: false,
+    };
+    let grant_all = K::GrantAll {
+        name: mitzo_kernel::ids::ProviderName::new("x"),
+        deliver: true,
+        restart: false,
+        expires_at: 1,
+    };
+    let revoke_all = K::RevokeAll {
+        name: mitzo_kernel::ids::ProviderName::new("x"),
+    };
+    for c in [K::Rotate {}, serve, grant_all, revoke_all] {
+        let k = serde_json::to_value(&c).unwrap();
+        let method = k["method"].as_str().unwrap();
+        assert!(!on_the_wire(&c));
+        assert!(!Command::METHODS.contains(&method));
+        let cmd = schema("command.schema.json");
+        assert!(
+            defs(&cmd).get(method).is_none(),
+            "{method} is in the schema now: move it to on_the_wire's true arm"
+        );
+    }
 }
 
 /// The same commands in this crate's wire types.
