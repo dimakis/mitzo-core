@@ -17,10 +17,21 @@
 //! `remove` takes effect for the next connection and closes the connections
 //! that used it. A caller is `owner`, `service:<name>` or `provider:<name>`.
 //!
+//! `account` is the owner's local enrolment interface for model credentials
+//! (section 4.3): `enrol` reads the value from standard input and stores it
+//! under `DIR/accounts`, readable by the owner alone; a running daemon
+//! refreshes its view of that label (R6). Kinds are the relay's spellings:
+//! `anthropic-api-key`, `anthropic-oauth`, `openai-api-key`.
+//!
+//! With a `launcher` section in `kerneld.json` (macOS), `serve` runs real
+//! sessions: see `mitzo_kerneld::session`.
+//!
 //! `store rotate` rotates the log to a new generation (section 3.10). It runs
 //! with the daemon stopped, needs every session closed or abandoned, and is
 //! never on the client wire.
 
+use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -31,11 +42,16 @@ use mitzo_client_transport::ServerConfig;
 use mitzo_journal::FailStop;
 use mitzo_kernel::Config;
 use mitzo_kernel::ids::OwnerId;
+use mitzo_kernel::ports::Secret;
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::admin::{Rotated, rotate};
 use mitzo_kerneld::credentials::Store;
-use mitzo_kerneld::daemon::{Daemon, Diagnostic, EffectsFactory, Options, system_clock};
+use mitzo_kerneld::custodian::{AccountStore, Enrolment};
+use mitzo_kerneld::daemon::{
+    Daemon, Diagnostic, DiagnosticSink, EffectsFactory, Options, system_clock,
+};
 use mitzo_kerneld::nolauncher;
+use mitzo_kerneld::session::{self, LauncherSection};
 use serde::Deserialize;
 
 const USAGE: &str = "usage:
@@ -43,7 +59,10 @@ const USAGE: &str = "usage:
   mitzo-kerneld credential add CALLER --data-dir DIR
   mitzo-kerneld credential list --data-dir DIR
   mitzo-kerneld credential remove ID --data-dir DIR
-  mitzo-kerneld store rotate --data-dir DIR";
+  mitzo-kerneld store rotate --data-dir DIR
+  mitzo-kerneld account enrol LABEL --kind KIND [--models M1,M2] [--expiry MS] --data-dir DIR  (value on stdin)
+  mitzo-kerneld account list --data-dir DIR
+  mitzo-kerneld account remove LABEL --data-dir DIR";
 
 /// `DIR/kerneld.json`.
 #[derive(Debug, Deserialize)]
@@ -59,20 +78,25 @@ struct FileConfig {
     /// Section 4.3: the installation's time zone, minutes east of UTC.
     #[serde(default)]
     utc_offset_minutes: i32,
+    /// Real sessions (macOS): the launcher, the harness and the relay.
+    /// Absent: this daemon launches nothing and its self-test does not pass.
+    #[serde(default)]
+    launcher: Option<LauncherSection>,
 }
 
 fn default_budget_interval() -> u64 {
     100
 }
 
-fn kernel_config(f: FileConfig) -> Config {
+fn kernel_config(f: &FileConfig, accounts: BTreeSet<String>) -> Config {
     Config {
         owner: OwnerId::new(f.owner.clone()),
         capacity: f.capacity,
         reserve: ReserveConfig::default(),
-        // No launch manifest is admitted in this build (step I4 adds them).
+        // Admitted with the launcher, in `serve` (step I4).
         manifests: Default::default(),
-        accounts: Default::default(),
+        // R6: the start refreshes the kernel's view of every enrolled label.
+        accounts,
         services: Default::default(),
         max_id_draws: 8,
         max_served_names: 16,
@@ -116,22 +140,66 @@ fn data_dir(args: &[String]) -> Result<PathBuf, String> {
         .ok_or_else(|| "--data-dir needs a directory".into())
 }
 
-fn load_config(dir: &Path) -> Result<Config, String> {
+fn load_config(dir: &Path) -> Result<(Config, Option<LauncherSection>), String> {
     let path = dir.join("kerneld.json");
     let text = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let file: FileConfig =
         serde_json::from_slice(&text).map_err(|e| format!("kerneld.json: {e}"))?;
-    Ok(kernel_config(file))
+    let accounts = AccountStore::new(dir).labels().map_err(|e| e.to_string())?;
+    let kernel = kernel_config(&file, accounts);
+    Ok((kernel, file.launcher))
 }
 
-/// The effects of this build, for `serve` and `store rotate` alike.
-fn effects() -> EffectsFactory {
-    Box::new(nolauncher::effects)
+/// The effects of a daemon that launches nothing: `serve` without a
+/// launcher section, and `store rotate` always.
+fn no_effects() -> EffectsFactory {
+    Box::new(|_kernel| nolauncher::effects())
+}
+
+/// The effects for `serve`: with a launcher section, the `claude-code`
+/// manifest is admitted and sessions run contained.
+fn serve_effects(
+    dir: &Path,
+    kernel: &mut Config,
+    launcher: Option<LauncherSection>,
+    diag: DiagnosticSink,
+) -> Result<EffectsFactory, String> {
+    let Some(section) = launcher else {
+        return Ok(no_effects());
+    };
+    let prepared = session::prepare(&section, dir)?;
+    kernel
+        .manifests
+        .insert(session::HARNESS.to_owned(), prepared.manifest.clone());
+    launcher_effects(&section, prepared, dir, diag)
+}
+
+#[cfg(target_os = "macos")]
+fn launcher_effects(
+    section: &LauncherSection,
+    prepared: session::Prepared,
+    dir: &Path,
+    diag: DiagnosticSink,
+) -> Result<EffectsFactory, String> {
+    session::effects(section, prepared, dir, diag)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn launcher_effects(
+    _section: &LauncherSection,
+    _prepared: session::Prepared,
+    _dir: &Path,
+    _diag: DiagnosticSink,
+) -> Result<EffectsFactory, String> {
+    Err("the launcher section needs macOS containment, which this platform does not have".into())
 }
 
 fn serve(dir: PathBuf) -> Result<(), String> {
+    let (mut kernel, launcher) = load_config(&dir)?;
+    let diagnostics: DiagnosticSink = Arc::new(report);
+    let effects = serve_effects(&dir, &mut kernel, launcher, Arc::clone(&diagnostics))?;
     let opts = Options {
-        kernel: load_config(&dir)?,
+        kernel,
         data_dir: dir,
         hub: HubConfig::default(),
         server: ServerConfig::default(),
@@ -139,9 +207,9 @@ fn serve(dir: PathBuf) -> Result<(), String> {
         credential_poll: Duration::from_secs(2),
         latch: FailStop::process(),
         clock: system_clock(),
-        diagnostics: Arc::new(report),
+        diagnostics,
     };
-    let daemon = Daemon::start(opts, effects()).map_err(|e| e.to_string())?;
+    let daemon = Daemon::start(opts, effects).map_err(|e| e.to_string())?;
     eprintln!(
         "mitzo-kerneld: epoch {} on {}",
         daemon.report().epoch,
@@ -195,12 +263,90 @@ fn credential(args: &[String], dir: PathBuf) -> Result<(), String> {
     }
 }
 
+/// The longest credential value `account enrol` reads, with its line end.
+const VALUE_MAX: u64 = 8192;
+
+/// The value of `--NAME`, if given.
+fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    let at = args.iter().position(|a| a == name)?;
+    args.get(at + 1).map(String::as_str)
+}
+
+fn account(args: &[String], dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    let store = AccountStore::new(dir);
+    match args.first().map(String::as_str) {
+        Some("enrol") => {
+            let label = args
+                .get(1)
+                .filter(|a| !a.starts_with("--"))
+                .ok_or("account enrol LABEL --kind KIND")?;
+            let kind = flag(args, "--kind").ok_or("account enrol needs --kind")?;
+            let models = flag(args, "--models")
+                .map(|m| {
+                    m.split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let expiry_ms = flag(args, "--expiry")
+                .map(|e| e.parse::<u64>().map_err(|_| "--expiry is milliseconds"))
+                .transpose()?;
+            // The value comes from standard input only, never the command
+            // line, where other processes could read it.
+            // One byte past the bound is read, so a longer value is refused
+            // rather than cut short and enrolled.
+            let mut value = String::new();
+            std::io::stdin()
+                .take(VALUE_MAX + 1)
+                .read_to_string(&mut value)
+                .map_err(|e| format!("reading the value from standard input: {e}"))?;
+            if value.len() as u64 > VALUE_MAX {
+                return Err(format!(
+                    "the value on standard input is longer than {VALUE_MAX} bytes; nothing was enrolled"
+                ));
+            }
+            let value = value.strip_suffix('\n').unwrap_or(&value);
+            let value = value.strip_suffix('\r').unwrap_or(value);
+            let enrolment = Enrolment {
+                kind: kind.to_owned(),
+                models,
+                expiry_ms,
+                value: Secret::new(value),
+            };
+            store.enrol(label, &enrolment).map_err(|e| e.to_string())?;
+            println!("enrolled {label} ({kind})");
+            Ok(())
+        }
+        Some("list") => {
+            let now = (system_clock())();
+            for label in store.labels().map_err(|e| e.to_string())? {
+                match store.status(&label, now) {
+                    Ok(a) => println!("{label}\t{}\t{:?}", a.kind, a.state),
+                    Err(e) => println!("{label}\tunreadable: {e}"),
+                }
+            }
+            Ok(())
+        }
+        Some("remove") => {
+            let label = args.get(1).ok_or("account remove LABEL")?;
+            store.remove(label).map_err(|e| e.to_string())?;
+            println!("removed {label}");
+            Ok(())
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
 fn store(args: &[String], dir: &Path) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("rotate") => {
-            let cfg = load_config(dir)?;
+            let (cfg, _launcher) = load_config(dir)?;
             let now = (system_clock())();
-            match rotate(dir, cfg, effects(), FailStop::process(), now) {
+            match rotate(dir, cfg, no_effects(), FailStop::process(), now) {
                 Ok(Rotated::To(g)) => {
                     println!("rotated: the log is now generation {g}");
                     Ok(())
@@ -222,6 +368,7 @@ fn main() -> ExitCode {
         Some("serve") => data_dir(&args).and_then(serve),
         Some("credential") => data_dir(&args).and_then(|d| credential(&args[1..], d)),
         Some("store") => data_dir(&args).and_then(|d| store(&args[1..], &d)),
+        Some("account") => data_dir(&args).and_then(|d| account(&args[1..], &d)),
         _ => Err(USAGE.into()),
     };
     match result {

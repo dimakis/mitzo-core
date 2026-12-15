@@ -264,3 +264,52 @@ fn the_binary_keeps_its_record_and_answers_once_across_a_kill() {
     let caps = types(&all).iter().filter(|t| *t == "budget.cap").count();
     assert_eq!(caps, 1, "{:?}", types(&all));
 }
+
+/// `account enrol` with `input` on standard input.
+fn enrol(dir: &Path, label: &str, input: &[u8]) -> std::process::Output {
+    let mut child = Process::new(BIN)
+        .args(["account", "enrol", label, "--kind", "anthropic-api-key"])
+        .arg("--data-dir")
+        .arg(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary starts");
+    // The binary may stop reading at its bound; a broken pipe is fine.
+    let _written = child.stdin.take().expect("stdin").write_all(input);
+    child.wait_with_output().expect("the binary ends")
+}
+
+/// The owner's enrolment command: the value comes from standard input, a
+/// value over the bound is refused rather than cut short, and the list
+/// shows the label and kind, never the value.
+#[test]
+fn account_enrol_refuses_a_value_it_would_cut_short() {
+    let dir = data_dir();
+    let long = vec![b'k'; 8193];
+    let out = enrol(dir.path(), "long", &long);
+    assert!(!out.status.success(), "a cut value was enrolled");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("longer than"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!dir.path().join("accounts").join("long.json").exists());
+
+    let value = "mitzo-process-test-credential-value";
+    let out = enrol(dir.path(), "work", format!("{value}\n").as_bytes());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let list = Process::new(BIN)
+        .args(["account", "list", "--data-dir"])
+        .arg(dir.path())
+        .output()
+        .expect("the binary runs");
+    let text = String::from_utf8_lossy(&list.stdout);
+    assert!(text.contains("work\tanthropic-api-key\tUsable"), "{text}");
+    assert!(!text.contains(value), "{text}");
+}

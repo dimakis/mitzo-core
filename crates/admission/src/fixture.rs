@@ -48,6 +48,11 @@ pub enum Isolation {
 /// Files to plant before the launch, by session directory.
 pub type Planting = Vec<(FileRoot, PathBuf, String)>;
 
+/// A change to a launch plan, applied wherever the fixture plans the launch.
+/// Only positive controls use one (for example a control that loads the
+/// setting sources the real plan turns off), and their evidence says so.
+pub type PlanEdit = Arc<dyn Fn(&mut LaunchPlan) + Send + Sync>;
+
 /// A stopped instance to continue.
 #[derive(Clone, Debug)]
 pub struct Resume {
@@ -92,6 +97,10 @@ pub struct Instance {
     /// harness.
     pub log: ScriptLog,
     pub contained: bool,
+    /// The stand-in credential the plan was given, so a check can show it
+    /// appears nowhere it should not (suite 6: in no announcement). Never
+    /// printed: `Instance`'s `Debug` leaves it out.
+    pub stand_in: String,
     report: Arc<Mutex<Option<SessionReport>>>,
     plumbing: Option<Plumbing>,
 }
@@ -244,16 +253,31 @@ impl Fixture {
         planting: Planting,
         resume: Option<Resume>,
     ) -> Result<Instance, String> {
+        self.launch_edited(name, script, planting, resume, None)
+    }
+
+    /// [`launch`](Self::launch), with the plan changed by `edit` first.
+    pub fn launch_edited(
+        &self,
+        name: &str,
+        script: ModelScript,
+        planting: Planting,
+        resume: Option<Resume>,
+        edit: Option<PlanEdit>,
+    ) -> Result<Instance, String> {
         let api = self.harness.descriptor().model_api;
         let (responder, log) = script_responder(api, script)?;
         match &self.isolation {
             Isolation::Profile { gate } => {
-                self.launch_contained(name, gate, responder, log, planting, resume)
+                self.launch_contained(name, gate, responder, log, planting, resume, edit)
             }
-            Isolation::Unsandboxed => self.launch_plain(name, responder, log, planting, resume),
+            Isolation::Unsandboxed => {
+                self.launch_plain(name, responder, log, planting, resume, edit)
+            }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch_contained(
         &self,
         name: &str,
@@ -262,6 +286,7 @@ impl Fixture {
         log: ScriptLog,
         planting: Planting,
         resume: Option<Resume>,
+        edit: Option<PlanEdit>,
     ) -> Result<Instance, String> {
         let root = std::fs::canonicalize(&self.work_root).map_err(|e| format!("work root: {e}"))?;
         // The plan's argv may not depend on the relay or the directories:
@@ -272,7 +297,10 @@ impl Fixture {
             base_url: "http://127.0.0.1:0".into(),
             stand_in: "placeholder".into(),
         };
-        let first = self.plan_for(guess, placeholder, resume.as_ref())?;
+        let mut first = self.plan_for(guess, placeholder, resume.as_ref())?;
+        if let Some(e) = &edit {
+            e(&mut first);
+        }
         let roots = self.harness.roots(&self.program);
         let mut spec = SessionSpec::new(
             name,
@@ -287,7 +315,8 @@ impl Fixture {
         spec.read_roots.extend(roots.read);
         spec.ready_timeout = Duration::from_secs(20);
 
-        let shared: Arc<Mutex<Option<(LaunchPlan, SessionDirs)>>> = Arc::new(Mutex::new(None));
+        let shared: Arc<Mutex<Option<(LaunchPlan, SessionDirs, String)>>> =
+            Arc::new(Mutex::new(None));
         let fixture_plan = {
             let shared = shared.clone();
             let this = FixtureView {
@@ -298,6 +327,7 @@ impl Fixture {
                 ),
             };
             let argv = first.argv.clone();
+            let edit = edit.clone();
             let setup: ClientSetup = Box::new(move |a: &RelayAccess| {
                 let dirs = SessionDirs {
                     config: this.harness.config_dir(&a.home),
@@ -311,11 +341,14 @@ impl Fixture {
                     base_url: a.base_url.clone(),
                     stand_in: a.stand_in.clone(),
                 };
-                let plan = match &resume {
+                let mut plan = match &resume {
                     None => this.harness.plan(&inputs),
                     Some(r) => this.harness.resume_plan(&inputs, &r.saved),
                 }
                 .map_err(|e| format!("plan: {e}"))?;
+                if let Some(e) = &edit {
+                    e(&mut plan);
+                }
                 if plan.argv != argv {
                     return Err(
                         "the plan's arguments depend on the relay or the directories".into(),
@@ -340,7 +373,7 @@ impl Fixture {
                     }
                 }
                 if let Ok(mut s) = shared.lock() {
-                    *s = Some((plan, dirs));
+                    *s = Some((plan, dirs, a.stand_in.clone()));
                 }
                 Ok(env)
             });
@@ -358,7 +391,7 @@ impl Fixture {
                 ));
             }
         };
-        let Some((plan, dirs)) = shared.lock().ok().and_then(|mut s| s.take()) else {
+        let Some((plan, dirs, stand_in)) = shared.lock().ok().and_then(|mut s| s.take()) else {
             drop(live.end());
             return Err("the launch ran without its plan".into());
         };
@@ -378,6 +411,7 @@ impl Fixture {
             dirs,
             log,
             contained: true,
+            stand_in,
             report,
             plumbing: None,
         })
@@ -390,6 +424,7 @@ impl Fixture {
         log: ScriptLog,
         planting: Planting,
         resume: Option<Resume>,
+        edit: Option<PlanEdit>,
     ) -> Result<Instance, String> {
         let root = std::fs::canonicalize(&self.work_root).map_err(|e| format!("work root: {e}"))?;
         let run = root.join(name);
@@ -406,7 +441,11 @@ impl Fixture {
             base_url: format!("http://127.0.0.1:{}", plumbing.relay_port()),
             stand_in: plumbing.stand_in().expose().to_string(),
         };
-        let plan = self.plan_for(dirs.clone(), relay, resume.as_ref())?;
+        let stand_in = relay.stand_in.clone();
+        let mut plan = self.plan_for(dirs.clone(), relay, resume.as_ref())?;
+        if let Some(e) = &edit {
+            e(&mut plan);
+        }
         prepare_dirs(&*self.harness, &dirs, &plan, &planting, resume.as_ref())?;
         let mut cmd = Command::new(&plan.argv[0]);
         cmd.args(&plan.argv[1..])
@@ -434,6 +473,7 @@ impl Fixture {
             dirs,
             log,
             contained: false,
+            stand_in,
             report: Arc::new(Mutex::new(None)),
             plumbing: Some(plumbing),
         })
