@@ -594,6 +594,8 @@ impl Inner {
         let (home, work, tmp) = (dir.join("home"), dir.join("work"), dir.join("tmp"));
         let mut read_roots = vec![dir.clone()];
         read_roots.extend(self.cfg.program.read_roots.iter().cloned());
+        // The profile requires every write root to be readable as well.
+        read_roots.extend(launch.write_roots.iter().cloned());
         let profile = AgentProfile {
             tag: format!("mitzo-{name}"),
             executables: vec![PathBuf::from(&self.cfg.program.argv[0])],
