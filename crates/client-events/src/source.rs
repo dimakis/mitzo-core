@@ -59,11 +59,21 @@ pub trait EventSource: Send + Sync {
     /// the session is not known.
     fn session_opened_by(&self, session: &SessionId) -> Option<Principal>;
 
-    /// After a rotation, the earliest cursor this source serves: the old
-    /// generation's last record, just before `store.rotated` (kernel note
+    /// After a rotation, the earliest cursor this source serves (kernel note
     /// revision 21, sections 3.10 and 3.12; decision E3). `read_after` from
     /// it returns `store.rotated` first. `None` while the log has never been
     /// rotated, which is the default.
+    ///
+    /// The hub refuses a cursor strictly before it. So it should be the
+    /// position of the old generation's last event: then a client that had
+    /// read everything is served. A source that does not know that
+    /// position may return a later one that is still before
+    /// `store.rotated`, such as `(S - 1, u32::MAX)` where `store.rotated` is
+    /// `(S, 0)`. That loses nothing, but refuses a client that had read
+    /// everything, which then reads current state. It must never return an
+    /// earlier position, nor compare by step alone: a client part-way
+    /// through the old generation's last step would then be served and
+    /// silently miss the rest of it.
     fn first_cursor(&self) -> Option<Position> {
         None
     }

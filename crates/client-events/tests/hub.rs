@@ -375,6 +375,72 @@ fn a_log_never_rotated_serves_from_start() {
     assert_eq!(read_all(&hub, &Reader::Owner, Filter::all()), src.all());
 }
 
+/// A source that knows only where `store.rotated` is, `(S, 0)`, and not the
+/// index of the old generation's last event, reports `(S - 1, u32::MAX)`.
+struct StepBoundary(Arc<FakeSource>);
+
+impl EventSource for StepBoundary {
+    fn read_after(&self, after: Cursor, limit: usize) -> Result<Vec<LoggedEvent>, SourceError> {
+        self.0.read_after(after, limit)
+    }
+    fn head(&self) -> Cursor {
+        self.0.head()
+    }
+    fn session_opened_by(&self, session: &SessionId) -> Option<Principal> {
+        self.0.session_opened_by(session)
+    }
+    fn first_cursor(&self) -> Option<Position> {
+        self.0.first_cursor()?;
+        let rotated = self.0.all()[0].position;
+        Some(Position::new(rotated.seq - 1, u32::MAX))
+    }
+}
+
+/// The fallback for a source that cannot name the old generation's last
+/// event: nothing is ever skipped, at the price of refusing a client that
+/// had read everything.
+#[test]
+fn a_step_boundary_first_cursor_loses_nothing() {
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    seed(&src, &hub);
+    // The old generation's last step holds two events.
+    let last_step = src
+        .commit(&hub, vec![i(kernel_started(1)), i(kernel_started(1))])
+        .unwrap();
+    drop(hub);
+    let rotated = src.rotate(digest(7));
+    let hub = Hub::new(
+        Arc::new(StepBoundary(src.clone())),
+        ReadRules::default(),
+        HubConfig::default(),
+    );
+    let first_cursor = Position::new(rotated.position.seq - 1, u32::MAX);
+    let read = |after: After| {
+        hub.read(
+            &Reader::Owner,
+            &ReadRequest {
+                after,
+                filter: Filter::all(),
+                limit: None,
+            },
+        )
+    };
+    // Part-way through the last step: refused, never served short.
+    // Having read all of it: also refused, which costs a state read only.
+    for e in &last_step {
+        assert_eq!(
+            read(After::Cursor(e.position)).unwrap_err(),
+            ReadRefusal::HistoryRotated { first_cursor }
+        );
+    }
+    // Resuming after first_cursor gives store.rotated, and start begins there.
+    assert_eq!(
+        read(After::Cursor(first_cursor)).unwrap().events,
+        vec![rotated.clone()]
+    );
+    assert_eq!(read(After::Start).unwrap().events, vec![rotated]);
+}
+
 #[test]
 fn a_failing_source_is_reported_not_hidden() {
     let (src, hub) = setup(ReadRules::default(), HubConfig::default());
