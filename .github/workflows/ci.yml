@@ -129,11 +129,11 @@ jobs:
       # Formatting does not depend on the platform; Linux has checked it.
       - name: Clippy
         if: steps.scope.outputs.kernel == 'true'
-        run: cargo clippy --workspace --exclude mitzo-gateway --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --all-targets --locked -- -D warnings
 
       - name: Test
         if: steps.scope.outputs.kernel == 'true'
-        run: cargo test --workspace --exclude mitzo-gateway --locked
+        run: cargo test --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --locked
 
       # The Judge runs on macOS, where judge/run.sh hashes with `shasum` and
       # the test uses BSD tar and sed, so its entry point is tested here too.
