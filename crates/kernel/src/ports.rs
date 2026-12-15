@@ -8,6 +8,7 @@
 //! | Port | Who implements it | Rows |
 //! |---|---|---|
 //! | [`Backend`] | the macOS backend (containment and relay launch); [`fake`](crate::fake) in tests | S1 to S11, R1 |
+//! | [`Custodian`] | the enrolment interface (section 4.3); [`fake`](crate::fake) in tests | S1, S3, S8; step 7's account checks |
 //! | [`StepObserver`] | the event interface (section 3.12) | every durable step |
 //! | [`Transport`] | the harness adapter and provider connections | the send gate (section 3.9) |
 //!
@@ -86,12 +87,32 @@ pub trait Backend {
     /// S3); the completed launch handshake arrives as
     /// [`HarnessEvent::Ready`] through
     /// [`Kernel::harness`](crate::Kernel::harness) (row S2).
-    fn launch(&mut self, session: SessionId, instance: InstanceNo, params: &LaunchParams);
+    ///
+    /// `credentials` (revision 21, section 4.3) are the blocks the custodian
+    /// issued for this launch, one for each profile the relay serves, each
+    /// already recorded durably as `relay.credential_issued`. The backend
+    /// writes them, unchanged, to the relay's enrolment frame and writes
+    /// the values nowhere else.
+    fn launch(
+        &mut self,
+        session: SessionId,
+        instance: InstanceNo,
+        params: &LaunchParams,
+        credentials: &[CredentialBlock],
+    );
 
     /// Rows S3, S4 and S7, after `session.stopping` is durable: stop the
     /// relay answering, then end the session by containment. The backend
     /// answers later through
     /// [`Kernel::containment_returned`](crate::Kernel::containment_returned).
+    ///
+    /// **It must answer for every instance it is asked to stop**, including
+    /// one whose [`launch`](Backend::launch) was never called: row S3 with
+    /// `credential_unavailable` (revision 21, section 4.3) stops an instance
+    /// that was reserved and never launched. Containment that finds nothing
+    /// of the launch answers [`ContainOutcome::Quiesced`]. The session stays
+    /// `stopping`, and its reservation is held, until the answer arrives:
+    /// the kernel releases the reservation only at row S5.
     fn stop(&mut self, session: SessionId, instance: InstanceNo);
 
     /// Step R1: end a launch recorded under an earlier epoch and report
@@ -546,13 +567,166 @@ impl Manifest {
     }
 }
 
-/// An enrolled model account, as the open's checks see it.
+/// An enrolled credential's state, as the custodian reports it (section
+/// 4.3, `account.status`; section 3.12's closed list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountState {
+    /// Enrolled and usable.
+    Usable,
+    /// Enrolled, and its expiry has passed.
+    Expired,
+    /// Enrolled, and its upstream refused it.
+    Refused,
+    /// No credential is enrolled under the label.
+    NotEnrolled,
+}
+
+/// One label's entry in the kernel's view of the custodian (section 4.3,
+/// `account.status {label}`): never the secret. The open's account checks
+/// (step 7) read this view; the launch's
+/// [`issue`](Custodian::issue) is the authority (R6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
-    /// Its kind (for example `anthropic-api`).
+    /// Its kind (for example `anthropic-api`). Empty when not enrolled.
     pub kind: String,
-    /// Its credential has expired.
-    pub expired: bool,
+    /// Its state.
+    pub state: AccountState,
+    /// When it expires, in the kernel's milliseconds, if it does.
+    pub expiry: Option<u64>,
+    /// The models the custodian says it allows. Informational: shown by the
+    /// accounts read (section 3.12). Step 7 checks the model against the
+    /// manifest's list for the account's kind, as section 3.5 names it.
+    pub models: BTreeSet<String>,
+}
+
+impl Account {
+    /// A usable account of `kind` that never expires and lists no models.
+    pub fn usable(kind: &str) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            state: AccountState::Usable,
+            expiry: None,
+            models: BTreeSet::new(),
+        }
+    }
+
+    /// The answer for a label with nothing enrolled.
+    pub fn not_enrolled() -> Self {
+        Self {
+            kind: String::new(),
+            state: AccountState::NotEnrolled,
+            expiry: None,
+            models: BTreeSet::new(),
+        }
+    }
+
+    /// Whether its credential has expired at `now`: reported expired, or
+    /// its expiry has passed.
+    pub fn expired_at(&self, now: u64) -> bool {
+        self.state == AccountState::Expired || self.expiry.is_some_and(|e| e <= now)
+    }
+}
+
+/// A profile a relay serves, each taking at most one block of the
+/// enrolment frame (section 4.3, "The enrolment frame, second version").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialProfile {
+    /// The model account the session runs under.
+    Model,
+    /// The session's GitHub App installation token (section 4.7). No launch
+    /// asks for it until the network profiles are built.
+    Github,
+}
+
+/// Section 4.3, `credential.issue {label, profile, session, launch, scope}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueRequest {
+    /// The enrolled credential, by its label.
+    pub label: String,
+    /// The profile the block is for.
+    pub profile: CredentialProfile,
+    /// The session.
+    pub session: SessionId,
+    /// The launch.
+    pub instance: InstanceNo,
+    /// Empty for a model profile; for `github-app-token`, the grant's
+    /// repositories and permissions.
+    pub scope: BTreeSet<String>,
+}
+
+/// The secret a block carries. It has no `Debug`, `Display` or `Serialize`
+/// that shows it: the kernel passes it to the backend and writes it nowhere
+/// (section 4.3).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    /// Wrap a value.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The value, for the backend to write to the relay's pipe.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(<redacted>)")
+    }
+}
+
+/// One block of the enrolment frame, as the custodian issued it: the kind,
+/// the expiry, declared metadata and the value (section 4.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialBlock {
+    /// The profile it is for.
+    pub profile: CredentialProfile,
+    /// The credential's kind.
+    pub kind: String,
+    /// When it expires, in the kernel's milliseconds, if it does.
+    pub expiry: Option<u64>,
+    /// Declared metadata.
+    pub metadata: std::collections::BTreeMap<String, String>,
+    /// The value.
+    pub value: Secret,
+}
+
+/// Why the custodian issued nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueError {
+    /// It refused, with a reason from row B3's list.
+    Refused(crate::record::UpstreamReason),
+    /// It could not be asked, or did not answer. The text is a diagnostic.
+    Unavailable(String),
+}
+
+/// The custodian could not be asked for an account's status. The text is a
+/// diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusError(pub String);
+
+/// Whatever holds the owner's enrolled credentials outside every session
+/// (section 4.3, "The custodian" and "The enrolment interface"): on macOS
+/// the Keychain, read by the kernel or by a signed helper, over a local
+/// channel only the owner's operating-system account can open. In version 1
+/// the only host that asks it is the kernel.
+pub trait Custodian {
+    /// `account.status {label}`: the label's kind, state, expiry and allowed
+    /// models, never the secret. A label with nothing enrolled is answered
+    /// [`Account::not_enrolled`]; a custodian that cannot be asked answers
+    /// an error, which the kernel reports and never mistakes for "not
+    /// enrolled".
+    fn status(&mut self, label: &str) -> Result<Account, StatusError>;
+
+    /// `credential.issue`: one block of the enrolment frame. The custodian
+    /// checks, itself, that the label is enrolled, unexpired and of a kind
+    /// the profile accepts.
+    fn issue(&mut self, request: &IssueRequest) -> Result<CredentialBlock, IssueError>;
 }
 
 /// Why a random source gave nothing.
@@ -590,5 +764,36 @@ impl RandomSource for OsRandom {
         let mut b = [0u8; 16];
         self.0.fill(&mut b).map_err(|_| RandomUnavailable)?;
         Ok(b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_never_shows_its_value_when_formatted() {
+        let block = CredentialBlock {
+            profile: CredentialProfile::Model,
+            kind: "anthropic-api".into(),
+            expiry: None,
+            metadata: Default::default(),
+            value: Secret::new("not-to-be-shown"),
+        };
+        let shown = format!("{block:?} {block:#?}");
+        assert!(!shown.contains("not-to-be-shown"), "{shown}");
+        assert!(shown.contains("<redacted>"));
+    }
+
+    #[test]
+    fn an_account_is_expired_by_its_state_or_by_its_expiry() {
+        let mut a = Account::usable("k");
+        assert!(!a.expired_at(5));
+        a.expiry = Some(5);
+        assert!(a.expired_at(5));
+        assert!(!a.expired_at(4));
+        a.expiry = None;
+        a.state = AccountState::Expired;
+        assert!(a.expired_at(0));
     }
 }
