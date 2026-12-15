@@ -112,12 +112,15 @@ impl ClientFiles {
         if path.starts_with("/api/") {
             return StatusCode::NOT_FOUND.into_response();
         }
+        // A loaded file is served as itself. A missing built asset is 404,
+        // never the page in its place. Anything else is a client route
+        // (whatever its last segment looks like) and gets the page.
         let (key, file) = match self.files.get_key_value(path) {
-            Some((k, f)) if path != "/index.html" => (k.as_str(), f),
-            _ if path == "/" || !path.rsplit('/').next().unwrap_or("").contains('.') => {
-                ("/index.html", &self.files["/index.html"])
+            Some((k, f)) => (k.as_str(), f),
+            None if path.starts_with("/assets/") => {
+                return StatusCode::NOT_FOUND.into_response();
             }
-            _ => return StatusCode::NOT_FOUND.into_response(),
+            None => ("/index.html", &self.files["/index.html"]),
         };
         let mut r = if method == Method::HEAD {
             Response::new(Body::empty())
@@ -196,8 +199,17 @@ mod tests {
                 "js".into()
             )
         );
-        // A client route gets the page.
-        for route in ["/", "/sign-in", "/chat/7"] {
+        // The page itself, and any client route (a dot in its last segment
+        // included), get the page. A path that climbs out of the directory
+        // names no file: at most it is a client route, never a file read.
+        for route in [
+            "/",
+            "/index.html",
+            "/sign-in",
+            "/chat/7",
+            "/chat/v1.2",
+            "/../Cargo.toml",
+        ] {
             let (s, ct, body) = get(&files, route).await;
             assert_eq!(
                 (s, body.as_str()),
@@ -206,13 +218,8 @@ mod tests {
             );
             assert!(ct.starts_with("text/html"));
         }
-        // A missing file is missing; a path out of the directory names nothing.
-        for missing in [
-            "/missing.js",
-            "/../Cargo.toml",
-            "/assets/../../x.js",
-            "/api/nope",
-        ] {
+        // A missing built asset, and the API, are never the page.
+        for missing in ["/assets/missing.js", "/assets/../../x.js", "/api/nope"] {
             assert_eq!(
                 get(&files, missing).await.0,
                 StatusCode::NOT_FOUND,

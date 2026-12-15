@@ -1,5 +1,6 @@
 import { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { Link, Navigate, useLocation } from 'react-router-dom';
+import { describeRefusal } from '../data/refusals';
 import { useSession } from '../data/store';
 
 /** The Mitzo wordmark, linking home. */
@@ -29,6 +30,19 @@ export function RequireSignIn({ children }: { children: ReactNode }) {
     if (auth.state === 'checking') void check();
   }, [auth.state, check]);
   if (auth.state === 'checking') return <Status>Opening Mitzo…</Status>;
+  if (auth.state === 'unavailable') {
+    const { text, next } = describeRefusal(auth.reason);
+    return (
+      <div className="auth-status" role="alert">
+        <p>
+          {text} {next}
+        </p>
+        <button type="button" className="btn-primary" onClick={() => void check()}>
+          Try again
+        </button>
+      </div>
+    );
+  }
   if (auth.state === 'signed_out') {
     const returnTo = location.pathname + location.search;
     return <Navigate to={`/sign-in?returnTo=${encodeURIComponent(returnTo)}`} replace />;
