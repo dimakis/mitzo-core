@@ -265,7 +265,10 @@ pub enum Opener {
 /// The backend's launch parameters, as it rendered them (section 2). On
 /// macOS: the profile's digest and parameters, the relay's port and the boot
 /// identity. The kernel records them and never interprets them, except the
-/// reservation, which it keeps quarantined (section 3.5).
+/// reservation, which it keeps quarantined (section 3.5), and the session's
+/// working directory ([`LaunchParams::WORK_DIR`]), which its policy treats as
+/// a write root (section 4: the write roots are the workspace and the
+/// session's own directories).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchParams {
     /// The backend's named parameters.
@@ -279,6 +282,20 @@ pub struct LaunchParams {
 }
 
 impl LaunchParams {
+    /// The named parameter a backend sets to the session's working
+    /// directory, the workspace its sandbox lets it write, resolved.
+    pub const WORK_DIR: &'static str = "work_dir";
+
+    /// The session's working directory, if the backend named one that the
+    /// policy can compare paths with ([`crate::policy::write_root_valid`]).
+    /// One that is not is ignored: it widens nothing.
+    pub fn work_dir(&self) -> Option<&str> {
+        self.values
+            .get(Self::WORK_DIR)
+            .map(String::as_str)
+            .filter(|d| crate::policy::write_root_valid(d))
+    }
+
     /// Revision 21 (I2): `launch_digest`, the SHA-256 of these parameters
     /// in the manifest digest's canonical encoding: fields in a fixed order
     /// and maps sorted, serialised as JSON.
