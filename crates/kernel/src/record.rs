@@ -418,6 +418,11 @@ pub enum Record {
         /// Revision 21 (I2): the SHA-256 of `launch`, in the manifest
         /// digest's canonical encoding. A service reads only this, because
         /// the parameters name the relay port and the boot identity.
+        ///
+        /// Required, with no default and no step-version bump
+        /// (CEN-5746CB7A389B): the kernel has not shipped, so no log
+        /// written before revision 21 exists to be read. Once version 1
+        /// ships, a change like this needs a default or a new step version.
         launch_digest: Digest,
         /// The session instructions' digest.
         instructions: Digest,

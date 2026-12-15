@@ -159,6 +159,26 @@ fn a_proposal_records_its_class_and_the_digest_of_its_arguments_alone() {
 }
 
 #[test]
+fn launch_digest_pins_the_canonical_encoding() {
+    // CEN-06F293580A67: a service compares this digest, so its encoding is
+    // a contract. A field added, reordered or serialised differently fails
+    // here, against hard-coded bytes and their SHA-256.
+    let launch = mitzo_kernel::record::LaunchParams {
+        values: [("profile".to_owned(), "p".to_owned())].into(),
+        reservation: Some("40000".into()),
+        marker_dir: Some("markers/1".into()),
+    };
+    assert_eq!(
+        String::from_utf8(serde_json::to_vec(&launch).unwrap()).unwrap(),
+        r#"{"values":{"profile":"p"},"reservation":"40000","marker_dir":"markers/1"}"#
+    );
+    assert_eq!(
+        serde_json::to_value(launch.digest()).unwrap(),
+        json!("ae6ff37d1d89064f5cc0d2c84b900f0f34c89e87d51e3c8cd20acf17d611b852")
+    );
+}
+
+#[test]
 fn session_opening_carries_the_digest_of_its_launch_parameters() {
     // Revision 21 (I2): `launch_digest` is the SHA-256 of the launch
     // parameters in the manifest digest's canonical encoding, on the first
