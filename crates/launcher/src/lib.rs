@@ -8,14 +8,14 @@
 //!
 //! | Kernel call | What the launcher does |
 //! |---|---|
-//! | `self_test` (step R1) | Rebinds the quarantined relay ports; runs containment's recovery over its launch journal, once; runs the **real** containment self-test; admits the containment instance with its proof. A failed self-test is reported failed, and nothing launches. |
+//! | `self_test` (step R1) | Rebinds the quarantined relay ports; runs the **real** containment self-test; only if it passes, runs containment's recovery over its launch journal (once) and admits the containment instance with its proof. A failed self-test is reported failed: nothing launches and nothing is ended by membership (R0). |
 //! | `reserve` (rows S1, S8) | Reserves a relay port outside the quarantine (held listening, so nothing else can take it) and makes the session's directories. Refused unless admitted. |
 //! | `launch` | On a worker thread: starts the session's relay on the reserved listener, then the gated launch of the configured program. Reports [`Reporter::launched`] with the program's standard input and output, or [`Reporter::launch_failed`]. |
-//! | `stop` (rows S3, S4, S7) | On a worker thread: stops the relay answering, holds its port bound and not listening, ends the session by containment, and reports [`Reporter::contained`]. Answers for every instance, launched or not. |
+//! | `stop` (rows S3, S4, S7) | On a worker thread: stops the relay answering, holds its port bound and not listening, ends the session by containment, and reports [`Reporter::contained`]. Answers for every instance: one not running here (never launched, failed, an earlier end not quiesced, the owner's retry) is answered from containment's launch journal, and an unfinished one is ended again by membership. Never quiesced without a record or a clean scan. |
 //! | `recover` (step R1) | Answers from containment's recovery report for that launch. |
 //! | `cleanup` (row S5) | Removes the launch's markers. |
 //! | `release` (row S5) | Releases the relay port. |
-//! | `kill_all` (fail-stop) | Ends every running session by containment and shuts every relay, synchronously, reporting nothing. |
+//! | `kill_all` (fail-stop) | Ends every running session by containment and shuts every relay, then waits, within bounds, for launches still starting and ends under way; reports nothing. |
 //!
 //! ## Reports never run on the caller's thread
 //!
@@ -29,7 +29,9 @@
 //! ## Layout
 //!
 //! Under [`LauncherConfig::root`], which must be the kernel's alone and sit
-//! outside every session root:
+//! outside every session root. A launcher holds an exclusive lock on
+//! `launcher.lock` there for its life, taken before it opens the journal, so
+//! two launchers never share a root:
 //!
 //! ```text
 //! journal/launches.jsonl     containment's launch journal (protected)
@@ -119,6 +121,9 @@ pub struct LauncherConfig {
     pub ready_timeout: Duration,
     /// Bytes of each launch's standard error kept in its log.
     pub stderr_limit: u64,
+    /// Bounds on ending a launch (stops, recovery, `kill_all`). The
+    /// start-up self-test keeps containment's default bounds.
+    pub end_policy: mitzo_containment::terminate::EndPolicy,
 }
 
 impl std::fmt::Debug for LauncherConfig {

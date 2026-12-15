@@ -34,6 +34,7 @@ mod mac {
     use std::time::{Duration, Instant, SystemTime};
 
     use mitzo_containment::macos::self_is_sandboxed;
+    use mitzo_containment::terminate::EndPolicy;
     use mitzo_kernel::ids::{InstanceNo, SessionId};
     use mitzo_kernel::ports::{Backend, ContainOutcome};
     use mitzo_launcher::{
@@ -214,6 +215,16 @@ mod mac {
     }
 
     fn rig(root: &Path, gate: &Path, helper: &[&str], relay_fails: bool) -> Result<Rig, String> {
+        rig_with(root, gate, helper, relay_fails, EndPolicy::default())
+    }
+
+    fn rig_with(
+        root: &Path,
+        gate: &Path,
+        helper: &[&str],
+        relay_fails: bool,
+        end_policy: EndPolicy,
+    ) -> Result<Rig, String> {
         let stub =
             Arc::new(StubUpstream::start(messages_responder(REPLY)).map_err(|e| e.to_string())?);
         let upstream = stub.upstream().map_err(|e| e.to_string())?;
@@ -254,6 +265,7 @@ mod mac {
             relay,
             ready_timeout: Duration::from_secs(10),
             stderr_limit: 1 << 16,
+            end_policy,
         };
         let (tx, reports) = mpsc::channel();
         let collect = Arc::new(Collect {
@@ -323,7 +335,50 @@ mod mac {
             return Err("reserved before the self-test passed".into());
         }
         r.self_test()?;
+        if rig(root, gate, &["echo"], false).is_ok() {
+            return Err("a second launcher opened a root another one holds".into());
+        }
         Ok(format!("kind {}", r.launcher.kind()))
+    }
+
+    /// An end that is not quiesced is answered unavailable, and so is the
+    /// owner's retry (row S7): a launch the launcher no longer tracks is
+    /// ended again from its journal, never answered quiesced unseen.
+    fn retry(root: &Path, gate: &Path) -> Outcome {
+        // No end can show quiescence: it never reaches enough clean scans.
+        let never = EndPolicy {
+            deadline: Duration::from_millis(500),
+            clean_scans_required: u32::MAX,
+            sweep_deadline: Duration::ZERO,
+            ..EndPolicy::default()
+        };
+        let mut r = rig_with(root, gate, &["hang"], false, never)?;
+        r.self_test()?;
+        let params = r.launcher.reserve(S, I, &[]).map_err(|e| e.0)?;
+        r.launcher.launch(S, I, &params);
+        let io = match r.next()? {
+            Report::Launched(_, _, io) => io,
+            other => return Err(format!("expected launched, got {other:?}")),
+        };
+        let mut line = String::new();
+        BufReader::new(io.stdout)
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        let mut outcomes = Vec::new();
+        for _ in 0..2 {
+            r.launcher.stop(S, I);
+            match r.next()? {
+                Report::Contained(_, _, o @ ContainOutcome::Unavailable(_)) => outcomes.push(o),
+                other => return Err(format!("expected unavailable, got {other:?}")),
+            }
+        }
+        // A launch that never ran is still quiesced at once.
+        r.launcher.stop(S, InstanceNo(7));
+        match r.next()? {
+            Report::Contained(_, _, ContainOutcome::Quiesced) => {}
+            other => return Err(format!("never launched: expected quiesced, got {other:?}")),
+        }
+        Ok(format!("end and retry: {outcomes:?}"))
     }
 
     /// Open, talk, stop: the program runs contained, reaches only its relay,
@@ -498,6 +553,7 @@ mod mac {
             ("a contained session through its relay", session),
             ("never-launched and failed launches", failures),
             ("recovery ends a crashed launcher's session", recovery),
+            ("a retry after an unavailable end is not quiesced", retry),
         ];
         let mut failed = 0;
         for (i, (name, f)) in rows.iter().enumerate() {

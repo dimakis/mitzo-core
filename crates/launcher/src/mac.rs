@@ -7,21 +7,22 @@ use std::net::TcpListener;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use mitzo_containment::journal::{FileJournal, JournalError, JournalRecord, LaunchJournal};
+use mitzo_containment::journal::{
+    EndRecord, FileJournal, JournalError, JournalRecord, LaunchJournal,
+};
 use mitzo_containment::macos::{
     ApplyMode, Containment, LaunchRequest, MacHost, SelfTestConfig, Session, StdioSpec, self_test,
-    wait_own_child,
 };
-use mitzo_containment::markers::MarkerStore;
+use mitzo_containment::markers::{FileId, MarkerPair, MarkerStore};
 use mitzo_containment::ports::{RelayPorts, reservation};
 use mitzo_containment::profile::AgentProfile;
 use mitzo_containment::recovery::{RecoveryAction, recover};
 use mitzo_containment::session::SessionId as LaunchId;
-use mitzo_containment::terminate::{EndOutcome, EndPolicy};
+use mitzo_containment::terminate::{EndOutcome, EndPolicy, terminate};
 use mitzo_kernel::ids::{InstanceNo, SessionId};
 use mitzo_kernel::ports::{Backend, BackendError, ContainOutcome, SelfTestReport};
 use mitzo_kernel::record::LaunchParams;
@@ -78,7 +79,6 @@ struct Live {
     containment: Arc<Contained>,
     relay: RelayHandle,
     reservation: Option<String>,
-    pid: i32,
 }
 
 /// What the launcher knows of one launch.
@@ -88,10 +88,17 @@ enum Slot {
     Launching { stop: bool },
     /// The program runs.
     Running(Box<Live>),
-    /// The launch failed; this is what its clean-up showed.
-    Failed(ContainOutcome),
     /// A worker is ending it.
     Stopping,
+}
+
+/// The newest lifecycle of one launch in containment's journal.
+#[derive(Default)]
+struct Lifecycle {
+    /// The intent's marker paths and identities.
+    intent: Option<(PathBuf, FileId, PathBuf, FileId)>,
+    /// Its recorded end.
+    ended: Option<EndRecord>,
 }
 
 /// Containment's recovery over the launch journal, run once per start.
@@ -107,8 +114,11 @@ struct Inner {
     dirs: Dirs,
     journal: SerialJournal,
     mode: ApplyMode,
-    policy: EndPolicy,
     reporter: Arc<dyn Reporter>,
+    /// The exclusive lock on the root, held for the launcher's life.
+    _root_lock: fs::File,
+    /// Told whenever a launch's slot changes, for `kill_all`'s wait.
+    changed: Condvar,
     access: Arc<dyn AccessLog>,
     /// Set once the self-test passed and the instance was admitted.
     containment: Mutex<Option<Arc<Contained>>>,
@@ -191,6 +201,11 @@ impl Launcher {
             *r = resolve("read root", r)?;
         }
         cfg.gate = resolve("gate", &cfg.gate)?;
+        // The profile's exposure checks compare paths lexically, so the
+        // records are compared in the same canonical form as every root.
+        for r in cfg.records.iter_mut() {
+            *r = resolve("record", r)?;
+        }
 
         private_dir(&cfg.root)?;
         let root = resolve("root", &cfg.root)?;
@@ -201,6 +216,25 @@ impl Launcher {
             sessions: root.join("sessions"),
             root,
         };
+        // One launcher per root: before the journal is opened (which may
+        // truncate a torn record) and long before recovery ends anything.
+        let root_lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(dirs.root.join("launcher.lock"))
+            .map_err(|e| ConfigError::Io("root lock", e))?;
+        match root_lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(ConfigError::Invalid(format!(
+                    "another launcher holds {}",
+                    dirs.root.display()
+                )));
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(ConfigError::Io("root lock", e)),
+        }
         for d in [&dirs.journal, &dirs.markers, &dirs.logs, &dirs.sessions] {
             private_dir(d)?;
         }
@@ -214,8 +248,9 @@ impl Launcher {
                 dirs,
                 journal: SerialJournal(Arc::new(Mutex::new(journal))),
                 mode: ApplyMode::SandboxExec,
-                policy: EndPolicy::default(),
                 reporter,
+                _root_lock: root_lock,
+                changed: Condvar::new(),
                 access: Arc::new(access),
                 containment: Mutex::new(None),
                 ports: Mutex::new(RelayPorts::new()),
@@ -279,8 +314,13 @@ impl Inner {
         let run = MarkerStore::open(&self.dirs.markers)
             .map_err(|e| format!("marker root: {e:?}"))
             .and_then(|markers| {
-                recover(&MacHost::new(), &self.journal, &markers, &self.policy)
-                    .map_err(|e| format!("{e:?}"))
+                recover(
+                    &MacHost::new(),
+                    &self.journal,
+                    &markers,
+                    &self.cfg.end_policy,
+                )
+                .map_err(|e| format!("{e:?}"))
             });
         *slot = Some(match run {
             Ok(report) => {
@@ -327,17 +367,91 @@ impl Inner {
         if let Some(r) = &live.reservation {
             self.hold(session, r);
         }
-        // Reap the program if it has exited, so it is not left a zombie.
-        let _status = wait_own_child(live.pid, Duration::ZERO);
-        let outcome = match live.containment.end(live.session) {
+        // Containment reaps its own child: a reap here could take a reused
+        // PID belonging to another launch's gate.
+        match live.containment.end(live.session) {
             Ok(o) => end_outcome(&o),
             Err(e) => {
                 self.diagnose("contain", "end_not_recorded", Some(session), e.error);
                 end_outcome(&e.outcome)
             }
+        }
+    }
+
+    /// A launch's worker is done with it: forget its slot and wake
+    /// `kill_all`.
+    fn settle(&self, key: (SessionId, InstanceNo)) {
+        lock(&self.launches).remove(&key);
+        self.changed.notify_all();
+    }
+
+    /// Ends a launch that is not running here, from containment's journal:
+    /// a launch with no intent never spawned anything, and one whose
+    /// newest lifecycle is recorded quiesced is gone. Anything else (an
+    /// earlier end that was not quiesced, a failed launch's unfinished
+    /// clean-up, a launch recovery could not show gone) is ended again by
+    /// membership, and its end recorded. Never answers quiesced without a
+    /// record or a clean scan that shows it.
+    fn end_recorded(&self, session: SessionId, instance: InstanceNo) -> ContainOutcome {
+        let name = launch_name(session, instance);
+        let id = match LaunchId::new(name.clone()) {
+            Ok(id) => id,
+            Err(e) => return ContainOutcome::MembershipUnknown(format!("launch name: {e:?}")),
         };
-        let _status = wait_own_child(live.pid, Duration::ZERO);
-        outcome
+        let records = match self.journal.load() {
+            Ok(r) => r,
+            Err(e) => {
+                return ContainOutcome::MembershipUnknown(format!("launch journal: {e:?}"));
+            }
+        };
+        let mut life = Lifecycle::default();
+        for r in records.into_iter().filter(|r| r.session() == &id) {
+            match r {
+                JournalRecord::Intent { allow, deny, .. } => {
+                    life = Lifecycle {
+                        intent: Some((allow.0, allow.1, deny.0, deny.1)),
+                        ended: None,
+                    };
+                }
+                JournalRecord::Ended { outcome, .. } => life.ended = Some(outcome),
+                _ => {}
+            }
+        }
+        let Some((allow, allow_id, deny, deny_id)) = life.intent else {
+            return ContainOutcome::Quiesced;
+        };
+        if life.ended == Some(EndRecord::Quiesced) {
+            return ContainOutcome::Quiesced;
+        }
+        // R0: only a membership check the self-test showed works may end it.
+        if lock(&self.containment).is_none() {
+            return ContainOutcome::MembershipUnknown(
+                "the self-test has not passed: membership is not used to end anything".into(),
+            );
+        }
+        let pair = match MarkerPair::from_parts(allow, allow_id, deny, deny_id) {
+            Ok(p) => p,
+            Err(e) => {
+                return ContainOutcome::MembershipUnknown(format!("marker record unusable: {e:?}"));
+            }
+        };
+        let outcome = terminate(&MacHost::new(), &pair, None, &self.cfg.end_policy);
+        let rec = match &outcome {
+            EndOutcome::Quiesced(_) => EndRecord::Quiesced,
+            EndOutcome::Unavailable(u) => EndRecord::Unavailable(format!("{:?}", u.reason)),
+        };
+        if let Err(e) = self.journal.record(&JournalRecord::Ended {
+            session: id,
+            outcome: rec,
+        }) {
+            self.diagnose(
+                "contain",
+                "end_not_recorded",
+                Some(session),
+                format!("{e:?}"),
+            );
+        }
+        end_outcome(&outcome)
     }
 
     /// The gated launch, on a worker thread.
@@ -360,7 +474,7 @@ impl Inner {
                 drop(launches);
                 drop(io);
                 let outcome = self.end(session, live);
-                lock(&self.launches).remove(&key);
+                self.settle(key);
                 if !killed {
                     self.reporter.contained(session, instance, outcome);
                 }
@@ -368,19 +482,25 @@ impl Inner {
             Ok((live, io)) => {
                 launches.insert(key, Slot::Running(Box::new(live)));
                 drop(launches);
+                self.changed.notify_all();
                 self.reporter.launched(session, instance, io);
             }
             Err((detail, outcome)) => {
-                if stop || killed {
-                    launches.remove(&key);
-                } else {
-                    launches.insert(key, Slot::Failed(outcome.clone()));
-                }
+                // Nothing is kept: a later stop asks the launch journal,
+                // which holds what the clean-up recorded.
+                launches.remove(&key);
                 drop(launches);
+                self.changed.notify_all();
                 self.diagnose("launch", "launch_failed", Some(session), detail.clone());
                 if !killed {
                     self.reporter.launch_failed(session, instance, detail);
                     if stop {
+                        // The stop arrived during the launch; answer it from
+                        // the journal like any stop of a launch not running.
+                        let outcome = match outcome {
+                            ContainOutcome::Quiesced => self.end_recorded(session, instance),
+                            other => other,
+                        };
                         self.reporter.contained(session, instance, outcome);
                     }
                 }
@@ -512,7 +632,6 @@ impl Inner {
                         containment,
                         relay,
                         reservation: res.clone(),
-                        pid,
                     },
                     SessionIo {
                         stdin: in_w,
@@ -594,9 +713,6 @@ impl Backend for Launcher {
         // The quarantine is bound again first, so no session's relay can be
         // given a port an abandoned process may still dial.
         let unbound = lock(&inner.ports).rebind(quarantined);
-        // Recovery ends whatever an earlier start left, before any launch.
-        inner.recover_once();
-
         let nanos = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -606,7 +722,9 @@ impl Backend for Launcher {
             work_dir: work_dir.clone(),
             gate: inner.cfg.gate.clone(),
             mode: inner.mode,
-            policy: inner.policy.clone(),
+            // The self-test's own bounds: it proves membership works, and
+            // does not take an end policy tuned for sessions.
+            policy: EndPolicy::default(),
         });
         if let Err(e) = fs::remove_dir_all(&work_dir)
             && e.kind() != io::ErrorKind::NotFound
@@ -622,11 +740,16 @@ impl Backend for Launcher {
                 .collect();
             inner.diagnose("self_test", "self_test_failed", None, failed.join("; "));
             *lock(&inner.containment) = None;
+            // R0: nothing is ended by a membership check that has not been
+            // shown to work, so recovery does not run.
             return SelfTestReport {
                 passed: false,
                 unbound,
             };
         };
+        // Step R1: the self-test passed, so recovery ends by membership
+        // whatever an earlier start left, before any launch.
+        inner.recover_once();
         let mut admitted = lock(&inner.containment);
         if admitted.is_none() {
             let markers = match MarkerStore::open(&inner.dirs.markers) {
@@ -647,7 +770,7 @@ impl Backend for Launcher {
                 inner.cfg.gate.clone(),
                 records,
                 inner.mode,
-                inner.policy.clone(),
+                inner.cfg.end_policy.clone(),
             );
             if let Err(e) = c.admit(proof) {
                 inner.diagnose("self_test", "admission_refused", None, e.to_string());
@@ -741,25 +864,26 @@ impl Backend for Launcher {
                 let worker = Arc::clone(inner);
                 inner.worker("launcher-stop", session, move || {
                     let outcome = worker.end(session, *live);
-                    lock(&worker.launches).remove(&key);
+                    worker.settle(key);
                     if !worker.killed.load(Ordering::SeqCst) {
                         worker.reporter.contained(session, instance, outcome);
                     }
                 });
             }
-            Some(Slot::Failed(outcome)) => {
-                drop(launches);
-                let reporter = Arc::clone(&inner.reporter);
-                inner.worker("launcher-stop", session, move || {
-                    reporter.contained(session, instance, outcome);
-                });
-            }
             None => {
-                // Never launched: containment has nothing of it.
+                // Not running here: never launched, a failed launch, an
+                // earlier end that was not quiesced (the owner's retry), or a
+                // launch recovery could not show gone. The launch journal
+                // decides; an unfinished launch is ended again by membership.
+                launches.insert(key, Slot::Stopping);
                 drop(launches);
-                let reporter = Arc::clone(&inner.reporter);
+                let worker = Arc::clone(inner);
                 inner.worker("launcher-stop", session, move || {
-                    reporter.contained(session, instance, ContainOutcome::Quiesced);
+                    let outcome = worker.end_recorded(session, instance);
+                    worker.settle(key);
+                    if !worker.killed.load(Ordering::SeqCst) {
+                        worker.reporter.contained(session, instance, outcome);
+                    }
                 });
             }
         }
@@ -771,7 +895,6 @@ impl Backend for Launcher {
         instance: InstanceNo,
         _params: &LaunchParams,
     ) -> ContainOutcome {
-        self.inner.recover_once();
         match &*lock(&self.inner.recovery) {
             Some(Recovered::Report(outcomes)) => outcomes
                 .get(&launch_name(session, instance))
@@ -782,7 +905,11 @@ impl Backend for Launcher {
             Some(Recovered::Failed(why)) => {
                 ContainOutcome::MembershipUnknown(format!("containment recovery failed: {why}"))
             }
-            None => ContainOutcome::MembershipUnknown("containment recovery did not run".into()),
+            // R0: a membership check that has not been shown to work is
+            // never used to end anything.
+            None => ContainOutcome::MembershipUnknown(
+                "containment recovery has not run: the self-test has not passed".into(),
+            ),
         }
     }
 
@@ -791,7 +918,13 @@ impl Backend for Launcher {
             .map_err(|e| BackendError(format!("launch name: {e:?}")))?;
         MarkerStore::open(&self.inner.dirs.markers)
             .and_then(|m| m.remove(&id))
-            .map_err(|e| BackendError(format!("markers: {e:?}")))
+            .map_err(|e| BackendError(format!("markers: {e:?}")))?;
+        // Closes the lifecycle in containment's journal; a repeat after
+        // containment's own removal is harmless.
+        self.inner
+            .journal
+            .record(&JournalRecord::MarkersRemoved { session: id })
+            .map_err(|e| BackendError(format!("launch journal: {e:?}")))
     }
 
     fn release(&mut self, params: &LaunchParams) {
@@ -818,16 +951,45 @@ impl Backend for Launcher {
                 })
                 .collect()
         };
-        for ((session, _), live) in running {
-            let outcome = inner.end(session, *live);
+        for (key, live) in running {
+            let outcome = inner.end(key.0, *live);
+            inner.settle(key);
             if outcome != ContainOutcome::Quiesced {
                 inner.diagnose(
                     "kill_all",
                     "not_quiesced",
-                    Some(session),
+                    Some(key.0),
                     format!("{outcome:?}"),
                 );
             }
+        }
+        // Launches still starting, and ends already under way, finish on
+        // their workers: the killed flag makes a launch worker end what it
+        // started. Wait for them, within their own bounds.
+        let bound = inner.cfg.ready_timeout
+            + inner.cfg.end_policy.deadline
+            + inner.cfg.end_policy.sweep_deadline
+            + Duration::from_secs(10);
+        let deadline = Instant::now() + bound;
+        let mut launches = lock(&inner.launches);
+        while !launches.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                let keys: Vec<String> = launches.keys().map(|(s, i)| launch_name(*s, *i)).collect();
+                drop(launches);
+                inner.diagnose(
+                    "kill_all",
+                    "workers_unfinished",
+                    None,
+                    format!("still ending after {bound:?}: {}", keys.join(", ")),
+                );
+                break;
+            }
+            launches = inner
+                .changed
+                .wait_timeout(launches, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
         lock(&inner.reserved).clear();
     }
