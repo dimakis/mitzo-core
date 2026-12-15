@@ -12,6 +12,10 @@ the layout and the protected-path rule.
 - **The judge is not yours to pick.** The Judge check uses the revision named by
   `judge/JUDGING_REVISION` on the default branch. Do not try to change which
   judge your pull request runs against.
+- **The public copy of the kernel contract is protected too.**
+  `docs/kernel.md` is code-owned: a change to it needs the owner's approval,
+  like a change to a protected path, and it changes only by a reviewed copy of
+  a later accepted revision of the kernel design note.
 - **Main stays clean.** Every change goes through a pull request from a branch.
   No force-pushes to shared branches, no admin merges, no bypassing a required
   check.
