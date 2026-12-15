@@ -28,6 +28,7 @@ pub mod http;
 pub mod kernel;
 pub mod logins;
 pub mod passphrase;
+pub mod service_feed;
 
 #[cfg(test)]
 mod tests;

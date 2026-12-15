@@ -737,6 +737,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-maintenance"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "mitzo-client-events",
+ "mitzo-client-transport",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "mitzo-protocol-support"
 version = "0.0.0"
 dependencies = [
