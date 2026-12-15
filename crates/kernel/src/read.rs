@@ -1,0 +1,192 @@
+//! Section 3.12 (revision 21): the current-state reads.
+//!
+//! Current state is not part of the event interface: it belongs to the
+//! client commands. Each answer is computed from the kernel's state at one
+//! position of the log and names that position as its cursor, so a reader
+//! subscribes from it and misses nothing. A read writes nothing and has no
+//! receipt. The read rules are those of events: the owner reads everything;
+//! a service reads only sessions it reads (section 3.5: only one its
+//! provider side opened), without content; a provider reads nothing.
+//!
+//! The kernel answers with these typed views; the client wire's encoding of
+//! them is the transport's.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::ids::{
+    Epoch, Generation, InstanceNo, PolicyRevision, Position, ProviderName, SessionId,
+    SessionRevision, TurnId,
+};
+use crate::op::TurnState;
+use crate::ports::{AccountState, Capabilities};
+use crate::record::{Mode, Setter, StartKind, UnavailableReason, UpstreamReason};
+use crate::state::SessionState;
+
+/// A read's refusal: section 3.12's closed list, less the codes only a
+/// subscription or an event read can give (`cursor_ahead`, `limit`,
+/// `history_rotated`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadRefusal {
+    /// The request does not fit the schema.
+    Invalid,
+    /// This caller may not read it. A service naming a session it does not
+    /// read is told this whether or not the session exists.
+    Forbidden,
+    /// No such session. To the owner only.
+    UnknownSession,
+    /// The kernel cannot read its log (it has gone fail-stop).
+    ReadFailed,
+}
+
+/// An answer, as of one position of the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsOf<T> {
+    /// The position the answer is computed at: the newest durable step. A
+    /// reader subscribes after it and misses nothing.
+    pub cursor: Position,
+    /// The answer.
+    pub value: T,
+}
+
+/// Which sessions `sessions.list` returns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionFilter {
+    /// Leave out sessions that are `closed` or `abandoned`.
+    pub live_only: bool,
+}
+
+/// A session's current turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnView {
+    /// The turn.
+    pub turn: TurnId,
+    /// Its state.
+    pub state: TurnState,
+}
+
+/// The pending launch configuration (rule `START-kind`). A pending seed is
+/// content, so a service sees only whether there is one and who set it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PendingView {
+    /// The start kind, and who set it.
+    pub start: Option<(StartKind, Setter)>,
+    /// Who set the pending seed, if there is one.
+    pub seed_set_by: Option<Setter>,
+    /// The seed's text: the owner's read only.
+    pub seed_text: Option<String>,
+    /// The account for the next launch, by its label.
+    pub account: Option<String>,
+}
+
+/// Where a name's power in a session comes from (section 3.5, "What a name
+/// may do in a session").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerSource {
+    /// Its provider side opened the session. Not withdrawable apart from
+    /// the session.
+    Opened,
+    /// The owner's grant.
+    Owner,
+}
+
+/// One name's effective powers in a session, with their source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamePowers {
+    /// The configured name.
+    pub name: ProviderName,
+    /// Whether it may deliver input, and why.
+    pub deliver: Option<PowerSource>,
+    /// Whether it may send the one restart, and why.
+    pub restart: Option<PowerSource>,
+}
+
+/// `session.state {session}`: one session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionView {
+    /// The session.
+    pub session: SessionId,
+    /// Its state; `unavailable` carries its reason.
+    pub state: SessionState,
+    /// The session revision a later command names.
+    pub revision: SessionRevision,
+    /// The newest instance.
+    pub instance: InstanceNo,
+    /// The current turn, if there is one.
+    pub turn: Option<TurnView>,
+    /// Whether a steer is pending (rule `STEER-one`).
+    pub steer_pending: bool,
+    /// The policy revision a submit or a steer may name (section 3.6).
+    pub policy: PolicyRevision,
+    /// The mode.
+    pub mode: Mode,
+    /// The session's budget, in requests.
+    pub budget: u64,
+    /// What it has spent, in requests.
+    pub spent: u64,
+    /// Which names hold `deliver` and which hold `restart` there, with
+    /// their source.
+    pub powers: Vec<NamePowers>,
+    /// The pending launch configuration.
+    pub pending: PendingView,
+    /// Whether any operation is `outcome_unknown`.
+    pub outcome_unknown: bool,
+    /// Whether any operation is `awaiting_approval`.
+    pub awaiting_approval: bool,
+}
+
+impl SessionView {
+    /// The reason, if it is `unavailable`.
+    pub fn unavailable(&self) -> Option<&UnavailableReason> {
+        match &self.state {
+            SessionState::Unavailable(r) => Some(r),
+            _ => None,
+        }
+    }
+}
+
+/// The installation read. Owner only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallationView {
+    /// The store generation.
+    pub generation: Generation,
+    /// The kernel's epoch.
+    pub epoch: Epoch,
+    /// Whether the self-test passed in this epoch.
+    pub self_test_passed: bool,
+    /// The daily cap, if there is one.
+    pub daily_cap: Option<u64>,
+    /// The accounting day's count.
+    pub day_count: u64,
+    /// The storage reserve's free space, in bytes: free less what the
+    /// reserve holds.
+    pub reserve_free: u64,
+}
+
+/// One enrolled credential, from the kernel's view of the custodian. Never
+/// the secret. Owner only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountView {
+    /// Its label.
+    pub label: String,
+    /// Its kind.
+    pub kind: String,
+    /// Its state.
+    pub state: AccountState,
+    /// The reason, from row B3's list, when it is `expired` or `refused`.
+    pub reason: Option<UpstreamReason>,
+    /// Its expiry, if it has one.
+    pub expiry: Option<u64>,
+    /// Whether it renews itself: never, in version 1.
+    pub renews: bool,
+}
+
+/// One admitted launch manifest. Owner only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestView {
+    /// The harness kind it is selected by.
+    pub harness: String,
+    /// What its harness can do.
+    pub capabilities: Capabilities,
+    /// The credential kinds it may be opened with, each with its models.
+    pub accounts: BTreeMap<String, BTreeSet<String>>,
+}

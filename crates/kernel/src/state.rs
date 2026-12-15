@@ -235,6 +235,9 @@ pub struct State {
     /// digest of its configuration and the first open's receipt, which a
     /// repeat of that open is answered with.
     pub children: BTreeMap<OpId, Child>,
+    /// The position of the newest step applied: the cursor a current-state
+    /// read is as of (section 3.12, revision 21).
+    pub head: Option<Position>,
 }
 
 /// A session opened for an operation (section 3.5, rule 3).
@@ -419,6 +422,7 @@ impl State {
             instance_violations: BTreeSet::new(),
             provider_violations: BTreeSet::new(),
             children: BTreeMap::new(),
+            head: None,
         }
     }
 
@@ -470,6 +474,7 @@ impl State {
 
     /// Apply a durable step.
     pub fn apply_step(&mut self, cfg: &ReserveConfig, position: Position, step: &Step) {
+        self.head = self.head.max(Some(position));
         for r in &step.records {
             self.apply(cfg, position, step.epoch, step.at, r);
         }
