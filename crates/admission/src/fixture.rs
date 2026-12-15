@@ -164,10 +164,12 @@ impl Drop for Instance {
     }
 }
 
-fn dirs_under(session: &Path) -> SessionDirs {
+/// A session's directories under `session`; the configuration directory's
+/// place in the home is the harness kind's.
+fn dirs_under(harness: &dyn HarnessUnderTest, session: &Path) -> SessionDirs {
     let home = session.join("home");
     SessionDirs {
-        config: home.join(".claude"),
+        config: harness.config_dir(&home),
         home,
         work: session.join("work"),
         tmp: session.join("tmp"),
@@ -231,7 +233,7 @@ impl Fixture {
     pub fn work_dir_for(&self, name: &str) -> PathBuf {
         let root =
             std::fs::canonicalize(&self.work_root).unwrap_or_else(|_| self.work_root.clone());
-        dirs_under(&root.join(name).join("session")).work
+        dirs_under(self.harness.as_ref(), &root.join(name).join("session")).work
     }
 
     /// Launch one instance named `name` (unique within the work root).
@@ -265,7 +267,7 @@ impl Fixture {
         // The plan's argv may not depend on the relay or the directories:
         // the session harness needs it before either exists. It is planned
         // once with placeholders and once for real, and the two must agree.
-        let guess = dirs_under(&root.join(name).join("session"));
+        let guess = dirs_under(self.harness.as_ref(), &root.join(name).join("session"));
         let placeholder = RelayEndpoint {
             base_url: "http://127.0.0.1:0".into(),
             stand_in: "placeholder".into(),
@@ -290,12 +292,15 @@ impl Fixture {
             let shared = shared.clone();
             let this = FixtureView {
                 harness: self.harness.clone(),
-                inputs: self.inputs(dirs_under(Path::new("/")), placeholder_relay()),
+                inputs: self.inputs(
+                    dirs_under(self.harness.as_ref(), Path::new("/")),
+                    placeholder_relay(),
+                ),
             };
             let argv = first.argv.clone();
             let setup: ClientSetup = Box::new(move |a: &RelayAccess| {
                 let dirs = SessionDirs {
-                    config: a.home.join(".claude"),
+                    config: this.harness.config_dir(&a.home),
                     home: a.home.clone(),
                     work: a.work.clone(),
                     tmp: a.tmp.clone(),
@@ -389,7 +394,7 @@ impl Fixture {
         let root = std::fs::canonicalize(&self.work_root).map_err(|e| format!("work root: {e}"))?;
         let run = root.join(name);
         std::fs::create_dir(&run).map_err(|e| format!("run directory: {e}"))?;
-        let dirs = dirs_under(&run.join("session"));
+        let dirs = dirs_under(self.harness.as_ref(), &run.join("session"));
         let plumbing = Plumbing::start(
             name,
             self.harness.relay_policy(&self.model),

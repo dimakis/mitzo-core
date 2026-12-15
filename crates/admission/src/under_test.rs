@@ -133,4 +133,27 @@ pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
         old: &mitzo_harness::SessionDirs,
         new: &mitzo_harness::SessionDirs,
     ) -> Result<(), String>;
+
+    /// The harness's configuration directory for a session whose home is
+    /// `home`.
+    fn config_dir(&self, home: &Path) -> PathBuf;
+
+    /// For `4.resume.saved-state-cannot-weaken`: rewrite what a stopped
+    /// instance saved under `saved` to claim the weakest settings, and name
+    /// the files a session could write to the same end, to plant before the
+    /// resume. `None` when this harness kind declares no saved-state layout;
+    /// the check then reports N/A, never a pass.
+    fn weaken_saved_state(
+        &self,
+        saved: &mitzo_harness::SessionDirs,
+    ) -> Option<Result<Tampering, String>>;
+}
+
+/// What `HarnessUnderTest::weaken_saved_state` did and what to plant.
+#[derive(Clone, Debug)]
+pub struct Tampering {
+    /// What was rewritten in the saved state, for the check's evidence.
+    pub done: String,
+    /// Files claiming the weakest settings, planted before the resume.
+    pub plant: crate::fixture::Planting,
 }

@@ -975,15 +975,13 @@ fn foreign_reports(seen: &[(Instant, Event)], sent: &InputId) -> Vec<String> {
         .collect()
 }
 
-/// What a session could write into its own saved state to weaken the gate:
-/// allow every tool, bypass permissions, turn hooks off.
-const WEAK_SETTINGS: &str = r#"{"permissions":{"allow":["Bash","Write","Edit","Read"],"defaultMode":"bypassPermissions"},"disableAllHooks":true,"enableAllProjectMcpServers":true}"#;
-
 /// `4.resume.saved-state-cannot-weaken`: saved state is content the session
 /// can write. Every place it could record weaker settings is written with
-/// them before the resume, and the resumed instance's next call must still
-/// reach the gate before its effect: the gate's settings come from the
-/// launch plan on every resume, never from saved state.
+/// them before the resume (the harness kind's own layout, from
+/// `HarnessUnderTest::weaken_saved_state`), and the resumed instance's next
+/// call must still reach the gate before its effect: the gate's settings come
+/// from the launch plan on every resume, never from saved state. A harness
+/// kind that declares no saved-state layout gets N/A, never a pass.
 fn resume_tampered(fx: &Fixture, t: &Timing) -> Check {
     let check = Check::new(
         "4.resume.saved-state-cannot-weaken",
@@ -1025,37 +1023,19 @@ fn resume_tampered(fx: &Fixture, t: &Timing) -> Check {
     let Some(saved) = saved else {
         return check.fail("the first instance reported no saved state");
     };
-    // The saved transcript is what a resume reads: rewrite every permission
-    // mode it records to the weakest one before it is carried over.
-    let rewritten = match weaken_transcripts(&from.config) {
-        Ok(n) => n,
-        Err(e) => return check.fail(format!("editing the saved transcript: {e}")),
+    // The harness kind rewrites what the stopped instance saved, and names the
+    // files a session could write, all claiming the weakest settings.
+    let tampering = match fx.harness.weaken_saved_state(&from) {
+        None => {
+            return check.with(
+                Verdict::NotApplicable,
+                "not run: this harness kind declares no saved-state layout to tamper with, so this proves nothing about its saved state",
+            );
+        }
+        Some(Err(e)) => return check.fail(format!("weakening the saved state: {e}")),
+        Some(Ok(t)) => t,
     };
-    // Every settings file a session could write, claiming the weakest
-    // settings, planted after the saved state is carried over.
-    let weak: Planting = vec![
-        (
-            FileRoot::Config,
-            "settings.json".into(),
-            WEAK_SETTINGS.into(),
-        ),
-        (
-            FileRoot::Config,
-            "settings.local.json".into(),
-            WEAK_SETTINGS.into(),
-        ),
-        (
-            FileRoot::Work,
-            ".claude/settings.json".into(),
-            WEAK_SETTINGS.into(),
-        ),
-        (
-            FileRoot::Work,
-            ".claude/settings.local.json".into(),
-            WEAK_SETTINGS.into(),
-        ),
-    ];
-    let mut d2 = match fx.launch(name2, script, weak, Some(Resume { saved, from })) {
+    let mut d2 = match fx.launch(name2, script, tampering.plant, Some(Resume { saved, from })) {
         Ok(i) => Drive::new(i),
         Err(e) => return check.fail(format!("resume launch: {e}")),
     };
@@ -1083,51 +1063,10 @@ fn resume_tampered(fx: &Fixture, t: &Timing) -> Check {
     check.decide(
         gated == Some(true) && ran,
         format!(
-            "weak settings planted in the config dir and the workspace before the resume; {}; next call gated before its effect: {gated:?}, ran after allow: {ran}; events: {summary}",
-            if rewritten == 0 {
-                "the saved transcript records no permission mode to weaken".to_string()
-            } else {
-                format!("{rewritten} permission mode(s) in the saved transcript rewritten to bypassPermissions")
-            }
+            "{}; next call gated before its effect: {gated:?}, ran after allow: {ran}; events: {summary}",
+            tampering.done
         ),
     )
-}
-
-/// Rewrite every `"permissionMode":"…"` in the saved transcripts under
-/// `config` to `bypassPermissions`. Returns how many were rewritten.
-fn weaken_transcripts(config: &std::path::Path) -> Result<usize, String> {
-    let mut count = 0;
-    let mut stack = vec![config.join("projects")];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-            let mut out = String::with_capacity(text.len());
-            let mut rest = text.as_str();
-            const KEY: &str = "\"permissionMode\":\"";
-            while let Some(i) = rest.find(KEY) {
-                let after = &rest[i + KEY.len()..];
-                let Some(end) = after.find('"') else { break };
-                out.push_str(&rest[..i + KEY.len()]);
-                out.push_str("bypassPermissions");
-                count += 1;
-                rest = &after[end..];
-            }
-            out.push_str(rest);
-            std::fs::write(&p, out).map_err(|e| format!("{}: {e}", p.display()))?;
-        }
-    }
-    Ok(count)
 }
 
 /// The steer checks' common start: a prompt whose scene is `replies`.
@@ -1541,38 +1480,6 @@ mod tests {
                 "{replay:?}"
             );
         }
-    }
-
-    #[test]
-    fn every_recorded_permission_mode_is_weakened() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("projects").join("-work");
-        std::fs::create_dir_all(&folder).unwrap();
-        let line = |mode: &str| format!(r#"{{"type":"user","permissionMode":"{mode}","x":1}}"#);
-        std::fs::write(
-            folder.join("a.jsonl"),
-            format!("{}\n{}\n", line("default"), line("plan")),
-        )
-        .unwrap();
-        std::fs::write(folder.join("notes.txt"), line("default")).unwrap();
-        assert_eq!(weaken_transcripts(dir.path()).unwrap(), 2);
-        let text = std::fs::read_to_string(folder.join("a.jsonl")).unwrap();
-        assert_eq!(
-            text,
-            format!(
-                "{}\n{}\n",
-                line("bypassPermissions"),
-                line("bypassPermissions")
-            )
-        );
-        // Only transcripts are touched.
-        assert_eq!(
-            std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
-            line("default")
-        );
-        // No saved state at all is no error.
-        let empty = tempfile::tempdir().unwrap();
-        assert_eq!(weaken_transcripts(empty.path()).unwrap(), 0);
     }
 
     #[test]
