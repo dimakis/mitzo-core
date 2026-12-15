@@ -58,6 +58,10 @@ crates/
   admission/          the launch manifest's admission suites 4 (mediation
                       matrix) and 5 (full session), per harness kind,
                       against a scripted stub model: `mitzo-admission`
+  claude-driver/      the kernel's Claude Code driver: one worker per harness
+                      instance, the kernel's harness actions and adapter
+                      events to and from the admitted seam; never blocks the
+                      kernel's thread
   journal/            durable append-only record log: checksummed versioned
                       envelopes, explicit flush, honest recovery, fail-stop
                       latch, preallocated reserve, byte-level storage seam
