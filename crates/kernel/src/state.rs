@@ -237,6 +237,9 @@ pub struct State {
     pub instance_violations: BTreeSet<(SessionId, InstanceNo)>,
     /// Providers whose violation is recorded, by epoch (section 3.7).
     pub provider_violations: BTreeSet<(ProviderName, Epoch)>,
+    /// Revision 21 (section 3.5): the live all-sessions grants, at most one
+    /// for each name.
+    pub grant_all: BTreeMap<ProviderName, crate::serve::GrantAll>,
     /// Section 3.5, rule 3: the session each operation opened, with the
     /// digest of its configuration and the first open's receipt, which a
     /// repeat of that open is answered with.
@@ -424,6 +427,7 @@ impl State {
             next_approval: 1,
             instance_violations: BTreeSet::new(),
             provider_violations: BTreeSet::new(),
+            grant_all: BTreeMap::new(),
             children: BTreeMap::new(),
         }
     }
@@ -465,7 +469,14 @@ impl State {
         power: crate::serve::Power,
     ) -> Option<crate::serve::Source> {
         let s = self.sessions.get(&session)?;
-        crate::serve::source(&s.opener, s.served.get(name), name, power)
+        crate::serve::source(
+            &s.opener,
+            s.served.get(name),
+            self.grant_all.get(name),
+            !s.state.is_final(),
+            name,
+            power,
+        )
     }
 
     /// The next session ID.
@@ -746,6 +757,27 @@ impl State {
                     s.mode = *mode;
                     s.policy = *policy;
                 }
+            }
+            // Revision 21 (section 3.5): the all-sessions grant. A start
+            // replaces any live one for the name (its end is in the same
+            // step, first).
+            GrantAllStarted {
+                name,
+                deliver,
+                restart,
+                expires_at,
+            } => {
+                self.grant_all.insert(
+                    name.clone(),
+                    crate::serve::GrantAll {
+                        deliver: *deliver,
+                        restart: *restart,
+                        expires_at: *expires_at,
+                    },
+                );
+            }
+            GrantAllEnded { name, .. } => {
+                self.grant_all.remove(name);
             }
             // Revision 21 (section 3.5): `session.serve` sets both of the
             // name's grants as given. It moves neither the session revision

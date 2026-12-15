@@ -70,6 +70,7 @@ pub fn config(capacity: u64) -> Config {
         ]),
         services: BTreeMap::from([(ProviderName::new(SERVICE), BTreeSet::new())]),
         max_served_names: MAX_SERVED_NAMES,
+        max_grant_all_ms: MAX_GRANT_ALL_MS,
         max_id_draws: 4,
         launch_deadline_ms: 10_000,
         providers: BTreeSet::from([ProviderName::new(PROVIDER)]),
@@ -92,6 +93,8 @@ pub const BUDGET_INTERVAL: u64 = 4;
 pub const SERVICE: &str = "seat";
 /// Section 3.8 (revision 21): names one session's grants may hold.
 pub const MAX_SERVED_NAMES: usize = 2;
+/// Section 3.8 (revision 21): the longest an all-sessions grant may last.
+pub const MAX_GRANT_ALL_MS: u64 = 3_600_000;
 pub const HARNESS: &str = "claude-code";
 pub const ACCOUNT: &str = "acct-a";
 pub const ACCOUNT_B: &str = "acct-b";
@@ -209,8 +212,18 @@ impl Rig {
 
     pub fn start_on(
         storage: SimStorage,
+        backend: (FakeBackend, FakeHandle),
+        capacity: u64,
+    ) -> Result<Self, StartError> {
+        Self::start_on_at(storage, backend, capacity, 1_000)
+    }
+
+    /// As [`start_on`](Self::start_on), with the start at time `at`.
+    pub fn start_on_at(
+        storage: SimStorage,
         (backend, handle): (FakeBackend, FakeHandle),
         capacity: u64,
+        at: u64,
     ) -> Result<Self, StartError> {
         let events = Recorder::default();
         let (transport, transport_handle) = FakeTransport::new();
@@ -226,7 +239,7 @@ impl Rig {
                 transport: Box::new(transport),
                 random: Box::new(random.clone()),
             },
-            1_000,
+            at,
         )?;
         Ok(Self {
             storage,
@@ -241,6 +254,19 @@ impl Rig {
             open_mode: Mode::Auto,
             next_id: 0,
         })
+    }
+
+    /// As [`restart`](Self::restart), with the new kernel started at `at`,
+    /// as after time down.
+    pub fn restart_at(self, at: u64) -> Result<Self, StartError> {
+        let storage = self.storage.clone();
+        let capacity = self.capacity;
+        let next_id = self.next_id;
+        drop(self);
+        let mut rig = Self::start_on_at(storage, FakeBackend::new(), capacity, at)?;
+        rig.next_id = next_id;
+        rig.now = at;
+        Ok(rig)
     }
 
     /// Stop this kernel without any clean-up, as a crash would, and start
