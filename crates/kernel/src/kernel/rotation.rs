@@ -43,7 +43,10 @@ impl<S: Storage> Kernel<S> {
             _ => false,
         });
         let ops_done = self.state.ops.values().all(|o| o.state.is_terminal());
-        if !sessions_done || !ops_done {
+        // Revision 21 (section 3.5; `ROT-allowed`): no all-sessions grant is
+        // live, so nothing about one needs carrying.
+        let no_grant_all = self.state.grant_all.is_empty();
+        if !sessions_done || !ops_done || !no_grant_all {
             return Err(Refusal::Busy);
         }
         let carried = self.carried_list(now);
