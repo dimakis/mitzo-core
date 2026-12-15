@@ -109,6 +109,7 @@ impl FakeSource {
                 at,
                 session,
                 session_revision,
+                command_id: None,
                 event,
             };
             e.check()?;

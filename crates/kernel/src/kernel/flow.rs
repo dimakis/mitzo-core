@@ -1133,6 +1133,12 @@ impl<S: Storage> Kernel<S> {
         if !held {
             return None;
         }
+        // Revision 21, R24: a failure recorded `not_applied` rests on the
+        // provider's durable no-apply record (rows 12 and 18): nothing ran
+        // and nothing will, so it is never at risk, under any of the cases.
+        if o.not_applied {
+            return None;
+        }
         let ended = self.state.turns.get(&o.turn).and_then(|t| match t.state {
             TurnState::Ended { reason } => t.ended_at.map(|at| (reason, at)),
             _ => None,
