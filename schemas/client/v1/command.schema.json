@@ -100,6 +100,10 @@
       "$ref": "common.schema.json#/$defs/u64",
       "description": "The session revision the caller expects, as the session's latest event carries it in session_revision. A different one is refused stale."
     },
+    "expect_policy": {
+      "$ref": "common.schema.json#/$defs/u64",
+      "description": "Optional on turn.submit and turn.steer (kernel note revision 21, section 3.6, step 6): the policy revision the sender decided under, as session.mode_changed, session.overrides_changed and the session.state read carry it. A mode or override change makes a new policy revision without moving the session revision, so a sender whose decision depended on the mode names this. A different one is refused stale."
+    },
     "session.open": {
       "type": "object",
       "additionalProperties": false,
@@ -489,6 +493,9 @@
         "operation": {
           "$ref": "common.schema.json#/$defs/op_id",
           "description": "Rule ORIGIN: a provider names the operation it is serving, and the input's origin is that operation's session."
+        },
+        "expect_policy": {
+          "$ref": "#/$defs/expect_policy"
         }
       },
       "required": [
@@ -533,6 +540,9 @@
         "operation": {
           "$ref": "common.schema.json#/$defs/op_id",
           "description": "Rule ORIGIN: a provider names the operation it is serving."
+        },
+        "expect_policy": {
+          "$ref": "#/$defs/expect_policy"
         }
       },
       "required": [

@@ -118,7 +118,7 @@ fn kernel_commands() -> Vec<K> {
             start: Some(mitzo_kernel::record::StartKind::Fresh),
             seed: Some("s".into()),
             operation: Some(op),
-            expect_policy: None,
+            expect_policy: Some(mitzo_kernel::ids::PolicyRevision(3)),
         },
         K::SteerTurn {
             session: s,
@@ -126,7 +126,7 @@ fn kernel_commands() -> Vec<K> {
             instance: InstanceNo(1),
             text: "t".into(),
             operation: Some(op),
-            expect_policy: None,
+            expect_policy: Some(mitzo_kernel::ids::PolicyRevision(3)),
         },
         K::CancelTurn { session: s, turn },
         K::Approve {
@@ -284,6 +284,7 @@ fn wire_commands() -> Vec<Command> {
             start: Some(StartKind::Fresh),
             seed: Some("s".into()),
             operation: Some(op),
+            expect_policy: Some(3),
         },
         Command::SteerTurn {
             session: s,
@@ -291,6 +292,7 @@ fn wire_commands() -> Vec<Command> {
             instance: 1,
             text: "t".into(),
             operation: Some(op),
+            expect_policy: Some(3),
         },
         Command::CancelTurn { session: s, turn },
         Command::Approve {

@@ -14,8 +14,8 @@ use mitzo_client_transport::wire::{
 };
 use mitzo_kernel::admission::{Answer, Caller, Command as K, CommandEnvelope, Refusal};
 use mitzo_kernel::ids::{
-    CommandId, Generation, InstanceNo, OwnerId, ProviderName, SessionId, SessionRevision, ToolName,
-    TurnId,
+    CommandId, Generation, InstanceNo, OwnerId, PolicyRevision, ProviderName, SessionId,
+    SessionRevision, ToolName, TurnId,
 };
 use mitzo_kernel::op::{ApprovalId, OpId};
 use mitzo_kernel::record::{self as krec, Digest, SessionConfig};
@@ -147,6 +147,7 @@ pub fn command(c: wire::Command) -> K {
             start: st,
             seed,
             operation,
+            expect_policy,
         } => K::SubmitTurn {
             session: session(s),
             expect: rev(expect),
@@ -154,11 +155,8 @@ pub fn command(c: wire::Command) -> K {
             start: st.map(start),
             seed,
             operation: operation.map(op),
-            // Revision 21 (section 3.6, step 6): the optional policy
-            // revision. The client wire does not carry it yet (a change
-            // to `schemas/`, the client-wire builder's), so a command from
-            // the wire names none.
-            expect_policy: None,
+            // Revision 21 (section 3.6, step 6).
+            expect_policy: expect_policy.map(PolicyRevision),
         },
         C::SteerTurn {
             session: s,
@@ -166,14 +164,14 @@ pub fn command(c: wire::Command) -> K {
             instance,
             text,
             operation,
+            expect_policy,
         } => K::SteerTurn {
             session: session(s),
             turn: TurnId(turn.0),
             instance: InstanceNo(u64::from(instance)),
             text,
             operation: operation.map(op),
-            // As for a submit: the wire does not carry it yet.
-            expect_policy: None,
+            expect_policy: expect_policy.map(PolicyRevision),
         },
         C::CancelTurn { session: s, turn } => K::CancelTurn {
             session: session(s),
