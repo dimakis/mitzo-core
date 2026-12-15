@@ -37,7 +37,7 @@ expect kernel=true "$(bash "$scope" pull_request "$work/missing" 2>/dev/null)" "
 # A real repository: moving a kernel file into apps/ lists both paths.
 repo="$work/repo"
 git init -q "$repo"
-git -C "$repo" config user.email ci@example.invalid
+git -C "$repo" config user.email ci-scope-test
 git -C "$repo" config user.name ci
 mkdir -p "$repo/crates/k/tests" "$repo/apps"
 echo "a test with enough content to be detected as a rename" > "$repo/crates/k/tests/t.rs"
@@ -53,7 +53,7 @@ expect kernel=false "$(cd "$repo" && bash "$scope" pull_request 2>/dev/null)" "a
 # No parent commit: the diff fails, so everything runs.
 solo="$work/solo"
 git init -q "$solo"
-git -C "$solo" config user.email ci@example.invalid
+git -C "$solo" config user.email ci-scope-test
 git -C "$solo" config user.name ci
 mkdir -p "$solo/apps" && echo x > "$solo/apps/x"
 git -C "$solo" add -A
