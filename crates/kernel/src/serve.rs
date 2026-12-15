@@ -88,7 +88,7 @@ pub fn source(
     let opened = matches!(opener, Opener::Provider { name: by, .. } if by == name);
     match power {
         // Read: only the opened-child case. Never from the owner's naming
-        // (D1, route (a), which Dimitri did not choose).
+        // (decision D1: no grant gives read).
         Power::Read => opened.then_some(Source::Opened),
         Power::Deliver if opened => Some(Source::Opened),
         Power::Deliver => served

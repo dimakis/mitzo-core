@@ -393,7 +393,10 @@ fn a_start_converts_the_configured_list_once_and_never_over_the_owner() {
         .containment_returned(closed, InstanceNo(1), ContainOutcome::Quiesced, rig.now)
         .unwrap();
     assert_eq!(rig.session(closed).state, SessionState::Closed);
-    let listed: BTreeSet<SessionId> = [live, withdrawn, closed, SessionId(99)].into();
+    // The next ID a session will be opened under is listed too
+    // (CEN-5FE30685169F).
+    let later = SessionId(closed.0 + 1);
+    let listed: BTreeSet<SessionId> = [live, withdrawn, closed, later].into();
     let storage = rig.storage.clone();
     drop(rig);
     let start = |storage: SimStorage| {
@@ -424,10 +427,86 @@ fn a_start_converts_the_configured_list_once_and_never_over_the_owner() {
     assert_eq!(state.power(withdrawn, &seat(), Power::Deliver), None);
     // The conversion carries no read.
     assert_eq!(state.power(live, &seat(), Power::Read), None);
-    // Once: a further start writes nothing new.
+    // Recorded as done, once.
+    assert_eq!(
+        records(&rig)
+            .iter()
+            .filter(|r| matches!(r, Record::ServeListConverted {}))
+            .count(),
+        1
+    );
+    // A session opened afterwards under a listed ID, then a further start:
+    // the list grants it nothing, and is reported as still configured.
+    let mut rig = rig;
+    // Command IDs are never reused: the dedup table outlives a start.
+    rig.next_id = 1_000;
+    let opened_later = rig.open_ready();
+    assert_eq!(opened_later, later);
     drop(rig);
     let again = start(storage);
     assert!(served(&again).is_empty(), "converted only once");
+    assert!(
+        !records(&again)
+            .iter()
+            .any(|r| matches!(r, Record::ServeListConverted {}))
+    );
+    assert_eq!(
+        again.kernel.state().power(later, &seat(), Power::Deliver),
+        None
+    );
+    assert!(
+        again
+            .kernel
+            .diagnostics()
+            .iter()
+            .any(|d| d.stage == "serve_conversion" && d.code == "list_not_read")
+    );
+}
+
+/// Section 3.8: a conversion that would take a session past the configured
+/// number of names is not written, and is reported (CEN-3BBA39A2DAD0).
+#[test]
+fn a_conversion_never_takes_a_session_past_the_names_limit() {
+    let mut rig = Rig::start_with_config(SimStorage::new(), |c| {
+        c.services.insert(ProviderName::new("b"), BTreeSet::new());
+    });
+    let s = rig.open_ready();
+    receipt(rig.serve(s, PROVIDER, true, false));
+    receipt(rig.serve(s, "b", true, false));
+    assert_eq!(rig.session(s).served.len(), MAX_SERVED_NAMES);
+    let storage = rig.storage.clone();
+    drop(rig);
+    let rig = Rig::start_with_config(storage, move |c| {
+        c.services.insert(ProviderName::new("b"), BTreeSet::new());
+        c.services.insert(seat(), [s].into());
+    });
+    assert!(served(&rig).is_empty());
+    assert_eq!(rig.session(s).served.len(), MAX_SERVED_NAMES);
+    assert!(
+        rig.kernel
+            .diagnostics()
+            .iter()
+            .any(|d| d.stage == "serve_conversion"
+                && d.code == "not_converted"
+                && d.session == Some(s))
+    );
+}
+
+/// A generation that began with a rotation converts nothing: a rotation
+/// needs every session closed, so none of its sessions predates revision
+/// 21.
+#[test]
+fn a_generation_that_began_with_a_rotation_converts_nothing() {
+    let mut rig = Rig::new();
+    receipt(rig.send(json!({"method": "store.rotate"})));
+    let s = rig.open_ready();
+    let storage = rig.storage.clone();
+    drop(rig);
+    let rig = Rig::start_with_config(storage, move |c| {
+        c.services.insert(seat(), [s].into());
+    });
+    assert!(served(&rig).is_empty());
+    assert_eq!(rig.kernel.state().power(s, &seat(), Power::Deliver), None);
 }
 
 /// A configured name with no listed session grants nothing: the list is no

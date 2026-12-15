@@ -217,6 +217,11 @@ pub struct State {
     /// Section 3.10: the lowest session ID a rotation's carried records
     /// say is unused.
     pub session_floor: u64,
+    /// Revision 21 (section 3.5): revision 20's configured session list has
+    /// been converted (`serve.list_converted`).
+    pub serve_list_converted: bool,
+    /// This generation began with a rotation (`store.rotated`).
+    pub rotated: bool,
     /// Rows B2 and B3: the refusals recorded, by session, scope and reason.
     pub refusals: BTreeSet<(SessionId, RefusalScope, RefusalKind)>,
     /// The reserve's allowances.
@@ -415,6 +420,8 @@ impl State {
             day_written: 0,
             refusals: BTreeSet::new(),
             session_floor: 1,
+            serve_list_converted: false,
+            rotated: false,
             ledger: Ledger::default(),
             ops: BTreeMap::new(),
             turns: BTreeMap::new(),
@@ -1141,7 +1148,8 @@ impl State {
             }
             BudgetCap { value, .. } => self.daily_cap = *value,
             // Section 3.10: the new generation starts from its carried list.
-            StoreRotated { .. } => {}
+            StoreRotated { .. } => self.rotated = true,
+            ServeListConverted {} => self.serve_list_converted = true,
             CarriedEpoch {
                 epoch,
                 next_session,

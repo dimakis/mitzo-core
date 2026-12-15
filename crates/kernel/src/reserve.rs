@@ -313,6 +313,7 @@ impl Ledger {
             | ModeChanged { .. }
             // Revision 21: paid from free space, like a change of mode.
             | SessionServed { .. }
+            | ServeListConverted {}
             | OverridesChanged { .. }
             | BudgetCap { .. }
             | BudgetSession { .. } => Payer::Admission,
