@@ -71,6 +71,15 @@ class Failure(Exception):
         self.stage = stage
 
 
+class Interrupted(BaseException):
+    """The driver was sent SIGTERM or SIGHUP. A BaseException, like
+    KeyboardInterrupt, so no handler for ordinary errors swallows it."""
+
+
+def interrupted(signum: int, _frame: Any) -> None:
+    raise Interrupted(signal.Signals(signum).name)
+
+
 def say(msg: str) -> None:
     print(f"smoke: {msg}", flush=True)
 
@@ -699,15 +708,26 @@ def main() -> int:
     procs: list[Proc] = []
     pg = Postgres(work)
     ok = False
+    # The children run in their own sessions, and pg_ctl daemonizes the
+    # cluster, so a signal that ended this process would leave them all
+    # running. SIGTERM (a cancelled CI job) and SIGHUP (a closed terminal)
+    # interrupt the test like Ctrl-C does, and the cleanup below runs.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, interrupted)
     try:
         smoke(args.bin_dir.resolve(), work, procs, pg)
         ok = True
     except Failure as e:
         say(f"FAIL {e}")
+    except (KeyboardInterrupt, Interrupted) as e:
+        say(f"FAIL interrupted by {e if isinstance(e, Interrupted) else 'SIGINT'}; cleaning up")
     except Exception:  # noqa: BLE001 - a bug in the test or an unexpected answer
         say("FAIL unexpected error")
         traceback.print_exc()
     finally:
+        # A second signal does not cut the cleanup short.
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
         for p in reversed(procs):
             p.stop()
         stopped = pg.stop()
