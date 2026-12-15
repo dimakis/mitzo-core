@@ -1150,6 +1150,10 @@ impl State {
             // Section 3.10: the new generation starts from its carried list.
             StoreRotated { .. } => self.rotated = true,
             ServeListConverted {} => self.serve_list_converted = true,
+            // Section 4.3: a record of what was handed to a launch's relay;
+            // it changes no state the rows read. The reserve's ledger
+            // charges it above.
+            CredentialIssued { .. } => {}
             CarriedEpoch {
                 epoch,
                 next_session,

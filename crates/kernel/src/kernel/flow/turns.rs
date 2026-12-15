@@ -170,7 +170,7 @@ impl<S: Storage> Kernel<S> {
         let Some(manifest) = manifest else {
             return Err(Refusal::HarnessNotAdmitted);
         };
-        self.check_account(&manifest, &account, &s.model)?;
+        self.check_account(&manifest, &account, &s.model, now)?;
         // Row S8: the earlier launch's markers must be recorded removed; an
         // outstanding removal is tried first.
         if !s.cleaned {
@@ -283,7 +283,7 @@ impl<S: Storage> Kernel<S> {
             self.backend.unreserve(&launch);
             return Err(r);
         }
-        self.backend.launch(sid, instance, &launch);
+        self.launch(sid, instance, &launch, now)?;
         Ok(())
     }
 
