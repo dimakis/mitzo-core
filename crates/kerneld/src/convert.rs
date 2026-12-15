@@ -154,6 +154,11 @@ pub fn command(c: wire::Command) -> K {
             start: st.map(start),
             seed,
             operation: operation.map(op),
+            // Revision 21 (section 3.6, step 6): the optional policy
+            // revision. The client wire does not carry it yet (a change
+            // to `schemas/`, the client-wire builder's), so a command from
+            // the wire names none.
+            expect_policy: None,
         },
         C::SteerTurn {
             session: s,
@@ -167,6 +172,8 @@ pub fn command(c: wire::Command) -> K {
             instance: InstanceNo(u64::from(instance)),
             text,
             operation: operation.map(op),
+            // As for a submit: the wire does not carry it yet.
+            expect_policy: None,
         },
         C::CancelTurn { session: s, turn } => K::CancelTurn {
             session: session(s),
