@@ -139,22 +139,21 @@ pub enum StateAnswer {
 
 impl StateResult {
     /// The result object: `{cursor, <member>}`, with the member the
-    /// method's result schema names.
-    pub fn to_value(&self) -> Value {
+    /// method's result schema names. These types always serialise; an
+    /// error here is a bug, which the server reports and answers
+    /// `read_failed` rather than send a result the schema refuses.
+    pub fn to_value(&self) -> Result<Value, serde_json::Error> {
         let (key, value) = match &self.answer {
-            StateAnswer::Session(v) => ("session", serde_json::to_value(v)),
-            StateAnswer::Sessions(v) => ("sessions", serde_json::to_value(v)),
-            StateAnswer::Installation(v) => ("installation", serde_json::to_value(v)),
-            StateAnswer::Accounts(v) => ("accounts", serde_json::to_value(v)),
-            StateAnswer::Manifests(v) => ("manifests", serde_json::to_value(v)),
+            StateAnswer::Session(v) => ("session", serde_json::to_value(v)?),
+            StateAnswer::Sessions(v) => ("sessions", serde_json::to_value(v)?),
+            StateAnswer::Installation(v) => ("installation", serde_json::to_value(v)?),
+            StateAnswer::Accounts(v) => ("accounts", serde_json::to_value(v)?),
+            StateAnswer::Manifests(v) => ("manifests", serde_json::to_value(v)?),
         };
         let mut m = serde_json::Map::new();
-        m.insert(
-            "cursor".into(),
-            serde_json::to_value(self.cursor).unwrap_or(Value::Null),
-        );
-        m.insert(key.into(), value.unwrap_or(Value::Null));
-        Value::Object(m)
+        m.insert("cursor".into(), serde_json::to_value(self.cursor)?);
+        m.insert(key.into(), value);
+        Ok(Value::Object(m))
     }
 }
 

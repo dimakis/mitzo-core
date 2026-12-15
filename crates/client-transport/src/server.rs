@@ -652,7 +652,16 @@ fn dispatch(
         }
         other => match StateRequest::decode(other, req.params) {
             Some(Ok(request)) => match inner.service.state(&caller, request) {
-                Ok(result) => rpc::result(rid, result.to_value()),
+                Ok(result) => match result.to_value() {
+                    Ok(v) => rpc::result(rid, v),
+                    Err(e) => {
+                        inner.report("state_read", "encode_failed", session.id, e.to_string());
+                        read_refusal(
+                            rid,
+                            ReadRefusal::bare(crate::wire::ReadRefusalCode::ReadFailed),
+                        )
+                    }
+                },
                 Err(r) => read_refusal(rid, r),
             },
             Some(Err(why)) => read_refusal(rid, ReadRefusal::invalid(why)),
