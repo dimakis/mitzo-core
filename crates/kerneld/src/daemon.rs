@@ -189,7 +189,7 @@ enum Req {
         raw: Vec<u8>,
         reply: Sender<Result<Answer, Refusal>>,
     },
-    Drive(Drive),
+    Drive(Drive, Sender<()>),
     Stop,
 }
 
@@ -208,7 +208,7 @@ impl std::fmt::Debug for Req {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Command { .. } => "Command",
-            Self::Drive(_) => "Drive",
+            Self::Drive(..) => "Drive",
             Self::Stop => "Stop",
         })
     }
@@ -238,15 +238,11 @@ impl KernelHandle {
     }
 
     /// Runs `f` on the kernel's thread with the clock's time: a backend's
-    /// report, a harness event. Returns once it has run.
+    /// report, a harness event. Returns once it has run and the events of
+    /// the steps it wrote can be read, as a command's receipt does.
     pub fn drive(&self, f: Drive) -> Result<(), KernelGone> {
         let (done, rx) = mpsc::channel::<()>();
-        let wrapped: Drive = Box::new(move |k, now| {
-            f(k, now);
-            // The caller may have stopped waiting.
-            let _unheard = done.send(());
-        });
-        self.tx.send(Req::Drive(wrapped)).map_err(|_| KernelGone)?;
+        self.tx.send(Req::Drive(f, done)).map_err(|_| KernelGone)?;
         rx.recv().map_err(|_| KernelGone)
     }
 }
@@ -729,10 +725,12 @@ fn run_kernel(
                 // The caller may have gone; the answer is in the log.
                 let _unheard = reply.send(answer);
             }
-            Ok(Req::Drive(f)) => {
+            Ok(Req::Drive(f, done)) => {
                 f(k, clock());
                 generation.store(k.generation().0, Ordering::SeqCst);
                 published(notes);
+                // The caller may have stopped waiting.
+                let _unheard = done.send(());
             }
             Ok(Req::Stop) | Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}

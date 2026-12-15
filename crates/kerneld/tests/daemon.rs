@@ -468,6 +468,38 @@ fn a_commands_events_are_readable_when_its_receipt_returns() {
         };
         assert!(head.seq >= receipt.step, "{head} before {}", receipt.step);
     }
+    // The same for a drive (a backend's or a harness's report): when it
+    // returns, the steps it wrote can be read.
+    for n in 0..50 {
+        let (tx, rx) = std::sync::mpsc::channel();
+        run.daemon
+            .kernel()
+            .drive(Box::new(move |k, now| {
+                let raw = serde_json::to_vec(&serde_json::json!({
+                    "id": format!("drive-{n}"), "owner": OWNER, "generation": k.generation(),
+                    "command": {"method": "budget.set_cap", "value": 100 + n},
+                }))
+                .expect("encodes");
+                let step = match k.command(&Caller::Owner, &raw, now) {
+                    Ok(mitzo_kernel::Answer::Admitted(r)) => Some(r.at.0),
+                    _ => None,
+                };
+                let _unheard = tx.send(step);
+            }))
+            .unwrap();
+        let step = rx.recv().unwrap().expect("admitted");
+        let page = c
+            .read(&ReadParams {
+                after: After::Head,
+                filter: None,
+                limit: None,
+            })
+            .unwrap();
+        let Cursor::At(head) = page.head else {
+            panic!("no head after a drive")
+        };
+        assert!(head.seq >= step, "{head} before {step}");
+    }
 }
 
 /// Deadlines apply on time while requests keep arriving faster than the
