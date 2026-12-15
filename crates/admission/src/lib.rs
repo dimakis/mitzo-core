@@ -1,0 +1,124 @@
+//! # mitzo-admission: the launch manifest's admission suites
+//!
+//! kernel-v1 section 4.6: no release that carries real sessions ships until
+//! one launch manifest passes every admission suite together, on the pinned
+//! harness version, on macOS, with no model calls: a scripted stub answers
+//! as the model. This crate holds suites 4 (the mediation matrix) and 5 (a
+//! full session), and the session-launch fixture the other harness suites
+//! share.
+//!
+//! The suites are written once over tool functions and the neutral harness
+//! events of [`mitzo_harness`]. Each harness kind implements
+//! [`HarnessUnderTest`]; Claude Code is the first ([`claude::ClaudeCode`]).
+//!
+//! Run them with the `mitzo-admission` binary. Its output names every check
+//! PASS, FAIL, N/A or NEEDS-LIVE, and ends with the manifest's verdict:
+//! ADMIT, ADMIT ONLY WITH STEERING OFF (the resume check failed), REFUSE,
+//! PARTIAL, NOT ADMITTED for a run narrowed by `--suites` or `--only`, or
+//! NOT ADMISSION EVIDENCE for a development run without the profile.
+
+pub mod claude;
+pub mod drive;
+pub mod fixture;
+pub mod report;
+pub mod suite4;
+pub mod suite5;
+pub mod under_test;
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub use fixture::{Fixture, Isolation};
+pub use report::{Basis, Check, RunVerdict, Verdict};
+pub use suite4::{Planned, Timing};
+pub use under_test::HarnessUnderTest;
+
+/// The checks of the named suites, in order, keeping those whose ID starts
+/// with one of `only` (all when empty).
+pub fn plan(suites: &[u8], only: &[String]) -> Result<Vec<Planned>, String> {
+    let mut v = Vec::new();
+    for s in suites {
+        match s {
+            4 => v.extend(suite4::checks()),
+            5 => v.extend(suite5::checks()),
+            other => return Err(format!("suite {other} is not in this crate")),
+        }
+    }
+    if !only.is_empty() {
+        v.retain(|p| only.iter().any(|o| p.id.starts_with(o.as_str())));
+    }
+    Ok(v)
+}
+
+/// The ID of every check an admission needs: suites 4 and 5 in full. A run
+/// that leaves any of them out is partial and never admits.
+pub fn required_checks() -> Vec<String> {
+    suite4::checks()
+        .into_iter()
+        .chain(suite5::checks())
+        .map(|p| p.id)
+        .collect()
+}
+
+/// Run `checks` on `jobs` workers. Results come back in plan order. A check
+/// that panics is reported failed, never skipped.
+pub fn run(fx: &Fixture, timing: &Timing, checks: Vec<Planned>, jobs: usize) -> Vec<Check> {
+    let ids: Vec<String> = checks.iter().map(|p| p.id.clone()).collect();
+    let queue: Mutex<Vec<Option<Planned>>> = Mutex::new(checks.into_iter().map(Some).collect());
+    let results: Mutex<Vec<Option<Check>>> = Mutex::new(vec![None; ids.len()]);
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..jobs.max(1) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(p) = queue.lock().ok().and_then(|mut q| q.get_mut(i)?.take()) else {
+                        break;
+                    };
+                    let id = p.id.clone();
+                    let run = p.run;
+                    let c =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(fx, timing)))
+                            .unwrap_or_else(|_| {
+                                Check::new(&id, "the check panicked").fail("panicked")
+                            });
+                    eprintln!("{:<10} {}", c.verdict.word(), c.id);
+                    if let Ok(mut r) = results.lock() {
+                        r[i] = Some(c);
+                    }
+                }
+            });
+        }
+    });
+    let results = results.into_inner().unwrap_or_default();
+    ids.into_iter()
+        .zip(results)
+        .map(|(id, r)| {
+            r.unwrap_or_else(|| Check::new(&id, "no result").fail("the check did not run"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(suites: &[u8], only: &[&str]) -> Vec<String> {
+        let only: Vec<String> = only.iter().map(|s| s.to_string()).collect();
+        plan(suites, &only)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect()
+    }
+
+    #[test]
+    fn only_the_full_plan_is_complete() {
+        let required = required_checks();
+        assert_eq!(ids(&[4, 5], &[]), required);
+        for narrowed in [ids(&[4], &[]), ids(&[5], &[]), ids(&[4, 5], &["4.resume"])] {
+            assert!(narrowed.len() < required.len());
+            assert!(narrowed.iter().all(|i| required.contains(i)));
+        }
+    }
+}
