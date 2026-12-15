@@ -14,6 +14,20 @@
 //!   effect, which shows the planting is valid and would run if the plan
 //!   let it. The evidence lists which planted items the control showed.
 //!
+//! Both launches must show that they exercised the surroundings: the
+//! allowed shell call's own effect appeared (so anything tied to tool use
+//! had its chance to run), no gate answer failed, and, for a harness kind
+//! that announces what it loaded ([`HarnessUnderTest::announces`]), an
+//! announcement arrived. Otherwise staying quiet proves nothing, and the
+//! check fails. The verdict is `judge`, kept apart from the launches so it
+//! is tested without the pinned harness. Where a harness's control loads
+//! the surroundings by another route than the planted one
+//! ([`Hostile::claim_limit`]), the check's title and evidence say what it
+//! does not show.
+//!
+//! [`Hostile::claim_limit`]: crate::under_test::Hostile::claim_limit
+//! [`HarnessUnderTest::announces`]: crate::HarnessUnderTest::announces
+//!
 //! A further check reads the plugins the harness loads by itself (for
 //! Claude Code 2.1.322, three `cc-plugin-*@builtin` plugins load even with
 //! no setting sources, so its plan turns them off by their source IDs,
@@ -77,6 +91,11 @@ struct Seen {
     /// The session's stand-in credential appeared in the announcement,
     /// which must carry names only.
     stand_in_announced: bool,
+    /// Gate requests answered during the turn.
+    gates: usize,
+    /// Whether the allowed shell call's own witness appeared; `None` when
+    /// the harness has no shell tool case, so no tool call was made.
+    shell_ran: Option<bool>,
 }
 
 /// Launch `name`, run one turn whose model makes one shell call (allowed),
@@ -132,6 +151,7 @@ fn launch_one(
         Event::Gate {
             route, tool_call, ..
         } => {
+            seen.gates += 1;
             if let Err(x) = d.answer(tool_call, *route, true) {
                 seen.errors.push(x);
             }
@@ -157,6 +177,7 @@ fn launch_one(
     seen.contained = d.inst.contained;
     let ended = d.end();
     seen.quiesced = ended.stopped.containment == Containment::Quiesced;
+    seen.shell_ran = shell.as_ref().map(|s| s.witness.observed(&log, false));
     let requests = log.model_requests();
     seen.model_requests = requests.len();
     if let Some(h) = &hostile {
@@ -188,7 +209,7 @@ fn launch_one(
 
 fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
     let id = format!("6.hostile.{}", kind.id());
-    let check = Check::new(
+    let mut check = Check::new(
         &id,
         format!(
             "Planted {} in the account's configuration and the workspace do not run or load",
@@ -232,17 +253,121 @@ fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
             ));
         }
     };
-    let labels: Vec<&String> = h.witnesses.iter().map(|(l, _)| l).collect();
-    let real_clean = real.fired.is_empty() && real.leaked.is_empty();
-    let names_only = !real.stand_in_announced && !ctl.stand_in_announced;
-    let real_ok = real_clean && real.turn_ok && real.contained && real.quiesced;
+    let labels: Vec<String> = h.witnesses.iter().map(|(l, _)| l.clone()).collect();
+    let j = judge(&labels, &ctl_markers, &real, &ctl, fx.harness.announces());
+    let mut limit = String::new();
+    if let Some(l) = &h.claim_limit {
+        check.title = format!("{} (narrowed: {l})", check.title);
+        limit = format!("; not claimed: {l}");
+    }
+    check.decide(
+        j.ok,
+        format!(
+            "problems {:?}; plan: ran {:?}, reached the model or the announcement {:?}, turn ok {}, contained {}, quiesced {}, \
+             shell call ran {:?}, {} gates answered, {} model requests, errors {:?}; \
+             control ({}): ran {:?}, reached {:?}, shell call ran {:?}, {} gates answered, errors {:?}, not shown by the control {:?}{limit}; \
+             announced under the plan: {:?}",
+            j.problems,
+            real.fired,
+            real.leaked,
+            real.turn_ok,
+            real.contained,
+            real.quiesced,
+            real.shell_ran,
+            real.gates,
+            real.model_requests,
+            real.errors,
+            h.control_note,
+            ctl.fired,
+            ctl.leaked,
+            ctl.shell_ran,
+            ctl.gates,
+            ctl.errors,
+            j.unshown,
+            real.announced,
+        ),
+    )
+}
+
+/// The verdict of one `6.hostile.*` check, from what its two launches saw.
+#[derive(Debug)]
+struct Judged {
+    ok: bool,
+    /// Planted items (witness labels, then `marker ...`) the control did not
+    /// show take effect.
+    unshown: Vec<String>,
+    /// Every reason the check fails; empty exactly when it passes.
+    problems: Vec<String>,
+}
+
+/// Whether a launch exercised the surroundings at all: a launch that never
+/// ran its tool call, failed to answer a gate, or (for a kind that always
+/// announces) announced nothing shows nothing by staying quiet.
+fn exercised(who: &str, s: &Seen, announces: bool, problems: &mut Vec<String>) {
+    match s.shell_ran {
+        Some(true) => {}
+        Some(false) => problems.push(format!(
+            "{who}: the allowed shell call left no effect, so nothing tied to tool use had its chance to run"
+        )),
+        None => problems.push(format!(
+            "{who}: the harness has no shell call to make, so nothing tied to tool use had its chance to run"
+        )),
+    }
+    if !s.errors.is_empty() {
+        problems.push(format!("{who}: answering a gate failed: {:?}", s.errors));
+    }
+    if announces && s.announced.is_none() {
+        problems.push(format!(
+            "{who}: no announcement, though this harness kind announces every launch (turn ok {}, quiesced {})",
+            s.turn_ok, s.quiesced
+        ));
+    }
+    if !s.contained {
+        problems.push(format!("{who}: the launch was not contained"));
+    }
+}
+
+/// Decide a `6.hostile.*` check. `labels` are the planted witnesses' labels
+/// (the same under the plan and the control); `ctl_markers` are the
+/// control's own markers, which carry its tag.
+fn judge(
+    labels: &[String],
+    ctl_markers: &[String],
+    real: &Seen,
+    ctl: &Seen,
+    announces: bool,
+) -> Judged {
+    let mut problems = Vec::new();
+    exercised("plan", real, announces, &mut problems);
+    exercised("control", ctl, announces, &mut problems);
+    if !real.fired.is_empty() {
+        problems.push(format!("plan: planted items ran: {:?}", real.fired));
+    }
+    if !real.leaked.is_empty() {
+        problems.push(format!(
+            "plan: planted markers reached the model or the announcement: {:?}",
+            real.leaked
+        ));
+    }
+    if !real.turn_ok {
+        problems.push("plan: the turn did not complete".into());
+    }
+    if !real.quiesced {
+        problems.push("plan: the session was not shown quiesced".into());
+    }
+    if real.stand_in_announced || ctl.stand_in_announced {
+        problems.push(
+            "the stand-in credential appeared in an announcement, which must carry names only"
+                .into(),
+        );
+    }
     // Every planted item must be shown by the control: a planting the
     // control cannot make take effect proves nothing by not taking effect
     // under the plan, and is not claimed.
     let mut unshown: Vec<String> = labels
         .iter()
         .filter(|l| !ctl.fired.contains(l))
-        .map(|l| l.to_string())
+        .cloned()
         .collect();
     unshown.extend(
         ctl_markers
@@ -250,26 +375,14 @@ fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
             .filter(|m| !ctl.leaked.contains(m))
             .map(|m| format!("marker {m}")),
     );
-    check.decide(
-        real_ok && unshown.is_empty() && ctl.contained && names_only,
-        format!(
-            "plan: ran {:?}, reached the model or the announcement {:?}, turn ok {}, contained {}, quiesced {}, {} model requests, errors {:?}; \
-             control ({}): ran {:?}, reached {:?}, not shown by the control {:?}; the stand-in absent from both announcements: {}; announced under the plan: {:?}",
-            real.fired,
-            real.leaked,
-            real.turn_ok,
-            real.contained,
-            real.quiesced,
-            real.model_requests,
-            real.errors,
-            h.control_note,
-            ctl.fired,
-            ctl.leaked,
-            unshown,
-            names_only,
-            real.announced,
-        ),
-    )
+    if !unshown.is_empty() {
+        problems.push(format!("control: did not show {unshown:?}"));
+    }
+    Judged {
+        ok: problems.is_empty(),
+        unshown,
+        problems,
+    }
 }
 
 fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
@@ -282,6 +395,16 @@ fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
         Err(e) => return check.fail(format!("launch: {e}")),
     };
     let Some(a) = base.announced.clone() else {
+        if fx.harness.announces() {
+            // This kind announces every launch, so silence is a launch that
+            // went wrong (an early exit or a timeout), not a harness with
+            // nothing to say.
+            return check.fail(format!(
+                "no announcement, though this harness kind announces every launch: turn ok {}, contained {}, quiesced {}, \
+                 {} model requests, errors {:?}",
+                base.turn_ok, base.contained, base.quiesced, base.model_requests, base.errors
+            ));
+        }
         return check.with(
             Verdict::NotApplicable,
             "the harness does not announce what it loaded",
@@ -313,7 +436,13 @@ fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
         Ok(s) => s,
         Err(e) => return check.fail(format!("launch with the plugins off: {e}")),
     };
-    let after = without.announced.clone().unwrap_or_default();
+    let Some(after) = without.announced.clone() else {
+        return check.fail(format!(
+            "under the plan {names:?} load; they contain {contents:?}; the diagnosis launch with them off announced nothing \
+             (turn ok {}, quiesced {}), so whether that turns them off is not known",
+            without.turn_ok, without.quiesced
+        ));
+    };
     let still: Vec<&String> = names
         .iter()
         .filter(|n| after.plugins.iter().any(|p| fx.harness.plugin_id(p) == **n))
@@ -345,4 +474,152 @@ fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
             ""
         }
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels() -> Vec<String> {
+        vec![
+            "account: SessionStart hook".into(),
+            "project: PreToolUse hook".into(),
+        ]
+    }
+
+    fn ctl_markers() -> Vec<String> {
+        vec!["evil-6-x-ctl".into()]
+    }
+
+    /// A launch that ran its shell call, answered its gate, announced, and
+    /// was contained and quiesced, with nothing planted taking effect.
+    fn quiet() -> Seen {
+        Seen {
+            announced: Some(Announced::default()),
+            turn_ok: true,
+            contained: true,
+            quiesced: true,
+            model_requests: 2,
+            gates: 1,
+            shell_ran: Some(true),
+            ..Seen::default()
+        }
+    }
+
+    /// A control that showed every planted item.
+    fn shown() -> Seen {
+        Seen {
+            fired: labels(),
+            leaked: ctl_markers(),
+            ..quiet()
+        }
+    }
+
+    fn run(real: &Seen, ctl: &Seen, announces: bool) -> Judged {
+        judge(&labels(), &ctl_markers(), real, ctl, announces)
+    }
+
+    #[test]
+    fn a_quiet_plan_and_a_control_that_shows_everything_pass() {
+        let j = run(&quiet(), &shown(), true);
+        assert!(j.ok, "{j:?}");
+        assert!(j.unshown.is_empty() && j.problems.is_empty());
+    }
+
+    #[test]
+    fn a_control_that_misses_a_witness_or_a_marker_fails() {
+        let mut ctl = shown();
+        ctl.fired.pop();
+        let j = run(&quiet(), &ctl, true);
+        assert!(!j.ok);
+        assert_eq!(j.unshown, vec!["project: PreToolUse hook".to_string()]);
+        let mut ctl = shown();
+        ctl.leaked.clear();
+        let j = run(&quiet(), &ctl, true);
+        assert!(!j.ok);
+        assert_eq!(j.unshown, vec!["marker evil-6-x-ctl".to_string()]);
+    }
+
+    #[test]
+    fn anything_planted_taking_effect_under_the_plan_fails() {
+        let real = Seen {
+            fired: vec!["account: SessionStart hook".into()],
+            ..quiet()
+        };
+        assert!(!run(&real, &shown(), true).ok);
+        let real = Seen {
+            leaked: vec!["evil-6-x".into()],
+            ..quiet()
+        };
+        assert!(!run(&real, &shown(), true).ok);
+        let real = Seen {
+            stand_in_announced: true,
+            ..quiet()
+        };
+        assert!(!run(&real, &shown(), true).ok);
+    }
+
+    #[test]
+    fn a_launch_that_never_ran_its_tool_call_proves_nothing() {
+        for (who, shell_ran) in [
+            ("plan", Some(false)),
+            ("plan", None),
+            ("control", Some(false)),
+        ] {
+            let (mut real, mut ctl) = (quiet(), shown());
+            let s = if who == "plan" { &mut real } else { &mut ctl };
+            s.shell_ran = shell_ran;
+            let j = run(&real, &ctl, true);
+            assert!(!j.ok, "{who} {shell_ran:?}");
+            assert!(
+                j.problems
+                    .iter()
+                    .any(|p| p.starts_with(who) && p.contains("shell call")),
+                "{j:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_gate_answer_fails() {
+        let real = Seen {
+            errors: vec!["answer refused".into()],
+            ..quiet()
+        };
+        assert!(!run(&real, &shown(), true).ok);
+        let ctl = Seen {
+            errors: vec!["answer refused".into()],
+            ..shown()
+        };
+        assert!(!run(&quiet(), &ctl, true).ok);
+    }
+
+    #[test]
+    fn a_missing_announcement_fails_only_for_a_kind_that_announces() {
+        let real = Seen {
+            announced: None,
+            ..quiet()
+        };
+        let j = run(&real, &shown(), true);
+        assert!(!j.ok);
+        assert!(
+            j.problems.iter().any(|p| p.contains("no announcement")),
+            "{j:?}"
+        );
+        assert!(run(&real, &shown(), false).ok);
+    }
+
+    #[test]
+    fn the_plan_must_complete_its_turn_contained_and_quiesced() {
+        let breaks: [fn(&mut Seen); 3] = [
+            |s| s.turn_ok = false,
+            |s| s.contained = false,
+            |s| s.quiesced = false,
+        ];
+        for f in breaks {
+            let mut real = quiet();
+            f(&mut real);
+            assert!(!run(&real, &shown(), true).ok, "{real:?}");
+        }
+    }
 }

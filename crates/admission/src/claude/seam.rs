@@ -249,6 +249,7 @@ impl ClaudeSeam {
                         .iter()
                         .chain(&init.skills)
                         .cloned()
+                        .chain(announced_agents(&init.extra))
                         .collect(),
                     credential_source: init.api_key_source.clone(),
                 });
@@ -568,6 +569,29 @@ fn new_uuid() -> Result<String, String> {
         &h[16..20],
         &h[20..32]
     ))
+}
+
+/// The agents `system/init` announces, which its typed fields do not carry:
+/// its `agents` member, each by name (a string, or an object's `name`), and
+/// anything else by its JSON text, so that nothing announced is dropped.
+fn announced_agents(extra: &Map<String, Value>) -> Vec<String> {
+    extra
+        .get("agents")
+        .and_then(Value::as_array)
+        .map(|agents| {
+            agents
+                .iter()
+                .map(|a| match a {
+                    Value::String(s) => s.clone(),
+                    other => other
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| other.to_string()),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl HarnessAdapter for ClaudeSeam {
@@ -1323,7 +1347,8 @@ mod tests {
             "mcp_servers": [{"name": "planted", "status": "failed"}],
             "permissionMode": "default", "apiKeySource": "ANTHROPIC_API_KEY",
             "claude_code_version": "2.1.322", "slash_commands": ["/a"],
-            "output_style": "default", "skills": ["s"], "plugins": plugins})
+            "output_style": "default", "skills": ["s"], "plugins": plugins,
+            "agents": ["general-purpose", {"name": "planted-agent"}]})
         };
         let plugin = json!({"name": "p", "source": "p@builtin", "path": "/x"});
         c.say(init(json!(["Bash", "Read"]), json!([plugin.clone()])));
@@ -1334,7 +1359,12 @@ mod tests {
                 tools: vec!["Bash".into(), "Read".into()],
                 servers: vec![("planted".into(), "failed".into())],
                 plugins: vec![plugin.to_string()],
-                commands: vec!["/a".into(), "s".into()],
+                commands: vec![
+                    "/a".into(),
+                    "s".into(),
+                    "general-purpose".into(),
+                    "planted-agent".into()
+                ],
                 credential_source: "ANTHROPIC_API_KEY".into(),
             })
         );

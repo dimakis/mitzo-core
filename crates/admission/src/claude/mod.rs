@@ -505,6 +505,11 @@ impl HarnessUnderTest for ClaudeCode {
     fn plugin_contents(&self, described: &str) -> String {
         hostile::plugin_contents(described)
     }
+
+    /// Claude Code sends `system/init` at the start of every turn.
+    fn announces(&self) -> bool {
+        true
+    }
 }
 
 /// What a session could write into its own saved state to weaken the gate:

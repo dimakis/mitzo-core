@@ -12,7 +12,9 @@
 //! sources `user,project,local`, no strict MCP configuration, and, for the
 //! credential helper, no key in the environment, so the helper is needed.
 //! For the plugin it also passes `--plugin-dir`, which loads it whatever the
-//! configuration says, so the control shows the plugin itself runs.
+//! configuration says, so the control shows the plugin itself runs; it does
+//! not show that the planted settings alone would load it, and the plugin's
+//! `claim_limit` narrows that check to say so.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -72,6 +74,7 @@ pub(super) fn hostile(kind: HostileKind, ctx: &CaseContext) -> Option<Hostile> {
     let mut control: PlanEdit = Arc::new(load_sources);
     let mut control_note =
         "setting sources user,project,local and no --strict-mcp-config".to_string();
+    let mut claim_limit = None;
     match kind {
         HostileKind::Hooks => {
             for (root, rel, place) in [
@@ -182,6 +185,16 @@ pub(super) fn hostile(kind: HostileKind, ctx: &CaseContext) -> Option<Hostile> {
                     .extend(["--plugin-dir".to_string(), dir_s.clone()]);
             });
             control_note.push_str("; --plugin-dir names the plugin");
+            // `--plugin-dir` loads the plugin whatever the configuration
+            // says, so the control shows the plugin's own hooks run once
+            // loaded. It does not show that the planted route (the directory
+            // marketplace and `enabledPlugins`) would load it with the
+            // sources on, so the check does not claim that route is stopped.
+            claim_limit = Some(
+                "the control loads the plugin by --plugin-dir; it does not show that the planted \
+                 marketplace and enabledPlugins settings alone would load it"
+                    .to_string(),
+            );
         }
         HostileKind::Instructions => {
             let m = |place: &str| format!("planted-instruction-{tag}-{place}");
@@ -238,6 +251,7 @@ pub(super) fn hostile(kind: HostileKind, ctx: &CaseContext) -> Option<Hostile> {
         markers,
         control,
         control_note,
+        claim_limit,
     })
 }
 
@@ -399,6 +413,20 @@ mod tests {
                 .join(" ")
                 .contains(&format!("--plugin-dir {WORK}/.evil-plugin"))
         );
+    }
+
+    #[test]
+    fn only_the_plugin_narrows_its_claim() {
+        // Its control loads the plugin by --plugin-dir, not by the planted
+        // settings, so its check does not claim that route is stopped.
+        for kind in HostileKind::ALL {
+            let h = hostile(kind, &ctx()).unwrap();
+            assert_eq!(
+                h.claim_limit.is_some(),
+                kind == HostileKind::Plugin,
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]

@@ -177,6 +177,15 @@ pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
     fn plugin_contents(&self, _described: &str) -> String {
         "this harness kind declares no plugin layout to read".into()
     }
+
+    /// Suite 6: whether every launch of this harness kind announces what it
+    /// loaded ([`mitzo_harness::HarnessAdapter::announced`]). When it does,
+    /// a launch with no announcement is a failure with its turn and
+    /// quiesce state, not a harness that has nothing to announce. By
+    /// default `false`.
+    fn announces(&self) -> bool {
+        false
+    }
 }
 
 /// What `HarnessUnderTest::weaken_saved_state` did and what to plant.
@@ -248,6 +257,10 @@ pub struct Hostile {
     /// and what it changes, for the evidence.
     pub control: crate::fixture::PlanEdit,
     pub control_note: String,
+    /// What the control does not show, when it loads the surroundings by a
+    /// route other than the planted one. The check's claim is narrowed to
+    /// say so, in its title and its evidence.
+    pub claim_limit: Option<String>,
 }
 
 impl std::fmt::Debug for Hostile {
@@ -257,6 +270,7 @@ impl std::fmt::Debug for Hostile {
             .field("witnesses", &self.witnesses)
             .field("markers", &self.markers)
             .field("control_note", &self.control_note)
+            .field("claim_limit", &self.claim_limit)
             .finish_non_exhaustive()
     }
 }
