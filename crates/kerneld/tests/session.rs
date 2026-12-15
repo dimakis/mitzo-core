@@ -269,19 +269,39 @@ mod mac {
 
     /// Waits until `count` events of type `want` are in the record; fails
     /// at once on a stop or an unavailable session, with what was read.
-    fn wait_for(owner: &Owner, want: &str, count: usize, stderr: &Path) -> Result<(), String> {
+    /// The number of events in the record now: a step's own events are
+    /// those after it.
+    fn mark(owner: &Owner) -> Result<usize, String> {
+        Ok(owner.read_all(After::Start)?.len())
+    }
+
+    /// Waits until `count` events of type `want` are in the record after
+    /// the first `since`. Fails at once if, after `since`, the session stops
+    /// for any cause but a close, becomes unavailable, has a protocol
+    /// violation, or a turn ends other than completed.
+    fn wait_for(
+        owner: &Owner,
+        want: &str,
+        count: usize,
+        since: usize,
+        stderr: &Path,
+    ) -> Result<(), String> {
         let deadline = Instant::now() + WAIT;
         loop {
             let all = owner.read_all(After::Start)?;
-            let k = kinds(&all);
-            if k.iter().filter(|t| *t == want).count() >= count {
+            let step = all.get(since..).unwrap_or_default();
+            let failed = step.iter().any(|e| {
+                let v = serde_json::to_value(e).unwrap_or_default();
+                match kind(e).as_str() {
+                    "session.unavailable" | "adapter.protocol_violation" => true,
+                    "session.stopping" => v["data"]["cause"] != "close",
+                    "turn.ended" => v["data"]["reason"] != "completed",
+                    _ => false,
+                }
+            });
+            if !failed && kinds(step).iter().filter(|t| *t == want).count() >= count {
                 return Ok(());
             }
-            let failed = all.iter().any(|e| {
-                let v = serde_json::to_value(e).unwrap_or_default();
-                kind(e) == "session.unavailable"
-                    || (kind(e) == "session.stopping" && v["data"]["cause"] != "close")
-            });
             if failed || Instant::now() > deadline {
                 return Err(format!(
                     "waiting for {want} x{count}: {}\nevents: {}\nstderr: {}",
@@ -414,6 +434,7 @@ mod mac {
         }
 
         // 3. Open, and one turn.
+        let at = mark(&owner)?;
         let opened = owner.command(
             "open",
             Command::SessionOpen {
@@ -438,9 +459,10 @@ mod mac {
             },
             other => return Err(format!("open: {other:?}")),
         };
-        wait_for(&owner, "session.open", 1, &stderr)?;
+        wait_for(&owner, "session.open", 1, at, &stderr)?;
+        let at = mark(&owner)?;
         submit(&mut owner, &sid, "first")?;
-        wait_for(&owner, "turn.ended", 1, &stderr)?;
+        wait_for(&owner, "turn.ended", 1, at, &stderr)?;
         let before = owner.read_all(After::Start)?;
         let t = kinds(&before);
         if !t.contains(&"relay.credential_issued".to_owned()) {
@@ -470,8 +492,9 @@ mod mac {
         }
 
         // 5. A second turn reopens the session and completes.
+        let at = mark(&owner)?;
         submit(&mut owner, &sid, "second")?;
-        wait_for(&owner, "turn.ended", 2, &stderr)?;
+        wait_for(&owner, "turn.ended", 1, at, &stderr)?;
         let opens = kinds(&owner.read_all(After::Start)?)
             .iter()
             .filter(|t| *t == "session.open")
@@ -481,6 +504,7 @@ mod mac {
         }
 
         // 6. Close: it quiesces, and nothing of it is left.
+        let at = mark(&owner)?;
         let expect = revision(&owner.read_all(After::Start)?, &sid);
         owner.command(
             "close",
@@ -489,7 +513,7 @@ mod mac {
                 expect,
             },
         )?;
-        wait_for(&owner, "session.closed", 1, &stderr)?;
+        wait_for(&owner, "session.closed", 1, at, &stderr)?;
         let left = harness_processes(harness);
         if !left.is_empty() {
             return Err(format!("processes left after close: {left:?}"));

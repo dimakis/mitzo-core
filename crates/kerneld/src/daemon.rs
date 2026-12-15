@@ -731,6 +731,39 @@ fn published(notes: &Sender<Note>) {
     }
 }
 
+/// Hands the kernel's own diagnostics (why a session stopped, why a report
+/// was refused) to the daemon's sink, each once, in order. The kernel keeps
+/// only the newest of them in memory; if more arrived since the last call
+/// than it keeps, the count of those lost is reported instead.
+fn forward_diagnostics(k: &Kernel<FileStorage>, forwarded: &mut u64, diag: &DiagnosticSink) {
+    let total: u64 = k.diagnostic_counts().values().sum();
+    let new = total.saturating_sub(*forwarded);
+    if new == 0 {
+        return;
+    }
+    let held = k.diagnostics();
+    let shown = usize::try_from(new).unwrap_or(usize::MAX).min(held.len());
+    if new > shown as u64 {
+        diag(Diagnostic {
+            stage: "kernel",
+            code: "diagnostics_dropped",
+            session: None,
+            step: None,
+            detail: format!("{} kernel diagnostics were not kept", new - shown as u64),
+        });
+    }
+    for d in held.iter().skip(held.len() - shown) {
+        diag(Diagnostic {
+            stage: d.stage,
+            code: d.code,
+            session: d.session.map(|s| s.0.to_string()),
+            step: None,
+            detail: d.detail.clone(),
+        });
+    }
+    *forwarded = total;
+}
+
 fn run_kernel(
     k: &mut Kernel<FileStorage>,
     rx: &Receiver<Req>,
@@ -741,7 +774,9 @@ fn run_kernel(
     diag: &DiagnosticSink,
 ) {
     let mut last_tick = Instant::now();
+    let mut forwarded = 0;
     loop {
+        forward_diagnostics(k, &mut forwarded, diag);
         if k.failed().is_some() {
             return;
         }
