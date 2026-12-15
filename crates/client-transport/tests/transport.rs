@@ -613,6 +613,91 @@ fn read_refusals_carry_their_codes() {
     }
 }
 
+/// After a rotation, a cursor before the current generation reaches the
+/// client as `history_rotated` with `first_cursor`, for a read and a
+/// subscription (kernel note revision 21; decision E3).
+#[test]
+fn a_cursor_before_a_rotation_is_refused_history_rotated() {
+    let rig = Rig::new();
+    rig.open_session("7");
+    rig.session_open("7");
+    let Cursor::At(last) = mitzo_client_events::EventSource::head(&*rig.source) else {
+        panic!("the log is empty")
+    };
+    rig.source
+        .rotate(Digest::new(format!("sha256:{}", "a".repeat(64))).unwrap());
+    let c = rig.owner();
+    let before = After::Cursor(mitzo_client_events::Position::new(last.seq - 1, 0));
+    let check = |r: Result<(), ClientError>| match r {
+        Err(ClientError::Read(r)) => {
+            assert_eq!(r.code, ReadRefusalCode::HistoryRotated);
+            assert_eq!(r.first_cursor, Some(last));
+            assert_eq!(r.head, None);
+        }
+        other => panic!("{other:?}"),
+    };
+    check(
+        c.read(&ReadParams {
+            after: before,
+            filter: None,
+            limit: None,
+        })
+        .map(|_| ()),
+    );
+    check(
+        c.subscribe(&SubscribeParams {
+            after: before,
+            filter: None,
+        })
+        .map(|_| ()),
+    );
+    // From first_cursor the read goes on, with store.rotated first.
+    let page = c
+        .read(&ReadParams {
+            after: After::Cursor(last),
+            filter: None,
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].event.type_name(), "store.rotated");
+}
+
+/// A read refusal that breaks a rule between members is the kernel breaking
+/// the protocol, not a refusal the caller acts on.
+#[test]
+fn a_read_refusal_that_breaks_a_member_rule_is_a_protocol_error() {
+    for data in [
+        json!({"code": "history_rotated"}),
+        json!({"code": "cursor_ahead"}),
+        json!({"code": "limit", "first_cursor": "c1.3.0"}),
+    ] {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut reader = BufReader::new(theirs.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "error": {"code": -32000, "message": "refused", "data": data},
+            });
+            let mut out = theirs;
+            out.write_all(format!("{reply}\n").as_bytes()).unwrap();
+            out
+        });
+        let c = Client::from_stream(ours).unwrap();
+        let r = c.read(&ReadParams {
+            after: After::Start,
+            filter: None,
+            limit: None,
+        });
+        assert!(matches!(r, Err(ClientError::Protocol(_))), "{r:?}");
+        drop(peer.join().unwrap());
+    }
+}
+
 #[test]
 fn a_subscription_catches_up_then_follows() {
     let rig = Rig::new();

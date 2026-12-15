@@ -665,6 +665,52 @@ async fn a_cursor_ahead_of_the_log_gets_the_kernels_refusal() {
     assert_eq!(r["code"], "cursor_ahead", "{r}");
 }
 
+/// After a rotation the kernel refuses the gateway's resume cursor
+/// `history_rotated`. The gateway resumes after `first_cursor` once, rather
+/// than retrying the refused cursor for ever, so live events reach devices
+/// again (kernel note revision 21; decision E3).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_live_relay_resumes_after_a_rotation() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    // The subscription relays session 1 live, so its resume cursor is there.
+    let mut stream = rig.events(Some(&cookie), "start", None).await;
+    rig.open_session("1");
+    stream.next_kernel().await;
+    stream.next_kernel().await;
+    drop(stream);
+    // Steps it never relayed, then a rotation past its cursor while it is
+    // connected, then the connection drops, as on a kernel restart.
+    rig.source
+        .append(vec![(
+            None,
+            Event::KernelStarted(mitzo_client_events::event::KernelStarted { epoch: 1 }),
+        )])
+        .unwrap();
+    let rotated = rig.source.rotate(digest(9));
+    rig.server.revoke_credential(CredentialKey(1));
+    // A device reading on from store.rotated gets the next step live, which
+    // only the gateway's one subscription delivers.
+    let mut stream = rig
+        .events(Some(&cookie), &rotated.position.to_string(), None)
+        .await;
+    rig.open_session("2");
+    let next = tokio::time::timeout(WAIT, stream.next_kernel())
+        .await
+        .expect("the live relay resumed");
+    assert_eq!(event_type(&next), "session.opening");
+    // It was refused once, not on every retry.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let refused = rig
+        .diags
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|d| d.code == "subscribe_refused")
+        .count();
+    assert!(refused <= 1, "refused {refused} times");
+}
+
 /// Brief test 6, at the gateway: a login's expiry refuses that device and
 /// changes nothing else. No command reaches the kernel, the log gains
 /// nothing, and after signing in again the same owner's command is admitted.
