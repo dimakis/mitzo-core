@@ -567,12 +567,20 @@ fn read_refusals_carry_their_codes() {
     });
     assert_eq!(r.code, ReadRefusalCode::CursorAhead);
     assert_eq!(r.head, Some(Cursor::Start));
-    let r = bad(ReadParams {
-        after: After::Start,
-        filter: Some(serde_json::from_value(json!({"session": "s-1"})).unwrap()),
-        limit: None,
-    });
-    assert_eq!(r.code, ReadRefusalCode::Invalid, "not a session ID");
+    // Not a session ID: the client library cannot build such a filter, so
+    // it is sent raw.
+    let mut raw = Raw::connect(&rig);
+    raw.call(
+        1,
+        "caller.authenticate",
+        json!({"caller": "owner", "credential": OWNER_SECRET}),
+    );
+    let v = raw.call(
+        2,
+        "event.read",
+        json!({"after": "start", "filter": {"session": "s-1"}}),
+    );
+    assert_eq!(refusal_code(&v), "invalid", "not a session ID");
     let r = bad(ReadParams {
         after: After::Start,
         filter: Some(serde_json::from_value(json!({"session": "9"})).unwrap()),

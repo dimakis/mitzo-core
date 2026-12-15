@@ -1,0 +1,34 @@
+[package]
+name = "mitzo-gateway"
+description = "The Mitzo application's gateway: the owner's device logins, commands forwarded unchanged to the kernel under the owner's role, and the kernel's events relayed by cursor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "mitzo-gateway"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
+base64 = "0.22"
+mitzo-client-events = { path = "../../crates/client-events" }
+mitzo-client-transport = { path = "../../crates/client-transport" }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
+tokio-stream = { version = "0.1", default-features = false }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", default-features = false, features = ["util"] }
