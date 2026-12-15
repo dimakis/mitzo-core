@@ -1033,15 +1033,38 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// Revision 21 (section 3.5, "The installation's configuration no
-    /// longer names sessions"): at a start, revision 20's configured list is
-    /// converted once into `session.served` records with `deliver` and
-    /// `restart`, for each listed session that exists, is neither closed nor
-    /// abandoned, and has no owner grant recorded for that name. A session
-    /// with one was converted at an earlier start, or the owner has set it
-    /// since, so the list never overrides the owner. The conversion carries
-    /// no read. A conversion the free space cannot hold is not written and
-    /// is reported; the session is left without the grant.
+    /// longer names sessions"): revision 20's configured list is converted
+    /// **once**, at the first start that finds it, into `session.served`
+    /// records with `deliver` and `restart`, for each listed session that
+    /// exists, is neither closed nor abandoned, and has no owner grant
+    /// recorded for that name, so the list never overrides the owner. The
+    /// conversion carries no read. Then `serve.list_converted` is recorded,
+    /// and no later start converts anything: a session opened afterwards
+    /// under an ID the list names gets nothing from it. A generation that
+    /// began with a rotation converts nothing either: a rotation needs every
+    /// session closed, so none of its sessions predates revision 21.
+    ///
+    /// A conversion that would take a session past the configured number
+    /// of names (section 3.8), or that the free space cannot hold, is not
+    /// written and is reported; the session is left without the grant. A
+    /// list still configured after its conversion is reported at each start,
+    /// so the operator drops it.
     fn convert_configured_serves(&mut self, now: u64) -> Result<(), Refusal> {
+        let listed = self.cfg.services.values().any(|s| !s.is_empty());
+        if !listed {
+            return Ok(());
+        }
+        if self.state.serve_list_converted || self.state.rotated {
+            self.diagnose(Diagnostic {
+                stage: "serve_conversion",
+                code: "list_not_read",
+                session: None,
+                detail: "the configured session list was converted at an earlier start, \
+                         or this generation began with a rotation; drop it"
+                    .to_owned(),
+            });
+            return Ok(());
+        }
         let pending: Vec<(ProviderName, SessionId)> = self
             .cfg
             .services
@@ -1055,6 +1078,21 @@ impl<S: Storage> Kernel<S> {
             })
             .collect();
         for (name, session) in pending {
+            // Section 3.8: the names one session's grants may hold.
+            let full = self
+                .state
+                .sessions
+                .get(&session)
+                .is_some_and(|s| s.served.len() >= self.cfg.max_served_names);
+            if full {
+                self.diagnose(Diagnostic {
+                    stage: "serve_conversion",
+                    code: "not_converted",
+                    session: Some(session),
+                    detail: format!("{name}: {:?}", Refusal::Limit),
+                });
+                continue;
+            }
             let served = Record::SessionServed {
                 session,
                 name: name.clone(),
@@ -1072,7 +1110,21 @@ impl<S: Storage> Kernel<S> {
                 }),
             }
         }
-        Ok(())
+        match self.commit(vec![Record::ServeListConverted {}], now) {
+            Ok(_) => Ok(()),
+            Err(Refusal::StorageFailed) => Err(Refusal::StorageFailed),
+            // Not recorded: the next start converts again, and finds the
+            // sessions converted now already granted.
+            Err(other) => {
+                self.diagnose(Diagnostic {
+                    stage: "serve_conversion",
+                    code: "marker_not_recorded",
+                    session: None,
+                    detail: format!("{other:?}"),
+                });
+                Ok(())
+            }
+        }
     }
 
     /// Row S1, with revision 20's open: a harness kind, an account and a

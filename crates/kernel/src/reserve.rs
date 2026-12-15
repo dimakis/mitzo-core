@@ -323,6 +323,7 @@ impl Ledger {
             // pays for its end (section 3.10's reserve table).
             | SessionServed { .. }
             | GrantAllStarted { .. }
+            | ServeListConverted {}
             | OverridesChanged { .. }
             | BudgetCap { .. }
             | BudgetSession { .. } => Payer::Admission,

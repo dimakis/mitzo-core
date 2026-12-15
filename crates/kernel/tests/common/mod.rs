@@ -195,7 +195,7 @@ pub struct Rig {
     /// tool of the test table but `publish`, `open_session` and an edit
     /// outside the workspace is allowed (section 3.11).
     pub open_mode: Mode,
-    next_id: u64,
+    pub next_id: u64,
 }
 
 pub const ROOMY: u64 = 4 << 20;

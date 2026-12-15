@@ -108,7 +108,7 @@ pub fn source(
     let opened = matches!(opener, Opener::Provider { name: by, .. } if by == name);
     let (owner, all_sets) = match power {
         // Read: only the opened-child case. Never from the owner's naming
-        // (D1, route (a), which Dimitri did not choose), and never from an
+        // (decision D1: no grant gives read), and never from an
         // all-sessions grant ("Never all", section 3.12).
         Power::Read => return opened.then_some(Source::Opened),
         Power::Deliver if opened => return Some(Source::Opened),

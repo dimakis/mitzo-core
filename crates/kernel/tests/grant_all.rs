@@ -1,5 +1,5 @@
 //! Revision 21 (section 3.5, "A time-boxed grant across all sessions",
-//! decided by Dimitri with E1; rule `GRANT-ALL`): `service.grant_all` and
+//! decision E1; rule `GRANT-ALL`): `service.grant_all` and
 //! `service.revoke_all`, the two installation events, expiry by the rule that
 //! the clock goes first, the past-expiry check after duplicates, exclusion by
 //! an explicit per-session false, recovery, and rotation refused while live.

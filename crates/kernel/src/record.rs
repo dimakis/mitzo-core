@@ -649,6 +649,11 @@ pub enum Record {
         /// Its unit.
         unit: Unit,
     },
+    /// Revision 21 (section 3.5): revision 20's configured session list was
+    /// converted into `session.served` records, once; no later start
+    /// converts it again. Kernel-internal: not a client event.
+    #[serde(rename = "serve.list_converted")]
+    ServeListConverted {},
     /// Section 3.10: the new generation's first record, and an
     /// installation event (section 3.12): the chain from the old generation.
     #[serde(rename = "store.rotated")]
@@ -1332,6 +1337,7 @@ impl Record {
             | BudgetCap { .. }
             | BudgetDay { .. }
             | BudgetDayCount { .. }
+            | ServeListConverted {}
             | StoreRotated { .. }
             | GrantAllStarted { .. }
             | GrantAllEnded { .. }
