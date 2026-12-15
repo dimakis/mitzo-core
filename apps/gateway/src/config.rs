@@ -1,0 +1,175 @@
+//! The gateway's configuration file, `gateway.json`:
+//!
+//! ```json
+//! {
+//!   "listen": "127.0.0.1:8443",
+//!   "tls": { "cert": "/path/cert.pem", "key": "/path/key.pem" },
+//!   "kernel_socket": "/path/to/kernel/data/kernel.sock",
+//!   "kernel_credential_file": "/path/to/owner-credential",
+//!   "database": "host=/path/to/socket-dir dbname=mitzo user=mitzo_gateway",
+//!   "passphrase_hash": "pbkdf2-sha256$600000$...$...",
+//!   "login_hours": 24,
+//!   "client_dir": "/path/to/apps/client/dist"
+//! }
+//! ```
+//!
+//! - `client_dir` (optional) is the built client, served from the gateway's
+//!   own origin.
+//! - `tls` is required unless `listen` is a loopback address: the login
+//!   cookie is `Secure`, and a phone reaches the gateway over the network.
+//! - `kernel_credential_file` holds the owner credential printed by
+//!   `mitzo-kerneld credential add owner`. It is the gateway's credential at
+//!   the kernel, not a device's login, and must be readable by its owner
+//!   only.
+//! - `database` is a PostgreSQL connection string; the connection is not
+//!   encrypted, so it names a local socket or loopback.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::passphrase::PassphraseHash;
+
+/// The longest a login may last, in hours (30 days).
+pub const MAX_LOGIN_HOURS: u32 = 720;
+
+/// TLS files, in PEM.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsFiles {
+    /// The certificate chain.
+    pub cert: PathBuf,
+    /// The private key.
+    pub key: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileConfig {
+    listen: SocketAddr,
+    #[serde(default)]
+    tls: Option<TlsFiles>,
+    kernel_socket: PathBuf,
+    kernel_credential_file: PathBuf,
+    database: String,
+    passphrase_hash: String,
+    login_hours: u32,
+    #[serde(default)]
+    client_dir: Option<PathBuf>,
+}
+
+/// The checked configuration.
+#[derive(Debug)]
+pub struct Config {
+    /// Where to listen.
+    pub listen: SocketAddr,
+    /// TLS, when not on loopback.
+    pub tls: Option<TlsFiles>,
+    /// The kernel daemon's socket.
+    pub kernel_socket: PathBuf,
+    /// The owner credential at the kernel.
+    pub kernel_credential: String,
+    /// The PostgreSQL connection string.
+    pub database: String,
+    /// The owner's passphrase hash.
+    pub passphrase: PassphraseHash,
+    /// How long a device's login lasts.
+    pub login_hours: u32,
+    /// The built client to serve, if any.
+    pub client_dir: Option<PathBuf>,
+}
+
+/// Reads and checks `path`.
+pub fn load(path: &Path) -> Result<Config, String> {
+    let text = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let f: FileConfig =
+        serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if f.tls.is_none() && !f.listen.ip().is_loopback() {
+        return Err(format!(
+            "listen {} is not loopback, so tls is required",
+            f.listen
+        ));
+    }
+    if !(1..=MAX_LOGIN_HOURS).contains(&f.login_hours) {
+        return Err(format!("login_hours is 1 to {MAX_LOGIN_HOURS}"));
+    }
+    let passphrase = PassphraseHash::parse(&f.passphrase_hash).map_err(|e| e.to_string())?;
+    let kernel_credential = read_secret(&f.kernel_credential_file)?;
+    Ok(Config {
+        listen: f.listen,
+        tls: f.tls,
+        kernel_socket: f.kernel_socket,
+        kernel_credential,
+        database: f.database,
+        passphrase,
+        login_hours: f.login_hours,
+        client_dir: f.client_dir,
+    })
+}
+
+/// Reads a secret file that only its owner may read or write.
+fn read_secret(path: &Path) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "{} is readable by others; make it the owner's alone (chmod 600)",
+            path.display()
+        ));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let secret = text.trim();
+    if secret.is_empty() {
+        return Err(format!("{} is empty", path.display()));
+    }
+    Ok(secret.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn write(dir: &Path, name: &str, body: &str, mode: u32) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        p
+    }
+
+    fn config(dir: &Path, listen: &str, tls: bool, cred_mode: u32) -> Result<Config, String> {
+        let cred = write(dir, "cred", "secret\n", cred_mode);
+        let hash = PassphraseHash::hash("correct horse battery").unwrap();
+        let mut v = serde_json::json!({
+            "listen": listen,
+            "kernel_socket": dir.join("kernel.sock"),
+            "kernel_credential_file": cred,
+            "database": "host=localhost dbname=mitzo",
+            "passphrase_hash": hash.to_string(),
+            "login_hours": 24,
+        });
+        if tls {
+            v["tls"] = serde_json::json!({"cert": "c.pem", "key": "k.pem"});
+        }
+        let p = write(dir, "gateway.json", &v.to_string(), 0o600);
+        load(&p)
+    }
+
+    #[test]
+    fn loopback_needs_no_tls_and_the_network_does() {
+        let d = tempfile::tempdir().unwrap();
+        let c = config(d.path(), "127.0.0.1:8443", false, 0o600).unwrap();
+        assert_eq!(c.kernel_credential, "secret");
+        assert!(config(d.path(), "0.0.0.0:8443", false, 0o600).is_err());
+        assert!(config(d.path(), "0.0.0.0:8443", true, 0o600).is_ok());
+    }
+
+    #[test]
+    fn a_credential_others_can_read_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let e = config(d.path(), "127.0.0.1:8443", false, 0o644).unwrap_err();
+        assert!(e.contains("chmod 600"), "{e}");
+    }
+}

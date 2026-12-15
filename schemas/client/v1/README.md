@@ -14,20 +14,19 @@ background services (timers, pull-request triggers, pipelines).
 | `event-methods.schema.json` | `event.read`, `event.subscribe` and `event.unsubscribe`: params, results, the notifications `event.batch`, `event.end` and `kernel.failing`, and the refusal carried as a JSON-RPC error's data |
 | `caller.schema.json` | `caller.authenticate`, the first request on a connection: params, result, and the caller refusal |
 | `command.schema.json` | `command`: the envelope and the closed list of sixteen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
-| `examples/` | Accepted and refused samples of every command (`commands.json`) and of `caller.authenticate` (`caller.json`), each refused one with its reason |
+| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`) and of read refusals (`read-refusals.json`), each refused one with its reason |
 
 **What implements this, and what checks it.** The Rust crate
-`crates/client-events` implements the event half as revision 19 and #35
-stated it. It does not yet follow this directory's revision 20 changes or
-its identifier forms (for example, it still emits `credential_rejected`, no
-`not_applied`, no `steer.discarded` cause, and identifiers such as `t-1`).
-A pull request that brings it into line follows this one. Until then, the
-crate's events do not all validate against these schemas.
-`examples/` holds accepted and refused samples of every command and of
-caller authentication. They were validated against these schemas with a
-draft 2020-12 validator when they were written. Nothing in CI checks them
-yet. The transport crate (`crates/client-transport`, proposed in #67) will
-decode each one in its tests when it lands.
+`crates/client-events` implements the event half; its `tests/schema.rs`
+checks every event type, group, scope, data member, closed list and
+identifier form against these files (#70). The transport crate
+(`crates/client-transport`, #67) implements the methods, and its
+`tests/schema.rs` checks the codes and members against them.
+`examples/` holds accepted and refused samples of every command, of
+caller authentication and of read refusals, each refused one with its
+reason. They were validated against these schemas with a draft 2020-12
+validator when they were written, and the transport crate's tests decode
+every one.
 
 ## An event
 
@@ -159,6 +158,16 @@ longer hold.
   then arrive as `event.batch {subscription, events}`, in log order. A
   subscription that starts before the head first catches up from the log,
   then follows events as they are appended.
+- **Across a rotation** (kernel note revision 21, sections 3.10 and 3.12;
+  decision E3): version 1 serves only the current generation. A cursor at
+  or after the old generation's last record (the position just before
+  `store.rotated`) is accepted, and reading after it returns
+  `store.rotated` first, so a client that was caught up misses nothing. An
+  earlier cursor is refused `history_rotated`, with `first_cursor` set to
+  that position; the client reads current state, then reads or subscribes
+  after `first_cursor`. A read from `start` begins at `store.rotated`. A
+  subscriber dropped before a rotation gets the same refusal when it
+  resumes. Old generations stay on disk read-only; no client reads them.
 - **A subscriber never slows the kernel.** Each subscriber has a bounded
   buffer. One whose buffer fills is dropped: it receives what is already in
   its buffer, then `event.end {reason: "lagged", resume_after}`. It reads or
@@ -173,12 +182,13 @@ longer hold.
   content for one opens two subscriptions.
 - A client that goes away changes no session, turn or operation. When it
   returns, it reads from its cursor.
-- Refusals arrive as the JSON-RPC error's `data`: `{code, detail?, head?}`.
-  The codes are:
+- Refusals arrive as the JSON-RPC error's `data`:
+  `{code, detail?, head?, first_cursor?}`. The codes are:
   - `invalid`: a malformed request;
   - `forbidden`;
   - `unknown_session`;
   - `cursor_ahead`: the cursor is after the head, so it is not from this log; `head` says where the head is;
+  - `history_rotated`: the cursor is before the current generation; `first_cursor` is the earliest cursor still served (above);
   - `limit`: too many subscriptions;
   - `read_failed`: the kernel could not read its log. The detail stays in the kernel's diagnostics.
 

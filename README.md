@@ -30,7 +30,8 @@ changes cannot edit.
 ## Layout
 
 ```
-Cargo.toml            Rust workspace; every crate lives under crates/
+Cargo.toml            Rust workspace: the kernel's crates under crates/, the
+                      application's gateway under apps/
 rust-toolchain.toml   pinned toolchain
 crates/
   containment/        per-session process containment (macOS)
@@ -54,6 +55,9 @@ crates/
   harness/            the harness seam: harness kinds, capabilities, launch
                       plans and the neutral command and event set shared by
                       the kernel, the adapters and the admission suites
+  admission/          the launch manifest's admission suites 4 (mediation
+                      matrix) and 5 (full session), per harness kind,
+                      against a scripted stub model: `mitzo-admission`
   journal/            durable append-only record log: checksummed versioned
                       envelopes, explicit flush, honest recovery, fail-stop
                       latch, preallocated reserve, byte-level storage seam
@@ -65,6 +69,12 @@ crates/
   client-transport/   the client wire v1 over one Unix socket: line-framed
                       JSON-RPC 2.0, caller authentication, commands with
                       receipts, event read and subscribe; server and client
+apps/                 the application on the kernel; it may depend on crates/,
+                      never the reverse (a test enforces it)
+  gateway/            device sign-in, commands forwarded unchanged under the
+                      owner's role, the kernel's events relayed by cursor
+  client/             the phone-first web client (React, Vite, TypeScript),
+                      served by the gateway; not a crate
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenario runner, scenarios, reference model,

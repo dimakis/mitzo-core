@@ -183,7 +183,9 @@ jobs:
           persist-credentials: false
 
       - name: No Actions cache anywhere
-        run: bash .github/scripts/check-workflow-policy.sh .github/workflows
+        run: |
+          bash .github/scripts/check-workflow-policy.sh .github/workflows
+          bash .github/scripts/test-check-workflow-policy.sh
 
       - name: Install PyYAML
         run: |
@@ -232,6 +234,57 @@ jobs:
       - name: Scan for private information
         run: python3 .github/scripts/check-public-safety.py .
 
+  # The application's client (apps/client): typecheck, tests and a build.
+  # Each step is skipped while there is no client on the head being tested.
+  client:
+    name: Client (node)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/client
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Every step below runs once the client exists (apps/client). A client
+      # without its lockfile or its Node version file fails, so the job can
+      # never pass having run nothing.
+      - name: The lockfile and the Node version are pinned
+        if: hashFiles('apps/client/**') != ''
+        run: |
+          test -f package-lock.json || { echo "::error::apps/client has no package-lock.json"; exit 1; }
+          test -f .nvmrc || { echo "::error::apps/client has no .nvmrc"; exit 1; }
+
+      # The Node version is the client's .nvmrc, not whatever the runner image
+      # ships. No package-manager cache (see the Judge workflow).
+      - uses: actions/setup-node@v5
+        if: hashFiles('apps/client/**') != ''
+        with:
+          node-version-file: apps/client/.nvmrc
+          package-manager-cache: false
+
+      # Dependencies' install scripts do not run on pull-request code; the
+      # toolchain (TypeScript, Vite, esbuild's prebuilt binary, vitest) needs
+      # none.
+      - name: Install (lockfile only, no install scripts)
+        if: hashFiles('apps/client/**') != ''
+        run: |
+          node --version
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Typecheck
+        if: hashFiles('apps/client/**') != ''
+        run: npm run typecheck
+
+      - name: Test
+        if: hashFiles('apps/client/**') != ''
+        run: npm test
+
+      - name: Build
+        if: hashFiles('apps/client/**') != ''
+        run: npm run build
+
   secret-scan:
     name: Secrets scan
     runs-on: ubuntu-latest
@@ -258,7 +311,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [rust-linux, judge-log, rust-macos, workflow-policy, public-safety, secret-scan]
+    needs: [rust-linux, judge-log, rust-macos, workflow-policy, public-safety, client, secret-scan]
     runs-on: ubuntu-latest
     steps:
       # A draft fails here on purpose. That keeps it from satisfying `CI`, and,
