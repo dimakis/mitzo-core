@@ -48,6 +48,7 @@ pub fn opening(opened_by: Principal) -> Event {
         opened_by,
         opened_for: None,
         start_kind: StartKind::Resume,
+        serves: vec![],
     })
 }
 

@@ -627,6 +627,11 @@ pub struct SessionOpening {
     pub opened_for: Option<OperationId>,
     /// How the instance starts.
     pub start_kind: StartKind,
+    /// Revision 21 (section 3.5): the owner's grants given on the open, on
+    /// the first instance only; each item has `session.served`'s members.
+    /// Absent is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub serves: Vec<SessionServed>,
 }
 
 /// `session.open` (row S2).

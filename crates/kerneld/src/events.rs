@@ -468,15 +468,18 @@ impl Mapper {
                 launched,
                 serves,
             } => {
-                // Grants given on the open have no member in the client's
-                // `session.opening`, and the wire's open carries none, so a
-                // record with some cannot be represented honestly.
-                if !serves.is_empty() {
-                    return Err(MapFailure::NoClientValue {
-                        field: "serves",
-                        value: "grants on session.opening",
-                    });
-                }
+                // Revision 21 (section 3.5): the owner's grants on the open,
+                // as recorded (on the first instance only).
+                let serves = serves
+                    .iter()
+                    .map(|e| {
+                        Ok(ce::SessionServed {
+                            name: name_of(&e.name)?,
+                            deliver: e.deliver,
+                            restart: e.restart,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, MapFailure>>()?;
                 let s = self.session(*session)?;
                 // The same on every instance: the record names it on the
                 // first, the state keeps it.
@@ -508,6 +511,7 @@ impl Mapper {
                     opened_by,
                     opened_for,
                     start_kind,
+                    serves,
                 })
             }
             R::SessionOpen { instance, .. } => Event::SessionOpen(ce::SessionOpen {

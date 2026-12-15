@@ -259,6 +259,7 @@ impl Rig {
             opened_by: Principal::Owner,
             opened_for: None,
             start_kind: StartKind::Resume,
+            serves: vec![],
         });
         self.source
             .commit(

@@ -37,7 +37,31 @@
           "write_roots": [
             "/workspace"
           ]
-        }
+        },
+        "serves": [
+          {
+            "name": "memory",
+            "deliver": true,
+            "restart": false
+          },
+          {
+            "name": "seat",
+            "deliver": false,
+            "restart": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "c-2s",
+      "owner": "owner",
+      "generation": 1,
+      "command": {
+        "method": "session.serve",
+        "session": "1",
+        "name": "memory",
+        "deliver": true,
+        "restart": true
       }
     },
     {
@@ -283,6 +307,66 @@
     }
   ],
   "invalid": [
+    {
+      "why": "serves names each name at most once",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.open",
+          "config": {
+            "harness": "claude-code",
+            "account": "acct-a",
+            "model": "model-a",
+            "instructions": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "mode": "agent",
+            "budget": 100
+          },
+          "serves": [
+            {
+              "name": "memory",
+              "deliver": true,
+              "restart": false
+            },
+            {
+              "name": "memory",
+              "deliver": false,
+              "restart": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "why": "session.serve sets both grants",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.serve",
+          "session": "1",
+          "name": "memory",
+          "deliver": true
+        }
+      }
+    },
+    {
+      "why": "a serve entry's name is a configured name, not a caller",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.serve",
+          "session": "1",
+          "name": "service:memory",
+          "deliver": true,
+          "restart": false
+        }
+      }
+    },
     {
       "why": "a restart that only stops names expect or instance",
       "params": {

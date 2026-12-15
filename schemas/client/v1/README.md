@@ -13,7 +13,7 @@ background services (timers, pull-request triggers, pipelines).
 | `event.schema.json` | One event as a client receives it: the envelope and, for each of the closed list of types, its `data` |
 | `event-methods.schema.json` | `event.read`, `event.subscribe` and `event.unsubscribe`: params, results, the notifications `event.batch`, `event.end` and `kernel.failing`, and the refusal carried as a JSON-RPC error's data |
 | `caller.schema.json` | `caller.authenticate`, the first request on a connection: params, result, and the caller refusal |
-| `command.schema.json` | `command`: the envelope and the closed list of sixteen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
+| `command.schema.json` | `command`: the envelope and the closed list of seventeen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
 | `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`) and of read refusals (`read-refusals.json`), each refused one with its reason |
 
 **What implements this, and what checks it.** The Rust crate
@@ -252,11 +252,12 @@ changes no session.
 ## Commands
 
 `command {id, owner, generation, command}`. `command.method` is one of a
-closed list of sixteen, each with its own members:
+closed list of seventeen, each with its own members:
 
 | Method | Names | Rows |
 |---|---|---|
-| `session.open` | `config`; `opened_for` (a provider's only) | S1 |
+| `session.open` | `config`; `opened_for` (a provider's only); `serves` (the owner's only) | S1 |
+| `session.serve` | `session`, `name`, `deliver`, `restart` (the owner's only; no revision) | 3.5 |
 | `session.set_mode` | `session`, `expect`, `mode` | 3.9 |
 | `session.set_overrides` | `session`, `expect`, `tools` | 3.11 |
 | `session.close` | `session`, `expect` | S3, S4, S9 |

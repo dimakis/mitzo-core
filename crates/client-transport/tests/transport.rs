@@ -187,6 +187,7 @@ fn opening(s: &str) -> (Option<EvSessionId>, Event) {
             opened_by: Principal::Owner,
             opened_for: None,
             start_kind: StartKind::Resume,
+            serves: vec![],
         });
         (Some(sid), opening)
     }
