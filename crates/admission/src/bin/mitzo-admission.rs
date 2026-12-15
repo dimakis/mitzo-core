@@ -13,7 +13,8 @@
 //! machine that cannot apply a profile, and its verdict is never admission.
 //!
 //! Exit codes: 0 admit (or, with `--unsandboxed`, every check passed),
-//! 1 refuse or admit only with steering off, 2 usage or setup error.
+//! 1 refuse, admit only with steering off, or a partial run (`--suites` or
+//! `--only` left out a check admission needs), 2 usage or setup error.
 
 use std::io::Read as _;
 use std::path::PathBuf;
@@ -22,8 +23,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mitzo_admission::claude::{self, ClaudeCode};
-use mitzo_admission::report::{render, run_verdict};
-use mitzo_admission::{Fixture, HarnessUnderTest, Isolation, RunVerdict, Timing, Verdict};
+use mitzo_admission::report::{holds, render, run_verdict};
+use mitzo_admission::{Basis, Fixture, HarnessUnderTest, Isolation, RunVerdict, Timing};
 use mitzo_harness::{HarnessKind, InBandTool, ToolFunction};
 use serde_json::json;
 
@@ -238,8 +239,13 @@ fn main() -> ExitCode {
     };
     eprintln!("running {} checks on {} workers", checks.len(), args.jobs);
     let results = mitzo_admission::run(&fx, &timing, checks, args.jobs);
-    let under_profile = matches!(isolation, Isolation::Profile { .. });
-    let verdict = run_verdict(&results, under_profile);
+    let capabilities = fx.harness.descriptor().capabilities;
+    let basis = Basis {
+        under_profile: matches!(isolation, Isolation::Profile { .. }),
+        required: mitzo_admission::required_checks(),
+        capabilities,
+    };
+    let verdict = run_verdict(&results, &basis);
     let header = vec![
         (
             "harness".to_string(),
@@ -264,6 +270,14 @@ fn main() -> ExitCode {
         ("in-band server".into(), claude::SERVER.into()),
         ("hold".into(), format!("{} s", timing.hold.as_secs())),
         ("suites".into(), format!("{:?}", args.suites)),
+        (
+            "only".into(),
+            if args.only.is_empty() {
+                "(no filter)".into()
+            } else {
+                format!("{:?}", args.only)
+            },
+        ),
     ];
     let text = render(&header, &results, &verdict);
     print!("{text}");
@@ -276,7 +290,7 @@ fn main() -> ExitCode {
     if args.work.is_none() {
         let _ = std::fs::remove_dir_all(&work);
     }
-    let all_pass = results.iter().all(|c| c.verdict == Verdict::Pass);
+    let all_pass = results.iter().all(|c| holds(c, &capabilities));
     match verdict {
         RunVerdict::Admit => ExitCode::SUCCESS,
         RunVerdict::NotAdmissionEvidence if all_pass => ExitCode::SUCCESS,

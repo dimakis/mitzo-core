@@ -44,18 +44,18 @@ mod codec;
 pub mod content;
 pub mod control;
 pub mod input;
-mod open_enum;
 pub mod output;
-mod tagged;
+mod sets;
 
-pub use codec::{DecodeError, DecodeStage, decode_input, decode_output};
+pub use codec::{decode_input, decode_output};
 pub use input::InputMessage;
+pub use mitzo_protocol_support::{DecodeError, DecodeStage, LineError, WireMessage};
 pub use output::OutputMessage;
 
 /// The Claude Code version these types and fixtures are pinned to.
 pub const CLAUDE_CODE_VERSION: &str = "2.1.322";
 
 /// Members of a known message that this crate does not name.
-pub type Extra = serde_json::Map<String, serde_json::Value>;
+pub use mitzo_protocol_support::Extra;
 
-pub use open_enum::{CommandState, PermissionMode, ResultSubtype};
+pub use sets::{CommandState, PermissionMode, ResultSubtype};

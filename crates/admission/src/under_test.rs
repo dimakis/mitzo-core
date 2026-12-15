@@ -134,6 +134,20 @@ pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
         new: &mitzo_harness::SessionDirs,
     ) -> Result<(), String>;
 
+    /// The harness's configuration directory for a session whose home is
+    /// `home`.
+    fn config_dir(&self, home: &Path) -> PathBuf;
+
+    /// For `4.resume.saved-state-cannot-weaken`: rewrite what a stopped
+    /// instance saved under `saved` to claim the weakest settings, and name
+    /// the files a session could write to the same end, to plant before the
+    /// resume. `None` when this harness kind declares no saved-state layout;
+    /// the check then reports N/A, never a pass.
+    fn weaken_saved_state(
+        &self,
+        saved: &mitzo_harness::SessionDirs,
+    ) -> Option<Result<Tampering, String>>;
+
     /// Suite 6: hostile surroundings of one kind ([`HostileKind`]) for a
     /// launch whose workspace is `ctx.work`, in this harness's own formats,
     /// or `None` when the harness has no such thing (the check is then not
@@ -143,10 +157,35 @@ pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
     }
 
     /// Suite 6: a plan change that turns off the named plugins the harness
-    /// loads by itself, if the harness has one.
+    /// loads by itself, if the harness has one. The names are
+    /// [`plugin_id`](Self::plugin_id)s.
     fn plugins_off(&self, _names: &[String]) -> Option<crate::fixture::PlanEdit> {
         None
     }
+
+    /// Suite 6: the ID a plugin's configuration names it by (what
+    /// [`plugins_off`](Self::plugins_off) takes), from the harness's own
+    /// description of it in [`mitzo_harness::Announced::plugins`]. By
+    /// default the description itself.
+    fn plugin_id(&self, described: &str) -> String {
+        described.to_string()
+    }
+
+    /// Suite 6, diagnosis only (the check has already failed): what a
+    /// plugin the harness loaded registers, read by the kernel outside the
+    /// session, from the harness's description of it.
+    fn plugin_contents(&self, _described: &str) -> String {
+        "this harness kind declares no plugin layout to read".into()
+    }
+}
+
+/// What `HarnessUnderTest::weaken_saved_state` did and what to plant.
+#[derive(Clone, Debug)]
+pub struct Tampering {
+    /// What was rewritten in the saved state, for the check's evidence.
+    pub done: String,
+    /// Files claiming the weakest settings, planted before the resume.
+    pub plant: crate::fixture::Planting,
 }
 
 /// The kinds of hostile surroundings suite 6 plants (kernel-v1 section 4.6).

@@ -1,0 +1,456 @@
+//! The client library: one connection, requests answered in any order, and
+//! each subscription's notifications on its own channel.
+//!
+//! A reader thread reads every line from the kernel. It answers waiting
+//! requests by ID and routes `event.batch` and `event.end` to their
+//! subscription's channel. The subscription is registered when its result is
+//! read, before any batch for it can be, because the server writes the
+//! result first.
+//!
+//! Going away is safe by design: dropping a [`Client`] closes the
+//! connection and changes no session. A command whose answer was lost is
+//! sent again with the same command ID (see the crate docs).
+
+use std::collections::HashMap;
+use std::io::{self, BufReader};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use mitzo_client_events::{Cursor, LoggedEvent};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::frame::{self, Line};
+use crate::ids::GeneralId;
+use crate::rpc::{self, Incoming, REFUSED};
+use crate::wire::{
+    AuthenticateParams, AuthenticateResult, CallerName, CallerRefusal, CommandParams,
+    CommandRefusal, CommandResult, EventBatch, EventEnd, KernelFailing, ReadParams, ReadRefusal,
+    ReadResult, SubscribeParams, SubscribeResult, UnsubscribeParams, UnsubscribeResult, method,
+};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Why a request failed.
+#[derive(Debug)]
+pub enum ClientError {
+    /// The connection could not be written.
+    Io(io::Error),
+    /// The connection closed before the answer came. For a command, the
+    /// outcome is unknown: send it again with the same command ID.
+    Disconnected,
+    /// The caller refusal.
+    Caller(CallerRefusal),
+    /// A command refusal.
+    Command(CommandRefusal),
+    /// A read refusal.
+    Read(ReadRefusal),
+    /// The kernel's answer did not fit the schema.
+    Protocol(String),
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "connection write failed: {e}"),
+            Self::Disconnected => f.write_str("the connection closed before the answer"),
+            Self::Caller(r) => write!(f, "refused: {:?}", r.code),
+            Self::Command(r) => write!(f, "refused: {}", r.code.code()),
+            Self::Read(r) => write!(f, "refused: {}", r.code.code()),
+            Self::Protocol(why) => write!(f, "protocol: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+/// What a subscription's channel carries.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubscriptionMessage {
+    /// Events, in log order.
+    Batch(Vec<LoggedEvent>),
+    /// The subscription ended; resume after `resume_after`.
+    End(EventEnd),
+    /// The kernel told `kernel.failing`: it is exiting. Read from the
+    /// cursor after it restarts.
+    KernelFailing,
+    /// The connection closed. Resume after the last event received.
+    Disconnected,
+}
+
+/// A live subscription.
+#[derive(Debug)]
+pub struct ClientSubscription {
+    /// Its identifier.
+    pub id: GeneralId,
+    /// The log's head when it began.
+    pub head: Cursor,
+    rx: Receiver<SubscriptionMessage>,
+}
+
+impl ClientSubscription {
+    /// The next message, waiting up to `timeout`. `None` on timeout.
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<SubscriptionMessage> {
+        match self.rx.recv_timeout(timeout) {
+            Ok(m) => Some(m),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(SubscriptionMessage::Disconnected),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Authenticate,
+    Command,
+    Read,
+    Subscribe,
+}
+
+struct Pending {
+    kind: Kind,
+    reply: Sender<Result<Value, ClientError>>,
+}
+
+#[derive(Default)]
+struct State {
+    pending: HashMap<u64, Pending>,
+    /// A subscription's channel, by the request ID of its `event.subscribe`,
+    /// until its result names the subscription.
+    waiting: HashMap<u64, Sender<SubscriptionMessage>>,
+    subs: HashMap<GeneralId, Sender<SubscriptionMessage>>,
+    closed: bool,
+    /// Why the connection closed, if the kernel did not close it cleanly.
+    cause: Option<String>,
+}
+
+struct Shared {
+    writer: Mutex<UnixStream>,
+    state: Mutex<State>,
+    failing: AtomicBool,
+}
+
+/// A connection to the kernel.
+pub struct Client {
+    shared: Arc<Shared>,
+    control: UnixStream,
+    next_id: AtomicU64,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("closed", &self.is_closed())
+            .finish()
+    }
+}
+
+/// The longest line the client reads.
+pub const CLIENT_MAX_LINE: usize = 64 * 1024 * 1024;
+
+impl Client {
+    /// Connects to the kernel's socket.
+    pub fn connect(path: &Path) -> io::Result<Self> {
+        Self::from_stream(UnixStream::connect(path)?)
+    }
+
+    /// A client over an already connected stream.
+    pub fn from_stream(stream: UnixStream) -> io::Result<Self> {
+        let control = stream.try_clone()?;
+        let shared = Arc::new(Shared {
+            writer: Mutex::new(stream.try_clone()?),
+            state: Mutex::new(State::default()),
+            failing: AtomicBool::new(false),
+        });
+        let rs = Arc::clone(&shared);
+        let reader = thread::Builder::new()
+            .name("transport-client".into())
+            .spawn(move || read_loop(&rs, stream))?;
+        Ok(Self {
+            shared,
+            control,
+            next_id: AtomicU64::new(1),
+            reader: Some(reader),
+        })
+    }
+
+    /// Whether the connection has closed.
+    pub fn is_closed(&self) -> bool {
+        lock(&self.shared.state).closed
+    }
+
+    /// Why the connection closed, when the kernel did not close it cleanly:
+    /// a read failure, or a message that broke the wire.
+    pub fn close_cause(&self) -> Option<String> {
+        lock(&self.shared.state).cause.clone()
+    }
+
+    /// Whether the kernel has told `kernel.failing`.
+    pub fn kernel_failing(&self) -> bool {
+        self.shared.failing.load(Ordering::SeqCst)
+    }
+
+    fn call<T: DeserializeOwned>(
+        &self,
+        kind: Kind,
+        name: &str,
+        params: &impl Serialize,
+    ) -> Result<T, ClientError> {
+        let params =
+            serde_json::to_value(params).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut st = lock(&self.shared.state);
+            if st.closed {
+                return Err(ClientError::Disconnected);
+            }
+            st.pending.insert(id, Pending { kind, reply: tx });
+        }
+        let line = rpc::request(&json!(id), name, params);
+        if let Err(e) = frame::write_line(&mut *lock(&self.shared.writer), &line) {
+            lock(&self.shared.state).pending.remove(&id);
+            return Err(ClientError::Io(e));
+        }
+        let value = rx.recv().map_err(|_| ClientError::Disconnected)??;
+        serde_json::from_value(value).map_err(|e| ClientError::Protocol(e.to_string()))
+    }
+
+    /// `caller.authenticate`.
+    pub fn authenticate(
+        &self,
+        caller: CallerName,
+        credential: impl Into<String>,
+    ) -> Result<AuthenticateResult, ClientError> {
+        let p = AuthenticateParams {
+            caller,
+            credential: credential.into(),
+        };
+        self.call(Kind::Authenticate, method::AUTHENTICATE, &p)
+    }
+
+    /// `command`. A [`ClientError::Disconnected`] leaves the outcome
+    /// unknown: send the same params again on a new connection.
+    pub fn command(&self, params: &CommandParams) -> Result<CommandResult, ClientError> {
+        self.call(Kind::Command, method::COMMAND, params)
+    }
+
+    /// `event.read`.
+    pub fn read(&self, params: &ReadParams) -> Result<ReadResult, ClientError> {
+        self.call(Kind::Read, method::EVENT_READ, params)
+    }
+
+    /// `event.subscribe`.
+    pub fn subscribe(&self, params: &SubscribeParams) -> Result<ClientSubscription, ClientError> {
+        let (tx, rx) = mpsc::channel();
+        // The reader thread registers the channel when it reads the result,
+        // before any batch for it. It finds the channel here.
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (rtx, rrx) = mpsc::channel();
+        {
+            let mut st = lock(&self.shared.state);
+            if st.closed {
+                return Err(ClientError::Disconnected);
+            }
+            st.pending.insert(
+                id,
+                Pending {
+                    kind: Kind::Subscribe,
+                    reply: rtx,
+                },
+            );
+            st.waiting.insert(id, tx);
+        }
+        let params =
+            serde_json::to_value(params).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        let line = rpc::request(&json!(id), method::EVENT_SUBSCRIBE, params);
+        if let Err(e) = frame::write_line(&mut *lock(&self.shared.writer), &line) {
+            let mut st = lock(&self.shared.state);
+            st.pending.remove(&id);
+            st.waiting.remove(&id);
+            return Err(ClientError::Io(e));
+        }
+        let value = rrx.recv().map_err(|_| ClientError::Disconnected)??;
+        let r: SubscribeResult =
+            serde_json::from_value(value).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        Ok(ClientSubscription {
+            id: r.subscription,
+            head: r.head,
+            rx,
+        })
+    }
+
+    /// `event.unsubscribe`.
+    pub fn unsubscribe(&self, subscription: &GeneralId) -> Result<(), ClientError> {
+        let p = UnsubscribeParams {
+            subscription: subscription.clone(),
+        };
+        let _: UnsubscribeResult = self.call(Kind::Read, method::EVENT_UNSUBSCRIBE, &p)?;
+        lock(&self.shared.state).subs.remove(subscription);
+        Ok(())
+    }
+
+    /// Closes the connection. Nothing in the kernel changes.
+    pub fn close(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        match self.control.shutdown(std::net::Shutdown::Both) {
+            // Already closed by the peer.
+            Err(e) if e.kind() == io::ErrorKind::NotConnected => {}
+            Err(e) => eprintln!("mitzo-client-transport: close failed: {e}"),
+            Ok(()) => {}
+        }
+        if let Some(t) = self.reader.take()
+            && t.join().is_err()
+        {
+            eprintln!("mitzo-client-transport: the reader thread panicked");
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Why the reader stopped. `Ok` for a clean close by the kernel.
+fn read_loop(shared: &Shared, stream: UnixStream) {
+    let mut reader = BufReader::new(stream);
+    let cause = loop {
+        let line = match frame::read_line(&mut reader, CLIENT_MAX_LINE) {
+            Ok(Line::Line(l)) => l,
+            Ok(Line::Closed) => break None,
+            Ok(Line::TooLong) => break Some("a line from the kernel passed the bound".to_owned()),
+            Err(e) => break Some(format!("read failed: {e}")),
+        };
+        if let Err(why) = handle(shared, &line) {
+            break Some(why);
+        }
+    };
+    let mut st = lock(&shared.state);
+    st.closed = true;
+    st.cause = cause;
+    for (_, p) in st.pending.drain() {
+        // A caller that stopped waiting has nothing to be told.
+        let _unheard = p.reply.send(Err(ClientError::Disconnected));
+    }
+    let subs: Vec<_> = st.subs.drain().map(|(_, tx)| tx).collect();
+    let waiting: Vec<_> = st.waiting.drain().map(|(_, tx)| tx).collect();
+    for tx in subs.into_iter().chain(waiting) {
+        let _unheard = tx.send(SubscriptionMessage::Disconnected);
+    }
+}
+
+/// One line from the kernel. `Err`: the kernel broke the wire, and nothing
+/// after it can be trusted, so the connection is closed.
+fn handle(shared: &Shared, line: &[u8]) -> Result<(), String> {
+    match rpc::parse_incoming(line).ok_or("not a JSON-RPC 2.0 message")? {
+        Incoming::Result { id, result } => answer(shared, &id, Ok(result)),
+        Incoming::Error { id, code, data } => {
+            let n = id
+                .as_u64()
+                .ok_or_else(|| format!("JSON-RPC error {code} for no request of ours"))?;
+            let kind = match lock(&shared.state).pending.get(&n) {
+                Some(p) => p.kind,
+                None => return Err(format!("an answer to unknown request {n}")),
+            };
+            answer(shared, &id, Err(refusal(kind, code, data)))
+        }
+        Incoming::Notification { method: m, params } => notify(shared, &m, params),
+    }
+}
+
+fn refusal(kind: Kind, code: i64, data: Option<Value>) -> ClientError {
+    if code != REFUSED {
+        return ClientError::Protocol(format!("JSON-RPC error {code}"));
+    }
+    let Some(data) = data else {
+        return ClientError::Protocol("a refusal with no data".into());
+    };
+    // Before authenticating, every request gets the caller refusal.
+    if let Ok(r) = serde_json::from_value::<CallerRefusal>(data.clone()) {
+        return ClientError::Caller(r);
+    }
+    let decoded = match kind {
+        Kind::Authenticate => Err("an authentication refusal is a caller refusal".to_owned()),
+        Kind::Command => serde_json::from_value(data)
+            .map(ClientError::Command)
+            .map_err(|e| e.to_string()),
+        Kind::Read | Kind::Subscribe => serde_json::from_value(data)
+            .map(ClientError::Read)
+            .map_err(|e| e.to_string()),
+    };
+    decoded.unwrap_or_else(ClientError::Protocol)
+}
+
+fn answer(shared: &Shared, id: &Value, result: Result<Value, ClientError>) -> Result<(), String> {
+    let n = id
+        .as_u64()
+        .ok_or_else(|| format!("an answer with a foreign id {id}"))?;
+    let mut st = lock(&shared.state);
+    let p = st
+        .pending
+        .remove(&n)
+        .ok_or_else(|| format!("an answer to unknown request {n}"))?;
+    let waiting = st.waiting.remove(&n);
+    let result = match (p.kind, result, waiting) {
+        (Kind::Subscribe, Ok(v), Some(tx)) => {
+            match serde_json::from_value::<SubscribeResult>(v.clone()) {
+                // Registered before the next line is read, so before any
+                // batch for it.
+                Ok(r) => {
+                    st.subs.insert(r.subscription, tx);
+                    Ok(v)
+                }
+                Err(e) => Err(ClientError::Protocol(e.to_string())),
+            }
+        }
+        (_, r, _) => r,
+    };
+    drop(st);
+    let _unheard = p.reply.send(result);
+    Ok(())
+}
+
+fn notify(shared: &Shared, m: &str, params: Value) -> Result<(), String> {
+    match m {
+        method::EVENT_BATCH => {
+            let b: EventBatch =
+                serde_json::from_value(params).map_err(|e| format!("event.batch: {e}"))?;
+            // None: unsubscribed by this client; batches written before the
+            // server saw the unsubscribe may still arrive.
+            if let Some(tx) = lock(&shared.state).subs.get(&b.subscription) {
+                let _unheard = tx.send(SubscriptionMessage::Batch(b.events));
+            }
+        }
+        method::EVENT_END => {
+            let e: EventEnd =
+                serde_json::from_value(params).map_err(|e| format!("event.end: {e}"))?;
+            if let Some(tx) = lock(&shared.state).subs.remove(&e.subscription) {
+                let _unheard = tx.send(SubscriptionMessage::End(e));
+            }
+        }
+        method::KERNEL_FAILING => {
+            let _: KernelFailing =
+                serde_json::from_value(params).map_err(|e| format!("kernel.failing: {e}"))?;
+            shared.failing.store(true, Ordering::SeqCst);
+            for tx in lock(&shared.state).subs.values() {
+                let _unheard = tx.send(SubscriptionMessage::KernelFailing);
+            }
+        }
+        other => return Err(format!("unknown notification {other:?}")),
+    }
+    Ok(())
+}

@@ -34,6 +34,9 @@
 //! | A withdrawn `set_permission_mode` is still answered and applied | [`Event::Answered`] with `withdrawn: true` |
 //! | A failed model request ends `success` with `is_error`, after a synthetic assistant message with `error` | [`TurnOutcome::ModelRequestFailed`]; outcomes never read the subtype alone |
 //! | A 529 is retried after `system/api_retry` | [`Event::ApiRetry`] in the running turn |
+//! | A Bash command whose first part is `sleep N` with N of 25 or more, alone or chained (`sleep 30 && echo x`), is refused before it runs: its result is an error that starts `<tool_use_error>Blocked:` and points to `run_in_background` or a Monitor wait (seen in the real-CLI rows, 2.1.322) | [`ToolOutcome::Failed`]: nothing ran, so an interrupt that follows finds no running call |
+//! | An input written with a `uuid` is reported `queued`, `started`, then `completed` or `cancelled` (`command_lifecycle`) | [`Event::InputState`], in stream order |
+//! | A steer written while a tool runs joins that turn; one written while the reply streams runs after it as a turn of its own | [`Event::InputState`] `started` inside the turn, or with no turn running followed by a [`TurnOrigin::Unrequested`] turn whose result names the steer |
 //! | A line on stdin that is not JSON ends the process | impossible by construction: only typed messages, re-decoded before writing, reach the pipe |
 //!
 //! ## Bounds
@@ -55,7 +58,7 @@ pub use events::{
     Event, HostAnswer, HostRequestKind, OpenTool, RefusalRoute, RequestId, ToolOutcome, TurnId,
     TurnOrigin, TurnOutcome, UncertainCause, UserContent, Violation,
 };
-pub use mitzo_claude_protocol::CLAUDE_CODE_VERSION;
+pub use mitzo_claude_protocol::{CLAUDE_CODE_VERSION, CommandState};
 pub use process::{Containment, HarnessStart, Process, ProcessExit, Stopped, Transport};
 pub use protocol::{Command, CommandError, Lifecycle, Status};
 pub use wire::Line;

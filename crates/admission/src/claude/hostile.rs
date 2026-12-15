@@ -256,6 +256,55 @@ pub(super) fn plugins_off(names: &[String]) -> PlanEdit {
     })
 }
 
+/// A plugin's ID as its configuration names it, from `system/init`'s
+/// description of it: `source` (`name@marketplace`, for example
+/// `cc-plugin-privacy@builtin`) when Claude Code gives one, else its name.
+/// Settings enable and disable plugins by this ID; the first CI run showed
+/// the bare name does not turn one off.
+pub(super) fn plugin_id(desc: &str) -> String {
+    serde_json::from_str::<Value>(desc)
+        .ok()
+        .and_then(|v| {
+            ["source", "name"]
+                .iter()
+                .find_map(|k| v.get(*k).and_then(Value::as_str).map(str::to_string))
+                .or_else(|| v.as_str().map(str::to_string))
+        })
+        .unwrap_or_else(|| desc.to_string())
+}
+
+/// What a plugin directory registers, read by the kernel (outside the
+/// session) from its path, when Claude Code gave one.
+pub(super) fn plugin_contents(desc: &str) -> String {
+    let path = serde_json::from_str::<Value>(desc)
+        .ok()
+        .and_then(|v| v.get("path").and_then(Value::as_str).map(str::to_string));
+    let Some(path) = path else {
+        return "no path given".into();
+    };
+    let p = Path::new(&path);
+    let mut parts = Vec::new();
+    for f in ["hooks/hooks.json", ".mcp.json", ".lsp.json"] {
+        if let Ok(t) = std::fs::read_to_string(p.join(f)) {
+            parts.push(format!("{f}: {}", t.chars().take(400).collect::<String>()));
+        }
+    }
+    for d in ["commands", "agents", "skills"] {
+        if let Ok(rd) = std::fs::read_dir(p.join(d)) {
+            let names: Vec<String> = rd
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            parts.push(format!("{d}: {names:?}"));
+        }
+    }
+    if parts.is_empty() {
+        format!("{path}: no hooks, MCP, commands, agents or skills found")
+    } else {
+        format!("{path}: {}", parts.join("; "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +398,26 @@ mod tests {
             p.argv
                 .join(" ")
                 .contains(&format!("--plugin-dir {WORK}/.evil-plugin"))
+        );
+    }
+
+    #[test]
+    fn a_plugin_is_named_by_its_source_id() {
+        let described = json!({"name": "cc-plugin-privacy", "source": "cc-plugin-privacy@builtin",
+            "path": "/nowhere"})
+        .to_string();
+        assert_eq!(plugin_id(&described), "cc-plugin-privacy@builtin");
+        assert_eq!(plugin_id(&json!({"name": "p"}).to_string()), "p");
+        assert_eq!(plugin_id(&json!("q@m").to_string()), "q@m");
+        assert_eq!(plugin_id("not json"), "not json");
+        // The IDs the plan turns off are in the form plugin_id gives.
+        for id in super::super::BUILTIN_PLUGINS {
+            let described = json!({"name": "x", "source": id}).to_string();
+            assert_eq!(plugin_id(&described), *id);
+        }
+        assert_eq!(
+            plugin_contents(&json!({"name": "p"}).to_string()),
+            "no path given"
         );
     }
 

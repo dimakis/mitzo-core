@@ -5,8 +5,9 @@ use serde_json::{Map, Value};
 
 use crate::content::{ContentBlock, MessageContent};
 use crate::control::{ControlCancelRequest, ControlRequest, ControlResponse, KeepAlive};
-use crate::tagged::{from_fields, serde_via_value, tag_of, to_tagged};
 use crate::{CommandState, Extra, PermissionMode, ResultSubtype};
+use mitzo_protocol_support::serde_via_value;
+use mitzo_protocol_support::tagged::{from_fields, tag_of, to_tagged};
 
 /// One line of Claude Code's standard output, tagged by `type`.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,7 +86,7 @@ pub struct SystemInit {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub capabilities: Option<Vec<String>>,
     /// Other members.
@@ -124,7 +125,7 @@ pub struct AssistantMessage {
     pub message: AssistantBody,
     /// The `tool_use` id of the subagent call this belongs to; null for the
     /// main conversation.
-    #[serde(deserialize_with = "crate::tagged::nullable")]
+    #[serde(deserialize_with = "mitzo_protocol_support::tagged::nullable")]
     pub parent_tool_use_id: Option<String>,
     /// The session's id.
     pub session_id: String,
@@ -135,7 +136,7 @@ pub struct AssistantMessage {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub error: Option<String>,
     /// Other members.
@@ -155,7 +156,7 @@ pub struct AssistantBody {
     /// The content blocks.
     pub content: Vec<ContentBlock>,
     /// Why generation stopped; null while a response is still streaming.
-    #[serde(deserialize_with = "crate::tagged::nullable")]
+    #[serde(deserialize_with = "mitzo_protocol_support::tagged::nullable")]
     pub stop_reason: Option<String>,
     /// Other members (`type`, `usage`, `stop_sequence`, ...).
     #[serde(flatten)]
@@ -178,7 +179,7 @@ pub struct UserMessage {
     pub message: UserBody,
     /// The `tool_use` id of the subagent call this belongs to; null for the
     /// main conversation.
-    #[serde(deserialize_with = "crate::tagged::nullable")]
+    #[serde(deserialize_with = "mitzo_protocol_support::tagged::nullable")]
     pub parent_tool_use_id: Option<String>,
     /// The session's id.
     pub session_id: String,
@@ -227,18 +228,18 @@ pub struct ResultMessage {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub result: Option<String>,
     /// Error descriptions. Present on the `error_*` subtypes only.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub errors: Option<Vec<String>>,
     /// The last model response's stop reason, or null.
-    #[serde(deserialize_with = "crate::tagged::nullable")]
+    #[serde(deserialize_with = "mitzo_protocol_support::tagged::nullable")]
     pub stop_reason: Option<String>,
     /// Estimated cost so far, in US dollars. Not a billing statement. Kept as
     /// a JSON number so that an integer `0` stays an integer when encoded.
@@ -297,7 +298,7 @@ pub struct StreamEvent {
     /// The Messages API stream event, as received.
     pub event: Value,
     /// The `tool_use` id of the subagent call this belongs to, or null.
-    #[serde(deserialize_with = "crate::tagged::nullable")]
+    #[serde(deserialize_with = "mitzo_protocol_support::tagged::nullable")]
     pub parent_tool_use_id: Option<String>,
     /// The session's id.
     pub session_id: String,

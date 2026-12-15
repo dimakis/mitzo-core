@@ -14,7 +14,8 @@
 //! Run them with the `mitzo-admission` binary. Its output names every check
 //! PASS, FAIL, N/A or NEEDS-LIVE, and ends with the manifest's verdict:
 //! ADMIT, ADMIT ONLY WITH STEERING OFF (the resume check failed), REFUSE,
-//! or NOT ADMISSION EVIDENCE for a development run without the profile.
+//! PARTIAL, NOT ADMITTED for a run narrowed by `--suites` or `--only`, or
+//! NOT ADMISSION EVIDENCE for a development run without the profile.
 
 pub mod claude;
 pub mod drive;
@@ -29,7 +30,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use fixture::{Fixture, Isolation};
-pub use report::{Check, RunVerdict, Verdict};
+pub use report::{Basis, Check, RunVerdict, Verdict};
 pub use suite4::{Planned, Timing};
 pub use under_test::HarnessUnderTest;
 
@@ -49,6 +50,17 @@ pub fn plan(suites: &[u8], only: &[String]) -> Result<Vec<Planned>, String> {
         v.retain(|p| only.iter().any(|o| p.id.starts_with(o.as_str())));
     }
     Ok(v)
+}
+
+/// The ID of every check an admission needs: suites 4, 5 and 6 in full. A
+/// run that leaves any of them out is partial and never admits.
+pub fn required_checks() -> Vec<String> {
+    suite4::checks()
+        .into_iter()
+        .chain(suite5::checks())
+        .chain(suite6::checks())
+        .map(|p| p.id)
+        .collect()
 }
 
 /// Run `checks` on `jobs` workers. Results come back in plan order. A check
@@ -88,4 +100,81 @@ pub fn run(fx: &Fixture, timing: &Timing, checks: Vec<Planned>, jobs: usize) -> 
             r.unwrap_or_else(|| Check::new(&id, "no result").fail("the check did not run"))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mitzo_harness::HarnessLauncher as _;
+
+    fn ids(suites: &[u8], only: &[&str]) -> Vec<String> {
+        let only: Vec<String> = only.iter().map(|s| s.to_string()).collect();
+        plan(suites, &only)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect()
+    }
+
+    #[test]
+    fn only_the_full_plan_is_complete() {
+        let required = required_checks();
+        assert_eq!(ids(&[4, 5, 6], &[]), required);
+        for narrowed in [
+            ids(&[4], &[]),
+            ids(&[5], &[]),
+            ids(&[6], &[]),
+            ids(&[4, 5], &[]),
+            ids(&[4, 5, 6], &["4.resume"]),
+            ids(&[4, 5, 6], &["6.hostile"]),
+        ] {
+            assert!(narrowed.len() < required.len());
+            assert!(narrowed.iter().all(|i| required.contains(i)));
+        }
+    }
+
+    #[test]
+    fn suite_6_is_required_and_a_run_without_it_is_partial() {
+        let required = required_checks();
+        let six = ids(&[6], &[]);
+        assert!(!six.is_empty());
+        assert!(six.iter().all(|i| i.starts_with("6.")));
+        assert!(six.iter().all(|i| required.contains(i)));
+        // Every planned check is unique, so none can stand in for another.
+        let mut all = ids(&[4, 5, 6], &[]);
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), required.len());
+
+        let basis = Basis {
+            under_profile: true,
+            required: required.clone(),
+            capabilities: claude::ClaudeCode::new(format!("sha256:{}", "0".repeat(64)))
+                .unwrap()
+                .descriptor()
+                .capabilities,
+        };
+        let passed = |ids: Vec<String>| -> Vec<Check> {
+            ids.into_iter()
+                .map(|i| Check::new(&i, "t").pass("e"))
+                .collect()
+        };
+        // Suites 4, 5 and 6 in full, all passing: admits.
+        assert_eq!(
+            report::run_verdict(&passed(ids(&[4, 5, 6], &[])), &basis),
+            RunVerdict::Admit
+        );
+        // Suites 4 and 5 without suite 6: partial, by every suite 6 check.
+        assert_eq!(
+            report::run_verdict(&passed(ids(&[4, 5], &[])), &basis),
+            RunVerdict::Partial { missing: six.len() }
+        );
+        // Suite 6 reported not applicable (a harness kind without hostile
+        // surroundings) refuses: it is never counted a pass.
+        let mut na = passed(ids(&[4, 5, 6], &[]));
+        for c in na.iter_mut().filter(|c| c.id.starts_with("6.")) {
+            c.verdict = Verdict::NotApplicable;
+        }
+        assert_eq!(report::run_verdict(&na, &basis), RunVerdict::Refuse);
+    }
 }

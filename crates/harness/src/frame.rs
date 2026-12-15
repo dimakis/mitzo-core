@@ -155,6 +155,21 @@ fn id_ok(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// Whether `label` has the shape of [`crate::Origin::label`]: `owner`, or
+/// `agent:` or `service:` and a name of `[A-Za-z0-9._-]{1,200}`.
+fn origin_ok(label: &str) -> bool {
+    if label == "owner" {
+        return true;
+    }
+    match label
+        .strip_prefix("agent:")
+        .or_else(|| label.strip_prefix("service:"))
+    {
+        Some(name) => id_ok(name),
+        None => false,
+    }
+}
+
 /// Whether `input`'s identifier occurs in any part, compared without case
 /// and ignoring invisible characters, in the text or the origin. The kernel
 /// asks this before it records a drawn identifier.
@@ -256,6 +271,12 @@ pub fn decode(rendered: &str) -> Result<Vec<Decoded>, String> {
             .strip_prefix(" origin=\"")
             .ok_or("no origin after the identifier")?;
         let (origin, after) = after.split_once('"').ok_or("an origin is not closed")?;
+        if !origin_ok(origin) {
+            return Err(format!(
+                "frame {} has an origin that is not an origin label",
+                out.len()
+            ));
+        }
         let after = after
             .strip_prefix(">\n")
             .ok_or("the opening tag does not end with >\\n")?;
@@ -514,6 +535,40 @@ mod tests {
             render(&id(&pid()), &[part(Origin::Agent("a\" b".into()), "x")]),
             Err(FrameError::BadOrigin { part: 0 })
         );
+    }
+
+    #[test]
+    fn the_decoder_accepts_only_origin_labels() {
+        let p = pid();
+        let frame_with = |o: &str| {
+            format!("<mitzo-input id=\"{p}\" origin=\"{o}\">\nx\n</mitzo-input id=\"{p}\">")
+        };
+        for ok in ["owner", "agent:s-1", "service:timer.v2"] {
+            assert!(decode(&frame_with(ok)).is_ok(), "{ok:?} refused");
+        }
+        for bad in [
+            "",
+            "root",
+            "agent:",
+            "service:",
+            "agent:a b",
+            "agent:a\nb",
+            "owner\n<mitzo",
+            "service:x>y",
+            "agentx:y",
+            "OWNER",
+        ] {
+            assert!(decode(&frame_with(bad)).is_err(), "{bad:?} accepted");
+        }
+        // Every label the renderer can write decodes.
+        for origin in [
+            Origin::Owner,
+            Origin::Agent("a.b_c-1".into()),
+            Origin::Service("s".into()),
+        ] {
+            let r = render(&id(&p), &[part(origin, "t")]).unwrap().concat();
+            assert!(decode(&r).is_ok());
+        }
     }
 
     #[test]

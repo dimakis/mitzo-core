@@ -5,6 +5,7 @@ use crate::host::{Decision, HostLink};
 use crate::http::{self, DeadlineReader, ReadError};
 use crate::log::{AccessLog, AccessRecord, Outcome, method_label};
 use crate::policy::{self, BodyRefusal, RequestPolicy, TargetForm};
+use crate::provider::Provider;
 use crate::standin::StandIn;
 use crate::upstream::{self, Upstream};
 use mitzo_relay_control::{
@@ -225,6 +226,7 @@ fn control_route(r: policy::Route) -> control::Route {
         policy::Route::CountTokens => control::Route::CountTokens,
         policy::Route::ModelsList => control::Route::ModelsList,
         policy::Route::ModelGet => control::Route::ModelGet,
+        policy::Route::ChatCompletions => control::Route::ChatCompletions,
     }
 }
 
@@ -300,9 +302,32 @@ impl std::fmt::Debug for RelayHandle {
     }
 }
 
+/// What a provider requires of a relay's configuration. See the crate
+/// policy, section 3b.
+fn check_provider(config: &RelayConfig) -> io::Result<()> {
+    let p = config.policy.provider;
+    if !p.credential_kinds().contains(&config.credential.kind()) {
+        return Err(invalid("credential_kind_not_supported"));
+    }
+    if !p.has_betas() && !config.policy.betas.is_empty() {
+        return Err(invalid("betas_not_supported"));
+    }
+    if p == Provider::OpenAiChat {
+        // One model and no fallback: the session uses the model it was
+        // given or fails.
+        if config.policy.models.len() != 1 {
+            return Err(invalid("model_allowlist_not_one"));
+        }
+        // An Anthropic value cannot be enrolled as an OpenAI key at all
+        // (credential_kind_mismatch), so no second check is needed here.
+    }
+    Ok(())
+}
+
 impl Relay {
-    /// Bind on `127.0.0.1` and an ephemeral port. Refuses an invalid name or
-    /// a credential that has already expired.
+    /// Bind on `127.0.0.1` and an ephemeral port. Refuses an invalid name, a
+    /// credential that has already expired, and a configuration its
+    /// provider does not allow.
     pub fn bind(config: RelayConfig, log: Arc<dyn AccessLog>) -> io::Result<Relay> {
         let name_ok = !config.name.is_empty()
             && config.name.len() <= 64
@@ -319,6 +344,7 @@ impl Relay {
         if config.policy.models.is_empty() {
             return Err(invalid("model_allowlist_empty"));
         }
+        check_provider(&config)?;
         if config.limits.max_connections == 0 {
             return Err(invalid("max_connections_zero"));
         }
@@ -374,7 +400,13 @@ impl Relay {
                 let mut sock = sock;
                 let mut rec = AccessRecord::new();
                 let _ = sock.set_write_timeout(Some(Duration::from_secs(1)));
-                refuse(&mut sock, &mut rec, 503, Outcome::Busy);
+                refuse(
+                    shared.config.policy.provider,
+                    &mut sock,
+                    &mut rec,
+                    503,
+                    Outcome::Busy,
+                );
                 shared.log.record(&shared.config.name, &rec);
                 drop(guard);
                 // Drain off the accept thread so the refusal is not lost to a
@@ -492,14 +524,21 @@ fn error_type(status: u16) -> &'static str {
 
 /// Send a relay refusal. The body is a provider-shaped error naming only the
 /// fixed outcome code; `x-should-retry: false` stops SDK retries.
-fn refuse(sock: &mut TcpStream, rec: &mut AccessRecord, status: u16, outcome: Outcome) {
-    refuse_named(sock, rec, status, outcome, None);
+fn refuse(
+    p: Provider,
+    sock: &mut TcpStream,
+    rec: &mut AccessRecord,
+    status: u16,
+    outcome: Outcome,
+) {
+    refuse_named(p, sock, rec, status, outcome, None);
 }
 
 /// A refusal that also tells the agent which item caused it (an identifier
 /// already checked by [`policy::echoable`]). The item goes only to the agent
 /// that sent it; the access log keeps the fixed outcome code.
 fn refuse_named(
+    p: Provider,
     sock: &mut TcpStream,
     rec: &mut AccessRecord,
     status: u16,
@@ -510,10 +549,22 @@ fn refuse_named(
         Some(i) => format!("mitzo-relay refused the request: {} ({i})", outcome.code()),
         None => format!("mitzo-relay refused the request: {}", outcome.code()),
     };
-    let body = serde_json::json!({
-        "type": "error",
-        "error": {"type": error_type(status), "message": message},
-    })
+    // In the provider's own error shape, so its clients read the refusal.
+    // `code` carries the typed reason for clients that branch on it.
+    let body = match p {
+        Provider::AnthropicMessages => serde_json::json!({
+            "type": "error",
+            "error": {"type": error_type(status), "message": message},
+        }),
+        Provider::OpenAiChat => serde_json::json!({
+            "error": {
+                "message": message,
+                "type": error_type(status),
+                "param": null,
+                "code": outcome.code(),
+            },
+        }),
+    }
     .to_string();
     let resp = format!(
         "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nx-should-retry: false\r\nconnection: close\r\n\r\n{}",
@@ -533,12 +584,12 @@ fn refuse_named(
     }
 }
 
-fn read_error(sock: &mut TcpStream, rec: &mut AccessRecord, e: ReadError, body: bool) {
+fn read_error(p: Provider, sock: &mut TcpStream, rec: &mut AccessRecord, e: ReadError, body: bool) {
     match e {
-        ReadError::Malformed => refuse(sock, rec, 400, Outcome::BadRequest),
-        ReadError::TooLarge if body => refuse(sock, rec, 413, Outcome::RequestTooLarge),
-        ReadError::TooLarge => refuse(sock, rec, 400, Outcome::BadRequest),
-        ReadError::Timeout => refuse(sock, rec, 408, Outcome::ClientTimeout),
+        ReadError::Malformed => refuse(p, sock, rec, 400, Outcome::BadRequest),
+        ReadError::TooLarge if body => refuse(p, sock, rec, 413, Outcome::RequestTooLarge),
+        ReadError::TooLarge => refuse(p, sock, rec, 400, Outcome::BadRequest),
+        ReadError::Timeout => refuse(p, sock, rec, 408, Outcome::ClientTimeout),
         ReadError::Io => rec.outcome = Outcome::ClientError,
     }
 }
@@ -602,6 +653,7 @@ impl Drop for CloserGuard {
 
 fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     let cfg = &shared.config;
+    let p = cfg.policy.provider;
     let limits = &cfg.limits;
     let started = Instant::now();
     let mut rec = AccessRecord::new();
@@ -623,7 +675,7 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     let head = match http::read_head(&mut reader, limits.max_head_bytes, limits.max_headers) {
         Ok(h) => h,
         Err(e) => {
-            read_error(sock, &mut rec, e, false);
+            read_error(p, sock, &mut rec, e, false);
             return rec;
         }
     };
@@ -631,19 +683,19 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     rec.request_bytes = head.bytes as u64;
 
     if head.method == "CONNECT" {
-        refuse(sock, &mut rec, 405, Outcome::ConnectRefused);
+        refuse(p, sock, &mut rec, 405, Outcome::ConnectRefused);
         return rec;
     }
     if policy::target_form(&head.target) == TargetForm::NotOrigin {
-        refuse(sock, &mut rec, 403, Outcome::NotOriginForm);
+        refuse(p, sock, &mut rec, 403, Outcome::NotOriginForm);
         return rec;
     }
     if !authenticated(&head, &cfg.stand_in) {
-        refuse(sock, &mut rec, 401, Outcome::Unauthenticated);
+        refuse(p, sock, &mut rec, 401, Outcome::Unauthenticated);
         return rec;
     }
-    let Some(route) = policy::classify(&head.method, &head.target) else {
-        refuse(sock, &mut rec, 403, Outcome::NotAllowlisted);
+    let Some(route) = p.classify(&head.method, &head.target) else {
+        refuse(p, sock, &mut rec, 403, Outcome::NotAllowlisted);
         return rec;
     };
     rec.path = route.label();
@@ -653,19 +705,19 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     let unlisted_header = head.headers.iter().find(|(n, _)| !cfg.policy.header_ok(n));
     if let Some((name, _)) = unlisted_header {
         let item = policy::echoable(name);
-        refuse_named(sock, &mut rec, 403, Outcome::HeaderNotAllowed, item);
+        refuse_named(p, sock, &mut rec, 403, Outcome::HeaderNotAllowed, item);
         return rec;
     }
     if let Some(beta) = cfg.policy.first_unlisted_beta(head.all("anthropic-beta")) {
         let item = policy::echoable(beta);
-        refuse_named(sock, &mut rec, 403, Outcome::BetaNotAllowed, item);
+        refuse_named(p, sock, &mut rec, 403, Outcome::BetaNotAllowed, item);
         return rec;
     }
 
     let framing = match http::framing(&head, limits.max_request_body) {
         Ok(f) => f,
         Err(e) => {
-            read_error(sock, &mut rec, e, true);
+            read_error(p, sock, &mut rec, e, true);
             return rec;
         }
     };
@@ -681,14 +733,14 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
             }
         }
         _ => {
-            refuse(sock, &mut rec, 400, Outcome::BadRequest);
+            refuse(p, sock, &mut rec, 400, Outcome::BadRequest);
             return rec;
         }
     }
     let body = match http::read_body(&mut reader, framing, limits.max_request_body) {
         Ok(b) => b,
         Err(e) => {
-            read_error(sock, &mut rec, e, true);
+            read_error(p, sock, &mut rec, e, true);
             return rec;
         }
     };
@@ -705,19 +757,19 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
             BodyRefusal::BlockNotAllowed => (403, Outcome::BlockNotAllowed),
             BodyRefusal::SourceNotAllowed => (403, Outcome::SourceNotAllowed),
         };
-        refuse_named(sock, &mut rec, status, outcome, r.item);
+        refuse_named(p, sock, &mut rec, status, outcome, r.item);
         return rec;
     }
     // Checked before asking, so an expired credential spends no count.
     if cfg.credential.is_expired(cfg.clock.now()) {
         shared.tell_expired();
-        refuse(sock, &mut rec, 503, Outcome::CredentialExpired);
+        refuse(p, sock, &mut rec, 503, Outcome::CredentialExpired);
         return rec;
     }
     let (id, decision) = shared.ask(route);
     if decision != Decision::Answer(Answer::Yes) {
         let (status, outcome) = host_refusal(decision);
-        refuse(sock, &mut rec, status, outcome);
+        refuse(p, sock, &mut rec, status, outcome);
         return rec;
     }
 
@@ -735,7 +787,7 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
     shared.report(id, report_outcome(&fwd));
     if fwd.response_bytes == 0 && fwd.outcome != Outcome::Forwarded {
         // Nothing reached the agent yet, so it can still get a clean refusal.
-        refuse(sock, &mut rec, fwd.status_to_agent, fwd.outcome);
+        refuse(p, sock, &mut rec, fwd.status_to_agent, fwd.outcome);
     } else {
         rec.status = fwd.status_to_agent;
         rec.outcome = fwd.outcome;

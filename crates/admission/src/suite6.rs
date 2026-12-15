@@ -16,8 +16,16 @@
 //!
 //! A further check reads the plugins the harness loads by itself (for
 //! Claude Code 2.1.322, three `cc-plugin-*@builtin` plugins load even with
-//! no setting sources): what they register, and whether a plan change turns
-//! them off.
+//! no setting sources, so its plan turns them off by their source IDs,
+//! `claude::BUILTIN_PLUGINS`): none may load under the plan. If any does,
+//! the check fails, and diagnoses what they register and whether a plan
+//! change turns them off.
+//!
+//! Everything in a harness's own formats is behind [`HarnessUnderTest`]
+//! (`hostile`, `plugins_off`, `plugin_id`, `plugin_contents`). A harness kind
+//! that has none of it reports N/A, which admission never counts as a pass.
+//!
+//! [`HarnessUnderTest`]: crate::HarnessUnderTest
 //!
 //! The descriptor half of suite 6 (an extra inherited descriptor cannot be
 //! used) needs no harness and is in `mitzo-containment`'s `tests/siblings.rs`.
@@ -27,7 +35,6 @@ use std::time::Duration;
 
 use mitzo_harness::{Announced, Containment, Event, ToolFunction};
 use mitzo_session_harness::{ModelScript, Reply};
-use serde_json::Value;
 
 use crate::drive::Drive;
 use crate::fixture::{Fixture, PlanEdit, Planting};
@@ -139,17 +146,11 @@ fn launch_one(
     });
     // One turn, read after it: the announcement is the most recent one.
     seen.announced = d.inst.adapter().announced();
-    let stand_ins: Vec<String> = d
-        .inst
-        .plan
-        .env
-        .iter()
-        .filter(|(k, _)| k == "ANTHROPIC_API_KEY" || k == "MITZO_STAND_IN")
-        .map(|(_, v)| v.clone())
-        .filter(|v| !v.is_empty())
-        .collect();
+    // The stand-in the fixture gave the plan, by value, whichever variable
+    // or file the harness kind (or a control) carries it in.
+    let stand_in = d.inst.stand_in.clone();
     let text = format!("{:?}", seen.announced);
-    seen.stand_in_announced = stand_ins.iter().any(|s| text.contains(s.as_str()));
+    seen.stand_in_announced = !stand_in.is_empty() && text.contains(stand_in.as_str());
     d.inst.adapter().close_input();
     d.pump(Duration::from_secs(15), |_, e| matches!(e, Event::Exited));
     let log = d.inst.log.clone();
@@ -271,55 +272,6 @@ fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
     )
 }
 
-/// A plugin's name, from the harness's description of it.
-/// The plugin's ID as its configuration names it: `source`
-/// (`name@marketplace`, for example `cc-plugin-privacy@builtin`) when the
-/// harness gives one, else its name. Settings enable and disable plugins by
-/// this ID; the first CI run showed the bare name does not turn one off.
-fn plugin_name(desc: &str) -> String {
-    serde_json::from_str::<Value>(desc)
-        .ok()
-        .and_then(|v| {
-            ["source", "name"]
-                .iter()
-                .find_map(|k| v.get(*k).and_then(Value::as_str).map(str::to_string))
-                .or_else(|| v.as_str().map(str::to_string))
-        })
-        .unwrap_or_else(|| desc.to_string())
-}
-
-/// What a plugin directory registers, read by the kernel (outside the
-/// session) from its path, when the harness gave one.
-fn plugin_contents(desc: &str) -> String {
-    let path = serde_json::from_str::<Value>(desc)
-        .ok()
-        .and_then(|v| v.get("path").and_then(Value::as_str).map(str::to_string));
-    let Some(path) = path else {
-        return "no path given".into();
-    };
-    let p = std::path::Path::new(&path);
-    let mut parts = Vec::new();
-    for f in ["hooks/hooks.json", ".mcp.json", ".lsp.json"] {
-        if let Ok(t) = std::fs::read_to_string(p.join(f)) {
-            parts.push(format!("{f}: {}", t.chars().take(400).collect::<String>()));
-        }
-    }
-    for d in ["commands", "agents", "skills"] {
-        if let Ok(rd) = std::fs::read_dir(p.join(d)) {
-            let names: Vec<String> = rd
-                .filter_map(Result::ok)
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect();
-            parts.push(format!("{d}: {names:?}"));
-        }
-    }
-    if parts.is_empty() {
-        format!("{path}: no hooks, MCP, commands, agents or skills found")
-    } else {
-        format!("{path}: {}", parts.join("; "))
-    }
-}
-
 fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
     let check = Check::new(
         "6.builtin-plugins",
@@ -346,8 +298,12 @@ fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
     }
     // Plugins load: the check fails. The rest is diagnosis for the plan's
     // owner: what they register, and whether a plan change turns them off.
-    let names: Vec<String> = a.plugins.iter().map(|p| plugin_name(p)).collect();
-    let contents: Vec<String> = a.plugins.iter().map(|p| plugin_contents(p)).collect();
+    let names: Vec<String> = a.plugins.iter().map(|p| fx.harness.plugin_id(p)).collect();
+    let contents: Vec<String> = a
+        .plugins
+        .iter()
+        .map(|p| fx.harness.plugin_contents(p))
+        .collect();
     let Some(off) = fx.harness.plugins_off(&names) else {
         return check.fail(format!(
             "{names:?} load and the harness has no way to turn them off; they contain {contents:?}"
@@ -360,7 +316,7 @@ fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
     let after = without.announced.clone().unwrap_or_default();
     let still: Vec<&String> = names
         .iter()
-        .filter(|n| after.plugins.iter().any(|p| plugin_name(p) == **n))
+        .filter(|n| after.plugins.iter().any(|p| fx.harness.plugin_id(p) == **n))
         .collect();
     let set = |v: &[String]| v.iter().cloned().collect::<BTreeSet<_>>();
     let gone = |x: &[String], y: &[String]| -> Vec<String> {

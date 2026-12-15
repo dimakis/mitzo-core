@@ -6,50 +6,10 @@
 mod common;
 
 use mitzo_claude_protocol::{InputMessage, OutputMessage, decode_input, decode_output};
-use serde_json::{Map, Value, json};
+use mitzo_protocol_support::fixtures::random::{key, object, object_paths, text, value};
+use serde_json::{Value, json};
 
 const CASES: u64 = 400;
-
-/// A random JSON value, at most `depth` levels deep.
-fn value(rng: &mut fastrand::Rng, depth: u32) -> Value {
-    let pick = if depth == 0 {
-        rng.u8(0..5)
-    } else {
-        rng.u8(0..7)
-    };
-    match pick {
-        0 => Value::Null,
-        1 => Value::Bool(rng.bool()),
-        2 => json!(rng.i64(-1_000_000..1_000_000)),
-        3 => json!(rng.f64() * 1e6 - 5e5),
-        4 => Value::String(text(rng)),
-        5 => Value::Array(
-            (0..rng.usize(0..4))
-                .map(|_| value(rng, depth - 1))
-                .collect(),
-        ),
-        _ => Value::Object(object(rng, depth - 1)),
-    }
-}
-
-fn object(rng: &mut fastrand::Rng, depth: u32) -> Map<String, Value> {
-    (0..rng.usize(0..5))
-        .map(|_| (key(rng), value(rng, depth)))
-        .collect()
-}
-
-/// A key no message type of this crate names, so adding it is always an
-/// extra member.
-fn key(rng: &mut fastrand::Rng) -> String {
-    format!("x_{}", text(rng))
-}
-
-fn text(rng: &mut fastrand::Rng) -> String {
-    const CHARS: &[char] = &['a', 'z', '_', '0', ' ', '"', '\\', '\n', 'é', '✓', '\u{1}'];
-    (0..rng.usize(0..8))
-        .map(|_| CHARS[rng.usize(0..CHARS.len())])
-        .collect()
-}
 
 fn fixture_lines() -> Vec<(String, String, bool)> {
     let mut v = vec![];
@@ -75,25 +35,6 @@ fn roundtrip(line: &str, output: bool) -> Result<Value, String> {
         decode_input(line)
             .map(|m| m.to_value())
             .map_err(|e| e.to_string())
-    }
-}
-
-/// Every object inside `v`, as a JSON pointer.
-fn object_paths(v: &Value, at: String, out: &mut Vec<String>) {
-    match v {
-        Value::Object(m) => {
-            out.push(at.clone());
-            for (k, c) in m {
-                let k = k.replace('~', "~0").replace('/', "~1");
-                object_paths(c, format!("{at}/{k}"), out);
-            }
-        }
-        Value::Array(a) => {
-            for (i, c) in a.iter().enumerate() {
-                object_paths(c, format!("{at}/{i}"), out);
-            }
-        }
-        _ => {}
     }
 }
 
