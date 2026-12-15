@@ -128,6 +128,10 @@ closed_enum!(
         RelayFailed = "relay_failed",
         /// The owner asked for containment to be retried (row S7).
         Retry = "retry",
+        /// The custodian issued no credential for the launch: the account
+        /// was removed or expired after the open's checks (row S3;
+        /// revision 21, section 4.3). Nothing reached the relay.
+        CredentialUnavailable = "credential_unavailable",
     }
 );
 

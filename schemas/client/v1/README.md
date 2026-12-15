@@ -346,6 +346,11 @@ follows:
   (section 3.5): an all-sessions grant began, and ended `expired`,
   `revoked` or `replaced`.
 
+It also adds one stop cause to `session.stopping`: `credential_unavailable`
+(row S3, section 4.3). The custodian issued no credential for the launch,
+because the account was removed or expired after the open's checks, so
+nothing reached the relay.
+
 The shapes the note leaves to the schema are this schema's: `expiry` is
 optional, `kind` is an open string, and the two new closed lists are
 `credential_profile` and `grant_all_end_cause` in `common.schema.json`.
@@ -364,7 +369,8 @@ refusal's `already_authenticated`, and the result's `answer` and
 This is version 1, marked by `c1` in cursors and `v1` in this path.
 Compatible means stricter than additive (contract section 9.1). Readers
 refuse unknown types, reasons and members, so any addition is a new version.
-The one exception is revision 21's four events above: the accepted contract
-adds them to version 1's own closed list, and this repository's
+The one exception is revision 21's four events and its stop cause above:
+the accepted contract adds them to version 1's own closed lists, and this
+repository's
 readers (the crate and the client's list of known types) follow in the same
 change.

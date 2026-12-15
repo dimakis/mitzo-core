@@ -766,6 +766,7 @@ fn every_closed_list_agrees() {
                 HarnessLost,
                 RelayFailed,
                 Retry,
+                CredentialUnavailable,
             }),
         ),
         (

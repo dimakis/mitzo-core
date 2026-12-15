@@ -144,7 +144,8 @@
         "protocol_violation",
         "harness_lost",
         "relay_failed",
-        "retry"
+        "retry",
+        "credential_unavailable"
       ]
     },
     "unavailable_reason": {
