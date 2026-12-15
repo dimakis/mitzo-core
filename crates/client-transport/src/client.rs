@@ -388,9 +388,12 @@ fn refusal(kind: Kind, code: i64, data: Option<Value>) -> ClientError {
         Kind::Command => serde_json::from_value(data)
             .map(ClientError::Command)
             .map_err(|e| e.to_string()),
-        Kind::Read | Kind::Subscribe => serde_json::from_value(data)
-            .map(ClientError::Read)
-            .map_err(|e| e.to_string()),
+        Kind::Read | Kind::Subscribe => serde_json::from_value::<ReadRefusal>(data)
+            .map_err(|e| e.to_string())
+            .and_then(|r| match r.check() {
+                Ok(()) => Ok(ClientError::Read(r)),
+                Err(rule) => Err(format!("a read refusal broke a rule: {rule}")),
+            }),
     };
     decoded.unwrap_or_else(ClientError::Protocol)
 }

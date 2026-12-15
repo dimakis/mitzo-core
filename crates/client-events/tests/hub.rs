@@ -289,6 +289,92 @@ fn a_cursor_after_the_head_is_refused() {
     );
 }
 
+/// After a rotation the hub serves the current generation only (kernel note
+/// revision 21, sections 3.10 and 3.12; decision E3).
+#[test]
+fn after_a_rotation_only_the_current_generation_is_served() {
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    seed(&src, &hub);
+    let old = src.all();
+    let Cursor::At(old_last) = src.head() else {
+        panic!("seeded log is empty")
+    };
+    // The kernel rotates while stopped, then starts again.
+    drop(hub);
+    let rotated = src.rotate(digest(7));
+    assert_eq!(rotated.event.type_name(), "store.rotated");
+    assert!(rotated.position > old_last, "sequence numbers continue");
+    assert_eq!(src.first_cursor(), Some(old_last));
+    let hub = Hub::new(src.clone(), ReadRules::default(), HubConfig::default());
+    let read = |after: After| {
+        hub.read(
+            &Reader::Owner,
+            &ReadRequest {
+                after,
+                filter: Filter::all(),
+                limit: None,
+            },
+        )
+    };
+
+    // start begins at store.rotated.
+    let page = read(After::Start).unwrap();
+    assert_eq!(page.events, vec![rotated.clone()]);
+    assert_eq!(page.head, Cursor::At(rotated.position));
+    // A client caught up when the rotation happened misses nothing.
+    assert_eq!(
+        read(After::Cursor(old_last)).unwrap().events,
+        vec![rotated.clone()]
+    );
+    // Anything earlier is refused, with the cursor to resume after.
+    let refused = ReadRefusal::HistoryRotated {
+        first_cursor: old_last,
+    };
+    for e in &old[..old.len() - 1] {
+        assert_eq!(read(After::Cursor(e.position)).unwrap_err(), refused);
+    }
+    assert_eq!(refused.code(), "history_rotated");
+    // After store.rotated, and from the head, reads go on as before.
+    assert!(
+        read(After::Cursor(rotated.position))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    assert!(read(After::Head).unwrap().events.is_empty());
+
+    // A subscription is resolved the same way, including the resume of a
+    // subscriber dropped before the rotation.
+    let subscribe = |after: After| {
+        hub.subscribe(
+            &Reader::Owner,
+            &SubscribeRequest {
+                after,
+                filter: Filter::all(),
+            },
+        )
+    };
+    assert_eq!(
+        subscribe(After::Cursor(old[0].position)).err(),
+        Some(refused)
+    );
+    let mut sub = subscribe(After::Cursor(old_last)).unwrap();
+    assert_eq!(
+        sub.next(T).unwrap(),
+        Some(Delivery::Events(vec![rotated.clone()]))
+    );
+    let live = src.commit(&hub, vec![i(kernel_started(2))]).unwrap();
+    assert_eq!(sub.next(T).unwrap(), Some(Delivery::Events(live)));
+}
+
+#[test]
+fn a_log_never_rotated_serves_from_start() {
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    seed(&src, &hub);
+    assert_eq!(src.first_cursor(), None);
+    assert_eq!(read_all(&hub, &Reader::Owner, Filter::all()), src.all());
+}
+
 #[test]
 fn a_failing_source_is_reported_not_hidden() {
     let (src, hub) = setup(ReadRules::default(), HubConfig::default());
