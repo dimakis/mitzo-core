@@ -468,10 +468,9 @@ mod mac {
         Ok(format!("relay port {port}; {}", line.trim()))
     }
 
-    /// A stop for a launch that never ran is answered quiesced; a failed
-    /// launch is reported, then answered by its stop.
     /// The grant's write roots reach containment: the session writes in a
-    /// granted root, and not in a sibling that was not granted.
+    /// granted root, and not in a sibling that was not granted. A root not
+    /// in its resolved form fails the launch.
     fn grant_roots(root: &Path, gate: &Path) -> Outcome {
         let granted = root.join("granted");
         let other = root.join("not-granted");
@@ -508,9 +507,34 @@ mod mac {
         r.launcher.cleanup(S, I).map_err(|e| e.0)?;
         r.launcher.release(&params);
         drop(io.stdin);
-        Ok(format!("{g} writable, {o} not"))
+
+        // Named through a symlink: refused before anything starts.
+        let link = root.join("granted-link");
+        std::os::unix::fs::symlink(&granted, &link).map_err(|e| e.to_string())?;
+        let i2 = InstanceNo(2);
+        let params2 = r.launcher.reserve(S, i2, &[]).map_err(|e| e.0)?;
+        let unresolved = BTreeSet::from([link.display().to_string()]);
+        r.launcher.launch(S, i2, &params2, &issued(), &unresolved);
+        match r.next()? {
+            Report::Failed(s, i, why) if (s, i) == (S, i2) && why.contains("not resolved") => {}
+            other => {
+                return Err(format!(
+                    "unresolved root: expected launch_failed, got {other:?}"
+                ));
+            }
+        }
+        r.launcher.stop(S, i2);
+        match r.next()? {
+            Report::Contained(_, _, ContainOutcome::Quiesced) => {}
+            other => return Err(format!("unresolved root: expected quiesced, got {other:?}")),
+        }
+        r.launcher.cleanup(S, i2).map_err(|e| e.0)?;
+        r.launcher.release(&params2);
+        Ok(format!("{g} writable, {o} not, a symlinked root refused"))
     }
 
+    /// A stop for a launch that never ran is answered quiesced; a failed
+    /// launch is reported, then answered by its stop.
     fn failures(root: &Path, gate: &Path) -> Outcome {
         let mut r = rig(root, gate, &["echo"], true)?;
         r.self_test()?;

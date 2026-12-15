@@ -171,6 +171,27 @@ fn resolve(what: &str, p: &Path) -> Result<PathBuf, ConfigError> {
     fs::canonicalize(p).map_err(|e| ConfigError::Invalid(format!("{what} {}: {e}", p.display())))
 }
 
+/// Every grant write root resolves to itself: it exists and is named
+/// without symlinks. Otherwise why, naming the root.
+fn resolved_roots(roots: &[PathBuf]) -> Result<(), String> {
+    for r in roots {
+        match fs::canonicalize(r) {
+            Ok(real) if &real == r => {}
+            Ok(real) => {
+                return Err(format!(
+                    "grant write root {} is not resolved: it is {}",
+                    r.display(),
+                    real.display()
+                ));
+            }
+            Err(e) => {
+                return Err(format!("grant write root {}: {e}", r.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn end_outcome(o: &EndOutcome) -> ContainOutcome {
     match o {
         EndOutcome::Quiesced(_) => ContainOutcome::Quiesced,
@@ -554,6 +575,16 @@ impl Inner {
             }
             nothing(why)
         };
+        // The profile's checks (shared and per-user temporary directories,
+        // protected records, write-not-readable) compare paths as text, and
+        // Seatbelt matches resolved paths: a grant root named through a
+        // symlink would pass the checks unseen and grant nothing, while the
+        // kernel's policy allowed edits under it. So a grant root must
+        // already be in its resolved form.
+        if let Err(why) = resolved_roots(&launch.write_roots) {
+            drop(listener);
+            return Err(release(why));
+        }
         let port = match listener.local_addr() {
             Ok(a) => a.port(),
             Err(e) => {

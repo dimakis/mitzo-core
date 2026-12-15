@@ -96,6 +96,7 @@ struct Inner {
     calls: Vec<BackendCall>,
     next_port: u32,
     handed: Vec<(SessionId, InstanceNo, Vec<CredentialBlock>)>,
+    roots: Vec<(SessionId, InstanceNo, BTreeSet<String>)>,
     before_issue: IssueHook,
 }
 
@@ -141,6 +142,11 @@ impl FakeHandle {
     /// The credential blocks handed to each launch, in order.
     pub fn handed(&self) -> Vec<(SessionId, InstanceNo, Vec<CredentialBlock>)> {
         self.inner().handed.clone()
+    }
+
+    /// The grant write roots handed to each launch, in order.
+    pub fn launch_roots(&self) -> Vec<(SessionId, InstanceNo, BTreeSet<String>)> {
+        self.inner().roots.clone()
     }
 
     /// Run `f` once, as the next `credential.issue` is answered.
@@ -281,11 +287,12 @@ impl Backend for FakeBackend {
         instance: InstanceNo,
         _: &LaunchParams,
         credentials: &[CredentialBlock],
-        _write_roots: &BTreeSet<String>,
+        write_roots: &BTreeSet<String>,
     ) {
         let mut i = self.0.inner();
         i.calls.push(BackendCall::Launch(session, instance));
         i.handed.push((session, instance, credentials.to_vec()));
+        i.roots.push((session, instance, write_roots.clone()));
     }
 
     fn stop(&mut self, session: SessionId, instance: InstanceNo) {
