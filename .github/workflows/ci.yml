@@ -143,6 +143,47 @@ jobs:
         if: steps.scope.outputs.kernel == 'true'
         run: bash .github/scripts/test-judge-run.sh
 
+  # The real pieces run together: PostgreSQL, the mitzo-kerneld binary and
+  # the mitzo-gateway binary, driven over HTTP as a device would
+  # (scripts/smoke.sh, the same script the owner runs on the Mac). It signs
+  # in, checks session.open against scripts/smoke/expect.json, reads events
+  # by cursor, restarts the daemon, and reads again from the saved cursor.
+  # Linux, on every pull-request event: the daemon and the gateway both run
+  # here, and until a launcher is wired in the daemon answers the same on
+  # either platform.
+  e2e-smoke:
+    name: e2e smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A throwaway server: the smoke test creates the gateway's role on it.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - name: Smoke
+        env:
+          MITZO_SMOKE_PG: host=localhost port=5432
+        run: |
+          psql --version
+          python3 --version
+          bash scripts/smoke.sh
+
   workflow-policy:
     name: Workflow policy
     runs-on: ubuntu-latest
@@ -280,7 +321,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [rust-linux, rust-macos, workflow-policy, public-safety, client, secret-scan]
+    needs: [rust-linux, rust-macos, e2e-smoke, workflow-policy, public-safety, client, secret-scan]
     runs-on: ubuntu-latest
     steps:
       # A draft fails here on purpose. That keeps it from satisfying `CI`, and,
