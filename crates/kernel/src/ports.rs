@@ -93,12 +93,18 @@ pub trait Backend {
     /// already recorded durably as `relay.credential_issued`. The backend
     /// writes them, unchanged, to the relay's enrolment frame and writes
     /// the values nowhere else.
+    ///
+    /// `write_roots` are the session grant's write roots, resolved (section
+    /// 4: "the session's executable, read and write roots (from the grant,
+    /// resolved)"). The backend's containment lets the session write them,
+    /// besides the session's own directories, and nothing else.
     fn launch(
         &mut self,
         session: SessionId,
         instance: InstanceNo,
         params: &LaunchParams,
         credentials: &[CredentialBlock],
+        write_roots: &BTreeSet<String>,
     );
 
     /// Rows S3, S4 and S7, after `session.stopping` is durable: stop the

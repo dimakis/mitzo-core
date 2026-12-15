@@ -1,6 +1,6 @@
 //! The launcher on macOS. See the crate documentation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
@@ -81,6 +81,18 @@ struct Live {
     reservation: Option<String>,
 }
 
+/// One launch the kernel asked for, as its worker takes it.
+struct Launch {
+    session: SessionId,
+    instance: InstanceNo,
+    params: LaunchParams,
+    /// The custodian's blocks (section 4.3), dropped once the relay holds
+    /// its credential.
+    credentials: Vec<CredentialBlock>,
+    /// The grant's write roots, resolved.
+    write_roots: Vec<PathBuf>,
+}
+
 /// What the launcher knows of one launch.
 enum Slot {
     /// The gated launch is running on a worker; `stop` is set when the
@@ -157,6 +169,27 @@ fn private_dir(dir: &Path) -> Result<(), ConfigError> {
 
 fn resolve(what: &str, p: &Path) -> Result<PathBuf, ConfigError> {
     fs::canonicalize(p).map_err(|e| ConfigError::Invalid(format!("{what} {}: {e}", p.display())))
+}
+
+/// Every grant write root resolves to itself: it exists and is named
+/// without symlinks. Otherwise why, naming the root.
+fn resolved_roots(roots: &[PathBuf]) -> Result<(), String> {
+    for r in roots {
+        match fs::canonicalize(r) {
+            Ok(real) if &real == r => {}
+            Ok(real) => {
+                return Err(format!(
+                    "grant write root {} is not resolved: it is {}",
+                    r.display(),
+                    real.display()
+                ));
+            }
+            Err(e) => {
+                return Err(format!("grant write root {}: {e}", r.display()));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn end_outcome(o: &EndOutcome) -> ContainOutcome {
@@ -467,22 +500,15 @@ impl Inner {
     /// The gated launch, on a worker thread.
     fn launch_worker(
         self: Arc<Self>,
-        session: SessionId,
-        instance: InstanceNo,
-        params: LaunchParams,
-        credentials: &[CredentialBlock],
+        launch: Launch,
         listener: Option<TcpListener>,
         containment: Option<Arc<Contained>>,
     ) {
+        let (session, instance) = (launch.session, launch.instance);
         let key = (session, instance);
-        let started = self.start(
-            session,
-            instance,
-            &params,
-            credentials,
-            listener,
-            containment,
-        );
+        let started = self.start(&launch, listener, containment);
+        // The credential blocks go no further than the relay's configuration.
+        drop(launch);
         let mut launches = lock(&self.launches);
         let stop = matches!(launches.get(&key), Some(Slot::Launching { stop: true }));
         let killed = self.killed.load(Ordering::SeqCst);
@@ -530,13 +556,12 @@ impl Inner {
     /// clean-up showed.
     fn start(
         &self,
-        session: SessionId,
-        instance: InstanceNo,
-        params: &LaunchParams,
-        credentials: &[CredentialBlock],
+        launch: &Launch,
         listener: Option<TcpListener>,
         containment: Option<Arc<Contained>>,
     ) -> Result<(Live, SessionIo), (String, ContainOutcome)> {
+        let (session, instance) = (launch.session, launch.instance);
+        let (params, credentials) = (&launch.params, launch.credentials.as_slice());
         let nothing = |why: String| (why, ContainOutcome::Quiesced);
         let containment = containment.ok_or_else(|| {
             nothing("containment is not admitted: the self-test has not passed".into())
@@ -550,6 +575,16 @@ impl Inner {
             }
             nothing(why)
         };
+        // The profile's checks (shared and per-user temporary directories,
+        // protected records, write-not-readable) compare paths as text, and
+        // Seatbelt matches resolved paths: a grant root named through a
+        // symlink would pass the checks unseen and grant nothing, while the
+        // kernel's policy allowed edits under it. So a grant root must
+        // already be in its resolved form.
+        if let Err(why) = resolved_roots(&launch.write_roots) {
+            drop(listener);
+            return Err(release(why));
+        }
         let port = match listener.local_addr() {
             Ok(a) => a.port(),
             Err(e) => {
@@ -590,12 +625,21 @@ impl Inner {
         let (home, work, tmp) = (dir.join("home"), dir.join("work"), dir.join("tmp"));
         let mut read_roots = vec![dir.clone()];
         read_roots.extend(self.cfg.program.read_roots.iter().cloned());
+        // The profile requires every write root to be readable as well.
+        read_roots.extend(launch.write_roots.iter().cloned());
         let profile = AgentProfile {
             tag: format!("mitzo-{name}"),
             executables: vec![PathBuf::from(&self.cfg.program.argv[0])],
             exec_roots: self.cfg.program.exec_roots.clone(),
             read_roots,
-            write_roots: vec![home.clone(), work.clone()],
+            // The session's own directories, and the grant's write roots
+            // (section 4: "from the grant, resolved"). A root the profile
+            // refuses (a shared temporary directory, a protected record)
+            // fails the launch when the profile is rendered.
+            write_roots: [home.clone(), work.clone()]
+                .into_iter()
+                .chain(launch.write_roots.iter().cloned())
+                .collect(),
             session_tmp: tmp,
             relay_port: Some(port),
             protected: vec![self.dirs.journal.clone()],
@@ -857,6 +901,7 @@ impl Backend for Launcher {
         instance: InstanceNo,
         params: &LaunchParams,
         credentials: &[CredentialBlock],
+        write_roots: &BTreeSet<String>,
     ) {
         let inner = &self.inner;
         let listener = params
@@ -865,17 +910,16 @@ impl Backend for Launcher {
             .and_then(|r| lock(&inner.reserved).remove(r));
         let containment = lock(&inner.containment).clone();
         lock(&inner.launches).insert((session, instance), Slot::Launching { stop: false });
-        let (worker, params) = (Arc::clone(inner), params.clone());
-        let credentials = credentials.to_vec();
+        let launch = Launch {
+            session,
+            instance,
+            params: params.clone(),
+            credentials: credentials.to_vec(),
+            write_roots: write_roots.iter().map(PathBuf::from).collect(),
+        };
+        let worker = Arc::clone(inner);
         inner.worker("launcher-launch", session, move || {
-            worker.launch_worker(
-                session,
-                instance,
-                params,
-                &credentials,
-                listener,
-                containment,
-            );
+            worker.launch_worker(launch, listener, containment);
         });
     }
 

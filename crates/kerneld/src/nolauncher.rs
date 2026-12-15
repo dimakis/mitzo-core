@@ -53,6 +53,7 @@ impl Backend for NoLauncher {
         _instance: InstanceNo,
         _params: &LaunchParams,
         _credentials: &[CredentialBlock],
+        _write_roots: &std::collections::BTreeSet<String>,
     ) {
     }
 

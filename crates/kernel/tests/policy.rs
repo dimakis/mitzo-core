@@ -147,6 +147,58 @@ fn row_2_records_the_rule_that_denied() {
     assert_eq!(rule.as_deref(), Some("POL-N-edit-outside"));
 }
 
+/// An Agent-mode session whose backend named `work_dir` (followed by the
+/// session) as its working directory, with the provider connected and a
+/// running turn.
+fn ready_with_work_dir(work_dir: Option<&str>) -> (Rig, SessionId) {
+    let mut rig = Rig::new();
+    rig.backend
+        .script(|s| s.work_dir = work_dir.map(str::to_owned));
+    rig.open_mode = Mode::Agent;
+    let s = rig.open_ready();
+    rig.connect();
+    rig.turn(s, "go");
+    (rig, s)
+}
+
+/// Sections 3.11 and 4: the session's own working directory is a write
+/// root in every mode, beside the grant's, and nothing wider is.
+#[test]
+fn the_sessions_own_work_dir_is_a_write_root_and_nothing_wider() {
+    let (mut rig, s) = ready_with_work_dir(Some("/sessions"));
+    let work = format!("/sessions/{s}");
+    let edit = |rig: &mut Rig, call: &str, path: String| {
+        hook(rig, s, call, "Edit", json!({ "file_path": path }));
+        said(rig, rig.op(s, call))
+    };
+    assert_eq!(
+        edit(&mut rig, "in", format!("{work}/reply.json")),
+        Said::Allow
+    );
+    assert_eq!(
+        edit(&mut rig, "beside", format!("{work}-other/x")),
+        Said::Deny
+    );
+    assert_eq!(edit(&mut rig, "above", "/sessions/x".into()), Said::Deny);
+    assert_eq!(edit(&mut rig, "climb", format!("{work}/../x")), Said::Deny);
+    // The grant's own write roots still apply.
+    assert_eq!(
+        edit(&mut rig, "grant", format!("{WORKSPACE}/src/main.rs")),
+        Said::Allow
+    );
+
+    // A backend that names no working directory widens nothing.
+    let (mut rig, s) = ready_with_work_dir(None);
+    hook(
+        &mut rig,
+        s,
+        "none",
+        "Edit",
+        json!({"file_path": format!("/sessions/{s}/reply.json")}),
+    );
+    assert_eq!(said(&rig, rig.op(s, "none")), Said::Deny);
+}
+
 #[test]
 fn an_edit_path_that_climbs_out_of_the_write_roots_is_outside() {
     let (mut rig, s, _) = ready(Mode::Auto);
