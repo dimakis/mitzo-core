@@ -434,6 +434,10 @@ pub enum Record {
         /// pending launch configuration, which this record empties.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launched: Option<LaunchStart>,
+        /// Revision 21 (section 3.5): the owner's grants from `serves` on
+        /// the open. Instance 1 only, and only on the owner's open.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        serves: Vec<crate::serve::ServeEntry>,
     },
     /// Row S2: the instance answered `initialize`.
     #[serde(rename = "session.open")]
@@ -534,6 +538,20 @@ pub enum Record {
         mode: Mode,
         /// The new policy revision.
         policy: PolicyRevision,
+    },
+    /// Revision 21 (section 3.5): the owner set both of a name's grants in
+    /// a session, by `session.serve`, or a start converted revision 20's
+    /// configured list into this record. A session event.
+    #[serde(rename = "session.served")]
+    SessionServed {
+        /// The session.
+        session: SessionId,
+        /// The configured name.
+        name: ProviderName,
+        /// The `deliver` grant.
+        deliver: bool,
+        /// The `restart` grant.
+        restart: bool,
     },
     /// A change to the grant's named-tool overrides (section 3.11).
     #[serde(rename = "session.overrides_changed")]
@@ -1219,6 +1237,8 @@ impl PendingLaunch {
 pub enum Method {
     /// `session.open`.
     SessionOpen,
+    /// Revision 21: `session.serve`.
+    Serve,
     /// A mode change.
     SetMode,
     /// A change to the named-tool overrides.
@@ -1295,6 +1315,7 @@ impl Record {
             | RestartRequested { session, .. }
             | ContentSeed { session, .. }
             | ModeChanged { session, .. }
+            | SessionServed { session, .. }
             | OverridesChanged { session, .. }
             | GrantRevoked { session, .. }
             | BudgetSession { session, .. }
