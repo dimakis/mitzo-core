@@ -76,6 +76,7 @@ fn config(steering: bool) -> Config {
         accounts: BTreeSet::from([ACCOUNT.to_owned()]),
         services: BTreeMap::new(),
         max_id_draws: 4,
+        max_served_names: 4,
         launch_deadline_ms: 10_000,
         providers: BTreeSet::from([ProviderName::new(PROVIDER)]),
         provider_deadline_ms: 5_000,
@@ -466,6 +467,24 @@ fn every_event_serializes_with_a_decimal_session() {
         .filter_map(|e| e.session.as_ref().map(|s| s.as_str().to_owned()))
         .collect();
     assert_eq!(sessions, BTreeSet::from(["1".to_owned(), "2".to_owned()]));
+}
+
+/// Revision 21 (section 3.5): the owner's `session.serve` is the client's
+/// `session.served`, with the name and both grants as recorded.
+#[test]
+fn a_serve_grant_is_session_served() {
+    let mut rig = Rig::new(false);
+    let (s, _, _, _) = rig.open();
+    let (_, _, ev) = rig.admitted(json!({"method": "session.serve", "session": s,
+        "name": PROVIDER, "deliver": true, "restart": false}));
+    assert_eq!(
+        summary(&ev).iter().map(|r| r.1).collect::<Vec<_>>(),
+        vec!["session.served"]
+    );
+    assert_eq!(
+        serde_json::to_value(&ev[0]).unwrap()["data"],
+        json!({"name": PROVIDER, "deliver": true, "restart": false})
+    );
 }
 
 /// (c): rule `EV-command-id`: every event of a command's step carries the
@@ -936,6 +955,7 @@ fn the_kernel_internal_records_are_a_closed_list_never_published() {
             day_count: 8,
             unit: Unit::Requests,
         },
+        Record::ServeListConverted {},
     ];
     let kinds: BTreeSet<String> = internal
         .iter()

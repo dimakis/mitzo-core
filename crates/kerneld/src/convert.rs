@@ -64,7 +64,10 @@ pub fn command(c: wire::Command) -> K {
     use wire::Command as C;
     let rev = SessionRevision;
     match c {
+        // The wire's open carries no `serves` grants yet (revision 21,
+        // section 3.5), so none are given.
         C::SessionOpen { config, opened_for } => K::SessionOpen {
+            serves: Vec::new(),
             config: SessionConfig {
                 harness: config.harness,
                 account: config.account,

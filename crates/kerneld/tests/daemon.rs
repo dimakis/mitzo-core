@@ -63,6 +63,7 @@ fn config_with(interrupt_stops_tools: bool) -> Config {
         accounts: BTreeSet::from([ACCOUNT.to_owned()]),
         services: BTreeMap::new(),
         max_id_draws: 4,
+        max_served_names: 4,
         launch_deadline_ms: 600_000,
         providers: BTreeSet::from([ProviderName::new("mitzo")]),
         provider_deadline_ms: 600_000,
