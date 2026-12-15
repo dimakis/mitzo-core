@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The Mitzo kernel as a launchd agent. Replace KERNELD_BIN with the
+  installed binary's absolute path and DATA_DIR with the kernel's data
+  directory (made 0700 by the owner), then load it with
+  `launchctl bootstrap gui/$(id -u) <this file>`.
+
+  KeepAlive restarts the daemon when it exits for any reason, including
+  a fail-stop. Each restart is a kernel restart (kernel note section 3.3):
+  the log is read again, nothing is re-run, and clients read from their
+  cursors.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.mitzo.kerneld</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>KERNELD_BIN</string>
+    <string>serve</string>
+    <string>--data-dir</string>
+    <string>DATA_DIR</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>StandardErrorPath</key>
+  <string>DATA_DIR/kerneld.log</string>
+</dict>
+</plist>

@@ -145,6 +145,15 @@ pub trait StepObserver {
     /// its index in `step.records`.
     fn durable(&mut self, position: Position, step: &Step);
 
+    /// Step R0: `step` was durable at `position` before this start, and the
+    /// start has replayed it. Called for every replayed step, in log order,
+    /// only once every one of them has passed the start's checks, and before
+    /// the start writes its epoch. A start that finds the log untrusted
+    /// delivers none. The default does nothing.
+    fn replayed(&mut self, position: Position, step: &Step) {
+        let _ = (position, step);
+    }
+
     /// Section 3.10, fail-stop point 5: tell connected clients that every
     /// session is unavailable with reason `storage`, from memory.
     fn storage_failed(&mut self, sessions: &[SessionId]);
