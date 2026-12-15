@@ -138,10 +138,21 @@ impl Fake {
 
     fn run(&mut self) -> ! {
         loop {
+            // 2.1.322 reports a prompt sent with a `uuid` through
+            // `command_lifecycle` (the captures' `steer_*` scenarios):
+            // queued when it arrives, started when its turn begins (before
+            // the turn's `system/init`), completed after its result. A prompt
+            // without one gets none (`plain`). A queued prompt was reported
+            // queued when `common` took it.
             let (prompt, uuid) = match self.queued.pop_front() {
                 Some(p) => p,
                 None => match self.input(None) {
-                    Input::Msg(InputMessage::User(u)) => (text_of(&u.message.content), u.uuid),
+                    Input::Msg(InputMessage::User(u)) => {
+                        if let Some(id) = &u.uuid {
+                            self.lifecycle(id, "queued");
+                        }
+                        (text_of(&u.message.content), u.uuid)
+                    }
                     Input::Msg(m) => {
                         self.common(m);
                         continue;
@@ -150,12 +161,7 @@ impl Fake {
                     Input::Timeout => continue,
                 },
             };
-            // 2.1.322 reports a prompt sent with a `uuid` through
-            // `command_lifecycle`: queued and started before the turn's
-            // `system/init`, completed after its result (the captures'
-            // `steer_*` scenarios). A prompt without one gets none (`plain`).
             if let Some(u) = &uuid {
-                self.lifecycle(u, "queued");
                 self.lifecycle(u, "started");
             }
             self.turn(&prompt, uuid.clone());
@@ -253,7 +259,12 @@ impl Fake {
                     ),
                 }
             }
-            InputMessage::User(u) => self.queued.push_back((text_of(&u.message.content), u.uuid)),
+            InputMessage::User(u) => {
+                if let Some(id) = &u.uuid {
+                    self.lifecycle(id, "queued");
+                }
+                self.queued.push_back((text_of(&u.message.content), u.uuid));
+            }
             // Answers to withdrawn requests, withdrawals, keep-alives.
             _ => {}
         }
@@ -401,8 +412,15 @@ impl Fake {
         if let Waited::Interrupted = self.wait(None, Duration::from_millis(run_ms)) {
             return self.interrupted_turn(&tool, PARTIAL, uuid);
         }
-        let steers: Vec<String> = self.queued.drain(before..).map(|(t, _)| t).collect();
+        let taken: Vec<(String, Option<String>)> = self.queued.drain(before..).collect();
         self.tool_result(&tool, "fake-tool-ran", false);
+        // A steer taken into the running turn is started and completed
+        // inside it, before the turn's result (`steer_during_tool`).
+        for id in taken.iter().filter_map(|(_, u)| u.as_deref()) {
+            self.lifecycle(id, "started");
+            self.lifecycle(id, "completed");
+        }
+        let steers: Vec<String> = taken.into_iter().map(|(t, _)| t).collect();
         let reply = if steers.is_empty() {
             "fake-tool-done".to_string()
         } else {

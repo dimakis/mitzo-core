@@ -267,8 +267,6 @@ mod mac {
             .unwrap_or(0)
     }
 
-    /// Waits until `count` events of type `want` are in the record; fails
-    /// at once on a stop or an unavailable session, with what was read.
     /// The number of events in the record now: a step's own events are
     /// those after it.
     fn mark(owner: &Owner) -> Result<usize, String> {
@@ -489,6 +487,18 @@ mod mac {
         let restart = kinds(&after);
         if restart.first().map(String::as_str) != Some("kernel.started") {
             return Err(format!("after the restart: {restart:?}"));
+        }
+        // Step R1: the launch the kill left is recovered by containment and
+        // shown quiesced, never unavailable, before anything reopens it.
+        let ours =
+            |e: &&LoggedEvent| e.session.as_ref().map(ToString::to_string) == Some(sid.to_string());
+        let recovered: Vec<String> = after.iter().filter(ours).map(kind).collect();
+        if recovered.first().map(String::as_str) != Some("session.quiesced")
+            || recovered.iter().any(|t| t == "session.unavailable")
+        {
+            return Err(format!(
+                "the killed launch was not recovered quiesced: {recovered:?}"
+            ));
         }
 
         // 5. A second turn reopens the session and completes.

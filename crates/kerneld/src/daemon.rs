@@ -742,28 +742,38 @@ fn published(notes: &Sender<Note>) {
     }
 }
 
+/// Of `total` diagnostics ever made, `forwarded` already reported and the
+/// newest `held` still kept: how many were lost unreported, and how many of
+/// the kept ones to skip as already reported. `None` when nothing is new.
+fn unforwarded(total: u64, forwarded: u64, held: usize) -> Option<(u64, usize)> {
+    let new = total.saturating_sub(forwarded);
+    if new == 0 {
+        return None;
+    }
+    let shown = usize::try_from(new).unwrap_or(usize::MAX).min(held);
+    Some((new - shown as u64, held - shown))
+}
+
 /// Hands the kernel's own diagnostics (why a session stopped, why a report
 /// was refused) to the daemon's sink, each once, in order. The kernel keeps
 /// only the newest of them in memory; if more arrived since the last call
 /// than it keeps, the count of those lost is reported instead.
 fn forward_diagnostics(k: &Kernel<FileStorage>, forwarded: &mut u64, diag: &DiagnosticSink) {
     let total: u64 = k.diagnostic_counts().values().sum();
-    let new = total.saturating_sub(*forwarded);
-    if new == 0 {
-        return;
-    }
     let held = k.diagnostics();
-    let shown = usize::try_from(new).unwrap_or(usize::MAX).min(held.len());
-    if new > shown as u64 {
+    let Some((dropped, skip)) = unforwarded(total, *forwarded, held.len()) else {
+        return;
+    };
+    if dropped > 0 {
         diag(Diagnostic {
             stage: "kernel",
             code: "diagnostics_dropped",
             session: None,
             step: None,
-            detail: format!("{} kernel diagnostics were not kept", new - shown as u64),
+            detail: format!("{dropped} kernel diagnostics were not kept"),
         });
     }
-    for d in held.iter().skip(held.len() - shown) {
+    for d in held.iter().skip(skip) {
         diag(Diagnostic {
             stage: d.stage,
             code: d.code,
@@ -1024,5 +1034,22 @@ fn revoke_removed(
         // from now on, so once its connections are closed it is done with.
         server.revoke_credential(mitzo_client_transport::CredentialKey(id));
         lock(issued).remove(&id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unforwarded;
+
+    #[test]
+    fn diagnostics_are_forwarded_once_and_losses_are_counted() {
+        // Nothing new.
+        assert_eq!(unforwarded(3, 3, 3), None);
+        // Two new, all kept: skip the one already reported.
+        assert_eq!(unforwarded(3, 1, 3), Some((0, 1)));
+        // Ten new, four kept: six lost, none of the kept skipped.
+        assert_eq!(unforwarded(10, 0, 4), Some((6, 0)));
+        // A total behind what was forwarded is never negative.
+        assert_eq!(unforwarded(1, 5, 1), None);
     }
 }

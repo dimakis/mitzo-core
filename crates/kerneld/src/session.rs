@@ -336,11 +336,21 @@ pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
 
 /// The relay setup: the issued model credential, the upstream, Claude
 /// Code's request policy for the installation's model, and the budget.
-pub fn relay_setup(r: &RelaySection, model: &str) -> Result<RelaySetup, String> {
+///
+/// It runs on each launch's worker before anything of the launch starts, so
+/// it also checks, for every launch, that the harness binary is still the
+/// configured build: one replaced in place after the start (an update, a
+/// reinstall) fails the launch instead of running under a manifest that
+/// names another build. A replacement between this check and the exec is
+/// not caught; that window is the launcher's to close.
+pub fn relay_setup(r: &RelaySection, h: &HarnessSection) -> Result<RelaySetup, String> {
     let upstream = upstream(r)?;
-    let policy = RequestPolicy::new(&[model]).apply(&mitzo_relay::policy::CLAUDE_CODE_2_1_322);
+    let policy =
+        RequestPolicy::new(&[h.model.as_str()]).apply(&mitzo_relay::policy::CLAUDE_CODE_2_1_322);
     let budget = r.budget;
+    let (program, digest) = (h.program.clone(), h.digest.clone());
     Ok(Arc::new(move |name, stand_in, blocks| {
+        check_digest(&program, &digest)?;
         let credential = model_credential(blocks, SystemTime::now())?;
         Ok(RelayConfig::new(
             name,
@@ -412,7 +422,7 @@ pub fn prepare(s: &LauncherSection, data_dir: &Path) -> Result<Prepared, String>
     Ok(Prepared {
         program: program(&plan, &s.harness)?,
         manifest: manifest(&plan, &s.harness)?,
-        relay: relay_setup(&s.relay, &s.harness.model)?,
+        relay: relay_setup(&s.relay, &s.harness)?,
         plan,
     })
 }
@@ -703,6 +713,25 @@ mod tests {
         other.model = "claude-sonnet-5-5".into();
         let m2 = manifest(&super::plan(&other).unwrap(), &other).unwrap();
         assert_ne!(m.digest(), m2.digest());
+    }
+
+    #[test]
+    fn a_binary_replaced_after_the_start_fails_each_later_launch() {
+        let (_dir, p, d) = fake_program();
+        let relay = RelaySection {
+            base_url: "https://api.anthropic.com".into(),
+            ca_pem: None,
+            budget: 1,
+        };
+        let setup = relay_setup(&relay, &harness(&p, &d)).unwrap();
+        let blocks = [block(CredentialProfile::Model, "anthropic-api-key", VALUE)];
+        let stand_in = || mitzo_relay::StandIn::generate().unwrap();
+        assert!(setup("s1-i1", stand_in(), &blocks).is_ok());
+        std::fs::write(&p, b"another build").unwrap();
+        let refused = setup("s1-i2", stand_in(), &blocks)
+            .err()
+            .unwrap_or_default();
+        assert!(refused.contains("not the configured"), "{refused}");
     }
 
     #[test]

@@ -263,6 +263,9 @@ fn credential(args: &[String], dir: PathBuf) -> Result<(), String> {
     }
 }
 
+/// The longest credential value `account enrol` reads, with its line end.
+const VALUE_MAX: u64 = 8192;
+
 /// The value of `--NAME`, if given.
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     let at = args.iter().position(|a| a == name)?;
@@ -294,11 +297,18 @@ fn account(args: &[String], dir: &Path) -> Result<(), String> {
                 .transpose()?;
             // The value comes from standard input only, never the command
             // line, where other processes could read it.
+            // One byte past the bound is read, so a longer value is refused
+            // rather than cut short and enrolled.
             let mut value = String::new();
             std::io::stdin()
-                .take(8192)
+                .take(VALUE_MAX + 1)
                 .read_to_string(&mut value)
                 .map_err(|e| format!("reading the value from standard input: {e}"))?;
+            if value.len() as u64 > VALUE_MAX {
+                return Err(format!(
+                    "the value on standard input is longer than {VALUE_MAX} bytes; nothing was enrolled"
+                ));
+            }
             let value = value.strip_suffix('\n').unwrap_or(&value);
             let value = value.strip_suffix('\r').unwrap_or(value);
             let enrolment = Enrolment {
