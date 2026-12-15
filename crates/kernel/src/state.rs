@@ -329,6 +329,11 @@ pub struct Operation {
     pub returned: bool,
     /// Row 18: its result was a late reconciliation, never returned.
     pub reconciled: bool,
+    /// Rows 12 and 18: its recorded failure says `not_applied`, on the
+    /// provider's durable no-apply record. Section 5 (revision 21, R24):
+    /// such an operation is never at risk. Rebuilt from the log like the
+    /// rest of its state.
+    pub not_applied: bool,
     /// Row 6: it was dispatched on the owner's approval.
     pub approved: bool,
     /// Rows 3 and 3a: the position its approval was raised at.
@@ -575,6 +580,7 @@ impl State {
                 opener,
                 config,
                 launched,
+                ..
             } => {
                 if let Some(s) = self.sessions.get_mut(session) {
                     // Row S8: a new instance of an existing session.
@@ -769,6 +775,7 @@ impl State {
                         changed_at: position,
                         returned: false,
                         reconciled: false,
+                        not_applied: false,
                         approved: false,
                         approval_at: None,
                         shown: Vec::new(),
@@ -835,8 +842,16 @@ impl State {
                 ..
             } => {
                 let ok = matches!(record, OpCompleted { .. });
+                let not_applied = matches!(
+                    record,
+                    OpFailed {
+                        not_applied: true,
+                        ..
+                    }
+                );
                 self.count_result(op, charge);
                 if let Some(o) = self.ops.get_mut(op) {
+                    o.not_applied = not_applied;
                     o.returned = *returned;
                     o.changed_at = position;
                     o.state = if ok {
@@ -858,10 +873,17 @@ impl State {
             OpOutcomeUnknown { op, reason, .. } => {
                 self.set_op(op, OpState::OutcomeUnknown { reason: *reason }, position)
             }
-            OpReconciled { op, ok, result, .. } => {
+            OpReconciled {
+                op,
+                ok,
+                result,
+                not_applied,
+                ..
+            } => {
                 self.count_result(op, charge);
                 if let Some(o) = self.ops.get_mut(op) {
                     o.reconciled = true;
+                    o.not_applied = *not_applied && !*ok;
                     o.changed_at = position;
                     o.state = if *ok {
                         OpState::Completed

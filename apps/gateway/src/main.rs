@@ -1,0 +1,167 @@
+//! `mitzo-gateway`: the Mitzo application's gateway.
+//!
+//! ```text
+//! mitzo-gateway serve --config FILE
+//! mitzo-gateway passphrase
+//! ```
+//!
+//! `serve` reads `FILE` (see the `config` module), applies the login table's
+//! migration, connects to the kernel daemon's socket as the owner, and
+//! serves devices. Stopping it, or a device's going away, changes nothing at
+//! the kernel.
+//!
+//! `passphrase` reads the owner's passphrase from standard input and prints
+//! the hash to put in `passphrase_hash`.
+
+use std::io::BufRead;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use mitzo_gateway::config::{self, Config};
+use mitzo_gateway::http::{App, router};
+use mitzo_gateway::kernel::Kernel;
+use mitzo_gateway::logins::{Logins, PgLogins};
+use mitzo_gateway::passphrase::PassphraseHash;
+use mitzo_gateway::stderr_diagnostics;
+
+const USAGE: &str = "usage:
+  mitzo-gateway serve --config FILE
+  mitzo-gateway passphrase";
+
+fn config_path(args: &[String]) -> Result<std::path::PathBuf, String> {
+    let at = args
+        .iter()
+        .position(|a| a == "--config")
+        .ok_or("--config is required")?;
+    args.get(at + 1)
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "--config needs a file".into())
+}
+
+/// Sets the terminal on standard input to echo typed characters or not.
+fn terminal_echo(on: bool) -> Result<(), String> {
+    let status = std::process::Command::new("stty")
+        .arg(if on { "echo" } else { "-echo" })
+        .stdin(std::process::Stdio::inherit())
+        .status()
+        .map_err(|e| format!("stty: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("stty: {status}"))
+    }
+}
+
+fn passphrase() -> Result<(), String> {
+    use std::io::IsTerminal;
+    let tty = std::io::stdin().is_terminal();
+    eprintln!("Type the owner's passphrase and press return:");
+    // On a terminal the passphrase is not echoed, so it stays out of the
+    // screen and its scrollback. Piped input is read as it is.
+    if tty {
+        terminal_echo(false)?;
+    }
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line);
+    let restored = if tty {
+        eprintln!();
+        terminal_echo(true)
+    } else {
+        Ok(())
+    };
+    // A read failure is the primary error; a failure to restore echo is
+    // still reported beside it.
+    if let Err(e) = read {
+        if let Err(r) = restored {
+            eprintln!("mitzo-gateway: {r}; run `stty echo` to restore the terminal");
+        }
+        return Err(e.to_string());
+    }
+    restored?;
+    let line = line.trim_end_matches(['\r', '\n']);
+    let hash = PassphraseHash::hash(line).map_err(|e| e.to_string())?;
+    println!("{hash}");
+    Ok(())
+}
+
+async fn serve(cfg: Config) -> Result<(), String> {
+    let diag = stderr_diagnostics();
+    let store = PgLogins::new(cfg.database.clone(), diag.clone());
+    store.migrate().await.map_err(|e| e.to_string())?;
+    let socket = cfg.kernel_socket.clone();
+    let kernel = Kernel::new(
+        Arc::new(move || std::os::unix::net::UnixStream::connect(&socket)),
+        cfg.kernel_credential,
+        diag.clone(),
+    );
+    let pump = kernel
+        .start_subscription()
+        .map_err(|e| format!("start the subscription: {e}"))?;
+    let app = Arc::new(App::new(
+        kernel,
+        Logins::Postgres(store),
+        cfg.passphrase,
+        cfg.login_hours,
+        diag,
+    ));
+    let service = router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let handle = axum_server::Handle::new();
+    let shutdown = handle.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            shutdown.shutdown();
+        }
+    });
+    eprintln!("mitzo-gateway: listening on {}", cfg.listen);
+    let served = match cfg.tls {
+        Some(tls) => {
+            let rustls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert, &tls.key)
+                .await
+                .map_err(|e| format!("tls: {e}"))?;
+            axum_server::bind_rustls(cfg.listen, rustls)
+                .handle(handle)
+                .serve(service)
+                .await
+        }
+        None => {
+            axum_server::bind(cfg.listen)
+                .handle(handle)
+                .serve(service)
+                .await
+        }
+    };
+    tokio::task::spawn_blocking(move || pump.stop())
+        .await
+        .map_err(|e| e.to_string())?;
+    served.map_err(|e| format!("serve: {e}"))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("serve") => config_path(&args)
+            .and_then(|p| config::load(&p))
+            .and_then(|cfg| {
+                if rustls::crypto::ring::default_provider()
+                    .install_default()
+                    .is_err()
+                {
+                    return Err("a TLS provider was already installed".into());
+                }
+                tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())?
+                    .block_on(serve(cfg))
+            }),
+        Some("passphrase") => passphrase(),
+        _ => Err(USAGE.into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("mitzo-gateway: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
