@@ -8,12 +8,12 @@ and every finding is answered in the text (section 7). Section 12 lists
 what has not been verified.
 
 **Two documents this one cites.** "The kernel design note" is revision 20
-of the kernel design note, accepted, at commit 2e4f6ef0. It is kept in the
-owner's private workspace and is not published in this repository. The
-owner approved citing it here in this form on 2026-12-11: by revision,
-commit, section and row, such as "kernel 3.5" and "row T1", with nothing
-quoted from it. Where this document says what the kernel does, the note
-governs. This document was written against revision 19; section 12 lists
+of the kernel design note, accepted, and this document cites its public
+copy in this repository, [`docs/kernel.md`](kernel.md), which keeps the
+note's section numbers and row names. Citations are by section and row,
+such as "kernel 3.5" and "row T1". The owner decided on 2026-12-14 that
+this document cites that public copy, and it lands after the copy does.
+Where this document says what the kernel does, the copy governs. This document was written against revision 19; section 12 lists
 where revision 20 says something different. "The application's design" is
 [`docs/app.md`](app.md), in this repository.
 
@@ -181,6 +181,13 @@ so.
 - A steer joins the turn that is running. So one turn can take several of
   the owner's inputs, and the rule "one delivery, one turn" is for agents'
   mentions only.
+- **One of the owner's steers is pending at a time.** A steer is pending
+  from the kernel's acceptance until it is read, discarded or found not
+  delivered, and the kernel refuses a second steer of the turn while one
+  is pending. So the gateway holds the owner's next message, shown as
+  waiting behind the first, and sends it when the first has an outcome or
+  the turn ends (the application's design, section 4.5). One steer left
+  pending when a turn ends becomes the member's next turn (row T10).
 - A steer the kernel records as not delivered is sent as the next turn:
   the kernel is certain it was not read.
 - **A steer that was discarded, or whose delivery is unknown, is never
@@ -1373,10 +1380,10 @@ question, what was decided, and what was set aside.
   receive a delivery that way. This rests on kernel 2, which says what
   moves a session revision: the session's state, its instance, and a turn
   starting or ending. A mode change makes a new policy revision and is not
-  in that list. **The application's design says otherwise in one place**:
-  its section 5.1 gives a mode change as an example of a session revision
-  moving. This document follows the kernel design note, and the difference
-  is reported to the application's design. If a mode change did move the
+  in that list. The application's design now says the same: its section
+  5.1 no longer gives a mode change as an example of a session revision
+  moving, and says that a mode change settles neither a turn's fence nor
+  a steer's. If a mode change did move the
   revision, this gap would not exist: the frozen command would be refused
   as stale and the next attempt would meet check 6.
 - **Stop is best effort against a command that was already handed to the
