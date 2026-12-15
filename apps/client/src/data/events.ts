@@ -21,6 +21,7 @@ export const KNOWN_EVENT_TYPES = [
   'session.overrides_changed',
   'grant.revoked',
   'session.cleaned_up',
+  'session.served',
   'turn.waiting',
   'turn.started',
   'turn.cancelling',
@@ -50,6 +51,7 @@ export const KNOWN_EVENT_TYPES = [
   'budget.day',
   'budget.cap',
   'budget.session',
+  'relay.credential_issued',
   'session.recovery_released',
   'turn.content',
   'kernel.started',
@@ -58,6 +60,8 @@ export const KNOWN_EVENT_TYPES = [
   'store.rotated',
   'adapter.protocol_violation',
   'provider.protocol_violation',
+  'service.grant_all_started',
+  'service.grant_all_ended',
 ] as const;
 
 export type KnownEventType = (typeof KNOWN_EVENT_TYPES)[number];

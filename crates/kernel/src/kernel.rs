@@ -312,6 +312,12 @@ impl<S: Storage + Clone> Kernel<S> {
             }
             state.apply_step(&cfg.reserve, *pos, step);
         }
+        // Step R0: only a log every step of which passed is replayed to the
+        // observer, so an untrusted start delivers nothing.
+        let mut observer = observer;
+        for (pos, step) in &replayed.steps {
+            observer.replayed(*pos, step);
+        }
         let start = start_diagnostics(&replayed);
         let mut kernel = Self {
             epoch: Epoch(state.max_epoch.0 + 1),
