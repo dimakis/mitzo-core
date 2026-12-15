@@ -99,6 +99,8 @@ struct Lifecycle {
     intent: Option<(PathBuf, FileId, PathBuf, FileId)>,
     /// Its recorded end.
     ended: Option<EndRecord>,
+    /// Its markers' removal is recorded.
+    markers_removed: bool,
 }
 
 /// Containment's recovery over the launch journal, run once per start.
@@ -385,6 +387,29 @@ impl Inner {
         self.changed.notify_all();
     }
 
+    /// The newest lifecycle of one launch in containment's journal.
+    fn lifecycle(&self, id: &LaunchId) -> Result<Lifecycle, String> {
+        let records = self
+            .journal
+            .load()
+            .map_err(|e| format!("launch journal: {e:?}"))?;
+        let mut life = Lifecycle::default();
+        for r in records.into_iter().filter(|r| r.session() == id) {
+            match r {
+                JournalRecord::Intent { allow, deny, .. } => {
+                    life = Lifecycle {
+                        intent: Some((allow.0, allow.1, deny.0, deny.1)),
+                        ..Lifecycle::default()
+                    };
+                }
+                JournalRecord::Ended { outcome, .. } => life.ended = Some(outcome),
+                JournalRecord::MarkersRemoved { .. } => life.markers_removed = true,
+                JournalRecord::Registered { .. } | JournalRecord::Released { .. } => {}
+            }
+        }
+        Ok(life)
+    }
+
     /// Ends a launch that is not running here, from containment's journal:
     /// a launch with no intent never spawned anything, and one whose
     /// newest lifecycle is recorded quiesced is gone. Anything else (an
@@ -398,25 +423,10 @@ impl Inner {
             Ok(id) => id,
             Err(e) => return ContainOutcome::MembershipUnknown(format!("launch name: {e:?}")),
         };
-        let records = match self.journal.load() {
-            Ok(r) => r,
-            Err(e) => {
-                return ContainOutcome::MembershipUnknown(format!("launch journal: {e:?}"));
-            }
+        let life = match self.lifecycle(&id) {
+            Ok(l) => l,
+            Err(why) => return ContainOutcome::MembershipUnknown(why),
         };
-        let mut life = Lifecycle::default();
-        for r in records.into_iter().filter(|r| r.session() == &id) {
-            match r {
-                JournalRecord::Intent { allow, deny, .. } => {
-                    life = Lifecycle {
-                        intent: Some((allow.0, allow.1, deny.0, deny.1)),
-                        ended: None,
-                    };
-                }
-                JournalRecord::Ended { outcome, .. } => life.ended = Some(outcome),
-                _ => {}
-            }
-        }
         let Some((allow, allow_id, deny, deny_id)) = life.intent else {
             return ContainOutcome::Quiesced;
         };
@@ -919,8 +929,14 @@ impl Backend for Launcher {
         MarkerStore::open(&self.inner.dirs.markers)
             .and_then(|m| m.remove(&id))
             .map_err(|e| BackendError(format!("markers: {e:?}")))?;
-        // Closes the lifecycle in containment's journal; a repeat after
-        // containment's own removal is harmless.
+        // Closes the launch's lifecycle in containment's journal, only when
+        // one is open: a launch that never recorded an intent has none, and
+        // a removal record without an intent would read as inconsistent to
+        // every later recovery.
+        let life = self.inner.lifecycle(&id).map_err(BackendError)?;
+        if life.intent.is_none() || life.markers_removed {
+            return Ok(());
+        }
         self.inner
             .journal
             .record(&JournalRecord::MarkersRemoved { session: id })

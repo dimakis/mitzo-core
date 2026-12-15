@@ -460,8 +460,19 @@ mod mac {
             Report::Contained(_, _, ContainOutcome::Quiesced) => {}
             other => return Err(format!("failed launch: expected quiesced, got {other:?}")),
         }
+        // Row S5's clean-up of launches that never recorded an intent leaves
+        // containment's journal without a stray record.
+        r.launcher.cleanup(S, I).map_err(|e| e.0)?;
+        r.launcher.cleanup(S, i2).map_err(|e| e.0)?;
         r.launcher.release(&params);
         r.launcher.release(&params2);
+        let journal = root.join("launcher").join("journal").join("launches.jsonl");
+        let text = std::fs::read_to_string(&journal).map_err(|e| e.to_string())?;
+        if !text.trim().is_empty() {
+            return Err(format!(
+                "journal records for launches that never ran: {text}"
+            ));
+        }
         Ok("never-launched and failed launches answered".into())
     }
 
