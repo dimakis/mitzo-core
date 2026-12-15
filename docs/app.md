@@ -586,9 +586,12 @@ a stale one, promote a repeated note into curated guidance. Its output is
 drafts for the owner to accept, never accepted changes. In version 1 it is
 an agent turn on an inexpensive model, run as a pipeline that ends by
 waking a session (section 5.2). The owner chose that on 2026-12-14
-(section 12.2), as option E2(b) of revision 21 of the kernel design note;
-revision 21 has not landed and revision 20 is the contract until it does,
-so this point follows revision 21 if it changes.
+(section 12.2), as option E2(b) of revision 21 of the kernel design note.
+The owner accepted revision 21 that day, and it landed in his private
+workspace at commit 9c485aec, where it supersedes revision 20. The public
+copy, `docs/kernel.md`, is still revision 20 until a copy of revision 21
+is reviewed, so this point cites revision 21 as text, as this document
+cited revision 20 before its copy existed.
 
 - **Every entry carries an audience label**, and the backend enforces it
   on every read, list and search. A backend that cannot enforce audiences
@@ -638,6 +641,25 @@ so this point follows revision 21 if it changes.
     readable by the owner alone until its entries are labelled, and
     labelling them is part of moving the knowledge store to the new
     application (section 8.4).
+- **The existing entries are labelled once, before the switch.** Without
+  labels, the rule above makes every existing entry the owner's only, and
+  agents would lose all the knowledge they read today. So before the
+  switch, a one-time labelling pass gives every existing entry a default
+  audience:
+  - *work*, the audience the owner gives to his work sessions and seats,
+    above public and below the owner's only, for every entry,
+  - *except* an entry in a part of the store that its own governance
+    declares private, such as a career or a health area, which is
+    labelled the owner's only.
+
+  The pass writes each label with the write operation, as a new draft
+  revision of its entry, and records its provenance: that the labelling
+  pass set it, by which of the two rules, and when. Nothing it writes is
+  accepted until the owner has reviewed it; he can change any default
+  before he accepts, as he accepts any draft (rule 5). Until the pass has
+  run and its labels are accepted, an unlabelled entry stays the owner's
+  only. The pass is a migration step of the application, not a backend
+  operation, and after it every new entry is written with its audience.
 - **A publication is built for an audience, and holds nothing above it.**
   The publication of section 3.7 reaches every session it is compiled
   into and is served by a read-only tool in every mode, so it cannot hold
@@ -1574,12 +1596,16 @@ application when it has the same functions as today's app.** The list
 below is that criterion: every row is covered, or he has said in so many
 words that it is dropped.
 
-Two things must work before the switch whatever else does:
+Three things must work before the switch whatever else does:
 
 - **Work items**, cleaned up and migrated, with nothing left behind in
   today's app (sections 3.5 and 3.6; slices 28 to 30).
 - **Seats and their ledgers** (sections 4.6 and 5.3; slices 21 to 23 and
   31).
+- **The knowledge store's existing entries, labelled** by the one-time
+  labelling pass of section 3.10, with the owner's review of its labels
+  accepted. Without it, every existing entry is the owner's only and no
+  agent reads any of today's knowledge.
 
 The custody of model credentials must also have left today's app by then
 (section 10).
@@ -1629,8 +1655,8 @@ count of section 8.4.2 with it.
 |---|---|---|---|---|---|---|
 | Use 1 | 26 | 1 | 16 | 8 | 1 | 0 |
 | Use 2 | 19 | 9 | 6 | 4 | 0 | 0 |
-| Use 3 | 14 | 9 | 3 | 2 | 0 | 0 |
-| **All** | **59** | **19** | **25** | **14** | **1** | **0** |
+| Use 3 | 14 | 8 | 4 | 2 | 0 | 0 |
+| **All** | **59** | **18** | **26** | **14** | **1** | **0** |
 
 The one merged row is signing in and out. Of the 26 functions used several
 times a day, 25 are designed or further and 1 is not designed at all: the
@@ -1707,7 +1733,7 @@ no row below is smoke-tested until this thread runs end to end.
 | | **Knowledge** | | | | | |
 | 38 | Published knowledge in a session's instructions, and read by agents | 1 | Knowledge | Section 3.7; slice 17 | designed | Slice 17 |
 | 39 | Saving drafts to the knowledge store; capturing notes from a chat; searching it; its upkeep | 2 | The knowledge store's interface, with the Markdown backend as the default | Section 3.10; slice 32 | designed | Slice 32 |
-| 40 | The existing entries' audience labels | 3 | Set before the switch | **To slice** | none | None |
+| 40 | The existing entries' audience labels | 3 | Set before the switch by the one-time labelling pass, reviewed by the owner | Section 3.10. **To slice** | designed | None |
 | | **Outside services** | | | | | |
 | 41 | Connections: credentials kept on the server side, and requests made through them | 2 | Tool providers, with anything that writes outside marked as always asking | **To slice**, one provider at a time | none | None |
 | 42 | Documents, calendar and mail reads | 2 | A tool provider | **To slice** | none | None |
@@ -1983,7 +2009,7 @@ says where this document follows it.
 | A production database | 2026-12-11 | The application's stores do not rely on a single-file database alone: a production database is in the plan. | Section 3.5; slices 1 and 27 |
 | Work items and ledgers before the switch | 2026-12-11 | Before the switch, the work items and the seats with their ledgers work in the new application, and the work items are cleaned up and migrated. | Sections 3.6, 5.3 and 8.4; slices 28 to 31 |
 | The application in this repository, in Rust | 2026-12-14 | The gateway, in Rust, and the client live in this repository, under `apps/`. The kernel never depends on `apps/`, and pull requests that change only `apps/` skip the macOS containment jobs. The client is a port of today's frontend with a new data layer, following the frontend audit's rules. The rooms design waits for the public copy of the kernel design note. | Decision 1; sections 3.9 and 7.2 |
-| Engines and accounts at parity | 2026-12-14 | Parity includes the hosted sandbox backend and agent loops on other providers' interfaces, OpenAI's especially, with every kind of account; an adapter for Google's Gemini interactive interface comes later. The knowledge store's upkeep is an agent turn on an inexpensive model in version 1, with a further option in version 2. That is option E2(b) of revision 21 of the kernel design note, which the owner has accepted on condition of a clean final review and which has not yet landed: revision 20 is the contract until it does. | Sections 3.10, 4.9 and 8.4 |
+| Engines and accounts at parity | 2026-12-14 | Parity includes the hosted sandbox backend and agent loops on other providers' interfaces, OpenAI's especially, with every kind of account; an adapter for Google's Gemini interactive interface comes later. The knowledge store's upkeep is an agent turn on an inexpensive model in version 1, with a further option in version 2. That is option E2(b) of revision 21 of the kernel design note, which the owner accepted that day on condition of a clean final review, and which then landed in his private workspace at commit 9c485aec. | Sections 3.10, 4.9 and 8.4 |
 
 ## 13. Not decided here, and not verified
 
@@ -2055,10 +2081,14 @@ says where this document follows it.
   watching anyone use it** (section 4.12). Nobody has installed the new
   application, and the installer it assumes does not exist yet. How long
   each step takes is not measured.
-- **Revision 21 of the kernel design note is not yet the contract.** The
-  decision on the knowledge store's upkeep (section 12.2) is one of its
-  options. If revision 21 changes before it lands, section 3.10 changes
-  with it.
+- **Revision 21 of the kernel design note has landed; its public copy has
+  not.** It merged in the owner's private workspace at commit 9c485aec and
+  supersedes revision 20. The decision on the knowledge store's upkeep
+  (section 12.2) is one of its options. This document was written against
+  revision 20 and cites revision 21 only there; `docs/kernel.md` is still
+  the copy of revision 20. Where revision 21 changed a rule this document
+  relies on, the note governs, and this document is corrected when a
+  reviewed copy of revision 21 replaces `docs/kernel.md`.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.
