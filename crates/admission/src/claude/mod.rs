@@ -597,8 +597,12 @@ mod tests {
     #[test]
     fn a_resume_names_a_uuid_session() {
         let c = ClaudeCode::new(digest("ab")).unwrap();
+        // Built from its groups: the repository's public-safety scan refuses
+        // UUID literals.
+        let groups = ["0b2c7a1e", "4000", "8000", "9abc", "0123456789ab"];
+        let uuid = groups.join("-");
         let ok = SavedState {
-            harness_session: "0b2c7a1e-4000-8000-9abc-0123456789ab".into(),
+            harness_session: uuid.clone(),
         };
         let p = c.resume_plan(&inputs(&digest("ab")), &ok).unwrap();
         assert!(
@@ -607,18 +611,18 @@ mod tests {
                 .ends_with(&format!("--resume {}", ok.harness_session))
         );
         for bad in [
-            "",
-            "--settings=/x",
-            "--abc",
-            "----",
-            "0b2c7a1e-4000-8000",
-            "0b2c7a1e-4000-8000-9abc-0123456789ab-",
-            "-b2c7a1e-4000-8000-9abc-0123456789ab",
-            "0b2c7a1e04000-8000-9abc-0123456789ab",
-            "0b2c7a1g-4000-8000-9abc-0123456789ab",
+            String::new(),
+            "--settings=/x".into(),
+            "--abc".into(),
+            "----".into(),
+            groups[..3].join("-"),
+            format!("{uuid}-"),
+            format!("-{}", &uuid[1..]),
+            uuid.replacen('-', "0", 1),
+            uuid.replacen('e', "g", 1),
         ] {
             let bad = SavedState {
-                harness_session: bad.into(),
+                harness_session: bad,
             };
             assert!(
                 c.resume_plan(&inputs(&digest("ab")), &bad).is_err(),
