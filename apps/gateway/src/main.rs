@@ -23,6 +23,7 @@ use mitzo_gateway::http::{App, router};
 use mitzo_gateway::kernel::Kernel;
 use mitzo_gateway::logins::{Logins, PgLogins};
 use mitzo_gateway::passphrase::PassphraseHash;
+use mitzo_gateway::service_feed;
 use mitzo_gateway::stderr_diagnostics;
 
 const USAGE: &str = "usage:
@@ -95,9 +96,23 @@ async fn serve(cfg: Config) -> Result<(), String> {
         cfg.kernel_credential,
         diag.clone(),
     );
+    // Subscribed before the pump starts, so the feed misses no live event.
+    let live = kernel.live();
     let pump = kernel
         .start_subscription()
         .map_err(|e| format!("start the subscription: {e}"))?;
+    let feed = match &cfg.service_feed {
+        Some(feed_cfg) => {
+            let feed = service_feed::start(feed_cfg, kernel.clone(), diag.clone())?;
+            tokio::spawn(service_feed::bridge(feed.hub.clone(), live));
+            eprintln!(
+                "mitzo-gateway: service feed on {}",
+                feed_cfg.socket.display()
+            );
+            Some(feed)
+        }
+        None => None,
+    };
     let mut app = App::new(
         kernel,
         Logins::Postgres(store),
@@ -135,6 +150,10 @@ async fn serve(cfg: Config) -> Result<(), String> {
                 .await
         }
     };
+    if let Some(feed) = feed {
+        feed.hub.shutdown();
+        feed.server.shutdown();
+    }
     tokio::task::spawn_blocking(move || pump.stop())
         .await
         .map_err(|e| e.to_string())?;
