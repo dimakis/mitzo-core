@@ -14,15 +14,21 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
+    # Every crate mitzo-admission and mitzo-containment build on, directly or
+    # through path dependencies, and the workspace's own build inputs.
     paths:
       - "crates/admission/**"
       - "crates/harness/**"
       - "crates/claude-adapter/**"
       - "crates/claude-protocol/**"
+      - "crates/protocol-support/**"
       - "crates/session-harness/**"
       - "crates/containment/**"
       - "crates/relay/**"
+      - "crates/relay-control/**"
+      - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".github/workflows/admission.yml"
   push:
     branches: [main]
@@ -77,9 +83,11 @@ jobs:
       - name: Build the suites and the gate
         run: cargo build --locked -p mitzo-admission -p mitzo-containment --bins
 
-      # No --suites: the binary's default is the full required plan, so this
-      # run grows with it (suite 6 and later) and can never be a partial run,
-      # which the verdict refuses to admit.
+      # No --suites: the binary's default suite list is meant to match the
+      # required plan (lib::required_checks), so this run follows it as suites
+      # are added. The default is a separate list in the binary; if the two
+      # ever disagree, the run is partial, and the verdict refuses it, so the
+      # job fails rather than admitting.
       - name: Run the full admission plan under the profile
         env:
           HOLD_SECS: ${{ github.event.inputs.hold_secs || '150' }}
