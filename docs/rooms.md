@@ -1,6 +1,6 @@
 # Rooms: one group chat for the whole cycle
 
-**Status: design, revision 17. Nothing here is built.** It contains no
+**Status: design, revision 18. Nothing here is built.** It contains no
 implementation. The owner decided every question in section 10 on
 2026-12-11. Before that the design was reviewed by an independent reviewer
 of a different model family and by this repository's automated reviewer,
@@ -14,7 +14,9 @@ note's section numbers and row names. Citations are by section and row,
 such as "kernel 3.5" and "row T1". The owner decided on 2026-12-14 that
 this document cites that public copy, and it lands after the copy does.
 Where this document says what the kernel does, the copy governs. This document was written against revision 19; section 12 lists
-where revision 20 says something different. "The application's design" is
+where revision 20 says something different. Revision 21, which the owner
+accepted on 2026-12-14 and which has no public copy yet, is cited as text
+in one place, the grant to deliver (sections 5.1 and 12). "The application's design" is
 [`docs/app.md`](app.md), in this repository.
 
 ## 0. The answer in ten lines
@@ -123,7 +125,7 @@ One rule: **a mention routes the message to that member, as one input.**
 
 | Who mentions | How | What happens |
 |---|---|---|
-| The owner | The composer's `@` picker. The recipients are data from the picker, never parsed from text. | The message is recorded in the room, and each mentioned member gets it as the owner's own input, unchanged, with origin `owner`. It goes by the application's one rule for the owner's messages: a new turn if the member is idle, a steer into its running turn otherwise. The turn budget starts again when the room records the post. |
+| The owner | The composer's `@` picker. The recipients are data from the picker, never parsed from text. | The message is recorded in the room, and each mentioned member gets it as the owner's own input, unchanged, with origin `owner`. It goes by the application's one rule for the owner's messages (the application's design, section 4.5): a new turn if the member is idle; a steer if a turn is running, the member's harness can be steered and no earlier steer of that turn is pending; otherwise it waits at the gateway, in order, and says what it waits behind. The turn budget starts again when the room records the post. |
 | An agent | `room.post` with `mention`, a single handle. Never by writing `@name` in prose. | The message is recorded and a delivery is created. The delivery is dispatched only if the dispatch check of section 4.5 passes at that moment. It then becomes one new turn for the member, with origin `agent:<the sender's session>`. An agent's message is never steered into a running turn. |
 
 **Why an agent mentions through a tool.** A document under review may
@@ -173,10 +175,12 @@ A crash between the two, in either order, ends with the post in the room
 once and the message with each member once.
 
 **The room shows what became of the owner's message for each member**, from
-the kernel's records (kernel 3.5): waiting, sent as a turn, written as a
-steer, taken into the running turn, became the next turn, not delivered,
-discarded, or delivery unknown. A post that reached one of two members says
-so.
+the kernel's records (kernel 3.5), in the words the application's design
+gives each record (its section 4.5): waiting (held by the gateway, with
+what it waits behind), sending (accepted), sent (written), read during
+this turn (taken), read and now the next turn (became a turn), not sent
+and going as the next turn (not delivered), not read (discarded), or
+delivery unknown. A post that reached one of two members says so.
 
 - A steer joins the turn that is running. So one turn can take several of
   the owner's inputs, and the rule "one delivery, one turn" is for agents'
@@ -187,7 +191,7 @@ so.
   is pending. So the gateway holds the owner's next message, shown as
   waiting behind the first, and sends it when the first has an outcome or
   the turn ends (the application's design, section 4.5). One steer left
-  pending when a turn ends becomes the member's next turn (row T10).
+  unread when a turn ends becomes the member's next turn (row T10).
 - A steer the kernel records as not delivered is sent as the next turn:
   the kernel is certain it was not read.
 - **A steer that was discarded, or whose delivery is unknown, is never
@@ -945,14 +949,54 @@ What rooms needs from the application:
 
 2. **State of member sessions**, without content: session, turn and
    operation states, including what is waiting on the owner and the mode.
-   **This is open.** As the kernel's client interface is worded, a service
-   reads state events only for sessions it opened or that configuration
-   names, and members are opened by the owner. Either answer works for
-   rooms: configuration names the sessions for the application's service,
-   or the gateway's half of the module reads them.
+   **Settled.** The gateway, which reads every session, forwards member
+   sessions' state to services, and the kernel's read rules do not widen
+   (kernel 3.6, step 6). That is also where services get the session
+   revision a delivery must name. The grant to deliver below gives no
+   read.
 3. **Opening a member's session** from a profile when the owner taps Add,
    as the owner's command, with the room tools in the grant's named-tool
-   overrides and the room's instructions.
+   overrides, the room's instructions, and **the grant to deliver** (next
+   paragraph).
+
+**A member's session must let the room deliver to it.** Under revision 21
+of the kernel design note (its section 3.5, "What a name may do in a
+session", and decision E1), a submit or a steer from a service or a
+provider reaches only a session where that name holds `deliver`; any
+other target is refused `forbidden`. An agent's mention is a submit that
+services send as the provider of the room tools, naming the `room.post`
+operation. Below, "the application's service name" is that configured
+name: one name acts as `provider:x` and `service:x` alike. A member that
+does not hold `deliver` for it can be mentioned by no agent. The owner decided on 2026-12-14 that
+a room's grant is the client's per-session grants on each member session,
+not a grant of the room's own:
+
+- **Add carries it.** The client's `session.open` for a new member carries
+  `serves` with the application's service name, `deliver` true and
+  `restart` unset. The gateway forwards it unchanged, as it forwards every
+  command a device made, and the kernel records it on `session.opening`.
+  It gives no `restart`: the room's Stop is the owner's own restart,
+  through the gateway (section 4.6), and needs none.
+- **A member opened by an agent's approved tool call** (`opened_for`, not
+  built in version 1; section 5.2) holds `deliver` for the name of the
+  provider that opened it, for the session's life, with no grant from the
+  owner. When that is the application's service name, the room can deliver
+  to it.
+- **The owner can withdraw it** from one member with `session.serve`,
+  `deliver` false, without removing the member. Every later attempt for
+  that member is refused `forbidden`; the inbox treats that as a
+  definitive refusal, the delivery shows it with its reason, and nothing
+  tries it again by itself. Setting `deliver` true again lets the next
+  mention through; a delivery already refused stays refused.
+- **The all-sessions grant is not a room's grant.** A time-boxed grant of
+  `deliver` to the application's service across every session, which
+  revision 21 also allows, reaches members too while it lasts, and an
+  explicit `deliver` false on a member excludes it. The room relies on
+  Add's grant and never on that one.
+
+Revision 21 is accepted and has landed in the owner's private workspace;
+`docs/kernel.md` is still the copy of revision 20, so this paragraph cites
+revision 21 as text, by section, until a reviewed copy replaces it.
 4. A place for the room's own stop in "Needs you", and the kernel's approval
    cards for a member shown inline in the room. **The owner's Stop as one
    recorded request**: the hold and one restart command for each member,
@@ -974,11 +1018,12 @@ trusted (kernel 3.5, 9).
 | The room needs | Kernel primitive | Where |
 |---|---|---|
 | A member | A session with one grant, set when it opens | Kernel 1; rows S1, S2 |
-| Adding a member | `session.open` by the owner, under the owner's role. **No `opened_for`:** that is for a session opened on behalf of an approved tool call, and here the owner opens it directly. | Kernel 3.5, rule 4 |
+| Adding a member | `session.open` by the owner, under the owner's role, carrying `serves` with the application's service name and `deliver` (section 5.1). **No `opened_for`:** that is for a session opened on behalf of an approved tool call, and here the owner opens it directly. | Kernel 3.5, rule 4; revision 21, section 3.5 |
+| The room may deliver to a member | **`deliver`** for the application's service name on the member's session: from Add's `serves`, changed only by the owner's `session.serve`. Without it an agent's mention to that member is refused `forbidden`. | Revision 21, section 3.5 and E1 |
 | An agent proposing a member (not built: slice 11; section 10, decision 8) | **`opened_for`.** A fifth tool, marked as opening a session, so it asks the owner in every mode. Its arguments are exactly the child's configuration. One approval opens one child: a repeat of the same open with the same configuration returns that same child, and only a second child or a different configuration is refused. | Kernel 3.5, rules 1 to 3 |
 | The room's tools without a card, in every mode | **Named-tool overrides** on the grant: the three effectful tools by exact name | Kernel 3.11 |
 | The owner's mention | `turn.submit` or `turn.steer` from the owner's device, through the gateway: **origin `owner`** | Rows T1, T9; kernel 3.5 |
-| An agent's mention | `turn.submit` by services, naming the `room.post` operation: **origin `agent:<session>`**. The operation may have completed by then, so a delivery that waited still names its sender. | Kernel 3.5 |
+| An agent's mention | `turn.submit` by services, naming the `room.post` operation: **origin `agent:<session>`**. The operation may have completed by then, so a delivery that waited still names its sender. Admitted only where the member holds `deliver` for that name. | Kernel 3.5; revision 21, section 3.5 |
 | Knowing who is posting, pinning or giving a verdict | The calling session's identifier on `provider.invoke` | Row 4 |
 | Delivery to an idle or quiesced member | `turn.submit`; a quiesced session reopens | Rows T1, S8 |
 | Delivery to a busy member | The submit is refused `busy` and the inbox row waits. **A `turn.ended` event is a reason to look again, not proof that the member is idle**: a steer of the owner's that was left over becomes the member's next turn with no submit (row T10). The inbox reads the session's current state and tries again; a further `busy` is one more wait. | Kernel 3.5, 3.12; rows T9a, T10 |
@@ -1260,12 +1305,15 @@ turn, serves an in-band tool with the caller's session identifier, applies
 named-tool overrides, accepts a submit that names an operation, accepts a
 late result for an unknown outcome, and delivers state events from a
 cursor. The application has its gateway path for the owner's messages and
-its session inbox, and interface 2 of section 5.1 is settled.
+its session inbox, and its gateway forwards member sessions' state to
+services (interface 2 of section 5.1). The kernel admits a submit from a
+service or a provider only where that name holds `deliver`, and records
+`serves` on an owner's `session.open` (revision 21, section 3.5).
 
 | # | Slice | Acceptance tests |
 |---|---|---|
 | 1 | **Walking skeleton.** The store; `room.post` and `room.read`; the owner's mention through the gateway; reading entries from a cursor. | The owner's mention gives the member exactly one input, with origin `owner` and exactly his text. The member's post appears once, attributed by the calling session's identifier. A message with no mention causes no turn. A call from a session that is not a member is refused. A member in Ask posts with no approval, and another effectful tool call by it asks. `room.read` returns the mention, the members and the entries since the caller's previous delivery, and writes nothing. A turn that completes without a post leaves one status entry. |
-| 2 | **Agent routing and the turn budget.** `mention`; hand-over to the session inbox; the dispatch check; the budget; the loop rule; Continue and Drop. | An agent's mention causes one turn with origin `agent:<sender>` and exactly the post's text, also when the recipient was busy and the post had completed. A busy recipient gets it once, after its turn ends, and never as a steer. A fourth waiting message is refused. With the budget at 2, the third agent mention is held and Continue releases it. Two exchanges with no pin or verdict hold the next. Continue releases a `no_progress` hold: the held delivery is dispatched, and the room is held again only after two more such exchanges in the new window. `@name` in quoted or pasted text routes nothing. The module exposes no tool that changes a member, a setting or a hold. Two deliveries wait with one slot left: one is dispatched and the other holds the room `turn_budget`. The owner mentions someone while deliveries wait: the count restarts, and an attempt dispatched before that is not counted after it. An attempt the kernel refuses releases its slot once, and its retry takes one again; a delivery dropped before its attempt was handed over gives its slot back, and one whose attempt was handed over with no answer, or was admitted, keeps it. With a budget of one and a lost answer, recovering the attempt reuses its slot: it is neither blocked by it nor charged twice. A delivery that passed the loop rule as the second exchange with no pin or verdict is admitted and its answer is lost: recovering it passes the loop rule again, and the room is not held `no_progress` by that attempt's own turn. A slot released after the owner's act changes nothing in the new window. Drop on a room held `turn_budget` discards the waiting deliveries and ends the hold with no new window: the next agent mention holds the room again. |
+| 2 | **Agent routing and the turn budget.** `mention`; hand-over to the session inbox; the dispatch check; the budget; the loop rule; Continue and Drop. | An agent's mention causes one turn with origin `agent:<sender>` and exactly the post's text, also when the recipient was busy and the post had completed. A busy recipient gets it once, after its turn ends, and never as a steer. A fourth waiting message is refused. With the budget at 2, the third agent mention is held and Continue releases it. Two exchanges with no pin or verdict hold the next. Continue releases a `no_progress` hold: the held delivery is dispatched, and the room is held again only after two more such exchanges in the new window. `@name` in quoted or pasted text routes nothing. The module exposes no tool that changes a member, a setting or a hold. Two deliveries wait with one slot left: one is dispatched and the other holds the room `turn_budget`. The owner mentions someone while deliveries wait: the count restarts, and an attempt dispatched before that is not counted after it. An attempt the kernel refuses releases its slot once, and its retry takes one again; a delivery dropped before its attempt was handed over gives its slot back, and one whose attempt was handed over with no answer, or was admitted, keeps it. With a budget of one and a lost answer, recovering the attempt reuses its slot: it is neither blocked by it nor charged twice. A delivery that passed the loop rule as the second exchange with no pin or verdict is admitted and its answer is lost: recovering it passes the loop rule again, and the room is not held `no_progress` by that attempt's own turn. A slot released after the owner's act changes nothing in the new window. Drop on a room held `turn_budget` discards the waiting deliveries and ends the hold with no new window: the next agent mention holds the room again. A member opened by Add records `deliver` for the application's service name on `session.opening`, and no `restart`. After the owner sets that member's `deliver` false, the next mention of it is refused `forbidden`, the delivery shows that reason, and nothing sends it again by itself; after he sets it true, the next mention is delivered once. A session that is not a member and holds no `deliver` for that name refuses a submit naming a `room.post` operation, whatever the room's state. |
 | 3 | **Tool durability and reconciliation.** One durable step for each tool; the durable "not applied"; reconciliation that rooms starts itself; the recovery hold shown. | **With the kernel alive throughout**, the provider is killed after an invoke left and before any write, and returns after the deadline with no record of the invoke: the operation reconciles `failed` with no query from the kernel and no owner action, a late invoke for it is refused, and the member takes its next turn. Killed after the write: it reconciles `completed`, with one entry and one delivery. A slow invoke and the reconciliation run at once: exactly one of applied and not applied is recorded. With the store unreadable, nothing is sent, the member shows blocked, and an acknowledgement unblocks it. A turn is cancelled with an effectful tool running, and the member then proposes `room.pin` and `room.post` together: each raises its own approval, each shows the operation at risk, and the room shows both and the hold. After a release, an earlier operation fails late: the hold is shown again and the next room act asks. |
 | 4a | **Delivery under restarts.** Frozen attempts; services restart; kernel restart; a steer that becomes a turn; a post whose turn then fails. | Services crash after the kernel admitted a delivery and before its receipt was recorded, and new entries arrive meanwhile: on return the same command is repeated, the original receipt comes back, and the member has had one turn with the original text. A definitive `stale` refusal is followed by a new attempt with a new identifier. Services restart in the middle of several deliveries: none is lost and none repeated. The kernel restarts: nothing is re-run, nothing waiting is sent, and the room is held `interrupted`. A busy member's leftover steer from the owner becomes its next turn before a waiting room message: the message is delivered once, after that turn. A member posts with a mention and its turn then fails: the post and the recipient's turn stand, and a status entry shows the failure. The kernel restarts and cannot show one member's session quiesced: that member shows unavailable, the room dispatches nothing, and Continue alone does not clear it. |
 | 4b | **The owner's post.** One identifier from the device; the gateway's record; the room's record; each member's outcome. | The gateway crashes after the room recorded the owner's post and before the kernel admitted it, and in the other order: in both, the room has the post once and the member has the message once. A post that reached one of two members shows that. An owner's steer that the kernel records as discarded, or as delivery unknown, is shown and is not sent again by itself. |
@@ -1409,9 +1457,23 @@ to this document will fold them in:
 
 | Here | In revision 20 |
 |---|---|
-| Section 5.1, interface 2: whether services can read the state of member sessions is open | Settled. The gateway, which reads every session, forwards member sessions' state to services, and the kernel's read rules do not widen (kernel 3.6, step 6). That is also where services get the session revision a delivery must name. |
 | Section 4.6: an attempt with no answer can only be settled by its receipt or by the session moving | Narrowed. Every event of a step that a command caused carries that command's identifier (kernel 3.12), so admission can be learned from the events without sending the command again. A command that never arrived, for a session that never moves, is still unconfirmed. |
 | Section 4.6: a restart refused as stale because a busy session moved on is one cause of an incomplete stop | Removed as a cause. A restart that only stops may name the instance it ends (kernel 3.6, step 6). The same step gives the owner's part for each state a session can be in when it is stopped; a session that is still opening is refused, and its waiting turn has to be cancelled first. |
 | Section 5.3: a provider answers `failed` for an operation it never applied, from a durable record | Stated by the kernel itself, with its own word for that answer, `not_applied`; finding no trace is `not_found`, and the outcome stays unknown (row 18). |
 | Sections 0 and 5.5: every member is Claude Code until the kernel has a Codex adapter | A second harness kind, Codex, is in scope and is admitted by its own launch manifest (kernel 1). Section 5.5's table has no Codex column yet. |
 | Section 4.6: a cancelled turn can leave processes running | Revision 20 says more about what a cancel must stop. It has not been read for this document. |
+
+Interface 2 of section 5.1, which revision 20 settled, is folded in.
+
+**What revision 21 changes.** The owner accepted revision 21 of the kernel
+design note on 2026-12-14, and it has landed in his private workspace.
+`docs/kernel.md` is still the copy of revision 20, so revision 21 is cited
+here as text, by section, until a reviewed copy replaces it. Of revision
+21, this document read only its section 3.5 on where a service's or a
+provider's input may go ("What a name may do in a session") and the
+owner's decision E1. That is folded in: a member's session holds
+`deliver` for the application's service name from Add (section 5.1), and
+an agent's mention reaches only such a session (section 5.2; slice 2).
+Revision 21's optional policy revision on a submit and a steer, which
+came from this design, was not read again for this document. The rest
+of revision 21 was not read, and nothing here cites it.
