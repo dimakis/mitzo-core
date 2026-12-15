@@ -77,6 +77,7 @@ fn config(steering: bool) -> Config {
         services: BTreeMap::new(),
         max_id_draws: 4,
         max_served_names: 4,
+        max_grant_all_ms: 3_600_000,
         launch_deadline_ms: 10_000,
         providers: BTreeSet::from([ProviderName::new(PROVIDER)]),
         provider_deadline_ms: 5_000,
@@ -484,6 +485,50 @@ fn a_serve_grant_is_session_served() {
     assert_eq!(
         serde_json::to_value(&ev[0]).unwrap()["data"],
         json!({"name": PROVIDER, "deliver": true, "restart": false})
+    );
+}
+
+/// Revision 21 (section 3.5): an all-sessions grant is
+/// `service.grant_all_started`, an installation event with no session, and
+/// its end is `service.grant_all_ended` with the cause.
+#[test]
+fn an_all_sessions_grant_is_two_installation_events() {
+    let mut rig = Rig::new(false);
+    let exp = rig.now + 60_000;
+    let (_, _, ev) = rig.admitted(json!({"method": "service.grant_all", "name": PROVIDER,
+        "deliver": true, "restart": false, "expires_at": exp}));
+    assert_eq!(
+        summary(&ev)
+            .iter()
+            .map(|r| (r.1, r.2.clone()))
+            .collect::<Vec<_>>(),
+        vec![("service.grant_all_started", None)]
+    );
+    ev[0].check().expect("a valid envelope");
+    assert_eq!(
+        serde_json::to_value(&ev[0]).unwrap()["data"],
+        json!({"name": PROVIDER, "deliver": true, "restart": false, "expires_at": exp})
+    );
+    // A new grant for the name replaces it in one step: ended, then started.
+    let (_, _, ev) = rig.admitted(json!({"method": "service.grant_all", "name": PROVIDER,
+        "deliver": true, "restart": true, "expires_at": exp}));
+    assert_eq!(
+        summary(&ev).iter().map(|r| r.1).collect::<Vec<_>>(),
+        vec!["service.grant_all_ended", "service.grant_all_started"]
+    );
+    assert_eq!(
+        serde_json::to_value(&ev[0]).unwrap()["data"],
+        json!({"name": PROVIDER, "cause": "replaced"})
+    );
+    let (_, _, ev) = rig.admitted(json!({"method": "service.revoke_all", "name": PROVIDER}));
+    assert_eq!(
+        summary(&ev).iter().map(|r| r.1).collect::<Vec<_>>(),
+        vec!["service.grant_all_ended"]
+    );
+    ev[0].check().expect("a valid envelope");
+    assert_eq!(
+        serde_json::to_value(&ev[0]).unwrap()["data"],
+        json!({"name": PROVIDER, "cause": "revoked"})
     );
 }
 

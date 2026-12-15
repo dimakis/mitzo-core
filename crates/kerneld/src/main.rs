@@ -100,6 +100,9 @@ fn kernel_config(f: &FileConfig, accounts: BTreeSet<String>) -> Config {
         services: Default::default(),
         max_id_draws: 8,
         max_served_names: 16,
+        // Section 3.8 (revision 21): the longest an all-sessions grant may
+        // last. One day; a longer expiry is refused `limit`.
+        max_grant_all_ms: 86_400_000,
         launch_deadline_ms: 60_000,
         providers: Default::default(),
         provider_deadline_ms: 60_000,

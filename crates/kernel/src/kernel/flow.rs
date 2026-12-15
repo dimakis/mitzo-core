@@ -2716,6 +2716,8 @@ impl<S: Storage> Kernel<S> {
     /// again when its turn comes, because an earlier one may have changed
     /// the state it applies to.
     pub(super) fn clock(&mut self, now: u64) -> Result<(), Refusal> {
+        // Revision 21: installation-level expiries go first (section 3.9).
+        self.expire_grants_all(now)?;
         loop {
             let mut due = self.due(now);
             if due.is_empty() {
