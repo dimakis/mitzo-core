@@ -219,11 +219,18 @@ async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
 /// A browser's request from another origin is refused. A request with no
 /// `Origin` (not a browser's cross-origin request) is allowed; the cookie is
 /// `SameSite=Strict` besides.
-fn same_origin(headers: &HeaderMap) -> Result<(), Response> {
+///
+/// The request's own host is its `Host` header, or, over HTTP/2 (which a
+/// phone's browser uses with TLS), its `:authority`, which arrives in the URI
+/// with no `Host` header.
+fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return Ok(());
     };
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .or_else(|| uri.authority().map(|a| a.as_str()));
     let origin_host = origin
         .to_str()
         .ok()
@@ -300,11 +307,12 @@ impl App {
 async fn sign_in(
     State(app): State<Arc<App>>,
     peer: Option<axum::Extension<axum::extract::ConnectInfo<SocketAddr>>>,
+    uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(a))| a.ip());
-    if let Err(r) = same_origin(&headers) {
+    if let Err(r) = same_origin(&headers, &uri) {
         return r;
     }
     let Some(req) = json_body::<SignIn>(&headers, &body) else {
@@ -354,8 +362,8 @@ async fn sign_in(
     }
 }
 
-async fn sign_out(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    if let Err(r) = same_origin(&headers) {
+async fn sign_out(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
         return r;
     }
     let login = match signed_in(&app, &headers).await {
@@ -388,8 +396,13 @@ async fn me(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     )
 }
 
-async fn command(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
-    if let Err(r) = same_origin(&headers) {
+async fn command(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
         return r;
     }
     if let Err(r) = signed_in(&app, &headers).await {

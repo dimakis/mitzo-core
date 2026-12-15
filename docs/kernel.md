@@ -1,0 +1,4262 @@
+# Mitzo kernel, version 1: scope and lifecycle
+
+**Public copy of kernel design note revision 20 (accepted). Pinned to the
+private source at commit 2e4f6ef0. Normative where it states rules.**
+
+The kernel design note is written and reviewed in the owner's private
+workspace. The owner accepted revision 20 on 2026-12-11 (decision V19,
+section 8), and it is the contract the builders code to. This file is a
+reviewed copy of that revision for this public repository, made under the
+owner's decision D10 (section 13.1), so that documents here can link to the
+contract instead of citing a private note by section number.
+
+**The rules are the source's.** Every state, transition, rule, table,
+interface, admission requirement, decision and open question below is the
+source's text. Nothing was reworded to change what a rule says. If this copy
+and the pinned source are ever found to differ about a rule, the source
+governs and the difference is a defect in this copy. This copy changes only
+when a later revision of the note is accepted and a new copy is reviewed.
+
+**What was changed for publication.**
+
+- **Names.** The owner is named by role. No other person, private
+  conversation or private work item is named, and no private report is
+  cited by an identifier: a private study is referred to by a general
+  title only (the capability audit, the agent-hub research, the phone UX
+  study, the Symposium design). A review is
+  cited without saying who made it ("a review", "an independent review").
+  "The author" stands for whoever wrote the passage it appears in. The
+  owner's work-tracking system is called "the work items", and its service
+  "the work-item service".
+- **Cuts.** Each passage that was cut is listed by section under "Omitted
+  from the public copy", below.
+- **Section numbers are the source's**, so a citation by section number
+  holds for both. A reference to an omitted section (4.3.1, 4.3.2, 4.5, 10
+  to 12, and most of 13) points into the private source.
+- **"Contract"**, as in "contract 7.5" or "contract section 6.4", and
+  "revision 4", refer to an earlier and fuller design that this note
+  narrows. It is not public. Where the two disagree about version 1, this
+  note governs.
+- **Experiments 1 to 5** are cited by number. Their reports are not public.
+- **Evidence labels** in square brackets are kept as written: `[run]` seen
+  in a run, `[src]` read in source, `[doc]` read in documentation, `[NV]`
+  not verified.
+
+**Nothing in revision 20 has been modelled or run.** Section 9 lists what is
+not verified.
+
+**How to read this note.** The parts that say what version 1 must do are
+sections 1 to 3, the statements at the head of section 4, sections 4.1, 4.2,
+the head of 4.3, 4.4.1, 4.6 and 4.7, and sections 5 and 7. Section 3.13
+gives an identifier to every rule that has no row number. Section 8 records
+the decisions, section 9 what has not been verified, and section 13 the
+owner's decisions on revision 20's eleven questions and what is still open.
+
+## Omitted from the public copy
+
+| Section | What was cut |
+|---|---|
+| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 20. |
+| Status preamble | The review milestones of revisions 16 to 20 and how each acceptance was relayed. This header replaces it. |
+| 3.5 | One sentence on who orders the build work for the `fresh` start kind. |
+| 4.3 | One paragraph comparing the design with the existing application's network access, and a defect found in that application. |
+| 4.3.1, 4.3.2 | The record of experiment 3's terminal runs and of the live relay turn. |
+| 4.4 | The record of experiment 1 and its three terminal runs. Kept: the head of the section, the rule that a harness's own sandbox is switched off, and the conditions that became requirements. The outcome is section 4.4.1. |
+| 4.5, 4.5.1, 4.5.2 | The stated direction towards a separate sandbox backend, and the record of experiments 4 and 5. Decision V4 in section 8 records the outcome. |
+| 4.7 | One sentence on the owner's present GitHub set-up. The rule it stood beside is kept. |
+| 8 | For each decision: the conversation it was made in and who relayed it. For V3: how the experiments were run. |
+| 9 | The items that record which review read which commit, who relayed which statement, and where raw run output is kept; and the figures carried over from the earlier design. |
+| 10 to 12 | The answers to the reviews of revisions 16 to 18, one disposition for each finding, including the list of crate defects in section 11.5. History: where they describe a rule, sections 1 to 9 are the rule. |
+| 13 | The list of inputs; sections 13.2 to 13.11 (one disposition for each builder's question); sections 13.13 to 13.15 and 13.17 (the answers to the reviews of revision 20); in 13.1, the reviewer's view of each question and a note on approvals to be asked for later; in 13.18, one review finding. Kept: 13.1, 13.12, 13.16 and 13.18. |
+| Throughout | Identifiers of private conversations, messages, work items and reports, and the names of reviewers. |
+
+## 1. What version 1 is
+
+The first kernel that can carry the owner's real Claude Code chats, with one
+gate, one log and honest recovery. Nothing else.
+
+**It is the base of a new application, not a new route inside the existing
+one** (decision V11, the owner, 2026-12-10). The kernel does not go in behind
+the existing Mitzo server, and no chat is moved across. A new application is
+built on the kernel, and the existing Mitzo keeps running beside it until
+the new one covers the daily work. Two things are shared between them, and
+only two: the work items and the knowledge publication. In this note, "the
+Mitzo server" and "the application" mean the server of that new
+application.
+
+| In version 1 | Deferred, and why |
+|---|---|
+| **One owner.** The installation has a single fixed owner. Every record carries that owner. Any request naming another is refused. | Multiple users and organisations. The second review found that an unrestricted act-for-user credential is authority to impersonate everyone. That needs a delegation model first. |
+| **macOS only.** | Linux. Containment differs per platform and has to be proven on each. |
+| **Claude Code is the harness of the release gate**, driven directly over its stdio protocol. **A second harness kind, Codex CLI, is admitted as its own launch manifest** when that manifest passes the admission suites of section 4.6 (decision V16, the owner, 2026-12-11). Admitting it is not a condition of the version 1 release, and failing to admit it blocks nothing. Revision 19 said "Claude Code only" and deferred Codex. | ACP adapters. Any third harness. The existing Mitzo's Codex chats stay in the existing Mitzo; none is moved across. |
+| **A fixed set of tool providers**, named in configuration at start. | Providers that register at run time. |
+| **One grant per session**, set at open. It can be revoked. Sub-agents use the session's grant unchanged. **A grant's life does not depend on any client's login**: only a revocation, the grant's own expiry or a close ends it (section 3.6). **A grant can name Mitzo tools that are allowed in every mode** (section 3.11; decision V10). | Narrower grants for sub-agents, and delegation depth. Standing approvals for shell or any other native tool: those are still decided one operation at a time, by the mode. |
+| **Three account kinds through one relay**: an Anthropic API key, a Claude subscription and an OpenAI API key (section 4.3; decision V16). **A fourth, the ChatGPT subscription, if the experiments of section 9 allow it.** The harness holds a stand-in for every kind and cannot tell which account pays. | Anthropic models through Google Vertex, and any credential that must be renewed during a session. Both need a renewal the relay does not do. |
+| **Ask, Agent and Auto modes**, with the trust statement in section 4. All three run under one sandbox profile, and the mode can be changed at any time (sections 3.9 and 3.11). | A mode that is read-only by the sandbox. The extra "Sandboxed" mode. The second review found it not yet distinct from Auto. Changing model or effort mid-session. |
+| **Bounded storage.** At capacity the kernel refuses new work, and keeps a reserve so that work already admitted can finish (section 3.10). Nothing is deleted. | Retention, redaction and snapshots. The review found them outlined, not specified. Version 1 makes no redaction promise. |
+| **Native resume in one safe case** (section 5). | General native resume. |
+| **Network work from the session's shell**, through its relay: `git`, `gh` and `npm`, with every write gated (section 4.7; decision V6, 2026-12-09). | Other registries and general web access, until they are named. |
+| **Steering** a running turn (section 3.5; decision V7, 2026-12-09). | — |
+| **A new application built on the kernel**, sharing the work items and the knowledge publication with the existing Mitzo (decision V11, 2026-12-10). | Running behind the existing Mitzo server; moving routes or tool families across one at a time; importing existing chats, their transcripts or their receipts; keeping the existing client protocol working. None of these is planned. |
+| **The kernel is its own long-lived process.** The application's server is one of its clients. Clients come and go without touching a session (section 3.12). | — |
+| **Reading and subscribing to events**, from a cursor (section 3.12). | Snapshots. |
+| The security core, uncut: authenticated callers, a durable decision before every effect, one effect per command, revocation, containment, honest recovery, and independent conformance. | — |
+
+Two things are kept that the second review suggested deferring, because they
+are used every day and each has a safe narrow form: changing permission mode
+mid-session, and native resume when nothing was in flight.
+
+## 2. Terms used in the table
+
+- **Operation.** One tool call, identified by its **proposal key**: the
+  session, the harness instance and the harness's tool-call ID. Two kinds:
+  - **K**, kernel-executed: a Mitzo tool. The agent calls it in-band on the
+    harness channel (section 4.2) and a provider executes it.
+  - **N**, native: a tool built into the harness (shell, file edit). The
+    kernel only answers allow or deny; the harness executes it.
+- **Proposal.** The one message that creates an operation. A harness can
+  report a single tool call more than once, by more than one **route**.
+  Claude Code has three: its pre-tool hook, its permission request and,
+  for a Mitzo tool, the in-band call itself. Codex has two: its approval
+  request, which is a permission route, and the in-band call. An adapter
+  reports each with its route, and the rules below are the same for every
+  harness.
+  Experiment 2 saw Claude Code's first two [run, 2.1.272]: a hook allow did not skip the
+  permission request, and an MCP tool also reached the hook. That MCP tool was
+  a stdio server. The in-band route was first observed on 2.1.322 on
+  2026-12-11, against a stub and without the profile: the pre-tool hook
+  request for the Mitzo tool arrives before the in-band call, and the
+  in-band call carries Claude Code's tool-use ID [reported to the
+  revision 20 author; not read by it]. It has not yet run under the
+  manifest.
+  - **N:** the proposal is the first report of a tool-call ID, normally the
+    pre-tool hook request. Any later report of the same tool-call ID is
+    handled by row 1b and never creates a second operation.
+  - **K:** the proposal is the in-band call. The hook and permission requests
+    that Claude Code sends first for a Mitzo tool are answered "allow" and
+    create no operation, on three conditions. The tool name is exactly one in
+    the manifest's K table. That name is bound to the kernel's own in-band
+    server, and the launch configures no other MCP server. Any other name
+    that looks like an MCP tool is denied at the hook. Under those conditions
+    the allow can only let the call be delivered to the kernel, where the
+    real decision is made. The mediation matrix must show that such an allow
+    executes nothing else (section 4.6).
+  - **K, through the relay** (reserved; section 4.7). A request with an
+    effect that reaches the session's relay will also be an operation. It is
+    a separate operation from the shell call that caused it, so one shell
+    call can be one N operation and several relay operations. Its rows are
+    not in this revision's table: sections 4.7 and 11 say why and what has to
+    be settled first.
+  - On Claude Code 2.1.322 the in-band call carries the harness's
+    tool-call ID [observed 2026-12-11, as above], so a K operation is
+    keyed on it. For Codex the in-band call's ID is the model's call ID, which
+    keys the K operation, and no approval request comes before it, so
+    the in-band call is the only report of a Mitzo tool call there
+    [captured against a stub, per the harness-and-accounts design].
+- **Canonical operation.** The tool's name and its arguments in a canonical
+  form. Two reports with the same proposal key must have the same canonical
+  operation (row 1b).
+- **Harness instance.** One harness process that the kernel launched for
+  a session, numbered from 1. A session outlives its instances. An instance is
+  identified by the pipes the kernel created for it. Its messages are accepted
+  only while it is the session's current instance.
+- **Durable write.** The record is flushed to disk before the external action
+  in the same row is started. This ordering is the whole point of the table.
+  If the write fails, the action is not taken (section 3.10).
+- **Send gate.** External actions (answers to the harness, invocations of
+  providers) leave a session through its send gate. The gate has **one queue
+  for each destination**: one for the harness instance, and one for each
+  provider. An action enters its queue only after its record is durable.
+  Order is kept within a destination, and one destination never waits for
+  another. A queued action is in one of two conditions, and the gate alone
+  decides which. It is **queued** until the gate begins to hand it to the
+  transport, and it can be **taken back** only while it is queued. Handing
+  over and taking back are one choice made inside the gate, so no action
+  is ever both. An action the gate has begun to hand over has **left the
+  gate**; from then on it is treated as sent, even if only part of it was
+  written. An action is taken back when the reason to send it has gone:
+  its deadline passed, its turn was cancelled or ended, the harness
+  withdrew the call, the provider's connection was lost, or the gate
+  closes (row 29). Closing the gate takes back every action still queued.
+  As its last act it sends
+  one request to cancel for each provider invoke that had already left (row
+  14), if it can be handed over at once: closing the gate never waits for
+  a destination. Once it is closed, nothing further leaves it (section
+  3.9). A `provider.query` is not an action of any session's gate: it
+  asks a provider about an operation it was already sent, starts nothing,
+  and is sent whatever state the session is in (section 3.9). A session's
+  relay is a reserved third kind of destination: a relay
+  effect (section 4.7) will be handed over or taken back by the same rule.
+- **Epoch.** A number a kernel instance takes when it starts. Every dispatch
+  record carries it. Epochs only increase; gaps are allowed.
+- **Policy revision.** A number that changes whenever the session's mode,
+  its grant or the grant's named-tool overrides change (section 3.11). Every
+  decision record carries the policy revision it was made under.
+- **Session revision.** A number each session has. It goes up when the
+  session's state changes, when its instance changes, and when a turn
+  starts or ends. Operation records, content, steers and approvals do not
+  change it. A command about a session names the revision it expects, and
+  one written for an older state is refused `stale` (section 3.6). Some
+  commands name something else, because the thing they act on has its own
+  identity: a cancel and a steer name the turn, an approval answer and
+  an acknowledgement name the operation, and a restart that only stops
+  may name the instance it ends (section 3.6, step 6).
+- **Turn ID.** Each turn has an identifier the kernel chooses. A cancel and
+  a steer name the turn's ID, not a revision, so a busy turn never makes
+  them stale. It is also the identifier on the turn's input (section 3.5).
+  A turn that began as a steer keeps the steer's identifier as its turn
+  ID (row T10): it is the identifier already on that input.
+  **An input's identifier cannot be predicted.** It is 128 bits from the
+  operating system's random source, drawn when the input is admitted,
+  after its content is fixed, and recorded with the input, so that a
+  replay reads it and never draws it again. It is never derived from a
+  counter or the clock. Any sequence numbers a kernel keeps for turns
+  and steers are its own and are not in this contract.
+  **And it is never used twice.** Random is not the same as unique. The
+  kernel checks each value it draws against every identifier the session
+  has ever recorded, for turns and for steers, and draws again if it has
+  been used. That set is in the log, and recovery rebuilds it, so the
+  check holds across a kernel restart. Without it a cancel written for
+  a finished turn could name a later one that happened to draw the same
+  value, which is exactly what naming the turn is there to prevent
+  (section 3.6, step 6). The number of draws is bounded: if no usable
+  value is found, or the random source fails, the command is refused
+  `identifier_unavailable` before anything is written or sent.
+- **Caller.** Whoever sends the kernel a command. Version 1 has three
+  roles, and the list is closed: `owner`, `service:<name>` and
+  `provider:<name>`. Names come from the installation's configuration,
+  and services and providers share one namespace of names. Section 3.6
+  says what each role may send and section 3.12 what each may read. A
+  harness instance is not a caller: it has no connection of its own and
+  sends no commands.
+- **Backend.** What runs and contains a session's processes. Version 1 has
+  one, the local macOS sandbox (section 4.4.1). `session.opening` names
+  the backend. The session rows name the macOS backend's things for
+  readability; each stands for one of four terms a backend supplies: its
+  **launch parameters** (on macOS: the marker pair, the rendered profile
+  and the relay's port), its **clean-up** (removing the markers), its
+  **reservation** (the relay port's quarantine) and its **restart
+  evidence** (the boot identity). A second backend supplies its own four
+  and changes no row.
+- **Harness.** The program that runs the agent. The manifest names it as
+  `harness {kind, version, digest}`. There are two kinds: `claude-code`,
+  which the release gate requires, and `codex`, admitted separately
+  (section 4.6). Every row is written on **adapter events and commands**,
+  one neutral set shared by the kernel, every adapter and the admission
+  suites (mitzo-core, crate `mitzo-harness`): a gate request with its
+  route, an in-band call, a tool result, a withdrawal, what became of an
+  input (queued, started, completed, cancelled or refused), the launch
+  handshake complete (row S2), a turn
+  announced, a turn's result, an exit, and an invalid message. An input
+  is written as framed parts, each with its origin (section 3.5). Each
+  adapter says which of its harness's messages mean which (section 3.5).
+  A turn is named by the identifier of the input that started it; an
+  adapter never shows the kernel a turn identifier of the harness's own.
+  A manifest also states the **capabilities** it relies on (section 4.6),
+  and the kernel refuses a command that needs one the session's manifest
+  declares off. Where a row or a note below says "Claude Code", it gives
+  the `claude-code` adapter's evidence; the rule is the row's.
+- **Effect class.** Each tool is `read-only` or `effectful`, from a fixed
+  table in the launch manifest (section 4.6). Shell is always effectful: the
+  kernel does not parse commands. A tool the table does not name is refused
+  (row 1a).
+- **Revalidation.** At the moment of dispatch, all of these hold: the session
+  is `open`, its send gate is open, and the instance that proposed the
+  operation is still its current instance; the operation's turn is still
+  `running`; the grant is neither revoked nor past its own expiry; the
+  provider is the one the decision named, and it is connected; every
+  precondition the tool declared still holds; and policy,
+  evaluated under the current policy revision, does not deny the operation.
+- **Stop.** The kernel closes the session's send gate, ends every process of
+  the session through containment, and admits nothing for that session until
+  containment reports (section 3.5).
+- **Quiesced.** Containment has shown that no process of the session is
+  running: a clean scan by the algorithm in section 4.4.1.
+- **Unavailable.** Containment could not show that. The session admits
+  nothing, and the owner is told (section 3.5).
+
+## 3. The operation transition table
+
+This table is normative. The reference model is built from it, and every
+scenario cites a row. It replaces contract sections 7.2, 7.4 and 9.5.
+
+There is deliberately **no state between "decided to allow" and "told
+someone"**. Revision 4 had one, and the second review showed that it made
+recovery ambiguous: an operation could be both "denied because unanswered" and
+"unknown because permitted". Here, allowing an operation is a single step that
+writes one durable record and then acts. After a crash, an operation either
+has that record or does not, and each case has exactly one rule.
+
+Rows keep their numbers from revision 16. Revision 17 added rows 1a, 3a and
+22 to 28 and the session rows. Revision 18 adds rows 1b, 20a, 20b, 29 and 30,
+the turn rows T1 to T10 and T4a, session rows S10 and S11, the command table
+in section 3.5, and section 3.12. Revision 19 adds turn rows T9a and T10a, and the budget rows B1 to B5 of
+section 4.3. It changes these: rows 6, 12 to 16, 18, 20, 27, 29 and 30;
+turn rows T2 to T10; session rows S1, S4, S5, S6, S8, S10 and S11; steps
+R0, R1 and R5; and the command table, which loses its row for a change to
+or from Ask and gains one for a change to a session's budget. This list
+was checked row by row against revision 18's text. Sections 10 to 12 say
+which review finding each change answers.
+
+Revision 20 adds turn row T9b and section 3.13. It changes these: rows 1a,
+1b, 7, 11, 12, 17, 18, 20, 20a, 20b, 26, 28 and 30; turn rows T1, T4, T7, T9, T9a and T10;
+session rows S2, S4, S7 and S8; steps R0 and R1; budget row B3 of section 4.3;
+trace F4 of section 3.10; and
+the command table's lines for steer, revoke, restart, retry and abandon.
+Beside the command table it adds two tables, of refusal codes and of
+roles. This list was made by comparing every table row with revision 19's
+text. Section 13 says which question each change answers.
+
+**What the judge may build from first.** Rows 1 to 30 for native tools and
+in-band Mitzo tools, the turn rows, the session rows except S10,
+recovery, and sections 3.6 to 3.12. Rows T9a, T10 and T10a rest on
+captures of one Claude Code version against a stub model (section 3.5).
+**Reserved, and not to be encoded yet:** relay effects (section 4.7), and
+row S10, until the boot identity has been checked. The `fresh` start kind
+was reserved in revision 19; revision 20 completes its rule (section 3.5)
+and the judge may encode it. Every rule outside the numbered rows has an
+identifier in section 3.13, so that a scenario can cite it.
+
+### 3.1 States
+
+| State | Meaning | Terminal? |
+|---|---|---|
+| `proposed` | Recorded, not yet decided | No |
+| `awaiting_approval` | Policy needs the owner's answer | No |
+| `dispatching` | The durable dispatch record exists. The provider or the harness may have been told. | No |
+| `completed` | A result was recorded: success | Yes |
+| `failed` | A result was recorded: failure | Yes |
+| `denied` | Refused. Reason is one of: `policy`, `approver`, `expired`, `stale_authority`, `provider_unavailable`, `kernel_restart` | Yes |
+| `cancelled` | Nothing was sent. Either it was withdrawn or cancelled before dispatch, or its dispatch was recorded and the send gate closed before the action left (row 29). | Yes |
+| `interrupted` | A native operation's turn was cancelled and the harness then reported an error result for it. It may have run in part or in full, and processes it started may still be running inside the session. | Yes |
+| `outcome_unknown` | Dispatch may have happened and no result is known | No: it waits for reconciliation or acknowledgement |
+| `unknown_acknowledged` | The owner has seen the unknown outcome and accepted it | Yes |
+
+`failed` is recorded only from an authenticated result that says the tool
+failed. A protocol error, a lost connection or a missing report is not
+evidence about an effect, so none of them ever produces `failed` (rows 13, 22
+and 26).
+
+### 3.2 Normal operation
+
+| # | From | Trigger | Guard | Durable write, first | Then, external action | To |
+|---|---|---|---|---|---|---|
+| 1 | — | A proposal arrives (section 2): the first report of a native tool call (N), or an in-band tool call (K) | It comes from the session's current harness instance in this epoch; session `open`; the turn named is the session's running turn; the tool is in the manifest's table; the session is under its limits and the storage reserve holds (sections 3.8 and 3.10) | `op.proposed` with the proposal key, the canonical operation and the policy revision | — | `proposed` |
+| 1a | — | A proposal arrives and row 1's guard fails | — | none; counted by reason | Answer deny with a stable reason, the first of these that applies, in this order: `stale_instance` (not the current instance, or not this epoch); `no_running_turn` (the session is not `open`, or the turn named is not its running turn); `unknown_tool` (not in the manifest's table for this kind of call: an in-band call that names a native tool is refused here too); `limit` (operations in flight, or pending approvals when policy would ask; section 3.8); `capacity` (section 3.10) | no operation |
+| 1b | any state | A later report arrives for a proposal key that already has an operation (for N, the permission request after the hook) | Its canonical operation equals the recorded one; if it differs, row 26 applies instead. And it is the first report of its kind for this key: one hook report, one permission request and one in-band call are accepted. A second report of a kind already seen is denied and counted, whatever the state. | none | `proposed`, `awaiting_approval`: it waits and gets the same answer as the first report. `dispatching`: answer allow, but only while the instance is current, the turn is `running` and the send gate is open; otherwise deny. Any other state, `outcome_unknown` and `unknown_acknowledged` included: deny. | unchanged |
+| 2 | `proposed` | Policy says deny | — | `op.denied {policy, rule}` | Answer deny, with the reason | `denied` |
+| 3 | `proposed` | Policy says ask, and no recovery rule applies | — | `op.awaiting_approval {approval id, expiry}` | Raise the approval to the owner | `awaiting_approval` |
+| 3a | `proposed` | Policy says allow or ask, and a recovery rule of section 5 applies | — | `op.awaiting_approval {approval id, expiry, the earlier operations shown}` | Raise the approval to the owner, showing those earlier operations | `awaiting_approval` |
+| 4 | `proposed` | Policy says allow, and no recovery rule applies | Revalidation passes | `op.dispatching {epoch, canonical operation, policy revision, provider identity (K) or harness instance (N)}` | Through the send gate. K: `provider.invoke` with the operation ID, the calling session's ID and the deadline. N: answer allow. | `dispatching` |
+| 5 | `proposed` | Policy says allow, and no recovery rule applies | Revalidation fails | `op.denied {stale_authority}`, or `{provider_unavailable}` if the only failure is that the provider is not connected | Answer deny, with the reason | `denied` |
+| 6 | `awaiting_approval` | Owner approves; approval ID matches; not expired | Revalidation passes | `op.dispatching {…, approval record}`, and in the same durable step any hold release that section 5 calls for | As row 4 | `dispatching` |
+| 7 | `awaiting_approval` | Owner approves; approval ID matches; not expired | Revalidation fails | `op.denied {stale_authority}`, or `{provider_unavailable}` if the only failure is that the provider is not connected, as in row 5. Nothing is released (section 5). | Answer deny, with the reason | `denied` |
+| 8 | `awaiting_approval` | Owner rejects; approval ID matches; not expired | — | `op.denied {approver}` | Answer deny | `denied` |
+| 9 | `awaiting_approval` | Expiry time reached. The expiry is a policy value (section 3.8), not a display timeout. | — | `op.denied {expired}` | Answer deny | `denied`. It stays listable with its canonical operation. |
+| 10 | `proposed`, `awaiting_approval` | The turn is cancelled or ends; the session stops for any reason (section 3.5); or the harness withdraws the request | — | `op.cancelled {reason}`, in the same durable step as the record of that cause | Answer deny if the instance is still attached and the gate is open | `cancelled` |
+| 11 | Any state except `awaiting_approval`; or `awaiting_approval` when the answer names another approval ID or arrives after the expiry time | An approval answer arrives, approving or rejecting | — | none | Refuse it as `stale`. This is a refusal computed from state: nothing is written and no receipt is stored (section 3.6, step 6). | unchanged |
+| 12 | `dispatching` (K), invoke already sent | `provider.result` for this operation, on any connection authenticated as the provider identity the dispatch named, in the same epoch, before the deadline. It may be the answer to a `provider.query`. The no-apply rule of row 18 holds here too: a provider answers `failed` for an operation it never applied only if it holds a durable no-apply record for that operation ID, and says `not_applied`. | — | `op.completed` or `op.failed`, with the result, bounded as in section 3.10, and with `not_applied` when the provider said so | Return the result to the harness instance that made the call, if it is still the current instance and its in-band call is still open. Otherwise record only. | `completed`, `failed` |
+| 13 | `dispatching` (K), invoke already sent | The deadline passes, or an unknown or invalid message arrives from the provider (section 3.7). A lost connection alone is not a trigger: the provider may reconnect and answer before the deadline (row 12). An invoke that is still queued when its deadline passes is row 29, not this row. | — | `op.outcome_unknown {timeout or provider_protocol}` | Tell the harness, if still attached, that the outcome is unknown and not to retry | `outcome_unknown` |
+| 14 | `dispatching` (K), invoke already sent | The turn is cancelled, the session stops or closes, the grant is revoked, or the harness cancels its in-band call | — | (the record of that cause) | Ask the provider to cancel, best effort. While the gate is open, the request is queued behind the invoke. When the trigger closes the gate (a stop or a revocation), the request is sent as the gate's last act, before the gate is reported closed, if it can be handed over at once; otherwise it is dropped and counted (section 3.9). | stays `dispatching`; row 12 or 13 ends it, whatever state the session is in by then. The effect may continue at the provider until then. |
+| 15 | `dispatching` (N), allow already sent | The current instance reports the tool's result, and either the turn is `running`, or the turn is `cancelling` and the result is not an error | — | `op.completed`, or `op.failed` if the result is an error | — | `completed`, `failed` |
+| 16 | `dispatching` (N), allow already sent | The turn is `cancelling` and the instance reports an error result for the tool, within the cancel deadline | — | `op.interrupted` | — | `interrupted` |
+| 16a | `dispatching` (N) | The turn is `cancelling` and the cancel deadline passes with no result for the tool | — | `op.outcome_unknown {no_result, local}`, with row T6 | Stop the session | `outcome_unknown` |
+| 17 | `dispatching` (N) | The instance reports the turn ended with no result for this operation | — | `op.outcome_unknown {no_result, local}` and `adapter.protocol_violation`, with `session.stopping` (row S4) and the turn's end by row T7 | Stop the session: the instance can no longer account for what it ran | `outcome_unknown` |
+| 18 | `outcome_unknown` (K) | A result for this operation ID arrives from the provider identity named in the dispatch record, on any connection and in any epoch, late or in answer to `provider.query`. **A provider may answer `failed` for an operation it never applied only if it holds a durable no-apply record for that operation ID**: a record written before it answers, which makes it refuse that invoke if it ever arrives. Such an answer says `not_applied`. Finding no trace of the operation is not that; it is `not_found` (row 28), and the outcome stays unknown. | — | `op.reconciled {completed or failed, late}`, with `not_applied` when the provider said so | — | `completed`, `failed` |
+| 19 | `outcome_unknown` (K or N) | The owner acknowledges it | Caller is the owner | `op.unknown_acknowledged` | — | `unknown_acknowledged` |
+| 20 | `completed`, `failed`, `interrupted` | A result for this operation from the sender its result belongs to: the harness instance of its proposal key (N), or its provider (K) | — | For a repeat identical to the recorded result (same operation, same result digest): none. For anything else, the sender's violation record: `adapter.protocol_violation` with `session.stopping` (row S4) for a harness instance, `provider.protocol_violation` for a provider; at most once for a harness instance and once for a provider in an epoch (section 3.10) | Identical repeat: return the original receipt. A harness instance that contradicts its own recorded result: stop the session (section 3.7). A provider: drop its connection. | unchanged |
+| 20a | `denied`, `cancelled` | A result for this operation, from the sender its result would belong to | — | N, an error result: none. Claude Code echoes a refusal as an error result for the tool call, and that is expected. N, a result that is not an error: `adapter.protocol_violation` with `session.stopping` (row S4), because the instance ran something it was not allowed to. K: `provider.protocol_violation`, because nothing was sent to it. | N, not an error: stop the session. K: drop the provider's connection. | unchanged |
+| 20b | any terminal state; `outcome_unknown` (K) | The harness withdraws its request for this operation, or cancels its in-band call | — | none; counted | — | unchanged. Expected: at an interrupt Claude Code withdraws a pending permission request that row 10 has already cancelled. |
+| 21 | `dispatching` (N) | The harness withdraws the request after allow was sent | — | none; counted | — | unchanged. The harness must still report a result. |
+| 22 | `dispatching` (N), allow already sent | The harness instance exits, or its channel closes or fails, with no result for this operation | — | `op.outcome_unknown {harness_lost, local}`, with `session.stopping` (row S4) | Stop the session | `outcome_unknown` |
+| 23 | `dispatching` (N), not a sub-agent start | The native deadline passes with no result and no cancel. Its clock does not run while any operation of the session is `awaiting_approval`. | — | `turn.cancelling {op_deadline}` (row T4) | Send the interrupt, as for an owner's cancel | stays `dispatching`; row 15, 16, 16a or 22 ends it |
+| 24 | `dispatching` (N), allow already sent | The grant is revoked | — | `op.outcome_unknown {revoked, local}`, in the same durable step as the revocation and `session.stopping` (row S4) | Stop the session at once. There is no wait for a report. | `outcome_unknown` |
+| 25 | `dispatching` (N) | The owner closes the session | — | `turn.cancelling {close}` (row T4), with the close request | Send the interrupt | stays `dispatching`; row 15, 16, 16a or 22 ends it, then the session stops (row S4) and closes (row S9) |
+| 26 | `dispatching` (N) | An unknown or invalid message arrives from the harness instance (section 3.7), a report contradicts the recorded canonical operation (row 1b), or the instance breaks the protocol in any other way | — | `op.outcome_unknown {protocol_violation, local}`, the turn's end by row T7 (`{failed}`, or the reason of its cancel if the turn was already `cancelling`), `adapter.protocol_violation` and `session.stopping` (row S4), in one durable step | Stop the session | `outcome_unknown` |
+| 27 | `outcome_unknown` (N); `unknown_acknowledged` (K or N) | Any result or tool event naming this operation, from any harness instance | — | none; counted | — | unchanged. A native unknown outcome ends only by the owner's acknowledgement (row 19). Once acknowledged, an outcome is final for both kinds: a later result is dropped and counted. |
+| 28 | `outcome_unknown` (K) | The provider answers `provider.query` with `not_found` or `still_running` | — | `op.query_answer {answer}`, at most the configured number of times for one operation | The kernel asks again when the provider next connects, up to that number. It does not ask on a timer: a provider that later has a result sends it unasked (row 18). | unchanged. `not_found` is shown to the owner. It is not proof that nothing happened: the invoke may still be on its way. Only a result (row 18) or the owner's acknowledgement (row 19) ends an unknown outcome. |
+| 30 | `dispatching` (N), allow already sent | The session stops (row S4) for a cause that no other row of this table covers for this operation: the relay fails; or a cancel stops the instance because the harness's interrupt cannot stop a running tool (row T4) | — | `op.outcome_unknown {session_stopped, local}`, in the same durable step as `session.stopping` | — | `outcome_unknown` |
+| 29 | `dispatching` (K or N) | The operation's action is still queued at the gate (section 2), and any of: the gate closes; the turn is cancelled or ends; the harness withdraws the request or cancels its in-band call; (K) the deadline passes; (K) the provider's connection is lost; or its sender reports a result for it, which is a protocol violation by that sender, because nothing was sent (section 3.7) | The gate takes the action back. If the gate has already begun to hand it over, this row does not apply and the row for a sent action does (rows 13, 14, 16 to 17, 21 to 26 and 30). | `op.cancelled {not_sent, cause}`, in the same durable step as the cause | Gate still open: K, tell the harness the tool was not run; N, answer deny | `cancelled` |
+
+Notes on the rows:
+
+- **Rows 1 to 5 are one step.** Policy is evaluated when the proposal is
+  recorded, under the session's current policy revision, and the decision
+  record follows at once (section 3.9). `proposed` is therefore a state the
+  log passes through, and an operation rests in it only if the kernel dies
+  between the two writes (step R2).
+- **Deny wins.** A policy deny (row 2) is never changed by a recovery rule.
+  Row 3a only turns an allow into an ask.
+- **An old allow is never replayed.** Row 1b answers "allow" again only while
+  the operation is still `dispatching` under the same instance, turn and open
+  gate. After a cancel, a revocation or a new instance, the answer is deny.
+- **Native results come from one place.** A native result is accepted only
+  from the harness instance that was sent the allow, while it is the current
+  instance (rows 15 and 16). Once that instance is gone, nothing can reconcile
+  the operation except the owner (rows 19 and 27). The kernel does not guess.
+- **Which message is a native result.** The tool result that the instance
+  emits for that tool-call ID. While the turn is `cancelling`, the kernel does
+  not read the result's text to decide between "failed" and "stopped": any
+  error result is `interrupted` (row 16). On Claude Code 2.1.322 the text of
+  an interrupted tool's result says it "may have run in part or in full"
+  [reported from the codec fixtures, mitzo-core pull request 11].
+- **What an invoke carries.** The operation ID, which is the provider's
+  idempotency key; the ID of the session that made the call, set by the
+  kernel and never taken from the call's arguments; and the deadline. A
+  provider needs the session ID to decide what that session may do with its
+  data. Asked for by the capability audit.
+- **One service may be both a provider and a client.** The Mitzo server
+  provides tools and also submits turns: a message from one session to
+  another is a tool call by the first whose provider submits a turn, or a
+  steer, to the second.
+- **A provider that restarts.** Losing its connection changes nothing by
+  itself. If it reconnects before the deadline, the kernel asks it about
+  each operation it was sent (`provider.query`), and a result is recorded
+  by row 12. Only the deadline makes the outcome unknown (row 13). A
+  `not_found` or `still_running` answer about an operation that is still
+  `dispatching` is counted and not recorded: its deadline decides.
+- **When the kernel asks.** `provider.query` is sent when a provider's
+  connection is authenticated, for each of its operations that is
+  `dispatching` with its invoke already sent, or `outcome_unknown`. It is
+  not sent on a timer. It is not an action of a session's send gate
+  (section 3.9), so it is sent for a stopped or closed session too. If
+  the provider's queue has no room, the query is dropped and asked again
+  at the next connection.
+- **A Mitzo tool's result comes from its provider, never from the
+  harness.** Claude Code also reports a tool result for an in-band call:
+  that is the kernel's own answer coming back. For a K operation such a
+  report is dropped and counted, in every state. It is not evidence and
+  not a violation.
+- **A native result that no allow explains** is a protocol violation by
+  the harness instance (section 3.7): a result for a tool-call ID that
+  has no operation, or for an operation that is still `proposed` or
+  `awaiting_approval`. The session stops (row S4), and the operation, if
+  there is one, is cancelled by row 10 in the same step.
+- **A provider's result that names no operation of its own** is a
+  protocol violation by that provider (section 3.7): an operation ID
+  that does not exist in this generation of the log, or one that was
+  dispatched to another provider. The connection is dropped and no
+  operation changes state. An ID that names an earlier generation is
+  different: it is dropped and counted (section 3.10).
+- **A grant's own expiry is a revocation made by the clock.** Everything
+  that follows a revocation follows it: rows 10, 14, 24 and 29, and row S3
+  or S4. Revision 18's first draft said a grant could expire and gave no
+  row that noticed.
+- **Which report is held.** For a native tool the kernel holds the hook
+  request while it decides. If Claude Code gives up on a held hook and
+  falls through to its permission request, the first is a withdrawal (row
+  10) and the second is denied (row 1b). That fails closed. Whether the
+  pinned version does this is not verified.
+- **A provider is one of the fixed set named in configuration.** It proves
+  its name on each connection with the credential configured for that name.
+  That name is the "provider identity" of rows 4, 12 and 18. It survives
+  reconnects and kernel restarts. A result on a second connection of the same
+  identity is accepted (row 12).
+- **Stopping and knowing are separate.** Rows 16a, 17, 22, 24 and 26 each
+  stop the session, which ends the tool's processes, and each records
+  `outcome_unknown`, because stopping a tool says nothing about what it had
+  already done.
+- **A result for an action that is still queued** cannot be true: nothing
+  was sent, so nothing can have been done. Rows 12, 15 and 16 apply only
+  to an action that has left the gate. Such a result is a protocol
+  violation by its sender, the gate takes the action back, and the
+  operation is `cancelled {not_sent}` (row 29). From a harness instance
+  the violation also stops the session (row S4).
+- **Sent or not sent.** Every cause that can end a dispatched operation
+  has two rows: one for an action that has left the send gate (rows 13,
+  14, 16 to 17, 21 to 26 and 30) and row 29 for one that is still queued.
+  The kernel knows which, because the gate is its own queue, and the gate
+  makes the choice once (section 2). Revision 18 gave row 29 two causes
+  only, the gate closing and a lost provider connection. An independent review of
+  it showed what that left open: a provider that stays connected and stops
+  reading keeps an invoke queued past its deadline, row 13 calls the
+  outcome unknown, and the invoke can still leave afterwards; and an allow
+  for a native tool that is queued when the owner cancels can leave after
+  the cancel was applied.
+
+### 3.3 Recovery, after a kernel restart
+
+Applied once, in this order, before any new work is admitted. **Recovery
+follows the valid records that survived, never what a caller was told**
+(section 3.10).
+
+| # | Step | Rule |
+|---|---|---|
+| R0 | Start | Take the exclusive lock on the data directory. If it is held, exit. Read the log. An incomplete final record (a torn tail) is discarded and counted. Any other record that cannot be read means the log cannot be trusted. That start ends here: the kernel admits nothing, writes nothing, not even an epoch, says why, and exits. Before it exits it runs the start-up self-test (section 4.4.1), which needs no log. If the self-test passes, it ends the processes of every marker pair it finds under the marker root, by membership, and leaves the markers. If the self-test fails, it ends nothing and says that too: a membership check that has not been shown to work is never used to kill. If the log can be trusted, the start goes on: write a new epoch, higher than any in the log. After a rotation the current generation carries the epoch that was in force (section 3.10), so the new one is higher than every earlier epoch too. If that write fails, section 3.10 applies. |
+| R1 | Containment | For each backend in use (the macOS terms are given; section 2): run the start-up self-test (section 4.4.1). Then, for every launch with a durable intent and no recorded quiescence, whether or not a process was ever registered for it, and leaving out the launches of `abandoned` sessions: if the machine has rebooted since the launch (row S10), record it quiesced; otherwise end it by membership and record the outcome, `session.quiesced` or `session.unavailable {reason}`. For a launch recorded quiesced whose markers are not recorded removed, remove them and record that. For an `abandoned` session whose launch was recorded under an earlier boot (the boot identity confirmed as for row S10), remove its markers and record that; its state does not change. Remove marker directories that no intent names. End every relay process recorded under an earlier epoch, by its recorded identity; a session whose relay cannot be shown gone is `unavailable {relay}`. Bind again every quarantined relay port (section 3.5), before any session opens; a port bound again here is released when its launch is recorded quiesced, as in row S5. Resume each budget count, for the day and for each session that is neither `closed` nor `abandoned`, at its last written value plus N, and write the resumed value before any relay request is answered (section 4.3). If the self-test fails, each session not yet quiesced is `unavailable {self_test}` and no local session starts. Nothing else in this table can substitute for this step. |
+| R2 | `proposed`, `awaiting_approval` | → `denied {kernel_restart}`. No dispatch record exists, so nothing was sent. |
+| R3 | `dispatching` (N) | → `outcome_unknown {kernel_restart, local}`. The allow may or may not have been sent, and the tool may have finished or been stopped part-way by R1. Only the owner's acknowledgement ends it (rows 19 and 27). |
+| R4 | `dispatching` (K) | → `outcome_unknown {kernel_restart, external}`. The invoke may or may not have been sent. When the provider reconnects, the kernel sends `provider.query`; rows 18 and 28 apply to the answer. |
+| R5 | Open turns | → `turn.ended {reason: kernel_restart}`. `kernel_restart` is in the closed list of turn-end reasons. A waiting turn that never started ends the same way. A steer that was recorded and not recorded as written or as not delivered gets `steer.delivery_unknown`; it is never sent again. A steer that was written and has no outcome is recorded `steer.discarded`: its instance is gone (step R1). |
+| R5a | Sessions | A session that was `opening`, `open` or `stopping`, and that R1 showed quiesced, becomes `quiesced`. So does a session that was `opening` with no launch intent recorded: nothing was spawned. It then closes (row S9) if a close had been requested, and otherwise waits for its next turn (row S8). A session R1 could not show quiesced is `unavailable`. `quiesced`, `closed` and `abandoned` sessions are unchanged. |
+| R6 | Anything else | Unchanged. Nothing is re-executed. Recovery holds need no step: they are computed from operation states (section 5). |
+
+### 3.4 What the table guarantees, stated as checks
+
+- No row performs an external action before its durable write. If the write
+  fails, the action is not taken (section 3.10). (Contract invariant I2.)
+- After a crash, an operation that was `dispatching` is never denied and never
+  re-sent (steps R3 and R4). One that was `proposed` or `awaiting_approval` is
+  always denied (step R2), because no dispatch record exists. An operation
+  already in a terminal state is unchanged (step R6). (I8.)
+- A late or mismatched approval answer can never start or refuse work. Rows 6,
+  7 and 8 fire only from `awaiting_approval`, with a matching approval that
+  has not expired. Row 11 covers every other case.
+- A decision is never dispatched under a policy it was not made for. The
+  decision and its dispatch record are one step (section 3.9), and an approval
+  given later is revalidated against the current mode and grant (rows 6 and
+  7).
+- **Nothing is sent after a revocation has been acknowledged.** The
+  revocation's step closes the session's send gate, and its receipt is
+  returned only once the gate is closed (section 3.9). The only thing sent
+  while it closes is a request to cancel an invoke that had already left
+  (row 14), and that too goes before the receipt. What had already been
+  sent may still finish at a provider; it is recorded when it does (row 12)
+  or marked unknown (row 13). Native work in flight is marked unknown and its
+  processes are ended (row 24). Work recorded but not yet sent is cancelled
+  (row 29). One message is outside this check: a `provider.query`, which
+  asks a provider about an operation it was already sent and can start
+  nothing (section 3.9).
+- **Nothing still queued leaves once its reason is gone.** After a cancel,
+  a deadline, a withdrawal or the end of a turn has been applied, an
+  action that had not left the gate never leaves it, and its operation is
+  `cancelled {not_sent}`, never `outcome_unknown` (row 29). An operation
+  is `outcome_unknown` only if its action may have reached someone.
+- A native operation in flight always ends: by a result (row 15), by an error
+  result during a cancel (row 16), by never having been sent (row 29), or by
+  one of the bounded paths to `outcome_unknown` (rows 16a, 17, 22, 24 and 26,
+  and step R3). Each of those paths also stops the session, and none of them
+  waits on the harness. A stop for any other cause marks it unknown too
+  (row 30).
+- **A steer's work is never mistaken for another input's.** Every input
+  carries the kernel's identifier and work is attributed by it. A steer
+  becomes a turn only on positive evidence, in the same step as the turn
+  before it ends, and under row T1's guards (row T10). A turn or a result
+  for any other input is a violation (row T10a). In every other case the
+  instance is ended (row S4), so a cancel is never followed by a steer's
+  turn.
+- A refusal is not a violation. Claude Code's echo of a deny is expected (row
+  20a).
+- `interrupted`, like any native result (row 15), rests on the harness's own
+  report. That is the same trust question as section 4 and experiment 2. When
+  the harness does not report, the operation is `outcome_unknown`, never
+  `interrupted` and never `failed`.
+
+### 3.5 Turn and session
+
+Both reviews of revision 17 found this section incomplete: turn events were
+in prose, and several commands had no rule in some session states. It now has
+a turn table, a session table and one table of every command in every session
+state. The judge must not have to fill a gap itself.
+
+**Turn.** States: `waiting` (submitted to a session that is not yet open),
+`running`, `cancelling`, and `ended {completed, cancelled, failed, limit,
+kernel_restart}`. One turn per session at a time.
+
+| # | From | Trigger | Guard | Durable write, first | Then | To |
+|---|---|---|---|---|---|---|
+| T1 | — | `turn.submit` is admitted (section 3.6) | The session is `open` or `quiesced`, with no turn `running`, `cancelling` or `waiting`; the session revision it names is current; no operation of the session is `outcome_unknown`; the prompt is within the content limit; the storage reserve holds. If the session is `quiesced`, row S8's guard holds as well. A failed guard refuses the submit with the code section 3.6 gives it. | `turn.started {origin}`, or `turn.waiting {origin}` with row S8's records if the session is `quiesced` | Session `open`: write the prompt to the instance. Otherwise the turn waits for row S2. | `running`, or `waiting` |
+| T2 | `running` | The instance reports the turn's result, and it is not an error | Every native operation the turn dispatched has a result, or was never sent (row 29). If one that was sent has none, row 17 applies instead. | `turn.ended {completed}` | If a steer written during the turn is left over (the steer rules below): row T10 when its guard holds, and otherwise row S4 with cause `steer_unresolved`. Either is in the same durable step as this turn's end. | `ended` |
+| T3 | `running` | The instance reports the turn's result, and it is an error | As T2 | `turn.ended {failed}` | As T2 | `ended` |
+| T4 | `running` | The owner cancels; the owner closes or restarts the session; the native deadline passes (row 23); or the turn reaches its content limit | — | `turn.cancelling {cause, deadline}`, with the records of rows 10 and 29 | First answer deny to each proposal that row 10 cancelled and to each native operation whose allow row 29 took back, then send the interrupt; row 14 for K operations whose invoke had left. **Where the manifest declares `interrupt_stops_tools` off** (section 4.6), and a native operation of the turn has left the gate and has no result, no interrupt is sent: the same step writes `session.stopping {interrupt_cannot_stop}` (row S4), the turn ends by row T7, and that operation is unknown by row 30. With no such operation in flight this row is unchanged. | `cancelling`, or `ended` where the instance is stopped |
+| T4a | `waiting` | The owner cancels the turn | — | `turn.ended {cancelled}` | Nothing is sent: the prompt was never written. The launch goes on, and the session opens with no turn (row S2). | `ended` |
+| T5 | `cancelling` | The instance reports the turn's result, of any kind, and every native operation the turn dispatched has a result (rows 15 and 16) or was never sent (row 29) | Within the cancel deadline | `turn.ended {cancelled}`, or `{limit}` if that was the cause | The session stays `open`, unless a close or a restart was requested, either as the cause of the cancel or while the turn was `cancelling`, or a steer written during the turn is left over (row S4 in each case, in the same durable step) | `ended` |
+| T6 | `cancelling` | The cancel deadline passes | — | `turn.ended {cancelled}`, or `{limit}` if that was the cause, with row 16a's records and `session.stopping` (row S4) | Stop the session | `ended` |
+| T7 | `running`, `cancelling`, `waiting` | The session stops for any cause other than T6 | — | In the same durable step as `session.stopping`. A turn that was already `cancelling`, or that row T4 cancels in this same step (cause `interrupt_cannot_stop`), ends with the reason of its cancel: `{cancelled}` or `{limit}`. Otherwise: `turn.ended {cancelled}` if the cause was a revocation or a close, and `{failed}` if the instance was lost, broke the protocol, failed to launch, or the relay failed | — | `ended` |
+| T8 | `cancelling`, `ended`, or no turn | `turn.cancel` arrives | — | none | Answer `no_effect`, computed from state (section 3.6, step 7) | unchanged |
+| T9 | `running` | `turn.steer` is admitted | It names this turn and the current instance; no earlier steer of this turn is still pending, that is, accepted or written and with no outcome record yet (taken, row T9a; refused, row T9b; or not delivered); the turn is under its steer limit. Otherwise it is refused with `no_running_turn`, `stale`, `steer_pending` or `limit`. | `turn.steer {steer id, origin, content digest}`: the steer is `accepted` | Write it to the instance through the send gate, then record `steer.written`. If the turn is cancelled or ends, or the gate closes, while the steer is still queued, the gate takes it back and the step that does so records `steer.not_delivered` instead. | unchanged |
+| T9a | `running`, `cancelling` | The adapter reports that a steer written during this turn was completed, before the turn's result | The adapter had reported that steer queued. A report of completion for a steer that was never reported queued is counted and changes nothing: it is not positive evidence, so the steer is left over when its turn ends. | `steer.taken` | — | unchanged |
+| T9b | `running`, `cancelling` | The adapter reports that the harness refused a steer written during this turn and will never run it | The steer has no outcome record yet. A refusal for a steer that already has one is dropped and counted. | `steer.discarded {refused}` | — | unchanged. The steer is no longer pending and is not left over when the turn ends. |
+| T10 | `running` | The turn ends by row T2 or T3, and exactly one steer written during it is left over | The adapter reported that steer queued; row T1's guards hold for a new turn; the rest of the new turn's allowance can be paid for: its cancelling record, its content and its refusal records (section 3.10) | In the same durable step as the old turn's end: `turn.started {origin: the steer's, input: the steer}` with `steer.became_turn`. The new turn's ID is the steer's ID, so a later cancel names it. | — (the instance starts it by itself) | `running`: the new turn |
+| T10a | `running`, or no turn | A turn begun by row T10 is not reported started for its steer within the steer deadline; or the instance announces a turn, or reports a result, for an input other than the running turn's | — | `adapter.protocol_violation` and `session.stopping` (row S4), with row T7 | Stop the session | `ended`, or (no turn) |
+
+Rules that go with the turn rows:
+
+- **A cancel no longer stops the session.** Revision 17 stopped the session
+  after every cancel, because experiment 2 saw an interrupt end the Claude
+  Code process on 2.1.272. On 2.1.322, the pinned version, it does not: the
+  turn ends with an error result, the same process takes the next prompt, and
+  the process exits only when its input closes after such a turn [reported
+  from the codec fixtures, mitzo-core pull request 11; resume was not
+  exercised there]. So a cancel that the instance answers in time leaves the
+  session `open` (row T5). The kernel still relies on neither behaviour: if
+  the instance exits, row S4 applies, and if it does not answer in time, row
+  T6 does. Revision 20 adds one case in which a cancel does stop the
+  session: the next rule.
+- **A cancel must stop the work** (revision 20; from the Codex
+  captures). A manifest declares whether its harness's interrupt stops a
+  tool that is already running (`interrupt_stops_tools`, section 4.6).
+  On Codex 0.171.0 it does not: an interrupted command went on and
+  finished, the turn was reported interrupted, and nothing later
+  reported the command's end [captured against a stub, per the
+  harness-and-accounts design]. Where the capability is off, a cancel
+  while a native operation of the turn has left the gate and has no
+  result does not send an interrupt. It stops the instance in the
+  cancel's own step (row T4): the gate closes, containment ends the
+  command, queued actions are taken back (row 29), pending proposals are
+  cancelled (row 10), and the operation in flight is `outcome_unknown`
+  (row 30), because nothing will ever report how far it got. It is not
+  `interrupted`: that state rests on the harness's own report (section
+  3.4). **The cost:** the owner acknowledges that outcome before the
+  session's next turn (section 5), and the session relaunches. A cancel
+  with no native operation in flight is the ordinary row T4.
+  **The capability is off until an admission shows otherwise, for every
+  harness.** The `claude-code` manifest declares it on only once suite
+  4 shows, under the profile, that an interrupted command does not go on
+  to finish; until then it is off, and a cancel with a tool in flight
+  stops the instance there too. Off is the safe value: it is correct
+  whichever way that check turns out.
+- **Which message ends a turn.** The turn's result message. Whether it is an
+  error is read from its error flag, never from its subtype: on 2.1.322 a
+  failed model request produces a result whose subtype says "success" with
+  the error flag set [same source]. Claude Code announces each turn with an
+  initialisation message, per turn and not once per process [same source].
+  That message, after the report that an input started, is what row T10a
+  checks.
+- **Opening a session from inside another** (decision V10; one approval
+  opens one child, decided by the owner on 2026-12-10). The manifest's tool
+  table marks which Mitzo tools open a session. Five rules, each checked
+  by the kernel (the fifth is new in revision 20):
+  1. **The tool's arguments are the child's configuration**: exactly the
+     payload of `session.open`. So what the owner approves is the session
+     that will be opened, and nothing is translated in between.
+  2. **It asks the owner in every mode**, and a named-tool override cannot
+     name it (section 3.11). The owner's approval of that operation is
+     the authority to open.
+  3. **One approval opens one child.** The provider serving the operation
+     calls `session.open` and names the operation (`opened_for`). The
+     kernel checks that the operation is of this kind, was approved, was
+     dispatched to this provider and is still in flight; that the digest
+     of the open's configuration equals the digest of the operation's
+     arguments; and that the operation has opened no session yet.
+     `session.opening` records the child against the operation. A repeat
+     of that open with the same configuration returns the same child,
+     whatever its command ID: the answer is the first open's receipt,
+     which names the child, and nothing is written. The configuration
+     is the whole payload, so a repeat that differs in anything, a
+     session label included, is not the same open. An open that fails
+     any of these checks is refused `not_approved`.
+  4. **A provider opens a session in no other way.** A `session.open`
+     from a caller with a provider's role and no `opened_for` is refused
+     `forbidden`. The owner opens sessions directly, under the owner's
+     role, and the owner's open never carries `opened_for`: one that
+     does is refused `invalid`.
+  5. **The opening operation's session must still hold its grant.** If
+     that grant has been revoked, or has expired, the open is refused
+     `revoked` (section 3.6, step 8).
+
+  So the chain from one session to the sessions opened on its behalf is
+  in the log, hop by hop, and the owner approved each hop. **What this
+  does not do:** it does not make the application's server untrusted. If
+  one process holds both the owner's credential and a provider's, the
+  kernel cannot tell which path an open took (section 9). Opening
+  sessions with no owner in the loop is delegation, which stays in
+  version 2. Revision 18 checked only that the named operation was in
+  flight. An independent review showed that one approval could then open
+  several sessions, or a session unlike the one approved.
+- **Every turn input has an origin.** A submit and a steer each carry
+  `origin`, from a closed set: `owner`, `agent:<session>` or
+  `service:<name>`. The kernel sets it from the authenticated caller, never
+  from the payload. It is in the log, and it is shown to the harness in a
+  fixed frame that the content cannot imitate. The property, in a form
+  that can be tested: **for any content, a rendered input has exactly as
+  many frames as it has parts.** It has to hold against near misses as
+  well as exact copies of the frame's delimiters: another letter case,
+  white space or a line break inside a delimiter, look-alike brackets.
+  It is met by the delimiter: **every frame of one input is delimited
+  with that input's identifier**, which no author of content can know
+  in advance (section 2). One value is used for the whole input, the
+  one drawn when its last part is fixed, at the admission of the submit
+  or the steer that causes it to be written. A pending seed's frame
+  uses that value too, and never an identifier recorded earlier: what a
+  restart records is readable in the events before the prompt is
+  written. Once rendered, the value is in the transcript, so it is
+  never used for a later input, and nothing is ever added under a
+  delimiter that has already been shown. Four things make the property
+  hold for any content, and not only with high probability:
+  - **A grammar.** The frame has one exact form, and one decoder for it
+    that the kernel, every adapter and the tests share. "Exactly as
+    many frames as parts" means: as that decoder counts them.
+  - **A check, and a redraw.** A random value makes a collision
+    unlikely, not impossible. So the kernel checks the value it drew
+    against every part of the input, and draws again if any part
+    contains it. This is a second check, beside the one that the value
+    was never used before in the session (section 2); a value has to
+    pass both.
+  - **An encoding rule for near misses.** The shared rendering function
+    encodes each part so that nothing in it reads as the frame's own
+    opening or closing under the grammar: another letter case, white
+    space or a line break inside the delimiter, look-alike brackets.
+    The rule is the renderer's, and it is tested; it is not left to
+    the model to tell the real delimiter from a near one.
+  - **The value is recorded** with the admitted input, so that recovery
+    and replay render the same bytes.
+  Histories a test must show: content that carries an earlier seed's
+  identifier; content that carries the very value drawn, with a test
+  random source, so that the redraw is seen; near misses; and a crash
+  and replay. And, apart from those, for the identifier itself: a test
+  random source that repeats the value of a finished turn is made to
+  draw again, in the same kernel run and after a restart; and one that
+  never yields a usable value ends in a refusal with nothing written.
+  **What this is not.** It is integrity of the input's form. It is not
+  a promise that a model cannot be persuaded by prose or by tags that
+  only look like a frame. That is why an origin is information and
+  never authority. So a message from another
+  session, a timer or a pull-request wake is not mistaken for the owner,
+  and no application has to prefix text to say so. An origin is
+  information. It gives no authority: what a turn may do is decided by the
+  session's grant and mode. Asked for by the capability audit.
+  **How `agent:<session>` is set.** A message from one session to another
+  reaches the kernel from the Mitzo server, so the caller alone does not
+  say which agent sent it. The provider names the operation it is serving
+  when it submits or steers. The kernel checks that the operation was
+  dispatched to that provider, whether it is still in flight or has
+  completed, and takes the origin from that operation's session. An origin
+  is information and gives no authority, so a completed operation is
+  enough: a room that delivers a post later, when the recipient is free,
+  still names its sender. Opening a session is different: there the
+  operation must still be in flight (above). A submit or steer by a service that names
+  no such operation has the origin `service:<name>`.
+- **Every input carries the kernel's identifier.** The kernel puts its own
+  identifier on every input it writes: the turn's ID on a prompt, the
+  steer's on a steer. The adapter reports what becomes of each input by
+  that identifier, and every result names the input its turn belongs to.
+  So the kernel attributes work **by identifier, never by order**.
+
+  | Adapter event | On Claude Code 2.1.322 [run] | On Codex CLI 0.171.0 |
+  |---|---|---|
+  | An input was queued, started, completed or cancelled | `command_lifecycle` with the input's `uuid` and that state. An input with no `uuid` is not reported at all. | [NV]. The input carries the kernel's identifier as `clientUserMessageId` [schema]; which notifications report each state is not captured. |
+  | An input was **refused** by the harness and will never run | Not sent | The error answer to `turn/steer` whose `expectedTurnId` is no longer the active turn [schema; captured since, and seen only after the turn's result] |
+  | A turn was announced | `system/init` | `turn/started` [schema, captured] |
+  | A result arrived, for an input | `result`, with `user_message_uuid` | `turn/completed`. The adapter pairs Codex's turn ID with the input from the answer to its own `turn/start` request, so every result names its input [schema]. |
+  | An interrupt left inputs queued | `still_queued` on the interrupt's answer | [NV] |
+
+  The Codex column is from the harness-and-accounts design in mitzo-core
+  (`docs/harnesses.md`), which read Codex's schema and was told of
+  captures against a loopback stub; the revision 20 author has read
+  neither. The Claude Code column was captured against a stub model (mitzo-core pull request 26). `command_lifecycle` has to
+  be a message the adapter knows: under section 3.7 an unknown message
+  from the harness is a protocol violation and stops the session
+  (mitzo-core pull request 27 types it).
+- **What happens to a steer** (decision V14). A steer that was written is
+  **taken** when the adapter reports it queued and then completed before
+  its turn's result (row T9a). Otherwise it is **left over** when the
+  turn ends. The rule is to relax only on positive evidence:
+
+  | When the turn ends | The rule |
+  |---|---|
+  | A written steer was **refused** by the harness (row T9b; new in revision 20) | It is recorded `steer.discarded` with cause `refused`, in the step that receives the refusal. It is not left over, and the instance is not ended: the refusal is positive evidence that it will not run. Claude Code never sends a refusal, so nothing changes for it. Codex refuses a steer whose turn has ended and never queues it. **This row covers the rare order only.** When a steer loses the race with the end of its turn, the turn's result is already on its way, so the kernel sees the result first, with the steer written and no report, and the refusal a moment later. By then the steer was left over and never reported queued, the instance has been ended by the last row of this table, and the late refusal is dropped and counted. In 40 provoked races on Codex 0.171.0 every refusal came after the turn's result, and none before it [captured against a stub, per the harness-and-accounts design]. Codex answers every `turn/steer` request exactly once, so a rule that waits for that answer up to the steer deadline is possible; it is open (section 13.12). The first Codex manifest declares steering off, so nothing reaches this until then. |
+  | Every written steer was taken. Seen when a steer was written while a tool ran. | The turn ends like any other. |
+  | The turn ended normally and exactly one steer is left over, which the adapter reported queued. Seen when a steer was written while the reply streamed, or after its content. | **The steer becomes the next turn** (row T10), with the steer's origin, in the same durable step as the old turn's end. Row T1's guards must hold, and the rest of the new turn's allowance must be paid for (section 3.10). |
+  | Anything else: the turn was cancelled; two or more steers are left over; a left-over steer was never reported queued; row T1's guards fail; or the rest of the new turn's allowance cannot be paid for | **The instance is ended** (row S4, cause `steer_unresolved`) and each left-over steer is recorded `steer.discarded`. The session reopens at the next submit. |
+
+  Three points make this safe:
+  - **No gap.** The steer's turn starts in the same durable step as the
+    old turn's end. So there is never a moment with a steer waiting and no
+    turn, and a submit in between is refused `busy` by the ordinary rule.
+  - **The new turn is tied to its input** (row T10a). The adapter must
+    report the steer started within the steer deadline, and every result
+    must name the running turn's input. If not, the instance is ended.
+    Without the deadline, a turn made for a steer that had in fact joined
+    the old turn would stay `running` for ever.
+  - **A turn that began as a steer can be cancelled at the storage
+    bound.** Row T10 pays for everything a turn may write before it
+    starts one, so the cancel's record is already paid for. A test must
+    show it: a steer becomes a turn, the store reaches its bound, and a
+    cancel still succeeds.
+  - **Every written steer ends with exactly one outcome record**: taken,
+    became a turn, or discarded, where discarded includes one the
+    harness refused (cause `refused`). When a session stops for any cause, each
+    written steer with no outcome is recorded `steer.discarded` in the
+    same durable step as the stop (row S4). After a kernel restart, step
+    R5 records the same for any that is left. Two histories a test must
+    show: the instance exits with a written steer left over, and the
+    steer is discarded in the step that stops the session; and the
+    kernel restarts with a written steer left over, and recovery records
+    it discarded.
+  - **"This steer must not run" has one rule: end the instance.** Ending
+    it closes the gate in the same step, so no tool is allowed and no
+    model request is forwarded, whatever the old instance does next.
+- **One steer at a time** (revision 20). A steer is **pending** from the
+  record that accepts it until its first outcome record: `steer.taken`,
+  `steer.discarded` or `steer.not_delivered`. While a steer of the
+  running turn is pending, a second `turn.steer` is refused
+  `steer_pending` (row T9). Its sender holds it and sends it again when
+  any of those outcomes is recorded, a refusal by the harness included
+  (`steer.discarded {refused}`, row T9b), or when the turn ends; all are
+  events. A history a test must show: the harness refuses a steer before
+  its turn ends, and a second steer in the same turn is then admitted.
+  So two steers are no longer
+  left over together, and no application needs a rule of its own to
+  prevent that. The "two or more" case in the table above stays as a
+  defence: it can now only follow an adapter that reports wrongly. The
+  rule adds no state, because the kernel already tracks each steer.
+- **Steering is a capability** (section 4.6). A session whose manifest
+  declares steering off refuses a steer `unsupported` at admission
+  (section 3.6), and writes nothing to the harness.
+- **How this rule got here.** Revision 18's first draft let a late steer
+  become a turn with no signal to go by. Row T10 was then reserved, and
+  an independent review showed that reserving it fenced nothing. Revision 19
+  first ended the instance after **every** steered turn. The captures
+  then showed the signals above; the owner narrowed the rule on 2026-12-10;
+  and a last review pass tightened it to the form here. An earlier draft
+  interrupted a steer's turn whose guards failed and ended it `refused`;
+  a model request could have been forwarded before that interrupt
+  landed, so that end reason is gone.
+- **What is not tested.**
+  - **Resume.** Whether a resumed instance brings back a steer that was
+    queued in the old one. Every relaunch above rests on it not doing
+    so. Admission suite 4 checks it (section 4.6). **If it fails,
+    steering is turned off for that harness version**: `turn.steer` is
+    refused, and nothing else changes.
+  - **A steer while an approval or a hook is unanswered.** The table is
+    safe either way: the steer stays queued, or Claude Code withdraws
+    the request (row 10). It needs a capture, not a rule.
+  - **Two steers in one turn**, and a steer in a sub-agent. Both
+    relaunch until captured.
+  - **An interrupt that also cancels queued input.** Experiment 2 saw
+    Claude Code advertise `interrupt_cancel_queued_v1`. If it works, the
+    cancelled case would need no relaunch. One capture decides it.
+  - **The real model, and any other version.** The owner asked for one run
+    against the real model; it had not been run when this was written.
+  The judge may encode rows T9a, T10 and T10a and the steer outcomes.
+- **Steering** (decision V7). A steer is `accepted` (recorded, not yet
+  written), then `written` (written to the instance while the turn was
+  running), and then one of: `taken` (the adapter reported it completed
+  inside its turn), `became_turn` (it became the next turn), or
+  `discarded` (its instance was ended with it left over). Or it is
+  `not_delivered` (the
+  turn ended or the instance changed before it could be written, which
+  the kernel knows for certain) or `delivery_unknown` (the kernel
+  restarted between the two records). Each is a record, so a reader of
+  events sees it: `turn.steer`, `steer.written`, `steer.taken`,
+  `steer.became_turn`, `steer.discarded`, `steer.not_delivered`, and
+  `steer.delivery_unknown`,
+  which step R5 writes. A steer
+  is never written twice, and never to an instance or turn other than the one
+  it named. Experiment 2 saw a steer folded into a running turn once, during
+  a shell command [run, 2.1.272], and the captures on 2.1.322 saw the same.
+- **`interrupted` after a cancel that leaves the session open.** The session
+  is not stopped, so processes the interrupted tool started may still be
+  running inside it. Section 5's recovery hold applies. The owner who wants
+  them gone restarts or closes the session.
+
+**Session.** The session is separate from its harness instances.
+
+| State | Meaning |
+|---|---|
+| `opening` | A harness instance is being launched (section 4.4.1). Nothing is admitted yet. |
+| `open` | The current instance is running and attached. Operations can be proposed. |
+| `stopping` | The send gate is closed and the kernel is ending every process of the session. Nothing is admitted. |
+| `quiesced` | Containment showed no process is left. The session has no instance. It can reopen or close. |
+| `unavailable {reason}` | Containment could not show quiescence, or membership is unknown. Nothing is admitted. The owner has been told. |
+| `closed` | Final. Recorded only after `quiesced`. |
+| `abandoned` | Final. The owner gave up on a session that could not be shown quiesced. Its processes may still be running. It is never reported as quiesced. |
+
+| # | From | Trigger | Guard | Durable write, first | Then | To |
+|---|---|---|---|---|---|---|
+| S1 | — | `session.open` is admitted | The start-up self-test passed in this epoch; the launch manifest is an admitted one (section 4.6); the storage reserve holds; the session's budget and the daily cap have room (section 4.3); the backend's reservation is made (on macOS: a relay port outside the quarantine is bound); and, if the caller is a provider, the rules for opening a session from inside another hold (below) | `session.opening {instance 1, backend, manifest digest, the backend's launch parameters (on macOS: the rendered profile's digest and parameters, the relay's port and the boot identity; sections 2 and 4.6), the session instructions' digest, the grant's named-tool overrides, opened_for if any}` | Start the session's relay on that port; run the gated launch, which creates the markers and records the launch intent itself (section 4.4.1) | `opening` |
+| S2 | `opening` | The launch is released, and the adapter reports its launch handshake complete within the launch deadline. The handshake is what the harness needs before it can take a prompt: for Claude Code, the answer to `initialize`; for Codex, that and the answer to its thread start or resume, on which its tools and instructions are delivered. A handshake step that fails or is refused is a failed launch step (row S3): the gate never opens and no prompt is written. | — | `session.open {instance n}`, with `turn.started` for a waiting turn if there still is one | Open the send gate; write the waiting turn's prompt, if there is one | `open` |
+| S3 | `opening` | Any launch step fails; the launch deadline passes; the owner closes the session or revokes its grant; or the grant reaches its own expiry | — | `session.stopping {cause}`, with row T7 | Stop: shut the relay, end the session by containment | `stopping` |
+| S4 | `open` | Any of: row T6; row T10a; rows 17, 20 (a harness instance that contradicts its own result), 20a, 22, 24 or 26, or row 29 for a result that came before its action was sent; a native result that no allow explains (section 3.2, notes); the instance exits or its channel closes; a turn has ended with a steer left over that row T10 does not make into a turn (cause `steer_unresolved`; each such steer is recorded `steer.discarded`); a turn has ended and a close or a restart was requested while it existed (as the cause of its cancel, or while it was already `cancelling`); the owner closes or restarts the session while it has no turn that is `running`, `cancelling` or `waiting`; the grant is revoked or reaches its own expiry; the relay fails; a turn is cancelled with a native operation in flight on a harness whose interrupt cannot stop a running tool (row T4; cause `interrupt_cannot_stop`) | — | `session.stopping {cause}`, in the same durable step as the cause's own records, rows 10, 29 and 30 and row T7, and `steer.discarded` for every written steer that has no outcome yet, whatever the cause | Close the send gate, detach the instance's channel, stop the relay answering, then end the session by containment | `stopping` |
+| S5 | `stopping` | Containment returns quiesced | — | `session.quiesced` | Do the backend's clean-up and record it (on macOS: remove the markers). Release the backend's reservation (the relay's port). If the removal fails, the session is still `quiesced`, and the removal is tried again at the next submit and at the next start (step R1). | `quiesced` |
+| S6 | `stopping` | Containment returns unavailable | — | `session.unavailable {reason}` | Tell the owner, naming the session and its marker directory. The backend's clean-up is not done and its reservation stays (on macOS: the markers stay, and the relay's port stays quarantined). | `unavailable` |
+| S7 | `unavailable` | The owner asks for a retry, or the kernel restarts (step R1) | For an owner's retry: the session is under its retry limit (section 3.8); past it the retry is refused `limit`. The session's allowance paid for each retry when the session opened (section 3.10), so a retry is never refused `capacity`. | `session.stopping {retry}` | End the session by containment again | `stopping` |
+| S8 | `quiesced` | A turn is submitted (row T1) | The grant is not revoked; no close was requested; the self-test passed in this epoch; no operation of the session is `outcome_unknown` (section 5); the earlier launch's markers are recorded removed; the session's budget and the daily cap have room (section 4.3); the backend's reservation is made. If the guard fails the submit is refused, with the reason, and the session offers playback only. | `session.opening {instance n+1, backend, manifest digest, the backend's launch parameters, the session instructions' digest}`, with `turn.waiting` | Start a new relay on that port; run the gated launch, with a new marker pair. The start kind is `resume`, where the new instance resumes the harness's saved state, or `fresh {seed}`, where it starts with no saved state and the seed, if there is one, in front of its first input. Which it is comes from the pending launch configuration (section 3.5, the start kind). | `opening` |
+| S9 | `quiesced` | A close was requested, or the owner closes now | — | `session.closed` | — | `closed` |
+| S10 | `unavailable`, or any launch not recorded quiesced. Never an `abandoned` session. | At start-up, the backend's restart evidence shows a restart since that launch (on macOS: the machine's boot identity differs from the one recorded) | The boot identity is one the start-up self-test has confirmed (section 4.4.1) | `session.quiesced {reboot}` | Remove the markers, and record that | `quiesced` |
+| S11 | `unavailable` | The owner abandons the session | Caller is the owner | `session.abandoned`, saying that its processes may still be running | Keep telling the owner which marker directory it was. The backend's reservation stays, across kernel restarts, until its restart evidence shows a restart (on macOS: the relay's port stays quarantined until a reboot). | `abandoned`. Final: no later row or recovery step changes it. After a reboot the kernel removes its markers, which ends the port's quarantine, and does nothing else. |
+
+**Every command in every session state.** "No effect" means the answer is
+computed from state and nothing is written (section 3.6).
+
+| Command | `opening` | `open` | `stopping` | `quiesced` | `unavailable` | `closed`, `abandoned` |
+|---|---|---|---|---|---|---|
+| Submit a turn | Refused `busy` | Row T1, or refused `busy` if a turn exists | Refused `busy` | Rows T1 and S8 | Refused `unavailable` | Refused `closed` |
+| Cancel the turn | Row T4a if a turn is waiting; otherwise row T8 | Row T4, or row T8 | Row T8 | Row T8 | Row T8 | Row T8 |
+| Steer | Refused `no_running_turn` | Row T9, or refused with the code row T9 names | Refused `no_running_turn` | Refused `no_running_turn` | Refused `no_running_turn` | Refused `no_running_turn` |
+| Close | Row S3; then row S9 after row S5 | Row T4 if a turn is running. If a turn is already `cancelling`, the close is recorded and waits for it. Row S4 when that turn ends, or at once if there is no turn; then row S9 | Recorded; row S9 after row S5 | Row S9 | Recorded. It waits: `closed` needs `quiesced`. The owner can retry or abandon. | No effect |
+| Revoke the grant | Row S3 | Row S4 at once (rows 24 and 29) | Recorded | Recorded; row S8 then refuses `revoked` | Recorded | No effect: the grant ended with the session (section 3.6) |
+| Restart the instance | Refused `busy` | As close, without the close, and recorded in the same way if a turn is already `cancelling`: the session ends `quiesced` and reopens at the next turn | A restart that only stops: no effect. One that sets a start kind, a seed or an account: recorded, with its receipt, for the next launch (row S8) | As in `stopping` | Refused `unavailable`; retry instead | Refused `closed` |
+| A change of mode, or of the grant's named-tool overrides | Recorded; in force from row S2 | In force at the next step | Recorded | Recorded | Recorded | Refused `closed` |
+| A change to the session's budget (row B5) | In force for the next request | In force for the next request | Recorded | Recorded | Recorded | Refused `closed` |
+| Retry containment | No effect | No effect | No effect | No effect | Row S7, or refused `limit` | No effect |
+| Abandon | Refused `not_unavailable` | Refused `not_unavailable` | Refused `not_unavailable` | Refused `not_unavailable` | Row S11 | No effect |
+
+Two commands do not depend on the session's state, and neither names a
+session revision. An approval answer names the operation and the approval
+ID, and is decided by the operation's state alone (rows 6 to 8 and 11).
+An acknowledgement names the operation: it is row 19 in every session
+state, including `closed` and `abandoned`, and `no_effect` if the
+operation is not `outcome_unknown`. If they named a session revision, a
+turn that ended between the card and the answer would make the answer
+stale, which rows 11 and 19 do not intend.
+
+**Every refusal code a command can get.** A closed list. Section 3.6 gives
+the order in which they are decided.
+
+| Code | Means | Decided at (section 3.6) |
+|---|---|---|
+| `invalid` | The message does not fit the schema for this caller. An owner's `session.open` that carries `opened_for` is one case. | Step 2 |
+| `forbidden` | The caller's role may not send this, or the request names another owner. A provider's `session.open` with no `opened_for` is one case; a submit from a service or a provider that names a start kind or a seed is another; so is any restart from a service but the one it may send. | Step 3 |
+| `mismatch` | The command ID was used before, with a different payload | Step 5 |
+| `stale` | The session revision or store generation it expects is not current; the turn it names is not the session's current turn; the instance it names is not the session's newest, for a steer and for a restart that only stops; or, for an approval answer, row 11 | Step 6 |
+| `busy` | The session is `opening` or `stopping`, or already has a turn | Step 7 |
+| `unavailable` | The session is `unavailable` | Step 7 |
+| `closed` | The session is `closed` or `abandoned`, or a close has been requested (row S8) | Step 7 |
+| `no_running_turn` | A steer, and the session has no running turn | Step 7 |
+| `steer_pending` | A steer, and an earlier steer of this turn is still pending (row T9) | Step 7 |
+| `not_unavailable` | An abandon, and the session is not `unavailable` | Step 7 |
+| `outcome_unknown` | A submit, and an operation of the session is `outcome_unknown` (rows T1 and S8) | Step 7 |
+| `unsupported` | The command needs a capability that the session's manifest declares off (section 4.6): a steer where steering is off is one case; `resume` together with a changed account, where the manifest does not declare `resume_across_accounts`, is another | Step 7 |
+| `self_test` | An open or a reopen, and the start-up self-test has not passed in this epoch | Step 7 |
+| `harness_not_admitted` | An open, and no admitted launch manifest exists for the harness kind it names | Step 7 |
+| `account_missing`, `account_expired`, `account_kind_not_allowed`, `model_not_allowed` | An open, or a restart that names an account: the account's label is not enrolled; its credential has expired; its kind is not one the manifest allows; the model is not on the manifest's list for that kind | Step 7 |
+| `markers` | A reopen, and the earlier launch's markers cannot be removed | Step 7 |
+| `not_approved` | A provider's open that does not match an approved operation still in flight (rule 3 above) | Step 7 |
+| `revoked` | The grant the command relies on is revoked or expired | Step 8 |
+| `limit` | A limit of section 3.8: steers in a turn, containment retries, or a prompt or seed larger than the content limit | Step 9 |
+| `budget` | An open or a reopen, and the session's budget or the daily cap has no room (section 4.3) | Step 9 |
+| `reservation` | An open or a reopen, and the backend's reservation cannot be made (on macOS: no relay port can be bound) | Step 9 |
+| `capacity` | Admitting it would break the storage reserve (section 3.10) | Step 9 |
+| `identifier_unavailable` | A submit or a steer, and no unused identifier could be drawn for its input (section 2) | Step 10, before anything is written |
+| `storage_failed` | The durable write failed (section 3.10). The kernel is stopping. | Step 10 |
+
+`no_effect` is an answer, not a refusal (step 7). The command table
+above gives the code for each session state, and that code comes first.
+Among the other codes of one step, the one higher in this table is given.
+Reading and subscribing have their own short list (section 3.12).
+
+**Which role may send what.** A closed table for version 1.
+
+| Role | May send |
+|---|---|
+| `owner` | Every command in the table above; approval answers and acknowledgements; grants and revocations; changes to mode, overrides, budgets and the daily cap; `session.open` without `opened_for` |
+| `provider:<name>` | Results and query answers for its own operations; `session.open` with `opened_for` (the rules above); `turn.submit` and `turn.steer`, which may name an operation it is serving so that the input's origin is that operation's session (the origin rule above). Its submit names no start kind and no seed. |
+| `service:<name>` | `turn.submit` and `turn.steer`, with the origin `service:<name>`. Its submit names no start kind and no seed. And one restart, on the conditions below. |
+
+Anything else from a role is refused `forbidden`. A service or a provider
+cannot cancel a turn, close or abandon a session, answer an
+approval, acknowledge an outcome, or change a mode, a grant or a budget.
+A provider cannot restart a session or choose how its next instance
+starts; a service can do so in one case only.
+One process may hold a provider's credential and a service's; each
+connection authenticates as one of them.
+
+**The one restart a service may send** (decided by the owner on 2026-12-11;
+section 13.1, D2). A named service may send a restart that sets a
+`fresh` start and a seed, and nothing else, on three conditions. The
+session is one that configuration names for that service. The session
+has no turn that is `running`, `cancelling` or `waiting`, so a service
+never cancels anyone's turn; if it has one, the restart is refused
+`busy`. And it names the session revision, like any restart that sets
+something. The seed is recorded and framed under the service's origin.
+It is a patch to the pending launch configuration, and it cannot name
+an account or `resume`. **It never replaces what the owner has
+pending.** If the pending configuration holds a start kind or a seed
+that the owner set, the service's restart is refused `forbidden` and
+the owner's choice stands; a service may replace only a seed that a
+service set. A pending account is not touched by it in any case, and
+an owner's later patch replaces a service's kind and seed as it would
+his own. Any other restart from a service, and any restart of a
+session not named for it, is refused `forbidden`. This is how a seat gets a fresh context without a tap from
+the owner. It gives a service no other stop: it still cannot cancel,
+close or abandon, and its submit still names no start kind.
+
+Rules that go with the session rows:
+
+- `closed` is recorded only after `quiesced`. `turn.ended` never implies
+  quiesced.
+- **A close or a restart is never lost.** Its command is recorded when it is
+  admitted (`session.close_requested` or `session.restart_requested`). If a
+  turn is running, that request is the cause of the cancel (row T4). If a
+  turn is already `cancelling` for another reason, the request waits on it.
+  Either way row S4 fires when the turn ends, by row T5 or row T6.
+- While a session is not `open`, row 1's guard fails and nothing is
+  dispatched for it.
+- `closed` does not wait for K operations still at a provider. They end by
+  row 12 or 13 and are shown on the closed session. They do block a store
+  rotation until they are terminal (section 3.10).
+- **A launch needs the earlier launch's markers gone.** The containment
+  journal reuses a session ID only once the earlier lifecycle is quiesced
+  and its markers are recorded removed. Row S5 removes them after recording
+  quiescence, and that removal can fail. So row S8 first tries any removal
+  still outstanding, and refuses the submit with reason `markers` if it
+  fails again. The session stays `quiesced` and can still be closed.
+- Each launch is its own containment lifecycle, with its own marker pair. The
+  session ID is reused across them, which the containment journal allows once
+  the earlier lifecycle is quiesced and its markers removed.
+- **A launch's journal records are durable steps of their own, after
+  `session.opening`.** Row S1 or S8 writes `session.opening` first. The
+  gated launch then writes its intent, its registration and its release,
+  each as its own step, in the order of section 4.4.1: the intent holds
+  the markers' identities, and the markers are created after
+  `session.opening`. So "`opening` with no launch intent recorded" (step
+  R5a) is a state the log can really be in, and it means nothing was
+  spawned. A kernel built against a scripted backend may let
+  `session.opening` stand for the intent; one with a real backend may not.
+- **A session's relay port is not given to another session while a process of
+  the old launch could still reach it.** On a stop the relay stops answering
+  but keeps its port bound until `session.quiesced` is recorded.
+  **This holds across kernel restarts.** The port is in the launch record
+  (rows S1 and S8). A port recorded for a launch that is not recorded
+  quiesced is **quarantined**: no launch is ever given it, in any epoch.
+  The quarantine ends when that launch is recorded quiesced (row S5 or
+  S10) or, for an abandoned session, when step R1 records its markers
+  removed after a reboot. A relay dies with its kernel, so after a
+  restart nothing is listening on those ports: step R1 binds each of them
+  again, with a listener that accepts nothing, before any session opens.
+  If one cannot be bound because another program has taken it, the
+  kernel reports that with the start's self-test result and still never
+  allocates it. What that other program then answers to an old process
+  is outside the kernel's control. Revision 18 said the port "stays held while this kernel runs".
+  An independent review showed what that allowed for an abandoned session: its
+  processes survive a kernel restart, and a new session's relay could be
+  given the port they are still allowed to reach. The same was true of
+  every `unavailable` session.
+- **The start kind** (row S8). `resume` is the default. `fresh {seed}`
+  starts the next instance with no saved state, and the caller may supply
+  a seed. The session keeps its identity, its grant, its log and its
+  operations, so everything that points at it still does. Section 5's
+  rules apply to both kinds. The seed is not a turn of its own: it is
+  delivered in front of the first turn's prompt, in the same harness
+  input, so that one
+  kernel turn is one harness turn, and it carries the origin of whoever
+  supplied it. The kernel does not decide when to start fresh and does not
+  write the seed; those belong to the application. It is in the table so
+  that a session is not one context window with a durable name. Asked
+  for by the capability audit. Revision 19 reserved this start kind and
+  said the judge should not encode it. Revision 20 completes the rule,
+  because the application's seats depend on it, and the judge may now
+  encode it:
+  - **The owner chooses it, with one exception.** The start kind, and a
+    `fresh` seed, are set by an owner's command, and otherwise only by
+    the one restart a service may send (the role table above). An owner's
+    restart of an `open` session records them with
+    `session.restart_requested`, for the next launch. An owner's own
+    submit to a `quiesced` session sets them for the launch it causes,
+    and replaces a recorded choice. A submit from a service or a
+    provider names no start kind and no seed: one that does is refused
+    `forbidden`, and the launch it causes uses the pending
+    configuration as it stands, or `resume` if that is empty. Choosing the context an agent
+    starts with is authority over the session, not input to it, which
+    is why a service holds it only as that one stated restart, by
+    the owner's decision (section 13.1, D2).
+  - **The seed and the prompt keep their own origins.** They can come
+    from different callers: the owner records a restart with a seed,
+    and a service submits the first prompt. They travel as one harness
+    input, in two frames that the kernel writes, each under the origin
+    of its own supplier, in the fixed framing that content cannot
+    imitate (the origin rule above). So neither text is ever shown
+    under the other's origin.
+  - **The pending launch configuration.** Each session has one. It is
+    durable, and it is empty after every launch. It holds up to three
+    things for the next launch: a start kind, a seed with its supplier,
+    and an account. An owner's command that sets any of them is a
+    **patch**: what it names replaces that part, and what it does not
+    name stays as it was. Setting the start kind to `resume` clears the
+    seed. So "account B", then "`fresh` with this seed", gives a fresh,
+    seeded launch under B, and so do the same two commands in the other
+    order.
+  - **A fresh start may have no seed.** The seed is optional. A `fresh`
+    launch with none starts the instance with the session's standing
+    instructions and the first turn's prompt, and nothing else. That is
+    what an account change gives when no seed is pending.
+  - **`resume` and a changed account do not go together**, unless the
+    manifest declares `resume_across_accounts`. The check is made on the
+    configuration a command would leave, when the command is admitted,
+    and it is the same whoever asks and however: a restart that names
+    `resume` and another account, an account change onto a pending
+    `resume`, a `resume` set onto a pending account change, and a submit
+    that names `resume` over one, are each refused `unsupported`. A
+    configuration with a changed account and no start kind named is a
+    `fresh` start. So nothing ever launches `fresh` where the owner
+    asked, in words, for `resume`: no command converts a named `resume`
+    to `fresh` by implication, the owner can still replace his own
+    pending choice in words, and a service cannot replace it (the role
+    table above). A command that is refused leaves the
+    pending configuration exactly as it was, like any command that is
+    not admitted.
+  - **In the log.** `session.restart_requested` records the whole
+    pending configuration as it stands after the patch, not only what
+    the command named: the start kind and who set it, the seed's digest
+    and the seed's supplier as authenticated (a digest alone could not
+    say who supplied it), and the account. So the newest such record since the session's
+    last `session.opening` says everything the launch needs to know.
+    **The seed's text is stored once**, as content of the record of the
+    command that supplied it; a later patch that keeps the seed repeats
+    its digest and supplier, not its text, and the launch finds the text
+    by that digest. Both records are in the log, so a kernel restart
+    loses neither, and the text is paid for once, when its command is
+    admitted. `session.opening` records what was
+    launched, the seed's origin included, and empties the pending
+    configuration. `turn.started` carries the prompt's origin. The
+    seed's text is content (section 3.12).
+  - **When it can be set.** While the session is `open`, `stopping` or
+    `quiesced`. In `opening` the command is refused `busy`, and the
+    owner sends it again. It is never answered `no_effect`: that answer
+    is for a command that would change nothing (section 3.6, step 7),
+    and this one changes what the next launch is. An owner's submit to
+    a `quiesced` session that names a start kind or a seed is a patch
+    too, applied in the step that launches.
+  - **What row S8 launches with.** The pending configuration, checked
+    as a whole whatever the submit asks for: the account's kind and the
+    model must be ones the manifest allows (the open's refusal codes),
+    and if the account is not the one the session's last instance ran
+    under, the start is `fresh` unless the manifest declares
+    `resume_across_accounts`, with the pending seed if there is one and
+    with none if there is not. An owner's submit that names `resume`
+    where `fresh` is required is refused `unsupported`, by the rule
+    above. Histories a
+    test must show: the owner changes only the account of a `quiesced`
+    session, and the next submit launches `fresh` under it with no seed;
+    a submit, and a restart, that each try to pair `resume` with a
+    changed account are refused; an account
+    change and then a `fresh` seed with no account, and the same two in
+    the other order, each give the same seeded launch; and each of these
+    again with a kernel restart between the commands and the submit,
+    where the seed's text is still there. For a service's restart:
+    the owner has `resume` pending and the service's restart is
+    refused, and the launch resumes; the owner has a seed and an account
+    pending and the service's restart is refused, and both stand; a
+    service's seed is pending and the owner then sets only an account,
+    and the launch is fresh under that account with the service's seed
+    and the service's origin on it; and a service's restart that names
+    an old session revision is refused `stale`.
+  - **Bounded.** A seed is bounded like a prompt: one larger than the
+    content limit is refused `limit` when the command carrying it is
+    admitted, and it counts against the first turn's content limit.
+  - **What `resume` means afterwards.** The saved state of the session's
+    newest instance. Older saved state is kept and never resumed.
+  - **It does not wait for the resume check.** `fresh` uses none of the
+    harness's saved state, so it does not depend on what admission suite
+    4 shows about resume.
+- **What an open names** (revision 20; decision V16). An open names the
+  **harness kind**, the **account** by its label, and the **model**. The
+  harness kind selects the admitted manifest; the account's kind must be
+  one that manifest allows; the model must be on that manifest's list
+  for that kind. All three are in the session's configuration, recorded
+  on instance 1 of `session.opening`. A choice that is not valid is
+  refused before anything is reserved or launched, with a reason:
+  `harness_not_admitted`, `account_missing`, `account_expired`,
+  `account_kind_not_allowed` or `model_not_allowed`.
+- **A restart may name another account**, of a kind the session's
+  manifest allows. Like every restart it is the owner's command, and
+  because it sets something for the next launch it names the session
+  revision (section 3.6, step 6). The new instance gets a new relay enrolled with that
+  account, and `session.opening` for the new instance records it. The
+  new instance starts `fresh`. It resumes natively only if the manifest
+  declares `resume_across_accounts`, which no manifest does until a
+  suite shows it: saved state can hold content that only the first
+  account's provider accepts back [NV].
+- **The boot identity** has to have both halves of one property: the
+  operating system gives it a new value at every boot, **and it never
+  changes at any other time**. The first half is what lets row S10 fire. The
+  second is what makes it safe: row S10 is the only way to `quiesced` that
+  does not go through the clean scans, so a value that could change without
+  a reboot would record a false `quiesced` and let row S8 launch beside
+  processes that are still running. A boot time taken from the wall clock
+  is not such a value, because it moves when the clock is corrected. The
+  candidate is the system's boot session identifier (`kern.bootsessionuuid`)
+  [a reviewer's knowledge; not run by anyone this note can cite]. The
+  start-up self-test must read it and refuse local sessions if it cannot.
+  **Row S10 is not to be used until that value has been checked on the
+  pinned macOS** (section 9). No process survives a reboot, so a launch
+  recorded under an earlier boot has none left. The containment crate does
+  not record a boot identity yet (section 11.5).
+- `unavailable` is not a safe resting state when processes may still be
+  running. The kernel keeps telling the owner until a retry succeeds, the
+  machine reboots, or the owner abandons the session.
+
+### 3.6 Admitting a command
+
+The second review found the order of checks unspecified, and the scope of a
+command ID unclear. For every mutating call from the owner's client or a
+provider, in this order:
+
+1. **Authenticate** the connection. Unauthenticated callers learn nothing, not
+   even whether an ID exists.
+2. **Validate** the message against the schema. An invalid message from an
+   authenticated caller is refused with `invalid`.
+3. **Authorise** the caller's role for the method (the role table in
+   section 3.5). A role that may not send it, and any request naming
+   another owner, is refused with `forbidden`.
+4. **Duplicate.** If this command ID was already admitted in its scope with the
+   same canonical payload, return the original receipt and stop.
+5. **Mismatch.** Same ID, different payload: refuse with `mismatch`.
+6. **Stale.** Refuse with `stale` when what the command expects is not
+   current. Every command names the store generation it is for. What
+   else it names depends on what it acts on:
+   - A cancel and a steer name the **turn's ID**, and a steer also names
+     the instance. They are stale when the session has a current turn
+     (`waiting`, `running` or `cancelling`) and it is another one, or the
+     instance named is not the current one. Without that, a cancel that
+     was answered `no_effect` and is retried after the next turn has
+     started would cancel that turn. A cancel that names any turn while
+     the session has no current turn is `no_effect` (step 7).
+   - **A submit names the session revision, and a steer names the turn
+     and the instance, whoever sends them.** A provider or a service is
+     held to the same fence as the owner. The fence is what stops an
+     input made for one piece of work being delivered into another: a
+     steer refused `steer_pending` leaves no receipt, and if it named
+     nothing it could be sent again after the owner had ended that
+     instance and be admitted into a different turn on the next one; a
+     submit that named no revision could reopen a session that had been
+     stopped since it was written. Three histories a test must show: a
+     steer that was refused, sent again after its instance was stopped
+     and the session reopened, is refused `stale`; a first submit that
+     arrives after the session it was written for has moved on is
+     refused `stale`; and a submit that was admitted, sent again after
+     the session reopened, gets its original receipt.
+   - **Where a provider or a service gets what it must name.** From
+     events. A service reads the state events of the sessions it serves,
+     and each carries the session revision, the turn and the instance
+     (section 3.12). A provider reads no events; the process that holds
+     a provider's credential holds the service credential of the same
+     name, and reads as that service. For a session it does not serve,
+     the kernel gives it nothing, by design. The owner's gateway, which
+     reads every session, forwards that session's state to it: that is
+     the route the owner chose on 2026-12-11 (section 13.1, D1), and it
+     needs nothing from the kernel. Configuration can also name single
+     sessions for a service (section 3.12). A caller that has neither
+     cannot target that session.
+     Revision 20's second commit let these two roles name nothing; an
+     independent review showed the replay above, and it is withdrawn
+     (section 13.13).
+   - An approval answer names the **operation and the approval ID**, and
+     an acknowledgement names the **operation**. Neither names a session
+     revision. Row 11 says when an approval answer is stale.
+   - Every other command about a session names the **session revision**
+     it expects (section 2).
+   - **A restart that only stops may name the instance it ends**, in
+     place of the session revision. It means "end instance n, whatever
+     it is doing", and it is stale when n is not the session's newest
+     instance. Turns starting and ending do not change the instance, so
+     a busy session cannot outrun it. Nor can it be
+     replayed onto later work: if it was answered `no_effect` because
+     instance n had already gone, the same command sent again after the
+     session has reopened names an instance that is no longer the
+     newest, and is refused `stale`. That matters because a `no_effect`
+     stores no receipt (step 7), so the duplicate check does not catch
+     such a retry; the fence has to. A restart that sets anything for
+     the next launch (a start kind, a seed, an account) decides what the
+     session becomes, so it always names the session revision. A close
+     names the session revision, as in revision 19.
+   - **This fences one session, not the installation.** An
+     application's "stop everything" is a batch of such restarts, one
+     for each session, each with its own answer. It is best effort, and
+     the application has to show which sessions it did not stop:
+
+     | The session is | The restart | What the owner still has to do |
+     |---|---|---|
+     | `open` | Admitted. The running turn is cancelled, and the instance ends when the turn has, within the cancel deadline. | No further command |
+     | `opening` | Refused `busy`. The launch goes on, and a waiting turn would start. | Cancel the waiting turn (row T4a) and restart once the session is `open`; or close it (row S3) |
+     | `stopping`, `quiesced` | `no_effect`: it is stopping, or has stopped | No further command |
+     | `unavailable` | Refused `unavailable`. Its processes may still be running. | Retry containment, or abandon (rows S7 and S11) |
+     | Any, with the store at its bound | Refused `capacity`: a restart is paid for when it is admitted | Cancel the running turn, which always succeeds (trace F6), or revoke |
+
+     "No further command" means only that: the owner has nothing more
+     to send. It is not proof that the session's processes are gone. A
+     session that was stopping can still end `unavailable` (row S6), and
+     the application shows it stopped only when it sees
+     `session.quiesced`.
+     Nothing stops a new turn being submitted to a session between the
+     batch and its answers. One installation-wide stop that fences new
+     work as well would need a record, a receipt and a place in the
+     reserve of its own, and a decision by the owner; it is not in this
+     revision (section 13.12).
+7. **State.** The command table in section 3.5 is applied to the
+   session's state. Two answers come from it, and neither writes
+   anything:
+   - **No effect.** If the command would change nothing in the current
+     state (a cancel with no running turn, a close of a closed session,
+     a revocation of a grant already revoked or ended, a mode change to
+     the mode in force, an acknowledgement of an operation that is not
+     `outcome_unknown`), answer `no_effect`. The answer is computed from
+     state and no receipt is stored. A retry gets `no_effect` again,
+     unless the session has moved on since, in which case step 6
+     refuses it as `stale`.
+   - **A refusal by state**, with the code the command table and the
+     code table name: `busy`, `unavailable`, `closed`,
+     `no_running_turn`, `steer_pending`, `not_unavailable`,
+     `outcome_unknown`, `unsupported`, and for an open or a reopen
+     `self_test`, `harness_not_admitted`, the four account and model
+     codes, `markers` and `not_approved`. So a submit to a closed
+     session is told `closed` and never `capacity`.
+8. **Authority.** The grant it relies on is revoked or has expired:
+   refuse with `revoked`. Three commands rely on a grant: a submit and a
+   steer, on the session's own; and a provider's `session.open`, on the
+   grant of the session whose operation it names. No other command does:
+   a cancel, a close, a restart, a retry, an abandon, an approval answer,
+   an acknowledgement, and a change of mode, overrides or budget are the
+   owner's own acts, and are recorded on a session whose grant is revoked
+   as the command table says.
+9. **Limits and capacity.** A command over a limit of section 3.8 is
+   refused with `limit`. An open or a reopen is refused with `budget` or
+   `reservation` when row S1's or S8's guard fails for that reason. A
+   command that creates work is refused with `capacity` if admitting it
+   would break the storage reserve (section 3.10). Opening a
+   session, submitting a turn, a steer, a policy
+   change (a mode change, or a change to the grant's named-tool
+   overrides), a restart, and a change to the daily cap or to a session's
+   budget create work. Each
+   is paid for from free space when it is admitted. None but a steer has
+   a limit on how often, and none uses space set aside for work already
+   admitted. So
+   at the bound each is refused with `capacity`, while a cancel, a revoke
+   and a close still succeed (trace F6): those, and abandon, acknowledge,
+   approval answers and a retry of containment, create no work, because
+   their records were
+   reserved when the thing they act on was admitted. Revision 19 first
+   limited policy changes and restarts to a configured number for each
+   session; a chat that lives for weeks would have lost them for good.
+   Revision 19 also listed a retry of containment here, as paid for from
+   free space, while section 3.10 paid for it from the session's
+   allowance. The allowance is the rule: a retry is limited in number
+   (section 3.8), paid for when the session opens, and refused `limit`
+   past that number, never `capacity`.
+10. **Admit**, and write the receipt. The receipt is one record, in the
+    same durable step as the command's own records, and it is what step 4
+    returns for a duplicate. It is returned only once it is
+    durable. A cancel, close or revoke is never reported as done before its
+    record is, and a revoke not before the send gate is closed (section 3.9).
+    If the write fails, the caller is told `storage_failed` (section 3.10).
+
+Only an admitted command has a receipt. A refusal and a `no_effect` are
+computed from state, write nothing and store nothing, so the same command
+sent again is decided again.
+
+The duplicate check comes before the capacity check on purpose: a retry of a
+command already admitted gets its original receipt even when the store is
+full. Step 7 is new in revision 18: without it, repeated control commands
+with fresh IDs would each need a durable record, and no finite reserve could
+pay for them.
+
+Harness proposals are not commands and carry no command ID. They are
+deduplicated by proposal key (section 2, row 1b).
+
+**A grant is not a login.** Authentication (step 1) says who is calling. A
+login lets a person issue grants, answer approvals and send commands. It is
+not the grant. A session's grant has its own life: it ends by a revocation,
+by its own expiry if it was issued with one, or when the session closes
+or is abandoned, and by nothing else. So a revocation sent to a `closed`
+or `abandoned` session has no effect and writes nothing; revision 19's
+command table recorded one there, which section 3.10's list of what can
+still be written about a finished session did not allow. A client's login expiring, or the client going away,
+changes no session, turn or operation. If signing out should stop the
+owner's agents, that is a revocation the application chooses to send, not a
+side effect. Mitzo as it runs in December 2026 binds a running session to
+the login that admitted it, and thirty chats stopped in two seconds when
+one expired on 2026-12-09 [capability audit]. That
+rule must not reach the kernel.
+
+A command ID is unique within its **scope**: the session, for calls about a
+session; the installation, for `session.open` and for grants. Version 1 never
+deletes deduplication records, so an old ID can never be mistaken for a new
+command. That is affordable because version 1 has one owner and refuses work
+at capacity. Expiry is a retention question and is deferred with it. Section
+3.10 says what the owner does when the store is full.
+
+**Callers' credentials.** Revision 19 left provisioning unspecified.
+Revision 20 states what must hold, and leaves the file formats and
+command names to the build. The three roles are in section 2; they
+replace contract section 4.3's list for version 1. The harness needs no
+credential: its identity is the pipe the kernel created (section 4.2).
+
+- **The kernel listens only on a local socket** inside its own data
+  directory, which no session's profile can reach (section 4.6).
+- **One credential for each configured caller name.** A connection
+  authenticates as exactly one caller. One process may hold two
+  credentials, a provider's and a service's, and opens a connection for
+  each.
+- **Made by the owner at the machine, never over the wire.** A credential
+  is created, replaced and removed by a local command of the kernel's,
+  run under the owner's operating-system account. No caller can create,
+  read or change a credential, its own included.
+- **Rotation** is adding the new credential and then removing the old
+  one. A removal applies to the next connection, and a connection that
+  authenticated with a removed credential is closed.
+- **The owner's credential is not a login.** The application's gateway
+  holds the owner-role credential. A phone or a browser signs in to the
+  gateway, and never holds a kernel credential. So a device's login can
+  expire with no effect on the kernel, which is the rule above.
+- **What this protects, and what it does not.** It keeps the roles apart
+  and keeps every session out. It does not protect against an
+  unsandboxed process of the same user, which can read the credential
+  files as it can read anything else of the owner's (section 4.2).
+
+How a **model** credential reaches a session's relay is a separate
+question, answered in section 4.3.
+
+### 3.7 Unknown messages
+
+The second review pointed out that an unknown message cannot be trusted to say
+whether it is harmless. So the rule is by envelope, not by content:
+
+- An unknown variant **inside an envelope the schema marks display-only** is
+  dropped and counted.
+- Anything else unknown or invalid is a protocol violation by its sender.
+  What that means depends on the sender:
+  - **A harness instance.** Row 26 applies to every native operation in
+    flight and rows 10 and 29 to everything not yet sent. The turn ends
+    as row T7 says, `failed` or, if it was already `cancelling`, with the
+    reason of its cancel, and the session stops (row S4). One violation
+    record, `adapter.protocol_violation`, is written for the instance.
+    The same holds for a result that no allow explains and for a result
+    that contradicts the instance's own earlier one (rows 20 and 20a and
+    the notes in section 3.2).
+  - **A provider.** Row 13 applies, with reason `provider_protocol`, to the
+    operation the message was for, or to every operation dispatched on that
+    connection if the message cannot be read well enough to tie it to
+    one. A well-formed result that names no operation of this provider
+    changes no operation (section 3.2, notes). In each case the
+    connection is dropped. One violation record,
+    `provider.protocol_violation`, is written for that provider in an
+    epoch, however many connections it makes; later ones are counted in
+    memory (section 3.10).
+  - **The owner's client.** The command is refused (section 3.6, step 2).
+    Nothing else changes.
+
+A protocol error is not evidence that an effect failed, so no operation
+becomes `failed` because of one.
+
+The same care applies in the other direction. On 2.1.322 a line that is not
+valid JSON on Claude Code's input ends the process [reported from
+the codec fixtures]. The adapter writes only complete, valid lines, and an
+instance that exits is handled by row S4 like any other.
+
+### 3.8 Limits
+
+Every queue has a size and every wait has a deadline. Version 1 sets, in
+configuration with tested bounds: pending approvals per session, operations in
+flight per session, steers per turn,
+containment retries per session, query answers per operation, the interval
+at which budget counts are written, subscriber
+buffer size, the
+provider deadline, the native deadline, the cancel deadline, the launch
+deadline, the steer deadline, the time a relay waits for the kernel's
+answer (section 4.3), content per turn, record and result sizes, and total storage
+(section 3.10). At a limit the kernel refuses new work for that session with
+a stable error (row 1a, or section 3.6 step 9), or cancels the turn, which
+then ends `limit`. Two limits are not configured: at most one steer of a
+turn is pending at a time (row T9, `steer_pending`), and a provider is
+asked about an operation only when it connects (section 3.2).
+
+**Approval expiry is a policy value.** It is set by configuration. The
+kernel has no built-in display timeout and puts no limit of its own on
+the value, but the manifest does: it may be no longer than the hold the
+manifest's admission showed to work, and it has to sit below any timer of
+the harness that covers a held request and cannot be set higher (section
+4.6). Revision 19 said it could be "as long as the session stays open",
+which no admission has shown. An approval that does expire becomes `denied {expired}` (row 9),
+and that operation stays listable with its canonical operation, so the
+application can keep showing the owner what was asked. Approving it later
+and letting a retry through is not in version 1 (decision V9). Mitzo's
+cards expire after two minutes; cards that expired before the owner saw
+them are one of the failures the capability audit traced [capability audit].
+
+**The native deadline** (row 23) measures a tool that is running, not a wait
+for the owner. Its clock does not run while any operation of the session is
+`awaiting_approval`, and a sub-agent start has no native deadline: its own
+tool calls have theirs. Revision 17 had neither rule, so an owner who stepped
+away during a sub-agent's approval lost the turn and the session.
+
+**Withdrawn in revision 17.** Revision 16 also listed "processes per session"
+and said that a session at a limit "does not slow other sessions". A
+review pointed out that no macOS mechanism was named. There is none without
+root that this note can name: the per-user process limit counts every process
+of the user, not one session's [the author's knowledge of that limit, not
+run]. So a session can use up the user's process table and processor time
+until it is stopped. Containment can end such a session (the fork-bomb row in
+section 4.4.1). It cannot ration one. What does hold: the kernel's own queues
+are per session, and one session filling its queues does not block another's.
+
+### 3.9 One order per session, the send gate, and mode changes
+
+- **Each session has one ordered log.** Every command (section 3.6) and every
+  event from its harness instance, its providers and its clock (expiries and
+  deadlines) is applied one at a time, in the order its durable record is
+  appended. A row's trigger, guard, durable write and state change are one
+  step. No other step for that session runs between a guard and its write.
+- **Log order decides every race between steps, and both orders are legal.**
+  A revoke appended before a dispatch makes the dispatch fail revalidation
+  (row 5 or 7). A dispatch appended before the revoke is handled by the send
+  gate.
+- **The clock goes first.** Before the kernel applies a step for a
+  session, it applies every deadline and expiry of that session that is
+  already due on its clock, in time order. So a message is always judged
+  against a state in which nothing due is still pending: an approval
+  answer that arrives after the expiry time meets row 9's record and is
+  stale (row 11), and a provider's result that arrives after its deadline
+  meets row 13's record and reconciles it (row 18). "Before the
+  deadline" and "not expired" in the rows mean exactly this. Revision 19
+  did not say which came first when a timer was late.
+- **The send gate decides what leaves.** External actions are not part of a
+  step. Each is put on the session's outbound queue once its step's record is
+  durable, and the queue is sent in order. An independent review of revision 17
+  showed that without more, an invoke could be sent after a revoke had been
+  acknowledged, although section 7.1 required a witness to reject exactly
+  that. So:
+  - **One queue for each destination.** The harness instance has one and
+    each provider has one. Revision 18's first draft had a single queue,
+    and a review showed what that costs: an invoke for a provider
+    that is restarting blocked the allow for the next native tool and then
+    the owner's interrupt behind it, and a cancel deadline stopped the
+    session. A provider that is away now delays nothing but its own queue,
+    and an invoke that cannot be handed over is cancelled as not sent (row
+    29), not left to be sent after its outcome was called unknown.
+  - **Handed over or taken back, never both.** The gate hands a queued
+    action to its transport, or takes it back, as one choice. A step that
+    removes an action's reason to be sent (row 29's causes) asks the gate
+    for it within that step. If the gate still holds it, the action is
+    taken back and never sent. If the gate has begun to hand it over, it
+    counts as sent, and the row for a sent action applies. No durable
+    record says "handed over": after a restart every dispatched operation
+    is unknown (steps R3 and R4), which is the safe reading of both.
+  - A revocation, a stop and fail-stop each **close the gate** as
+    part of applying their step. Every action still queued is taken back,
+    and its operation is cancelled as not sent (row 29).
+  - A request to a provider to cancel (row 14) always follows the invoke it
+    refers to, so a provider never hears "cancel" before "invoke". While
+    the gate is open it is queued behind that invoke. When the gate closes,
+    one such request is sent for each invoke that had already left, as the
+    last thing the gate does. It starts no effect; it can only stop one.
+    **Closing the gate never waits on a destination.** A provider that is
+    connected and not reading would otherwise hold up a revocation's
+    receipt and the stop behind it. A request to cancel that cannot be
+    handed over at once is dropped and counted; row 14 calls it best
+    effort. The gate is then reported closed, so nothing at all leaves
+    after a revocation's receipt.
+  - **A close does not close the gate by itself.** A close first cancels
+    any turn, and the interrupt for that has to leave (rows 25 and T4). The
+    gate closes when the session stops (row S4), after the cancelled turn
+    has ended. Revision 18's first draft listed a close here, which made
+    row 25 impossible.
+  - **Closing the gate also stops the relay forwarding.** The relay is not
+    in the gate's queues, so "the relay refuses new requests" is part of
+    closing the gate, and it is done before the gate is reported closed.
+  - **The launch handshake is not an action of the table.** The kernel's
+    launch handshake with a new instance (row S2) happens before the gate opens
+    (row S2) and does not go through it.
+  - **Neither is `provider.query`.** It belongs to the provider's
+    connection, not to any session's gate. It names operations that the
+    provider was already sent and carries nothing else from a session, so
+    it can start no effect. Rows 18 and 28 and step R4 need it for
+    sessions that have stopped or closed, whose gates are closed for
+    good. It is therefore the one thing a provider can receive about a
+    session after that session's revocation was acknowledged, and the
+    judge's send rule allows it (section 7.1).
+  - **A revocation's receipt is returned only when the gate is closed.**
+    Version 1 has one grant for each session (section 1), so that is one
+    gate.
+  - What had already left the gate is outside the kernel's control. It may
+    finish at a provider, and is recorded or marked unknown.
+  - **Nothing that has left the gate can be recalled.** That includes control
+    requests to the harness. On 2.1.322, a permission-mode request that the
+    host withdrew straight after sending it was still applied, and answered
+    as a success [reported from the codec fixtures, mitzo-core
+    pull request 11 at `3453c6c`]. So the kernel never treats its own
+    withdrawal of a sent request as having undone it, and it never uses
+    Claude Code's own permission mode to carry policy: the manifest fixes
+    that mode, and the kernel's modes live in the kernel (section 3.11).
+- Commands with installation scope (opening a session, grants) have their own
+  order. A revocation is applied to each session in that session's order.
+
+**Mode changes.** A mode change is a command like any other, and it produces a
+new policy revision.
+
+| Change | When it is allowed | When it takes effect |
+|---|---|---|
+| Any change of mode | Any time | At the next step. All three modes use the same profile, so nothing is relaunched. Operations already `awaiting_approval` stay there, and an approval given later is revalidated under the new mode (rows 6 and 7). Operations already dispatched are not affected. |
+
+Revision 18 had a second row: a change to or from Ask was allowed only
+between turns and relaunched the session under another profile. Ask no
+longer has a profile of its own (section 3.11), so that row and its rules
+are deleted.
+
+This is this note's choice, and decision V1 already lists mode change as open
+to challenge. The smaller alternative is to refuse every mode change while a
+turn is running.
+
+### 3.10 Storage and failed writes
+
+Revision 17 specified a reserve and a fail-stop rule. Both reviews found the
+same two errors in it: a failed write was treated as an absent record, and
+the reserve was a fixed sum that could not pay for an unbounded number of
+records. This section is rewritten.
+
+**Bounded records.** Every record has a maximum size. A result larger than the
+result bound is stored cut to the bound, together with its full length, a
+digest of the full content and `truncated: true`. For a Mitzo tool, the
+harness receives the same cut content with a truncation notice, so what the
+model saw is what the log holds. For a native tool, the kernel records the
+adapter's report cut the same way; what Claude Code showed its own model is
+Claude Code's affair. Content streamed during a turn counts against the
+turn's content limit. At that limit the turn is cancelled and ends `limit`.
+
+**The log's space is set aside in advance.** When the store is created or
+the bound is raised, the kernel asks the file system to allocate the log's
+blocks up to the bound and writes them once. Extending a file is not enough:
+on APFS that allocates nothing. Even allocated blocks can need new space
+when written if a local snapshot shares them [a reviewer's knowledge
+of APFS; not run]. So this makes the reserve much more than bookkeeping,
+and it is still not a guarantee. What protects safety when the space is
+not there is fail-stop, in the next subsection; what weakens is trace F6's
+promise that a cancel, a revoke and a close always succeed.
+
+**The reserve is a formula, not a fixed sum.** Every record the kernel can
+ever write belongs to exactly one of these, and each is paid for when the
+thing it belongs to is admitted:
+
+| Paid for when this is admitted | Records it covers, each at its maximum size |
+|---|---|
+| An operation (row 1) | Its decision; one approval answer; its dispatch; its cancellation; its terminal result at the result bound; its unknown-outcome record; the configured number of query answers; one reconciliation; one acknowledgement; one hold release |
+| A turn (row T1) | Its waiting record, if it waits for a launch; its start; its cancelling; its end; its content, up to the content limit; one budget refusal and one upstream refusal for each reason (section 4.3) |
+| A steer (row T9) | Its records (accepted; written or not delivered; taken, became a turn or discarded); and the start and end of the turn it may become. When it becomes a turn (row T10), the rest of a turn's allowance is paid for then: its cancelling record, its content, and its budget and upstream refusals. If that cannot be paid for, the instance is ended instead. So a turn that began as a steer can always be cancelled, like any other. A stop for a left-over steer is paid for by the launch. |
+| A launch (rows S1 and S8) | Opening and open; stopping; quiesced or unavailable; marker removal; the containment journal's five records; one protocol-violation record for the instance; one budget refusal and one upstream refusal for each reason, for relay requests made outside a turn (section 4.3) |
+| A policy change, a restart, or a change to the daily cap or to a session's budget | Its records. Paid for when the command is admitted, like a turn. |
+| A budget count (section 4.3) | Its one record and, for the first of an accounting day, the record of that day. Paid for when it is due; if it cannot be, the relay's request is refused (row B2). |
+| A session (row S1) | Its close request and its close, or its abandonment and then the one record of its markers' removal after a reboot (step R1); one revocation; the configured number of containment retries, three records each |
+| A provider, once for each kernel start | One protocol-violation record, for that provider's name in that epoch, however many connections it makes. A provider that reconnects in a loop does not use up the reserve. |
+| A kernel start | One epoch; the self-test's result, which also names any quarantined port that could not be bound again (section 3.5); the resumed budget count of the day and of each session that is neither `closed` nor `abandoned` (section 4.3); for each session that is neither `closed` nor `abandoned`, the records of one recovery pass (steps R1 to R5a). An abandoned session costs a start nothing: the one record it is still owed is its own. |
+| The store, when it is created | One record for each storage threshold it will report |
+
+**A command's receipt is one more record.** Every admitted command writes
+one receipt record in its durable step (section 3.6, step 10). Wherever
+the table above lists a record that a command writes, the allowance also
+holds that command's receipt, at the receipt's maximum size: an
+operation's approval answer and its acknowledgement; a turn's submit and
+its cancel; a steer; a session's open, its close, its revocation, its
+abandonment and each containment retry; and each policy, restart, cap or
+budget command. Revision 19's table did not count receipts. It also left
+out an operation's unknown-outcome record, which is now in its row.
+
+The kernel keeps paid-for space for a configured number of further starts.
+A record is either paid for in advance, by the thing it belongs to, or
+paid for from free space when its command is admitted, as a turn and a
+change to the daily cap are; a command that cannot be paid for is refused
+with `capacity`. Records that repeat without limit and without payment do
+not exist: a command that changes
+nothing writes nothing (section 3.6, step 7), a sender's violations are
+written once for each harness instance, and once for each provider in an
+epoch, and counted in memory after that, and retries, steers and query
+answers are each limited (section 3.8). Policy changes, restarts and cap
+changes are not limited: each is paid for when it is admitted. Revision 18 said "once
+for each connection" in rows 20 and section 3.7 and "once for each kernel
+start" here; an independent review caught the difference, and a provider that
+reconnected in a loop could have written without limit. The formula and its constants are part of the configuration
+schema, so the reference model computes the same answer the kernel does. A
+kernel that answered `capacity` when the formula says there is room fails a
+scenario.
+
+**A reservation is given back when its owner can write no more.** An
+operation's unused reservation is released when it reaches a terminal
+state. A hold release is charged to the new operation whose dispatch
+writes it, not to the earlier one. A turn's is released when it ends, and a launch's when its
+markers are recorded removed or its session is abandoned. A session's is
+released when it is closed. An abandoned session keeps space for exactly
+one record, the removal of its markers after a reboot, and releases the
+rest; from then on it is not counted in any start's recovery pass.
+Without this rule every finished operation would hold a dozen
+maximum-size records for ever, and the formula could not be the oracle
+described above.
+
+**Everything that can still be written about a finished thing.** This is
+the whole list. A kernel that writes any other record about something
+finished fails a scenario.
+
+| Finished thing | What can still be written | Who pays | How often |
+|---|---|---|---|
+| An operation that is `completed`, `failed`, `interrupted`, `denied` or `cancelled` | A violation record, if something contradicts it (rows 20 and 20a) | The harness instance's launch, or the provider's share of the kernel start | Once for an instance; once for a provider in an epoch |
+| An operation that is `unknown_acknowledged` | Nothing (row 27) | — | — |
+| A turn that has ended | Nothing | — | — |
+| A launch recorded quiesced | The removal of its markers (rows S5 and S8, step R1) | The launch | Once |
+| A `closed` session | Nothing for the session. Its operations still at a provider end by rows 12, 13, 18 and 19. | Each operation | As for any operation |
+| An `abandoned` session | The removal of its markers after a reboot (step R1). Its operations as for a closed session. | The session, which kept the space | Once |
+
+**A durable step is one unit on disk.** Several rows write more than one
+record "in one durable step" (rows 6, 24, 26, T4 and S4). All the records
+of a step are written as one framed unit with one checksum. A tear
+discards the whole step, never part of it. So each fault below still has
+two outcomes, the step present or the step absent, however many records
+the step holds.
+
+**Usage and compaction are content.** They are reported by the harness in
+any number, so they are not durable records of their own: they are carried
+as content (section 3.12) and count against the turn's content limit, as
+does a `fresh` start's seed. A restart's request is paid for when it is
+admitted, and the stop that follows is paid for by the launch.
+
+**The containment journal is part of this log.** The kernel implements the
+containment crate's journal on its own log [src, the crate's `journal.rs`].
+So a launch record that fails to write is a failed durable write like any
+other: the crate refuses the launch, and the kernel then goes fail-stop as
+below.
+
+**When even that is used up.** If a start cannot pay for its own recovery
+pass, the kernel ends every session's processes without recording
+anything, as below, admits nothing, and says why. The way out is to raise
+the bound. The bound is the length of the log file and is read from
+configuration at start: before the kernel reads the log, it grows the file
+to the configured bound and writes the new blocks. That needs no record
+in the full log, so the start that follows has room [src: the journal
+crate's `Journal::extend`, mitzo-core `d5de85f`; read for this revision,
+not run]. If the disk itself has no room, nothing the kernel can write
+will help, and the owner has to free some.
+
+Revision 18 had a "forced rotation" here: a new generation started from
+one record for each open session and each unfinished operation. An independent
+review showed that those records could not carry what recovery needs.
+**It is withdrawn**, because it did nothing that raising the bound does
+not do. A kernel that exits fail-stop must not be restarted in a tight
+loop by its service manager, or a fault that repeats will use up the
+paid-for starts in seconds.
+
+**The relay's files are not in the log.** A relay's access log is a bounded
+file of its own. It is written after each request, on a best-effort basis,
+and is not flushed; it is a diagnostic, not a record anything is decided
+from.
+
+**A durable write that fails.** A write or its flush can fail in four ways,
+and the kernel cannot tell them apart at the time:
+
+| What happened | What is on disk |
+|---|---|
+| It failed before anything was written | Nothing |
+| It was torn | Part of the record |
+| It was written, and the flush reported an error | The whole record |
+| It was written and flushed, and the acknowledgement was lost | The whole record |
+
+So a failed write does **not** mean the record is absent. The rule has two
+halves.
+
+*At the time:*
+
+1. An in-memory latch is set, and cannot be unset. From then on the kernel
+   admits and dispatches nothing, for any session.
+2. Every session's send gate is closed. Actions that earlier, successful
+   steps had queued are dropped with the rest. The failed row's own action is
+   never queued.
+3. The caller of the failed row is told `storage_failed`, never success.
+4. The kernel ends every session's processes by containment and shuts every
+   relay. None of that needs the log: membership is decided by marker files
+   that already exist, and a kill is not a record.
+5. It tells connected clients `kernel.failing {reason: storage}`, from
+   memory. It records nothing, so this is a notice on the connection and
+   not an event: it has no cursor, and `unavailable {storage}` is never a
+   recorded state. A client that receives it reads from its cursor after
+   the kernel has started again.
+6. It exits with a failure status.
+
+*At the next start:* recovery reads the log and follows whatever valid
+records are there (section 3.3). A torn tail is discarded. A whole record
+that the failed write left behind is a record like any other. What the caller
+was told plays no part.
+
+If the epoch write in step R0 fails, the kernel carries out points 4 to 6
+without ever admitting work. The next start takes a higher epoch whether or
+not the failed one reached the disk.
+
+**Expected traces.** "Witness" means the judge's own observation (section
+7.1). Each fault has two legal outcomes, because the record may or may not
+have survived. Revision 17 listed one.
+
+| # | Fault injected | The client is told | The witness sees | The log after restart: record absent | The log after restart: record present |
+|---|---|---|---|---|---|
+| F1 | The write of `op.dispatching` fails | `storage_failed` | No invoke and no allow, ever. The session's processes are ended. | The operation becomes `denied {kernel_restart}` | The operation is `dispatching`, so it becomes `outcome_unknown {kernel_restart}`. Nothing was sent, but the log cannot show that. |
+| F2 | The write of `op.completed` fails after the provider returned | `storage_failed`; the harness gets no result | Exactly one invoke | `outcome_unknown {kernel_restart, external}`; row 18 can reconcile it from `provider.query` | `completed` |
+| F3 | The write of `turn.cancelling` fails | `storage_failed`, not "cancelled" | No interrupt is sent. The session's processes are ended. | The turn ends `kernel_restart`; its operations follow steps R2 to R4 | The same: the turn was `cancelling`, which step R5 also ends as `kernel_restart` |
+| F4 | The write of `session.quiesced` fails after a clean scan | `kernel.failing {storage}`, the notice of point 5. Revision 19 had `unavailable {storage}` here, which is never a recorded state. | No process of the session is left | Step R1 scans again and records quiescence | The session is `quiesced`; step R1 removes its markers |
+| F5 | The epoch write fails at start | Nothing is admitted. The start fails with `storage_failed`. | Every process of earlier sessions is ended | The next start takes the next epoch | The next start takes a higher one |
+| F6 | The store is at its bound; then a cancel, a revoke and a close arrive | Each succeeds | The send gate closes before the revoke's receipt; the session's processes are ended | All three records are present. This holds because those records were paid for (the table above) and the space exists. It does not hold if the device itself fails; then F1 to F5 apply. | — |
+| F7 | The store is at its bound; then a new proposal arrives | Deny, reason `capacity` (row 1a) | No effect | No operation record | — |
+
+**When the store is full for good.** Version 1 deletes nothing, so the store
+only grows. The owner raises the bound when the store is full, and can
+rotate the log when it has grown long. Neither deletes anything:
+
+- Raise the configured bound, while the disk allows.
+- **Rotate.** Start a new generation of the log. A rotation is for a log
+  that has grown too long to read at every start. It is never needed to
+  get out of a full store; raising the bound does that.
+
+**When a rotation is allowed.** Only when every session is `closed` or
+`abandoned` **and every operation is terminal**: nothing `dispatching` at a
+provider, and nothing `outcome_unknown` that the owner has not
+acknowledged.
+
+**A limit to know.** A rotation needs every session closed. With chats that
+stay open for weeks the log is never rotated, and every kernel start reads
+all of it. How long that takes has not been measured (section 9).
+
+**The handoff is one rename.** Generations are files side by side in the
+one data directory, under the kernel's one lock (step R0). The kernel
+flushes the current generation, writes the new one under a temporary name
+with the carried records below, flushes it, and renames it. The rename,
+made durable, is the commit [src: the journal crate's `Store::rotate`,
+mitzo-core `d5de85f`; read, not run]. Before the rename the old
+generation is the only authority, and a temporary file found at the next
+start is thrown away. After it the new generation is the only authority,
+and the old one is never written again. The old generation is not written
+during a rotation either, so a rotation works when the store is at its
+bound. At no moment are there two authorities.
+
+**What is carried into the new generation.** A closed list, written as its
+first records:
+
+| Carried | Why |
+|---|---|
+| The digest of the old generation's last record. It is the new generation's first record, `store.rotated {generation, previous_digest}`, and an installation event (section 3.12). | A reader can show the chain is whole. Sequence numbers continue, so a cursor from the old generation still orders correctly. |
+| Each `abandoned` session whose markers are not recorded removed: its ID, marker directory, boot identity and relay port | Step R1 still owes the removal after a reboot, and its port stays quarantined until then (section 3.5) |
+| The epoch in force | Step R0 takes an epoch higher than any in the log, and the earlier epochs' records are in the old generation. Without this an epoch could be used twice. |
+| The daily cap in force, if the owner has set one; the accounting day; and the requests charged to that day (section 4.3) | The cap is set by a command, so its record is in the old generation. Without this a rotation would remove the cap and start the day's count again. |
+
+**Two histories a test must show.** The owner sets a cap, the log rotates
+and the kernel restarts: the cap is still in force and the day's count is
+unchanged. And the first start after a rotation takes an epoch higher
+than the one the rotation happened in.
+
+**What is not carried, and why that is safe.**
+
+- *Command deduplication.* Every command names the generation it is for,
+  and one for an older generation is refused as `stale` (section 3.6). So
+  an old command ID cannot be replayed, and a caller retrying across a
+  rotation is told to read the state again.
+- *Grants and recovery holds.* Every session is closed or
+  abandoned, so none is live.
+- *Lineage.* `opened_for` names an operation in flight, and none is.
+- *Everything else* stays in the old generation, which is kept, read-only,
+  for playback.
+
+**A message about an operation that was not carried**, such as a repeat of
+a result from before the rotation, is dropped and counted. It is not a
+violation: the operation is finished and its record is in the old
+generation. An operation's ID names its generation, so the kernel can
+tell.
+
+An independent review of revision 17 showed that without the terminal condition a
+rotation would strand an operation. The review of revision 18 showed that
+an acknowledged unknown operation was still stranded, that the day's
+count was lost, and that no handoff was specified. Since then an
+acknowledged outcome has been made final (row 27), so none needs carrying.
+
+How long a store lasts in daily use has not been measured (section 9).
+
+### 3.11 The version 1 policy
+
+Rows 2 to 5 turn on "policy says". For version 1 it is this table, by mode and
+class. The launch manifest gives each tool its class (section 4.6).
+
+| Class of operation | Ask | Agent | Auto |
+|---|---|---|---|
+| N, read-only (read) | allow | allow | allow |
+| N, file edit inside the session's write roots | ask | allow | allow |
+| N, file edit outside the session's write roots | deny | deny | deny |
+| N, shell | ask | ask | allow |
+| N, start of a sub-agent | allow | allow | allow |
+| K, read-only | allow | allow | allow |
+| K, effectful | ask | ask | allow |
+| K, effectful, marked "always asks" | ask | ask | ask |
+
+Three decisions by the owner on 2026-12-10 shaped this table (section 12):
+
+- **Ask asks.** In Ask, anything with an effect asks the owner first.
+  Nothing is refused for being an effect. Ask differs from Agent in one
+  row: it asks before a file edit inside the workspace.
+- **One sandbox profile for all three modes.** An edit the owner approves
+  in Ask has to be able to write, so Ask cannot run under a read-only
+  profile. Revision 18 gave Ask its own profile, and a change to or from
+  Ask needed a relaunch between turns. Both are gone. What that gives up
+  is stated in section 4: in Ask, as in Agent, the promise covers what
+  Claude Code reports.
+- **Two classes of Mitzo tool, and one mark** (decision V13). A Mitzo tool
+  is read-only or effectful. The manifest's tool table has one more
+  column, **always asks**. A tool marked there asks the owner in every
+  mode, and no override can name it. A tool that opens a session is
+  always marked (section 3.5). Other marks are set when the tool list is
+  written, and the owner's standing rule decides them: a tool that writes
+  to an outside system (sending a message, writing to Jira, publishing)
+  is marked. Revision 18 called this the "highest tier"; a third tier
+  that was under discussion was not adopted.
+
+- A tool the manifest does not classify is refused (row 1a).
+- A sub-agent's own tool calls are operations of the same session and are
+  decided by this table.
+- In every mode a recovery rule can turn an allow into an ask (row 3a).
+  Nothing turns a deny into anything else.
+- **Named-tool overrides** (decision V10). A session's grant can carry a
+  list of named Mitzo tools. Policy checks the list before the table: a
+  call to a tool on it is allowed, in every mode. A recovery rule can still
+  turn that allow into an ask. The limits:
+  - **Allow-only.** An override allows the tool it names. It never denies
+    anything and never allows anything else.
+  - **Named Mitzo tools only**, by exact name from the manifest's table.
+    Never shell and never any other native tool.
+  - **Never a tool marked "always asks".** A tool that opens a session is
+    one of them (section 3.5), and naming it here would be delegation by
+    the back door. Revision 18 added this limit on its own; the owner
+    confirmed it on 2026-12-10.
+  - **Set when the session opens, and changed only by an owner command**,
+    which makes a new policy revision. A change is allowed at any time and
+    is in force at the next step, like a change between Agent and Auto. An
+    approval already pending is revalidated under the new policy (rows 6
+    and 7).
+  - **In the launch record.** `session.opening` lists the overrides, and
+    each change is a record, so the log and the judge both see them.
+  This is the one mechanism for standing approvals in version 1. Mitzo's
+  "allow for this task" maps onto it for Mitzo tools, and a contained
+  reviewer can hand back its result through a named tool without a card.
+- **The class of every tool and the marks on Mitzo tools (always asks;
+  opens a session) are one versioned table**, part of the launch manifest
+  and covered by its digest.
+  The kernel and the judge read the same table. Revision 17 left the tiers to
+  "provider configuration"; an independent review pointed out that the judge cannot
+  model a choice made somewhere else later.
+- **Search is a Mitzo tool** (decision V8, decided). Claude Code's default
+  tool list has no search tool on 2.1.272 or on 2.1.322 [experiment 2; a
+  review of revision 18]. The model searches with shell `grep`, which
+  asks in Ask and in Agent, and the kernel does not parse
+  commands. So version 1 has a read-only Mitzo search tool, class "K,
+  read-only": allowed in every mode, limited to the session's read roots.
+- Relay requests are not in this table yet (section 4.7).
+
+The Agent and Auto columns follow contract 7.6. The Ask column is the owner's
+decision of 2026-12-10 and replaces contract 7.6's read-only Ask. The
+table was reviewed twice as part of revision 17, changed in revision 18,
+and changed again in revision 19.
+
+### 3.12 Events, clients, and what needs the owner
+
+New in revision 18, from the capability audit and the agent-hub research,
+by the owner's decision of 2026-12-10. Revision 17
+named a "subscriber buffer size" and nothing else. Without an event
+interface the Mitzo server would have to poll the kernel, and every feature
+would wire its own wake path, as in Mitzo now.
+
+**Reading and subscribing.** Both are in version 1.
+
+- `event.read` returns the events of a session, or of the installation,
+  after a cursor the caller supplies. The log is ordered, so a cursor is all
+  a client needs: it says where it is, and gets what follows.
+- `event.subscribe` delivers the same events as they are appended, from a
+  cursor.
+- **A subscriber never slows the kernel.** Each has a bounded buffer. One
+  that falls behind is dropped, and reads from its cursor when it returns.
+  Nothing is lost, because the log is the source and the buffer is not.
+- An event is delivered only after its record is durable.
+- **The cursor** is one token for the installation's log order. It is
+  valid across sessions, across kernel restarts and across a rotation,
+  because sequence numbers continue (section 3.10). A read can also start
+  at `start` or at `head`. Version 1 reads forwards only, after a cursor.
+- **A filter** can name one session, and a list of the groups below.
+- **Every event carries** its cursor, the `epoch` of the kernel that wrote
+  it, and `at`, the kernel's clock when the step was written, which is
+  information only: order is the cursor's. An event about a session also
+  carries the session and its `session_revision` after the step, which is
+  the revision a later command names. Every event of a step that a
+  command caused carries that command's ID, as `command_id`: a step has
+  one trigger (section 3.9), so when the trigger is a command, all of
+  the step's records are that command's. An approval's step, for
+  example, tags both `op.dispatching` and the hold release it writes. So a caller that lost the kernel's
+  answer can learn from the events whether its command was admitted,
+  without sending it again: sending it again would admit it if the first
+  try never arrived.
+- **Current state** is not part of the event interface. Reading a
+  session's or the installation's current state, with the cursor it is as
+  of, belongs to the client commands and is not specified in this
+  revision (section 13). There is no state at an arbitrary past cursor.
+  Two reads of that kind are required by the accounts design and named
+  here so that they are not forgotten:
+  - **Accounts.** For each enrolled credential: its label, kind, state
+    (`usable`, `expired`, `refused`, `not_enrolled`) with a reason from
+    row B3's list, its expiry if it has one, and whether it renews
+    itself (never, in version 1). Never the secret.
+  - **Admitted manifests.** For each: the harness kind, the
+    capabilities, and the credential kinds it may be opened with, each
+    with its models.
+- **Refusals of a read or a subscribe**, a closed list: `invalid`;
+  `forbidden`; `unknown_session`, to the owner only; `cursor_ahead`, for
+  a cursor past the head, which is therefore not from this log; `limit`,
+  for too many subscriptions; and `read_failed`, when the kernel cannot
+  read its log.
+- **A subscription ends** with a reason and the cursor to resume after:
+  `lagged` (its buffer filled), `shutdown`, `rules_changed` (the read
+  rules below changed) or `read_failed`.
+
+**The version 1 events.** A closed list of fifty types. Every durable
+record in section 3 is an event, with two exceptions, which stay inside
+the kernel and are not shown to any client. One is a command's receipt
+(section 3.6), whose command ID the step's events carry instead. The
+other is the containment journal's launch records, the intent, the
+registration and the release (sections 3.5 and 4.4.1): they are durable,
+recovery reads them, and what a client needs from a launch it gets from
+`session.opening`, `session.open` and what follows. They are not folded
+into another event, and they are not in the fifty. Admission suite 5
+checks that every event a real-backend launch produces fits this closed
+list (section 4.6). Where revision 19 named
+a record, that name is the event's type. The names it did not give are
+given here; the client schema in mitzo-core chose them, and revision 20
+adopts them. The schema also fixes the shapes this note leaves to it:
+`resets_at` on `relay.upstream_refused`, allowed only with
+`limit_reached`; `not_applied` on `op.failed` and on `op.reconciled`,
+true only with a failure; a `cause` on `steer.discarded`; on `op.cancelled`, a reason
+from row 10's list when the operation was never dispatched, and a cause
+from row 29's list when it was dispatched and not sent, never both; and an
+`op.outcome_unknown` whose reason does not fit where its effect may be
+is refused.
+
+| Group | Scope | Event types |
+|---|---|---|
+| Session | Session | `session.opening`, `session.open`, `session.stopping`, `session.quiesced`, `session.unavailable`, `session.closed`, `session.abandoned`, `session.close_requested`, `session.restart_requested`, `session.mode_changed`, `session.overrides_changed`, `grant.revoked`, `session.cleaned_up` (the backend's clean-up recorded) |
+| Turn | Session | `turn.waiting`, `turn.started`, `turn.cancelling`, `turn.ended`, `turn.steer`, `steer.written`, `steer.taken`, `steer.became_turn`, `steer.discarded`, `steer.not_delivered`, `steer.delivery_unknown` |
+| Operation | Session | `op.proposed`, `op.awaiting_approval`, `op.dispatching`, `op.completed`, `op.failed`, `op.denied`, `op.cancelled`, `op.interrupted`, `op.outcome_unknown`, `op.unknown_acknowledged`, `op.reconciled`, `op.query_answer` |
+| Budget | Session | `budget.count`, `budget.refused`, `relay.upstream_refused`, `budget.session` (rows B1 to B3 and B5 of section 4.3) |
+| Budget | Installation | `budget.day`, `budget.cap` (rows B4 and B5) |
+| Recovery | Session | `session.recovery_released {op, up_to}` (section 5), where `up_to` is the position the approval was raised at. There is no "hold opened" event: a hold is computed from operation states and has no record of its own. A reader works it out from the operation events. |
+| Content | Session | `turn.content`: the display-only envelope of section 3.7. Its kind is an open set: the model's output, tool calls and their arguments, tool results, usage (the tokens and context the harness reports) and compaction are named, and a client shows or ignores any other kind. All of it counts against the turn's content limit (section 3.10). |
+| Installation | Installation | `kernel.started`, with its epoch; `kernel.self_test`; `storage.threshold`; `store.rotated` (section 3.10); `provider.protocol_violation` |
+| Installation | Session | `adapter.protocol_violation`: it names a harness instance, so it belongs to that instance's session |
+
+`kernel.failing` is not an event. It is a notice on the connection, with
+no cursor, sent when the kernel goes fail-stop (section 3.10).
+
+Usage and compaction are what let an application decide when a session's
+context should be replaced (the `fresh` start kind, section 3.5). On
+2.1.322, usage is on assistant messages and results, and compaction is not
+yet decoded by the codec [per a review of revision 18]. **That is
+more than a missing feature.** Under section 3.7 a harness message the
+adapter does not know is a protocol violation and stops the session. So
+unless the adapter already passes the compaction message through as
+display-only content, a session long enough to compact would be stopped
+when it did; how the codec treated it on 2026-12-11 was not checked for
+this revision. The adapter must type it as display-only content before any
+long session runs, and admission suite 5 must include a compaction
+(section 4.6). What it carries is whatever the
+harness reports, uninterpreted: on Claude Code a compaction boundary with
+its trigger and the token count before it [the author's knowledge of
+Claude Code's documented stream; not captured on 2.1.322].
+
+**What is content.** The model's output; tool results; tool arguments,
+that is, an operation's canonical arguments; and the text of prompts, of
+steers and of `fresh` seeds. Content lives only in a `content` member of
+an event's data, or in a whole `turn.content` event. Everything else on
+an event is state: for an operation, its tool's name, its class and a
+digest of its arguments; for an input, its origin and a digest.
+
+**Who may read.** A closed table.
+
+| Reader | Reads |
+|---|---|
+| `owner` | Everything, content included |
+| `service:<name>` | The events of the sessions it serves, without content: `content` members are removed and `turn.content` is not delivered. It serves a session whose `session.opening` names `provider:<name>` as the opener, and any session the installation's configuration names for it. Submitting a turn to a session does not make a service one that serves it. Installation events only if configuration allows it. |
+| `provider:<name>` | Nothing. It learns of its own operations from the invokes and queries it is sent. A read or a subscribe is refused `forbidden`. |
+| A harness instance | Nothing. It has no client connection. |
+
+- **One namespace of names.** `service:x` and `provider:x` are the same
+  configured name in two roles, so a service serves the sessions that its
+  own provider side opened (section 3.5, rule 3).
+- **A service learns nothing about a session it does not serve.** Naming
+  one is refused `forbidden`, whether or not the session exists.
+- **The rules are configuration.** A change applies to the next read or
+  subscribe, and every subscription other than the owner's is ended with
+  `rules_changed`, so none keeps reading under rules that no longer hold.
+- **A session's budget is state.** A service that serves a session reads
+  its budget and each change to it (section 4.3). It reads no other
+  session's.
+- **Configuration names sessions one by one, and never "all".** The
+  application's own service needs the state of sessions the owner
+  opened. The owner decided on 2026-12-11 how it gets it (section 13.1,
+  D1): the owner's gateway reads the events and forwards the state to
+  the service. That needs nothing from the kernel and widens no read,
+  so no rule here changes.
+
+**Clients come and go.** The kernel is its own process. The Mitzo server,
+the phone and any other client connect to it.
+
+- **No row in section 3 has "a client disconnected" as its trigger.** A
+  client that goes away changes no session, turn or operation. Its pending
+  approvals wait, up to their expiry. When it returns it reads from its
+  cursor.
+- **Restarting the Mitzo server does not stop a running turn.** The turn
+  runs between the kernel and the harness instance. Two things can be
+  affected, because the Mitzo server is also the provider of Mitzo tools.
+  A Mitzo tool call already sent to it waits for it to reconnect, and
+  becomes `outcome_unknown` only if its deadline passes first (rows 12 and
+  13). A Mitzo tool called while it is away is denied with
+  `provider_unavailable` (row 5), and the model can try again. Neither
+  stops the turn, and neither delays a native tool: each destination has
+  its own queue (section 3.9).
+- **Restarting the kernel is different, and is not harmless.** It ends
+  every session's processes and every running turn (section 3.3). Nothing
+  is re-run. People will expect a kernel upgrade to be as gentle as an
+  application deploy, and it is not.
+
+**What the kernel shares with the existing Mitzo: nothing.** Under decision
+V11 the kernel has no knowledge of the existing application, its sessions
+or its log. A kernel session always starts new. The work items and the knowledge
+publication reach a session the way any Mitzo tool does, through a
+provider (section 3.2); that the same work items and the same publication
+are behind that provider is the application's affair, and no rule in this
+note depends on it. One requirement follows for the application. While the
+two applications run side by side, both write to the work items. The work-item service already takes
+many writers at once: every change names the revision it expects and
+carries a request ID, and a conflict means read again and reapply [as reported to the author; the author's own updates in this work behaved
+that way]. So the new application's work-item provider must go through the same
+work-item service, with those revision checks, and must never write its
+store directly. The owner confirmed this rule on
+2026-12-10 (decision V12).
+
+**Two behaviours a test must be able to show**:
+
+| Test | Steps | Expected |
+|---|---|---|
+| The Mitzo server restarts in the middle of a turn | A turn is running with a native tool in flight; every client connection is closed; later a client connects and reads from its cursor | The turn is still `running`, or has ended as the harness reported it. No `session.stopping`, no `turn.cancelling`. The events since the cursor are all there. |
+| The owner's login expires | A turn is running; the client's authentication expires and it is refused further commands | The session, its turn and its operations are unchanged. A pending approval is still pending. After a new login, the same owner can answer it. |
+
+**What needs the owner.** An application has to be able to show, from the
+log alone, everything that is waiting on a person, with enough to act on.
+One row below cannot yet be shown that way, and says so.
+Each item below has an ID, a state, a reason from a closed list, and the
+command that resolves it:
+
+| What | How it is found | What the owner can do |
+|---|---|---|
+| An approval is waiting | An operation in `awaiting_approval`, with its expiry and any at-risk operations it shows | Approve or reject (rows 6 to 8) |
+| An approval expired unseen | An operation `denied {expired}` | Nothing in the kernel; the application can ask the agent again |
+| An outcome is unknown | An operation in `outcome_unknown`, with its reason and any query answer | Acknowledge (row 19). Until then no new turn starts (row T1). |
+| A session has a recovery hold | Section 5, computed from operation states | Approve or reject the next effectful proposal |
+| A session could not be shown quiesced | `unavailable {reason}`, with its marker directory | Retry or abandon (rows S7 and S11) |
+| A session cannot take a turn | The refusal reason of row T1 or S8 | Whatever the reason names |
+| The model credential was refused or has expired, the account's usage limit is reached, or the budget is spent | `budget.refused {reason}` or `relay.upstream_refused {reason}` (rows B2 and B3 of section 4.3), both readable by the owner's client. A usage limit carries the time it resets when the provider gives one. **Not from the log as the relay was built for revision 19:** it could neither ask nor report. The ask-and-report channel is being built in mitzo-core; until it is merged the owner sees only a turn that ended `failed`. | Restart the instance with a working credential, wait for the reset, or raise the budget (section 4.3) |
+| The installation's daily model cap is reached | A session open or reopen refused with `budget`; the day's count in the log | Wait for the next day, or raise or remove the cap |
+| The store is near its bound | The storage event | Raise the bound (section 3.10) |
+| The self-test failed | The installation event | Nothing starts until it passes |
+
+**The closed lists of reasons** are part of the schemas, and the judge
+checks that no value outside them is ever emitted. Revision 19 said so and
+spelled out only some of them. Revision 20 spells out all of them. The
+values were first enumerated from the rows by the client schema in
+mitzo-core, and were then checked against the rows for this revision
+(section 13.7).
+
+| Record | Field | Values | From |
+|---|---|---|---|
+| `op.denied` | reason | `policy`, `approver`, `expired`, `stale_authority`, `provider_unavailable`, `kernel_restart` | Section 3.1; rows 2, 5, 7, 8 and 9; step R2 |
+| `op.cancelled` | reason | `turn_cancelled`, `turn_ended`, `session_stopped`, `withdrawn` | Row 10 |
+| `op.cancelled`, with `not_sent` | cause | `turn_cancelled`, `turn_ended`, `withdrawn`, `in_band_cancelled`, `deadline`, `provider_disconnected`, `gate_closed`, `result_before_send` | Row 29. `gate_closed` is the cause whenever the gate closed, whatever closed it. |
+| `op.outcome_unknown` | reason, and where the effect may be | For K, `external`: `timeout`, `provider_protocol`, `kernel_restart`. For N, `local`: `no_result`, `harness_lost`, `revoked`, `protocol_violation`, `session_stopped`, `kernel_restart`. | Rows 13, 16a, 17, 22, 24, 26 and 30; steps R3 and R4 |
+| `op.failed`; `op.reconciled` | outcome | For `op.reconciled`: `completed` or `failed`. On both records: `not_applied`, with a failure only | Rows 12 and 18 |
+| `op.query_answer` | answer | `not_found`, `still_running` | Row 28 |
+| Row 1a's deny | reason | `stale_instance`, `no_running_turn`, `unknown_tool`, `limit`, `capacity` | Row 1a. Nothing is recorded; the reason goes to the harness and is counted. |
+| `turn.cancelling` | cause | `owner`, `close`, `restart`, `op_deadline`, `content_limit` | Rows T4, 23 and 25 |
+| `turn.ended` | reason | `completed`, `cancelled`, `failed`, `limit`, `kernel_restart` | Section 3.5; step R5 |
+| `session.stopping` | cause | `launch_failed`, `launch_deadline` (row S3); `close`, `restart`; `revoked`, `grant_expired`; `cancel_deadline` (row T6); `steer_unresolved`; `interrupt_cannot_stop` (row T4, where the manifest declares `interrupt_stops_tools` off); `protocol_violation` (rows 17, 20, 20a, 26, 29 for a result before its send, T10a, and a native result that no allow explains); `harness_lost` (row 22; the instance exits or its channel closes); `relay_failed`; `retry` (row S7) | Rows S3, S4 and S7 |
+| `session.unavailable` | reason | `not_quiesced`, `membership_unknown`, `self_test`, `relay` | Row S6; step R1. `storage` is never recorded: it reaches clients only as `kernel.failing`. |
+| `steer.discarded` | cause | `left_over` (row S4 with cause `steer_unresolved`), `stopped` (row S4, any other cause), `kernel_restart` (step R5), `refused` (row T9b) | Section 3.5. New in revision 20: revision 19 gave the record no cause. |
+| `grant.revoked` | cause | `owner`, `expiry` | Section 3.2, notes |
+| `budget.refused` | reason | `session_budget`, `daily_cap`, `gate_closed`, `capacity` | Row B2 |
+| `relay.upstream_refused` | reason | `credential_refused`, `permission_refused`, `credential_expired`, `limit_reached` | Row B3 |
+| A command's refusal | code | The table in section 3.5 | Section 3.6 |
+| A read's refusal; a subscription's end | code | The two lists above | This section |
+
+Three more closed sets are named where they are defined: a session's
+mode (`ask`, `agent`, `auto`), the start kind (`resume`, `fresh`) and the
+budget unit (`requests`). Adding a value to any closed list is a new
+version of the client schema, because readers refuse a value they do not
+know.
+
+### 3.13 Identifiers for the rules that have no row number
+
+New in revision 20. Every scenario cites the rule it tests (section 3).
+The numbered rows have identifiers: 1 to 30, T1 to T10a, S1 to S11, R0
+to R6, B1 to B5 and F1 to F7. The rules in prose did not. The Judge's
+reference model gave each one a derived identifier, and revision 20
+adopts those as the official ones, so that nothing is renamed. The ones
+marked "new" name rules that revision 20 added.
+
+| Section | Identifier | The rule it names |
+|---|---|---|
+| 3.5, command table | `CMD-submit`, `CMD-cancel`, `CMD-steer`, `CMD-close`, `CMD-revoke`, `CMD-restart`, `CMD-policy`, `CMD-budget`, `CMD-retry`, `CMD-abandon` | One line of the command table each, across every session state |
+| 3.5 | `CMD-approval`, `CMD-acknowledge` | The two commands that do not depend on session state |
+| 3.5 | `CMD-codes` (new), `ROLE-send` (new) | The closed list of refusal codes; which role may send what |
+| 3.5, opening from inside another | `OPEN-config`, `OPEN-always-asks`, `OPEN-one-child`, `OPEN-provider-only-for`, `OPEN-grant` (new) | Rules 1 to 5, in that order |
+| 3.5 | `ORIGIN`, `INPUT-ID` | Every input has an origin; every input carries the kernel's identifier |
+| 3.5 | `STEER-outcome`, `STEER-one` (new), `START-kind` (new) | Every written steer ends with one outcome; one pending steer at a time; the `resume` and `fresh` start kinds |
+| 3.6 | `ADM-1-authenticate`, `ADM-2-validate`, `ADM-3-authorise`, `ADM-4-duplicate`, `ADM-5-mismatch`, `ADM-6-stale`, `ADM-7-state`, `ADM-8-authority`, `ADM-9-capacity`, `ADM-10-admit` | The ten steps, in order |
+| 3.6 | `ADM-grant-not-login`, `ADM-scope`, `ADM-credentials` (new) | A grant is not a login; a command ID's scope; callers' credentials |
+| 3.7 | `UNK-display`, `UNK-harness`, `UNK-provider`, `UNK-client` | An unknown message, by envelope and by sender |
+| 3.8 | `LIM-approvals`, `LIM-in-flight`, `LIM-steers`, `LIM-retries`, `LIM-queries`, `LIM-content`, `LIM-native-pause` | One limit each; the last is the native deadline's clock stopping during an approval |
+| 3.9 | `GATE-order`, `GATE-per-destination`, `GATE-handover`, `GATE-close`, `GATE-close-no-wait`, `GATE-revoke-receipt`, `MODE-change` | One order for each session; the send gate's rules; mode changes |
+| 3.9 | `CLOCK-first` (new), `GATE-query` (new) | Due deadlines and expiries are applied before a step; `provider.query` is outside the gate |
+| 3.10 | `STO-bounded-records`, `STO-reserve`, `STO-release`, `STO-finished`, `STO-step-unit`, `STO-fail-stop`, `STO-receipt` (new) | Bounded records; the reserve formula; giving a reservation back; what can be written about a finished thing; a step is one unit; fail-stop; a receipt is one more record |
+| 3.10 | `ROT-allowed`, `ROT-carried`, `ROT-cap-history`, `ROT-epoch-history`, `ROT-not-carried` | When a rotation is allowed; what is carried; the two histories a test must show; what is not carried |
+| 3.11 | `POL-N-read`, `POL-N-edit-inside`, `POL-N-edit-outside`, `POL-N-shell`, `POL-N-subagent`, `POL-K-read-only`, `POL-K-effectful`, `POL-K-always-asks`, `POL-override` | One line of the policy table each; named-tool overrides |
+| 3.12 | `EV-read`, `EV-subscribe`, `EV-slow-subscriber`, `EV-durable-first`, `EV-closed-lists`, `EV-who-reads`, `EV-server-restart`, `EV-login-expiry`, `EV-needs-owner` | Reading; subscribing; a slow subscriber is dropped; durable before delivered; the closed lists; who may read; the two behaviours a test must show; what needs the owner |
+| 3.12 | `EV-content` (new), `EV-command-id` (new) | What is content; a command's ID on the events its step wrote |
+| 4.3 | `B-two-crashes`, `B-two-asks` | The two budget histories a test must show |
+| 5 | `HOLD-at-risk`, `HOLD-every-proposal`, `HOLD-subagent`, `HOLD-release`, `HOLD-late-result` | The recovery hold's rules |
+
+Two things stay reserved, and no scenario may cite them: `S10`, until the
+boot identity has been checked, and `RELAY`, for relay effects (section
+4.7). `S8-fresh` was reserved in revision 19 and is not any more (section
+3.5); it is cited as `START-kind`.
+
+## 4. What Agent mode honestly promises
+
+Settled by experiment 2 (its report is not public;
+2026-12-02, Claude Code 2.1.272, a non-SDK Rust client, about 42 requests on
+`claude-haiku-5-5`). Labels below are that report's.
+
+**What was observed [run].** Every tool call tested reached the pre-tool hook
+before it took effect, each confirmed by a witness outside Claude Code: shell,
+write, edit, read, a read-only command, an MCP tool, a pre-allowed tool,
+sub-agents at depth one and two, and a background shell. A deny, a hook that
+never answered, a client that disconnected and a killed CLI all ended with the
+tool not running.
+
+**What that is and is not.** It is mediation by cooperation. Claude Code
+decides to call the hook. The kernel cannot see a call that is never reported.
+So the trust statement for version 1 is:
+
+> In Agent mode, Mitzo decides every tool call that the pinned Claude Code
+> version reports through its pre-tool hook, before it runs. It asks the owner
+> first for every shell command and every effectful Mitzo tool, except a
+> Mitzo tool the owner has named on the session's grant (section 3.11),
+> and treats an unanswered or interrupted request as a refusal. Reads, file
+> edits inside the workspace and sub-agent starts are allowed without asking.
+> Claude Code itself decides
+> what to report, so it is part of the trusted base for this promise. The kernel
+> launches it with no ambient settings, plugins or MCP servers other than its
+> own, and with a fixed tool list, which closes the routes that experiment 2
+> found to run code without asking, except the two marked [NV] in section 4.1.
+> Anything Claude Code runs without reporting is limited only by the sandbox,
+> not by approval.
+
+Revision 16's statement said "every known route". An independent review pointed out
+that two of the routes in section 4.1 are marked unverified, so that was more
+than the evidence showed. The admission suite "hostile surroundings" (section
+4.6) is what will show it.
+
+Revision 17's statement also said Mitzo "asks for approval before every tool
+call". An independent review pointed out that section 3.11 allows reads, edits and
+sub-agent starts without asking, so the statement now says what is asked.
+
+This is the same trust Mitzo places in Claude Code today through the SDK. The
+difference is that it is now written down.
+
+The statement above covers Agent and native tools. For the rest (added in
+revision 17, from a review):
+
+- **Mitzo's own tools, in every mode.** The kernel executes them, so their
+  approval is enforced, not cooperative: nothing reaches a provider without a
+  dispatch record (section 3).
+- **Ask.** Everything with an effect asks the owner first: file edits,
+  shell commands and effectful Mitzo tools, except the Mitzo tools the
+  session's grant names (section 3.11). Edits outside the write roots are
+  refused, as in every mode. **Ask runs under the same profile as Agent,
+  so its promise is the same kind as Agent's: it covers what Claude Code
+  reports.** A write that Claude Code made without reporting it would
+  succeed inside the workspace. Revision 18 ran Ask under a read-only
+  profile, where the sandbox refused such a write; the owner decided on
+  2026-12-10 that Ask asks, and an edit he approves has to be able to
+  write. A mode that is read-only by the sandbox would be a separate
+  mode with a relaunch, and is not in version 1.
+- **Auto.** The kernel allows what the table in section 3.11 allows, without
+  asking. Native commands are limited only by the sandbox profile and the
+  relay's policy. Mitzo tools marked "always asks" still ask.
+
+What no mode promises:
+
+- Anything a session can read can be sent to the model provider. The relay
+  limits where requests go, not what is in them (section 4.3).
+- A session can spend the model credential, up to its budget. As the relay
+  is built, that budget starts again with every new relay (sections 4.3
+  and 11.5).
+- A session can push anything it can read to a repository its grant lets it
+  write, and in Auto it is not asked first (section 4.7).
+- A session can use the user's processor time and process table until it is
+  stopped (section 3.8).
+- Every session can see whether a path exists anywhere on the machine, with
+  its size and times: the profile's base allows reading file metadata [src,
+  `(allow file-read-metadata)` in `crates/containment/src/profile.rs` at
+  mitzo-core `2e16bd46`]. A review reports the same for the
+  experiment's profiles.
+- **As the profile is built, two sessions can pass data to each other**
+  through named shared memory and through system notification services,
+  which its base allows. Revision 17 disclosed only the metadata line.
+  Section 4.6 lists every base allowance and what has to happen to each.
+  mitzo-core pull request 13, merged on 2026-12-10 as `4e387b8`, is
+  reported to remove the ones that reach across sessions; the author has
+  not read the change. Until the sibling probes pass, this residual
+  stands.
+- There is no protection from an unsandboxed process of the same user
+  (section 4.2).
+- A tool provider acts with the credentials it holds (section 6).
+
+### 4.1 Launch requirements that follow
+
+Routes found in Claude Code that run code with no hook [run unless marked],
+and what closes each:
+
+| Route | Closed by |
+|---|---|
+| An MCP server's launch command, which runs at start before any prompt | `--strict-mcp-config` with no servers configured. Mitzo's tools travel in-band (section 4.2), so nothing is launched. |
+| Command hooks in settings (they ran at start with no model call) | An empty `--setting-sources`; the kernel supplies the only settings |
+| Plugin hooks. One ran even with empty setting sources. | Never pass a plugin directory or URL. Whether plugins already installed in the account's configuration load is [NV]. Revision 17: each session gets a fresh configuration directory of its own, so the account's plugins are not there to load, and the "hostile surroundings" suite must show it (section 4.6). Not yet run. |
+| `apiKeyHelper` and similar credential helpers | Never set in any settings the kernel loads |
+| `!` shell expansion in slash commands and skills. Checked by Claude Code's own permission engine, not sent to the host. | `--disable-slash-commands`. Whether a command Claude Code accepts would run unasked is [NV]. |
+| Turns the kernel did not start. A background shell finishing started a model turn with no user message. Scheduling tools are in the default tool list. | An explicit `--tools` list without background, scheduling or remote-trigger tools |
+| A shell that outlives a killed CLI. It was still alive one second later. | Containment (experiment 1) |
+| Built-in plugins. Three load even with empty setting sources and no plugin directory [run, 2.1.322, stub, no profile; reported to the revision 20 author, not read by it]. | Not closed. The "hostile surroundings" suite must show what they can run, and the manifest must remove them or account for each (section 4.6). |
+
+Three corrections to contract section 6.4:
+
+- **Do not rely on `hook_on_failure_supported`.** Version 2.1.272 does not send
+  that field, though it failed closed in every test. Version 2.1.322 does send
+  it, as true [codec fixtures, below]. The admission test for a Claude Code
+  version is still the live matrix passing, with that version pinned.
+- **What an interrupt does depends on the version.** On 2.1.272 the Claude
+  Code process exited (code 1) after an interrupt, and the running shell and
+  its background child were gone; experiment 2's own report says it could not
+  tell whether the interrupt or the exit ended them. On 2.1.322 the process
+  does not exit: the turn ends with an error result and the same process
+  takes the next prompt [codec fixtures, below]. Revision 17 built "every
+  cancel stops the session" on the 2.1.272 behaviour. Revision 18 relies on
+  neither (rows T5, T6 and S4).
+- **`--bare` is not usable** with a subscription login, since it reads only an
+  API key.
+
+**Claude Code 2.1.322, from the codec fixtures.** These eight findings come
+from the stream-json codec work in mitzo-core (pull request 11 at `3453c6c`,
+`tests/fixtures.rs`), as reported to the author. The
+author has not read the fixtures. Resume was not exercised there. A
+review of revision 18 read them, and found all eight supported by captured
+transcripts against a stub model, with these limits [per that review]:
+
+- The captures used none of the launch manifest's flags, and a built-in
+  plugin was loaded in every one. Section 4.1's plugin route is still
+  marked unverified; this is evidence that it matters.
+- For (b), the result's text says the tool may have run, but its structured
+  fields say "rejected by the user", the same as a tool that never ran. The
+  adapter must not read those fields to decide whether a tool ran.
+- (c) was seen for a permission request only. A hook still pending at an
+  interrupt, which is this note's normal native proposal, has no capture.
+- ~~Row 1b's example, a permission request after a hook, has no evidence on
+  2.1.322: in the hook capture the tool ran on the hook's decision alone.~~
+  Since observed (revision 20), and it depends on the surroundings, not
+  only on the version. Without the profile, for shell in Claude Code's
+  `default` permission mode, an allow to the hook was followed by a
+  permission request for the same tool-call ID. Under the version 1
+  profile, no permission request followed a hook allow for shell, write
+  or edit. Why they differ is not established. The kernel accepts both,
+  which rows 1 and 1b already do [both runs on 2.1.322 against a stub
+  model, 2026-12-11; reported to the revision 20 author, not read by
+  it]. The codec's hook capture showed the tool running on the hook's
+  decision alone because it ran without the permission prompt tool. The
+  run without the profile showed the in-band route end to end: the
+  gate's ID equals the in-band call's ID, and the result reaches the
+  model.
+- There is no capture of an in-band call, a sub-agent, a resume or a long
+  hold. (An in-band call has since been observed once; see the item
+  above and section 2.)
+
+| # | Observed on 2.1.322 | What it changes here |
+|---|---|---|
+| a | An interrupt does not end the process. The turn ends with an error result, the same process runs the next prompt, and exit 1 happens only when input closes after such a turn. | Rows T5 and T6: a cancel leaves the session open unless the instance fails to answer |
+| b | An interrupted tool's result is an error whose text says it "may have run in part or in full" | Row 16 and the meaning of `interrupted` (section 3.1) |
+| c | A permission request still pending at the interrupt is withdrawn by Claude Code, and its tool result reads as a user rejection | Rows 10 and 20a: a withdrawal, then an expected echo |
+| d | `hook_on_failure_supported: true` is sent in the initialise response | The correction above |
+| e | A failed model request gives a result whose subtype is "success" with the error flag set, after a made-up assistant message | Rows T2 and T3 read the error flag, never the subtype |
+| f | A line that is not JSON on the input ends the process (exit 1) | Section 3.7: the adapter writes only whole, valid lines |
+| g | The initialisation message comes once per turn, not once per process | Rows S2, T10 and T10a |
+| h | A permission-mode request withdrawn by the host straight after sending is still applied and answered as a success | Section 3.9: nothing that has left the send gate can be recalled |
+
+Tools not exercised, so not covered by the statement until they are tested or
+removed from the tool list: notebook edit, web search, scheduling, remote
+triggers, workflow, and others listed in the report. The web fetch hook fired
+but its effect was not witnessed.
+
+**Codex CLI** (revision 20). The same question has its own answers, in
+mitzo-core `docs/harnesses.md` sections 4.2 and 4.8: the app-server over
+stdio only, with no socket, daemon or remote control; a Codex home private
+to the session holding one generated configuration; no MCP server; an
+explicit feature list with everything that can start a turn or run code
+switched off (goals, the message queue, plugins, apps, hooks from any
+source but the manifest, memory, browser and computer use, web search);
+the session's workspace as its own Git root, because Codex loads
+instruction files from the working directory upwards [captured, per that
+design]; and approval policy `untrusted` with Codex's own sandbox off
+(section 4.4). None of it has run under the profile. That design was not
+reviewed when this revision was written, and the revision 20 author has
+not read it: this paragraph is its author's text.
+
+### 4.2 Tools travel on the harness's own channel
+
+From experiment 3 (its report is not public;
+2026-12-02, Mitzo at `65bf095f`, macOS 27.2.1). Labels are that report's.
+
+Contract section 4.2 gave each session a separate tool endpoint
+protected by a per-session secret. **Version 1 has no tool endpoint.** Mitzo's
+tools are carried in-band on the stdio channel the kernel already holds to
+Claude Code (the `mcp_message` control messages). There is no path to name and
+no secret to steal; the session's identity is the pipe the kernel created.
+Mitzo's ordinary Claude chats already work this way [src]. It also removes the
+one hook-free route in section 4.1 that an MCP server launch command creates.
+
+Why not a secret-protected endpoint: between processes of the same Unix user,
+a secret or a file mode isolates nothing. A same-user process can read another
+session's 0600 file, list and signal its processes, and read any process's
+arguments and starting environment [run, outside a sandbox]. Isolation between
+sessions comes only from each agent's sandbox profile. Codex carries tools
+in-band too: the client declares them in its own `thread/start` request
+(`dynamicTools`, in the experimental part of the app-server interface) and
+Codex calls them back as `item/tool/call` on the same pipe [schema; not
+captured]. So a Codex session has no tool endpoint and no MCP server
+either. A dynamic tool call is not preceded by an approval request, so for
+Codex the in-band call is the only report of a Mitzo tool call [captured
+against a stub, per that design]. Revision 19 deferred a session-private
+socket "with the other harnesses", and this revision's first commits kept
+one as a fallback, in case Codex's approval requests could not put every
+native tool call at the gate. The captures settled that they can (section
+4.6), so no such socket is needed and none is specified.
+
+What no profile gives on macOS: protection from an unsandboxed process of the
+same user. That needs a separate Unix user, which needs root to create [NV].
+
+### 4.3 The model connection
+
+Recommended by experiment 3. ~~Not yet proven under a sandbox.~~ Since shown
+to work in a live turn under Seatbelt (section 4.3.2), and built as the
+`mitzo-relay` crate (below). The conditions that remain are in section 6.
+This subsection is the relay's model profile. Section 4.7 adds further
+profiles to the same relay, for `git`, `gh` and `npm`.
+
+- One relay per session, run by the kernel on a loopback port. It is the only
+  network rule in the agent's profile: no proxy, no DNS, no other port.
+- The agent is given the relay's address and a per-session stand-in value in
+  place of the credential. The relay accepts only that value.
+- The relay forwards only the model's message and model-list requests to one
+  fixed provider address, and refuses to act as a general proxy.
+- The real credential stays in the relay's memory, loaded from the Keychain and
+  handed over on a pipe. It is never in arguments or the environment, because
+  same-user processes can read both.
+
+What this does and does not do. With the request policy below, it limits
+**where** a session's requests can go to one provider, and it refuses the
+request features that would make the provider itself reach other places. It
+does not limit **what** goes: anything the agent can read can still reach the
+provider. The relay is also a credential the agent can spend, so it has a
+model list and a budget.
+
+Revision 16 claimed the "one destination" limit on path rules alone. A
+review showed that was wrong: the provider's message endpoint accepts
+provider-run web tools and remote MCP servers named in the request body, so
+any process holding the stand-in could have asked the provider to send data
+to an address of its choosing, with no hook firing.
+
+**The relay's policy.** Normative. The reference is `crates/relay` in
+mitzo-core at `2e16bd46` (merge `9506e8cb`), whose crate documentation states
+each rule and whose tests run against a stub upstream, with no model calls
+[src; CI passed at that commit]. A review of revision 17 read the
+code and found three of the rules below weaker in code than revision 17
+stated; each is corrected in place, and listed in section 11.5. It also
+found that the test behind the Claude Code policy profile is marked ignored,
+so "CI passed" does not cover that profile's content, and that verified TLS
+has no test of a bad certificate. mitzo-core pull request 14 (open at
+`d7ceebb9` on 2026-12-10, not merged) is reported to make
+headers an allowlist in every namespace, remove the free-form widening
+flags, and run the profile and TLS tests. When it merges, the header rule
+and the named-profile rule below hold as built. The budget is not part of
+it. In summary:
+
+- **One relay per session**, bound to `127.0.0.1` on a port the system picks.
+  The agent presents the session's stand-in; the comparison takes constant
+  time. The stand-in is treated as readable by other processes of the same
+  user. It is protected by the network rule that stops a sibling reaching
+  this relay, not by secrecy.
+- **The credential is enrolled with its kind stated**, over a pipe, never in
+  arguments or the environment. The relay never guesses the kind from the
+  token's text. **A kind names the account, and the kind alone fixes how
+  the credential is presented to the provider** (revision 20; decision
+  V16):
+
+  | Kind | Account | Presented as | Expiry |
+  |---|---|---|---|
+  | `anthropic-api-key` | An Anthropic API key | `x-api-key` | None |
+  | `anthropic-oauth` | A Claude subscription, as a long-lived token enrolled explicitly | `authorization: Bearer`, with the provider's OAuth beta flag | Must be declared |
+  | `openai-api-key` | An OpenAI API key | `authorization: Bearer` | None |
+  | `chatgpt-oauth` | A ChatGPT subscription, as the access token of a Codex login. **Conditional:** one route works offline at stated costs, one fails, and the supported one needs a live run (section 9). | `authorization: Bearer`, with an account-ID header whose value is declared at enrolment | Must be declared |
+
+  A credential record is a label, a kind, the secret, an expiry where the
+  kind has one, and declared non-secret metadata where the kind needs it.
+  Nothing is ever parsed out of the secret. A kind that expires is refused
+  at enrolment without its expiry. An expiry is checked before every
+  forward, and before the relay asks the kernel, so that no count is spent:
+  an expired credential is refused with no call to the provider, and the
+  relay tells the kernel the first time it does so in a launch (row B3).
+  Once is enough: a model credential is fixed for its relay's life, so
+  from that moment every request of that launch is refused, until the
+  instance is restarted.
+  **Version 1 does no token refresh, for any kind**, and nothing on the
+  session's side of the relay ever holds a credential that could be
+  refreshed. If a kind is ever admitted whose token is shorter than a
+  session, renewing it belongs to the **custodian** that hands credentials
+  to relays, never to the relay or the harness. Version 1 builds no such
+  renewal, so Anthropic models through Google Vertex, whose tokens last
+  about an hour, are deferred. As built: the first three kinds are in
+  mitzo-core pull request 37, open when this was written; `chatgpt-oauth`
+  is not built.
+- **How a credential is presented is a function of its kind and the route,
+  and of nothing else.** The session's network work adds one kind that is
+  not a model account: `github-app-token`, a GitHub App installation token
+  the kernel mints for a session (section 4.7). It is presented one way to
+  the Git host and another to the API host, is accepted only by the relay's
+  network profiles, and no model kind is accepted there. It is **derived,
+  not enrolled**: the credential the owner enrols is the App itself, which
+  the custodian holds and no relay ever receives.
+- **One re-enrolment frame, for every kind.** The host may send a running
+  relay a new value of the same kind, with its expiry and the same
+  metadata keys; it is used for new requests only, and requests already
+  in flight finish on the old value. Each kind says whether it may be
+  re-enrolled in place. In version 1 only `github-app-token` may; every
+  model kind is fixed for its relay's life, so "no token refresh" for
+  model credentials stands. A re-enrolment of another kind, or without an
+  expiry, is refused and the old value stays until it expires. The relay
+  reports each accepted re-enrolment to the kernel, with no secret; that
+  report is an acknowledgement to the host that sent the frame, and the
+  kernel writes no record for it. For
+  every kind: the relay never mints or renews anything, and nothing on the
+  session's side holds anything that could. This settles what section
+  4.7's experiment E1 found against revision 19's "a credential is fixed
+  for a relay's life".
+- **The enrolment frame, second version.** The stand-in once, then one
+  block for each profile the relay serves (`model`, `github`, later
+  `npm`): the kind, the expiry, declared metadata, the value. A profile
+  takes at most one block and only a kind its compatibility table lists.
+  First-version frames stay readable.
+- **The custodian.** Whatever holds the owner's enrolled credentials
+  outside every session, and hands one to the host of a relay when asked:
+  on macOS the Keychain, read by the kernel or by a signed helper. The
+  host passes what it is given to the relay's pipe, changes nothing, and
+  writes the secret nowhere. How a host asks the custodian (the
+  enrolment interface) is proposed in mitzo-core's orchestration and
+  harness documents and is not specified in this note; it is open
+  (section 13).
+- **One fixed provider, over verified TLS.** A relay's **provider** is the
+  model API it speaks, chosen at start with its base URL. It fixes the
+  routes, the body rules and the credential kinds accepted. `anthropic`:
+  create a message, count tokens, list models, read one model.
+  `openai-responses`, which Codex speaks: create a response and the model
+  reads, with a default-deny body policy of its own, recorded from what
+  the pinned Codex sends; it is not built. `openai-chat` exists for a
+  caller that is not a harness, which the orchestration proposal in
+  mitzo-core describes: Chat Completions, an API key as a bearer token,
+  and the organisation and project headers refused. A relay will not
+  start with a credential kind its provider does not accept. **The base
+  URL is a start setting**, supplied with the credential by the custodian
+  and never by the session; it must be `https` with no user information,
+  and it is covered by the launch record's digest. No list of provider
+  addresses is compiled in, because an account may sit behind a private
+  gateway. Everything else is
+  refused. The relay is not a proxy. Redirects are not followed. One request
+  from the agent causes at most one request to the provider.
+- **Headers.** Authentication, cookie, forwarding and hop-by-hop headers from
+  the agent are removed. Beta flags must be on the session's list. Other
+  headers whose names begin `anthropic-` are refused unless enabled, which
+  refuses the ones that change where a request runs and who pays. A header
+  with any other name is forwarded; revision 17 said all were refused.
+- **The request body is checked, default deny, by type and not by a list of
+  known bad names.** The model must be on the session's list. Only listed
+  top-level fields pass, which refuses remote MCP servers, provider
+  containers and any field added later. Only tools the client runs pass;
+  provider-run tools and MCP tool sets are refused unless the session enables
+  that exact type. Content blocks and sources are allowlisted, which refuses
+  sources the provider would fetch by URL.
+- **Duplicate JSON keys are refused, at any depth.** The relay forwards the
+  original bytes, so the copy it checked must be the only copy the provider
+  can read.
+- **A session's policy is widened only by a named profile** recorded from
+  what one harness version actually sends (`claude-code-2.1.322`;
+  `codex-0.171.0` when recorded). A harness upgrade that sends something
+  new is refused until a new profile is recorded. This is a rule for the kernel, not yet a property of the
+  relay: the relay program also accepts free-form flags that widen each
+  list. The launch manifest never uses them (section 4.6).
+- **A request budget for the session, and a daily cap for the whole
+  installation if the owner sets one** (decision V10; the cap's meaning
+  decided by the owner on 2026-12-10). Both count **requests run**.
+  - **The relay asks before each forward.** It forwards a request only
+    when the kernel has said yes, and afterwards reports what happened.
+    The kernel says no when the session's budget is spent, when the
+    day's cap is reached, when the session's send gate is closed, or when
+    it cannot record. A no reaches the caller as a refusal that tells it
+    not to retry. The round trip is one local message for each model
+    request, which itself takes seconds.
+  - **Every forwarded route asks and counts one** (revision 20): a
+    token count and a model read as well as a message. A request the
+    relay refuses by its own policy is not asked about and not counted.
+  - **A kernel that does not answer.** The relay waits for the answer up
+    to a configured bound (section 3.8; thirty seconds by default) and
+    then refuses the request as unanswered. If a yes arrives after that,
+    the relay reports that it did not forward. The kernel had already
+    counted that yes, so the count runs ahead and never behind.
+  - **The relay records nothing, and leaves "once" to the kernel.**
+    "Once for each reason in a turn" is the kernel's rule: it decides by
+    whether a turn is running when the ask or the report arrives. The
+    one thing the relay sends only once is its own expiry notice, once
+    in a launch, and row B3 records that reason once in a launch to
+    match.
+  - **The kernel counts in memory and writes the count every N
+    requests**, for the session and for the day. After a crash a count
+    resumes at its last written value plus N, **and that resumed value is
+    written before any request is answered yes** (step R1). Without that
+    write, a second crash before the next written count would resume at
+    the same value again, and the requests run in between would be
+    spent twice. So a count can run ahead of what was really run, by at
+    most N for each start, and never behind.
+  - **A yes and its count are one step.** Asks are taken one at a time,
+    in the session's order for its budget and in the installation's
+    order for the day, and the count moves in the same step as the yes.
+    Two asks can never spend the same remaining request.
+  - **There is no cap until the owner sets one.** The owner sets it,
+    changes it or removes it at any time, by a command, and the change
+    applies to the next request.
+  - **The accounting day only moves forward.** It is a calendar day in
+    the installation's configured time zone. The kernel records a new day
+    at the first relay request after its clock shows a later date than
+    the one recorded (row B4). A day with no requests writes nothing. A
+    clock set back starts no new day and gives no new allowance.
+  - **Every budget record names its unit.** In version 1 the unit is
+    `requests`. Tokens and money come later, and the report after each
+    forward is where they will be counted, because a cost is known only
+    once the response is.
+
+  | # | Trigger | Guard | Durable write | Then |
+  |---|---|---|---|---|
+  | B1 | The relay asks to forward a request | Step R1 has written the resumed counts in this epoch; the session is `open` and its gate is open; the session's budget has room; the day's count is under the cap, if one is set; a count record can be paid for if one is due | `budget.count {session, day, unit}` when a count reaches a multiple of N; otherwise none. The count moves in this step. | Answer yes |
+  | B2 | The relay asks, and row B1's guard fails | — | `budget.refused {reason}`, once for each reason in a turn, and outside a turn once for each reason in a launch | Answer no, with the reason: `session_budget`, `daily_cap`, `gate_closed` or `capacity` |
+  | B3 | The relay reports what became of a forwarded request, or that it refused one itself because the credential had expired | — | `relay.upstream_refused {reason}`, once for each reason in a turn, and outside a turn once for each reason in a launch; otherwise none. The reasons are a closed list: `credential_refused` (the upstream answered that the credential is not valid; HTTP 401), `permission_refused` (valid, and not allowed this; HTTP 403), `limit_reached` (the account's usage limit, with the time it resets when the upstream gives one; which response means it is recorded in each request profile and is not verified), and `credential_expired` (the relay's own expiry check; nothing was sent, and the record keeps this name so that every credential failure is one kind of event). `credential_expired` is recorded once in a launch, whatever turns follow: the credential is fixed for the relay's life, so it stays expired until the instance is restarted, and what needs the owner is found from that one record and the absence of a later launch. Any other upstream failure, a 5xx or a short rate limit included, writes nothing. | — |
+  | B4 | A relay asks (row B1) and the kernel's clock shows a later date than the accounting day | The day's record can be paid for (section 3.10); if not, row B2 answers no with `capacity` | `budget.day {date}`, with the day before's last count, in the same step as row B1 | The day's count starts at zero, and row B1 goes on |
+  | B5 | The owner sets, changes or removes the cap, or changes a session's budget (section 3.6) | — | `budget.cap {value or none, unit}`, or `budget.session {session, value, unit}` | In force for the next request |
+
+  **Two histories a test must show.** Two crashes in a row, each before
+  the next written count: the count after the second start is higher
+  than after the first, and the cap is never passed by more than N for
+  each start. And two asks at once with one request left: one yes.
+
+  Many sessions that are each inside their own budget are unbounded
+  together without the cap, which matters once work runs unattended.
+  **Every session has a budget, and it is always a number.** The open's
+  configuration sets it, `session.opening` for instance 1 records it with
+  the rest of that configuration, and row B5 records each change. Only
+  the cap can be "none": there is no unlimited session in version 1. A
+  session's budget is state, not content, so a service reads it, from
+  those two events, for the sessions it serves and for no others
+  (section 3.12).
+  **A budget belongs to one session, and the daily cap is the only bound
+  across sessions.** There is no budget for a group of sessions, and the
+  kernel's counts come only from its own steps: none is ever set from a
+  file or from what a client reports.
+  **How this got here.** Revision 18 charged a lease to the day it was
+  granted and let it be spent later. Revision 19 first gave each lease a
+  day and one settlement. A last review pass showed that asking before
+  each forward does the same job with no leases, settlements or refunds,
+  bounds the overshoot at N in total, and lets the log say why a request
+  was refused. As built, the relay counts in memory for one process and
+  can neither ask nor report, so the budget starts again with every
+  relay; revision 17 called that "per session", which it is not. The
+  relay needs a two-way channel to the kernel for this, and section 4.7
+  needs the same channel for tokens. That channel is mitzo-core pull
+  request 33, open when revision 20 was written.
+- **Bounds** on sizes, times and concurrent connections. Closing a connection
+  drains unread request data for at most one second in total.
+- **The access log holds no secrets:** no header value, query, body,
+  credential or stand-in.
+- **Lifecycle.** A relay run as its own process exits when its control pipe
+  closes, so it cannot outlive the kernel that started it. When a session
+  stops, its relay stops answering before containment runs (rows S3 and S4),
+  and keeps its port bound until the session is quiesced, so that the port
+  cannot pass to another session while an old process could still reach it.
+  Across a kernel restart the kernel itself holds the port (section 3.5).
+  As built, the relay releases its port when it stops (section
+  11.5). When a relay is its own process, the kernel records its process
+  identity, and step R1 ends any relay of an earlier epoch.
+
+**When the relay refuses.** The harness sees an API error, in its
+provider's own error shape, and the turn ends
+as the harness reports it, normally `failed`. The session stays open. The
+credential is fixed for a relay's life, and the profile names
+the relay's port, so an expired credential is fixed by the owner restarting
+the instance: the session stops and reopens with a new relay (the restart
+command in section 3.5, rows S4 and S8). A spent session budget is fixed by
+the owner raising it; the relay's next request then gets a yes. Revision 17 named the fix and gave no command for it.
+This
+follows from how the crate is built; a long session that crosses expiry or
+its budget has not been run (section 9).
+
+Open, from the report:
+
+- ~~**The sandboxed run has not happened.**~~ Done: the owner's terminal runs
+  on 2026-12-02 and 2026-12-05 enforced the profiles (sections 4.3.1 and
+  4.3.2).
+- ~~Whether Claude Code works when given only a relay address and a stand-in
+  value~~: it does (section 4.3.2, live turn 2026-12-07). Still open: what
+  happens to its non-model requests over a longer session. The single-turn
+  run disabled non-essential traffic, telemetry and auto-update.
+- A subscription login refreshes its own token inside the sandbox today.
+  Under a relay that has to move, to a long-lived token or to the relay.
+  Settled for version 1 by the relay crate, and for every account kind: no
+  refresh. A token is enrolled explicitly with its expiry, and the relay
+  fails closed when it expires. For the Claude subscription that is a
+  long-lived token. For the ChatGPT subscription the token's life is not
+  verified; if it is days, the owner signs in again every few days
+  (section 9).
+
+### 4.3.1 and 4.3.2 The terminal runs, and the live relay turn
+
+*Omitted from the public copy: the record of experiment 3's terminal runs
+and of the live relay turn, in date order. What they established is stated
+in section 4.3 above and in sections 4.6 and 6.*
+
+### 4.4 Containment: what "quiesced" rests on
+
+From experiment 1 (its report is not public;
+2026-12-02, macOS 27.2.1). Labels are that report's. **The recommendation was
+conditional on one run from the owner's terminal. The first two terminal runs did
+not confirm it; the third, on 2026-12-05, passed every condition**.
+
+**Where this stands in revision 17.** This section is the record of how the
+mechanism was found, in date order, and parts of it were overtaken by later
+parts. The current, normative statement is **section 4.4.1**: the algorithm,
+its reference implementation in mitzo-core, and what was run. Where this
+section and 4.4.1 differ, 4.4.1 governs.
+
+**A harness's own sandbox is switched off** (revision 20; from the
+harness-and-accounts design in mitzo-core). Codex CLI sandboxes each
+command itself. Under the kernel's profile that fails: the nested
+`sandbox-exec` is refused (`sandbox_apply: Operation not permitted`, exit
+71) and the refusal is returned to the model as the tool's output
+[captured, 0.171.0, per that design]. So a Codex manifest runs Codex with
+its sandbox off and the kernel's containment is the only sandbox, as for
+Claude Code. Its approval requests still arrive with the sandbox off
+[captured, per that design]. The containment rows must be run with Codex
+as the program, because what Codex's sandbox used to ask about (the
+network, writes outside the workspace) is now refused only by the profile.
+
+*Omitted from the public copy: the record of experiment 1 and of its three
+terminal runs, in date order. Its outcome is the algorithm in section 4.4.1.*
+
+Conditions from the report that become requirements [src]:
+
+- The kernel runs the positive control as a start-up self-test, and refuses
+  local sessions if it fails, because the check call and `sandbox-exec` are
+  private or deprecated and could change with any macOS update.
+- Marker files and the kernel's records sit outside every session's writable
+  roots.
+- Applying the profile inside the gate, rather than passing it on a command
+  line, is recommended and ~~**not verified**~~ now run: the crate's
+  self-test passes both ways on CI (section 4.4.1).
+- ~~The fallback, if a macOS update breaks the self-test, is a privileged
+  helper running each session under its own Unix user, which needs root.~~
+  Revision 17, following an independent review: if the self-test fails, the kernel
+  refuses local sessions, and **there is no automatic fallback**. A
+  privileged helper that runs each session under its own Unix user is a
+  possible later design. It needs root and a decision of its own.
+
+### 4.4.1 The containment algorithm
+
+New in revision 17, and normative. Revision 16 called containment "closed" on
+the strength of the third terminal run. Two reviews disagreed, and both were
+right about the experiment's prototype:
+
+- One review: the run supports the mechanism for the escapes listed, on one Mac.
+  It does not show that "stop, kill, scan" is safe against processes forking
+  and exiting during the scan, an incomplete process list, or every
+  identity race. No algorithm was stated.
+- The other, from the experiment's source: the prototype listed processes, then
+  inspected each, then checked membership. A process that forks and exits
+  between the listing and its check is dead when checked, and its child was
+  never listed, so the scan could return "none" while the session ran. It
+  also tested membership only on processes it could inspect: 625 of 859 in
+  the raw output.
+
+The algorithm below is what version 1 requires. Its reference implementation
+is the `mitzo-containment` crate, `crates/containment` in mitzo-core at
+`2e16bd46` (merge `ab293acd`), and this text follows that crate's
+documentation (`src/lib.rs`) [src]. If the two are found to differ, that is a
+defect to resolve before a release, not something either side wins by
+default.
+
+**Membership.** Each session runs under its own Seatbelt profile. The profile
+names a marker pair: two random files that exist, are read-only, and sit
+together in a directory of their own under the kernel's marker root, outside
+every session's roots. The profile allows reading one and denies reading the
+other. A process is a **member** when the (private) check call says it is
+sandboxed, may read the allow marker, and may not read the deny marker. Only
+a profile naming both exact paths answers that way. A process cannot remove
+its profile, and everything it starts inherits it.
+
+Two facts about the check call shape the rest. It answers "deny" for a path
+that does not exist. And for a process ID with no process, it answers like a
+sandboxed non-member. Therefore:
+
+- Both markers are verified before and after every scan: each exists, is a
+  regular read-only file, and has the device and inode recorded at launch. A
+  failed verification means **membership unknown**, never "no members".
+- Every check on a process is bracketed by reads of its identity, and counts
+  only when the same process instance answered both.
+
+**Launch: the gated launch is the only sequence.** Each step runs only after
+the one before. Each durable record is flushed before the next step. "Crash"
+means the kernel dies right after the step.
+
+| # | Step | Durable record | If the step fails | If the kernel crashes after it |
+|---|---|---|---|---|
+| 1 | Create the marker pair | The marker files | Launch refused; nothing exists | An orphan marker directory. Recovery removes it; nothing was spawned. |
+| 2 | Record the **intent**: marker paths and identities | `Intent` | Launch refused. The markers are kept: with no intent recorded, recovery removes them as an orphan. | Recovery finds "intent only", scans, finds nothing, records quiesced |
+| 3 | Spawn the trusted gate inside the profile | — | Session ended, outcome recorded | The gate's pipe from the kernel closes, and it exits without running anything. Recovery ends anything visible. |
+| 4 | The gate reports **ready**: the profile is applied | — | A rejected profile, an early exit or a timeout: session ended | As step 3 |
+| 5 | **Confirm** the gate is a member: it is the kernel's child, and its token, identity, check and token again all agree | — | Not a member, or cannot be identified: session ended | As step 3 |
+| 6 | Record the **registration**: process ID, its version, its unique ID | `Registered` | Session ended | Recovery finds "registered"; as step 3 |
+| 7 | **Release**: the kernel tells the gate to go; the gate runs the program and reports whether that worked | `Released` | The program failed to start, or the release could not be recorded: session ended | Recovery finds "released" and ends the session by membership |
+
+Untrusted code runs only after step 7, so only after membership was confirmed
+and recorded. The kernel must itself run outside any sandbox, because a
+sandboxed process cannot apply a profile. The marker root and the kernel's
+records sit outside every session's read and write roots. The gate binary
+sits outside every write root, and the session can read and run it: it has
+to, because the gate is started under the session's own profile. Revision 17
+said the gate was outside every read root as well, which was wrong.
+
+**Ending a session.**
+
+1. **Census.** Verify the markers. Take one snapshot of every process ID.
+   For each: read its identity, check membership, read its identity again.
+   A listed process is **unsettled** if it vanished, changed identity, failed
+   the check or could not be inspected, or if it is a zombie that the
+   previous scan had not already seen as a zombie (it may have exited after
+   the snapshot, having forked). Verify the markers again.
+2. **Freeze.** For every member not already frozen: get its audit token;
+   confirm identity and membership on that same instance; send the stop
+   signal through the token; wait until it shows as stopped. Then repeat the
+   census. The freeze **closes** when one census has nothing unsettled and
+   every member it lists was frozen and stopped before that census began. At
+   that snapshot no member could run, so none can have been created since.
+3. **Kill** every frozen member through its audit token. A token cannot
+   reach a later process that reused the process ID.
+4. **Confirm.** Repeat the census until it is clean (next paragraph) for the
+   required number of scans in a row. A member that was never frozen sends
+   the algorithm back to the freeze, a bounded number of times.
+5. **Escalation.** If steps 2 to 4 run out of time, or the freeze keeps
+   failing to close, every member is killed through its audit token the
+   moment it is listed, for a bounded time. If that empties the session,
+   step 4's clean scans are still required.
+
+**The clean-scan condition.** `session.quiesced` is recorded only when the
+required number of consecutive scans each verified both markers before and
+after, listed the processes in one snapshot, found no member, and had nothing
+unsettled. Why that is enough: only a member can create a member, so if no
+member existed at the snapshot, none can exist after it. The freeze exists to
+reach that state, not to prove it. A process that forks and exits between
+the snapshot and its check cannot produce a clean scan: it was listed and
+then vanished, which is unsettled.
+
+**Processes that cannot be inspected, and failed listings, never count as
+absent.** A failed or possibly cut-short listing is retried until the
+deadline. A process of the kernel's own user that cannot be inspected or
+checked makes the scan unclean. Processes of other users refuse inspection,
+and a typical Mac has a couple of hundred. Members run as the kernel's user
+and cannot become another, **provided** the profile denies running setuid
+and setgid programs. The kernel must make it so before every launch (section
+4.6): the crate applies that deny only when the caller asks for it, and its
+launch does not (section 11.5). The row that tests it asks for it. So such a
+process is a non-member unless the membership check itself says it is a
+member, in which case it cannot be signalled and the scan is unclean.
+
+One case does count as absent, and revision 17 did not say so: a process of
+another user whose membership check itself fails is counted and the scan
+stays clean. "Another user" is inferred from the permission error alone;
+no user ID is read. CI saw none of these.
+
+**Outcomes and bounds.** The result is `quiesced`, with the scans taken and
+the members killed, or `unavailable`, with a reason: a marker fault, a
+deadline passed in a named phase with the last obstacle, or members that kept
+appearing after the kill. Frozen members are killed before returning. The
+defaults are 10 seconds for steps 2 to 4, 250 ms to see one process stop,
+5 ms between scans, 16 returns to the freeze, 2 clean scans in a row, and 10
+seconds for escalation [src, `EndPolicy::default`]. The confirm after
+escalation has its own bound of up to 5 seconds, so the worst case is about
+25 seconds. "In a row" has one exception in the code: in the first stage a
+failed listing between two clean scans does not reset the count; each clean
+scan is still valid by itself. An `unavailable` session
+keeps its markers, and recovery tries again. **`unavailable` is not a safe
+resting state** when members may still be running: the kernel must tell the
+owner, naming the session and its marker directory, so that a person can act
+(row S6).
+
+**Recovery.** After a restart, holding the lock, before any launch: end every
+session that has a durable intent and no recorded quiescence, by membership,
+whichever step it had reached (intent only, registered, released, earlier
+found unavailable, or records that contradict each other but still name a
+marker pair). Remove marker directories that no intent names. A session
+whose marker record cannot be used stays unavailable. This is step R1.
+
+**Start-up self-test.** At every kernel start, with real gated sessions: the
+kernel is not sandboxed; a profile the sandbox rejects starts nothing and
+leaves nothing; a gated session is recognised, with exactly its two
+processes; with a decoy session running, each pair matches only its own
+processes and an unused pair matches none; a pair with a missing marker
+reports membership unknown; ending the session quiesces it while the decoy
+survives. The kernel refuses local sessions unless all of it passes. That
+refusal is the kernel's duty: the crate's launch checks neither the
+self-test nor the lock.
+
+**Assumptions, stated and not proven.**
+
+Both reviews of revision 17 found this list too short. The clean-scan
+argument holds only if all of these do:
+
+- One call that lists all processes returns a consistent snapshot. Two
+  clean scans do not prove that.
+- No launch can add a member after the stop begins. The kernel closes the
+  session to new launches before it calls containment (row S4).
+- Membership survives everything a member is allowed to do. A process
+  cannot shed its profile, and every program it runs inherits it.
+- A member cannot gain another user's identity (the setuid rule above).
+- Nothing the profile allows can hand work to a process outside the
+  session. The base allowances of section 4.6 have not all been probed for
+  that.
+- A process ID is not reused within one scan's few milliseconds. This could
+  be detected, by treating a listed process that started after the snapshot
+  as unsettled; the crate reads no start time.
+- The private check call and the deprecated sandbox interfaces keep the
+  behaviour the self-test checks. The self-test checks some behaviours, not
+  all.
+
+**Fixes since merged.** mitzo-core pull request 13 (merged on 2026-12-10
+as `4e387b8`) is reported to change four things in
+this section: an uninspectable process is excused only if its real user ID
+shows it belongs to another user; a failed listing resets the count of
+clean scans; reuse of a process ID is detected from start times; and the
+setuid deny and the protected records become mandatory in launch. This
+section describes the code at `2e16bd46`. From `4e387b8` on, the four
+differences it fixes should no longer apply. The author saw the merge in
+the history of `main` at `d5de85f` and has not read the change.
+
+**The freeze is not what proves anything.** Revision 17 said that at the
+freeze's snapshot "no member could run". The profile's own
+`(allow signal (target same-sandbox))` lets a running member continue a
+frozen one, and so could an unsandboxed process of the same user (section
+4.2). Only the clean scans carry the guarantee. No false quiet follows from
+this; the freeze just closes less often than it might.
+
+**If an assumption is false and nothing notices, the result can be a false
+`quiesced`, not `unavailable`.** `unavailable` is what happens when the
+algorithm sees that it cannot prove quiescence. It cannot see a broken
+assumption.
+
+**A busy machine can make a healthy session `unavailable`.** Any process on
+the Mac that exits between the snapshot and its check makes that scan
+unclean.
+
+**What was run** [run, GitHub Actions run 48175676734, job
+`Rust (macos-latest)`, on mitzo-core `main` at `2e16bd46`, 2026-12-08; log
+read by the author and by both reviewers of revision 17]. The runner was
+macOS 26.7.2, build 25G332 [per a review]; the experiments ran on
+the owner's Mac, macOS 27.2.1. The log ends "seatbelt tests: all 24 passed",
+and a review checked every number below against it. The rows
+apply real per-session profiles from an unsandboxed process, with no model
+calls and no root. After each row, a sweep by run tag, not by membership,
+checked that nothing was left.
+
+| Rows | Result in that run |
+|---|---|
+| The self-test, with the profile applied by `sandbox-exec` and inside the gate (2) | Both pass |
+| Escapes: plain, double fork, `setsid`, `env -i`, responsibility disclaim (5) | Each quiesced in 4 scans, 2 members killed |
+| Escape: `nohup` (1) | `nohup` itself is refused under the profile: exit 127, "can't detach from console: Inappropriate ioctl for device". Its payload never ran. A close control, `nohup true` unsandboxed with piped output, exits 0, which points at the profile. A process ignoring the hang-up signal, in the same row, was contained. |
+| A member tries to delete its allow marker | Refused; markers intact |
+| Handing a job to launchd | Refused |
+| Running a setuid program | Refused (`/usr/bin/at`: operation not permitted) |
+| Signalling a process in another session | Refused; the other session survived. This is one terminate signal to one process. Signals to a group, and stop and continue signals, are not measured. |
+| Network | The relay port was reached; another loopback port was refused |
+| Fork bomb, bounded at 2^7 processes | 128 processes before the end; quiesced in 12 scans, 79 members killed. The other 49 died of something else, and the test does not say what. A review suggests the system's signals to a stopped, orphaned process group; if so, that is another exception to the assumption that nothing outside continues or ends a member. Not verified. |
+| Churn, with children that detach | Quiesced, 26 members killed |
+| Fork-and-exit chain | The first stage ran to its 10-second deadline (10.07 s); that the freeze never closed is inferred, since the log does not print the phase. Escalation then emptied the session in 7 scans and 11.6 ms, and the clean scans followed. Nothing tagged was alive at once or 5 seconds later. A delayed quiescence, and a true one. |
+| The kernel's own marker is replaced | `unavailable`, reason "marker replaced". Never "no members". |
+| The kernel crashes after each of the 7 launch steps, then recovers (7) | All recovered. Untrusted code had run only in the last case, after release. The first case left an orphan marker directory, which was removed. |
+
+Notes on the evidence:
+
+- **The fork chain** is the case a review predicted would produce a
+  false quiet. It produced a slow, true one. The test would also have passed
+  on a bounded `unavailable`. The escalation is reported as
+  taking 6 to 12 ms across runs; the author read one run. `unavailable` is
+  what is left when escalation also fails or a marker is at fault.
+- **`nohup` is a usability limit, not a containment gap.** Commands that use
+  it fail inside a session. Experiment 1's "nohup" escape was ended under
+  that experiment's profile, which had no process-information deny; both
+  results are true of their profiles. The sandbox log shows four denials for
+  `nohup`, one of them `process-info-pidinfo` from the version 1 rule. Which
+  one causes the failure has not been isolated.
+- **Recovery defects.** The automated review of the crate's
+  pull request is reported to have found four, all fixed before the merge: a reused session ID,
+  journal rollback, exposure of protected paths, and a lifecycle that was
+  inconsistent and then quiesced. The author did not read those threads.
+- The crate's unit tests run the same algorithm against a simulated process
+  table, on any platform: churn, forks in flight, reuse of a process ID, the
+  fork chain, failed listings and checks, members that cannot be inspected or
+  stopped, and marker tamper [src, pull request 2's description; CI passed].
+
+**What this is.** The algorithm is specified. A reference implementation
+passes the rows above on GitHub's macOS runner. An adversarial chain delayed
+quiescence and did not fake it. A review of revision 17 read the
+code and confirmed that `quiesced` is returned from two places only, both
+after the required clean scans, and that recovery, failed launches and the
+self-test all go through the same path. **It is not a proof.** It rests on
+the assumptions above, on private interfaces, and on runs on one runner
+image and one Mac, of different macOS versions. When the algorithm sees that
+the proof cannot be made, the outcome is `unavailable`, and that is by
+design.
+
+### 4.5 Stated direction: a separate sandbox backend
+
+*Omitted from the public copy: the stated direction and the record of
+experiments 4 and 5. Decision V4 in section 8 records the outcome: version 1
+uses the local macOS sandbox.*
+
+### 4.6 The launch manifest and admission conditions
+
+New in revision 17, corrected in revision 18. Whether one session can read
+another's data depends on the whole composition, not on four rules added to
+an assumed profile. So version 1 names the composition and tests it as one
+thing. Both reviews of revision 17 found that its description of the profile
+did not match the profile builder, and that it disclosed one of several base
+allowances that reach across sessions. Those are corrected here, and the
+differences that are defects in the code are listed in section 11.5.
+
+**The launch manifest** is a versioned document with a digest.
+`session.opening` records that digest (rows S1 and S8), and a release is to
+be tied to it (section 7). It fixes, completely:
+
+- **The harness:** `harness {kind, version, digest}`, and the
+  **capabilities** this manifest relies on, from a closed list: `steer`,
+  `native_resume`, `resume_across_accounts`, `sub_agents`,
+  `in_band_tools`, `reports_usage`, `reports_compaction`,
+  `interrupt_stops_tools` (row T4), and its gate
+  routes (`hook`, `permission`). The kernel refuses a command that needs a
+  capability the session's manifest declares off (`unsupported`, section
+  3.5). An installation can hold more than one admitted manifest, at most
+  one for each harness kind. Revision 19 had one kind, Claude Code.
+- **Arguments:** the flags of section 4.1, in full, and the harness's own
+  permission setting (Claude Code's permission mode; Codex's approval
+  policy and sandbox setting), which never changes (section 3.9).
+- **Timeouts:** every timer of the harness's own that covers a request the
+  kernel may hold is set above the longest the kernel can hold it. The
+  harness's timeout for a Mitzo tool call is above the approval expiry
+  plus the provider deadline: the in-band call stays open while the owner
+  is asked and then while the provider works, and the harness must not
+  give up on a call the kernel still counts as in flight (section 5). Its
+  timeout for a held hook or permission request is above the approval
+  expiry. Where a harness timer cannot be set that high, the approval
+  expiry is set below it instead. Revision 19 set only the tool timeout,
+  and only against the provider deadline. Which timers the pinned
+  versions have, and whether each can be set, is not verified (section
+  9).
+- **Session instructions:** the standing instructions a session starts
+  with are a launch parameter. The manifest says how they are delivered,
+  and `session.opening` records their digest. Version 1 loads no project
+  settings (section 4.1), so nothing else brings them in. What they say
+  is the application's affair.
+- **Environment:** built from nothing, never inherited. `TMPDIR` and
+  `CLAUDE_CODE_TMPDIR` point at the session's own temporary directory. The
+  model address is the session's relay and the key is the stand-in value,
+  delivered however the harness takes them: two environment variables for
+  Claude Code, a provider entry in the generated configuration and one
+  environment variable for Codex. The launch never tells the harness
+  which account kind is behind the relay.
+- **Configuration and saved state:** a configuration directory private to the
+  session. Nothing in the account's own configuration is readable. Caches and
+  the harness's saved state belong to one session: they persist across that
+  session's instances, so that it can resume, and no other session can read
+  or write them.
+- **Descriptors:** exactly the pipes the kernel created. Every other
+  descriptor is closed before the gate runs the program.
+- **Tools:** an explicit list, with each tool's class and marks (section
+  3.11). By function, version 1's list is: read, write, edit, foreground
+  shell, starting a sub-agent, and Mitzo's in-band tools, which include a
+  read-only search (decision V8). It has no
+  background shell, scheduling, remote trigger, notebook, web or workflow
+  tools. The list is by function. The manifest maps each function to the
+  harness's native name or names: Claude Code names its sub-agent tool
+  differently in its init message and in the model's tool list [run,
+  2.1.322, as reported]. The exact names are fixed when the mediation
+  matrix below is run on the pinned version. Codex has no read tool of
+  its own and reads through its shell, so every native Codex call is
+  effectful, and in Ask and Agent every read by Codex asks. The owner
+  accepted that on 2026-12-11 (section 13.1, D7): the kernel does not
+  parse commands to find the harmless ones. **A tool whose result can be larger than the result
+  bound must offer a way to read a range**, because the kernel cuts a result
+  at the bound and keeps only a digest of the rest (section 3.10).
+- **The profile, as its complete text.** The manifest holds the profile as
+  a **template**, with the template's digest, and a list of its
+  **parameters**, each with the rule its value must obey: the marker
+  pair's two paths (under the kernel's own state directory, named for the
+  session and the launch); the session's executable, read and write roots
+  (from the grant, resolved); and the relay's port (one loopback port,
+  outside the quarantine of section 3.5; a session with network profiles
+  has a second, the proxy port of section 4.7, and every rule this note
+  gives for "the relay's port" holds for both). Nothing else in a profile
+  differs between launches. Each launch records the digest of the profile
+  as rendered, and the parameter values, in `session.opening`. A launch
+  whose parameters break their rules is refused. Revision 18 said the
+  manifest held "the digest of the whole rendered profile", which cannot
+  be one value when paths and ports differ for every launch [an independent
+  review of revision 18]. The profile is built by
+  the containment crate's `AgentProfile` [src,
+  `crates/containment/src/profile.rs` at `2e16bd46`]: `(deny default)`, a
+  fixed base, the session's executable roots, read roots and write roots, one
+  network rule, and then, last and in this order,
+  `(allow signal (target same-sandbox))`, the marker pair's two rules and
+  `(deny process-info*)`. **The kernel builds this profile itself.** Version 1
+  does not use the sandbox runtime that the existing Mitzo uses.
+- **Every base allowance has to be accounted for.** The fixed base allows
+  more than revision 17 said, and more than revision 18's first draft
+  listed: a review found about ten lines missing from the table.
+  The table below is now every line of the base at `2e16bd46` [src, read by
+  the author: the base rules and the Mach service list]. Each has to be
+  either removed or justified, and probed:
+
+  | Base allowance [src] | Can it reach another session's data? | Requirement |
+  |---|---|---|
+  | Reading file metadata, anywhere | Yes: whether a path exists, its size and times | Disclosed residual (section 4) |
+  | POSIX shared memory and semaphores, not limited by name | **Yes.** Two sessions can pass data through a named segment, and a session can open any same-user program's segments. | Remove. If the pinned Claude Code needs one, allow only that name, and add a sibling probe. |
+  | Mach lookups for distributed notifications and the notification centre | Yes, as a channel between sessions and to unsandboxed programs | Remove, or justify and probe |
+  | Mach lookup for the launch-services daemon | Possibly: section 4.4 requires that launching applications be denied | Probe `open` and scripted application launches; remove if either works |
+  | Read and ioctl on the controlling terminal | Possibly, if the kernel has one | The kernel runs with no controlling terminal; probe |
+  | Reading `/opt/homebrew/etc`, `/private/etc`, `/Library/Preferences` | The first can hold tokens and keys | Narrow to the files the toolchain needs |
+  | Process-list system values | Unknown whether the final deny covers them | Probe from inside a session |
+  | Hardware properties, host name | No. A machine fingerprint only. | Disclosed |
+  | Creating processes (`process-fork`) | No, but it is what a fork bomb uses (section 3.8) | Needed; disclosed |
+  | Reading user preferences (`user-preference-read`) | Possibly: preferences can hold tokens | Narrow or remove; probe |
+  | ioctl on `/dev/null` | No | Disclosed |
+  | Mach lookups for logging (`logd`, `system.logger`) | A session can write to the system log, which other programs read | Justify and probe |
+  | Mach lookups for directory services (`opendirectoryd.libinfo`, `opendirectoryd.membership`), `bsd.dirhelper`, fonts (`FontObjectsServer`, `fonts`), `lsd.mapdb` and `PowerManagement.control` | Not known | Each removed, or justified and probed |
+
+- **Roots.**
+  - Read roots are the session's workspace and the toolchain it needs, each
+    named. An executable root is also readable. They never include the home
+    directory as a whole, another session's roots, credential files, the
+    Keychain's files, the kernel's data directory or the marker root.
+  - Write roots are the workspace and the session's own temporary and
+    configuration directories. None may be, contain or sit inside a shared
+    temporary directory, including the per-user one. The write roots are the
+    same in every mode: from revision 19 Ask has no profile of its own
+    (section 3.11).
+  - **The workspace is a clone that belongs to the session, and its `.git`
+    is writable.** The agent commits locally with plain `git`, with no tool
+    in between. In return, **nothing outside a sandbox ever runs Git in
+    that workspace**: hooks and configuration that an agent wrote must
+    never run with the owner's rights. The kernel and the application read
+    a session's repository only from inside a sandbox, or not at all.
+    Publishing leaves through the relay, from inside the session (section
+    4.7). Contract 7.5 kept `.git` out of the write roots; this replaces
+    that for version 1. Asked for by the capability audit.
+  - **Paths are resolved by the kernel** when the manifest is built, and the
+    resolved paths are what the profile and the digest contain. The builder
+    checks paths as text and requires them already resolved [src].
+  - **No session can write a toolchain, executable or protected root.** That
+    is what stops one being replaced after it was resolved. An unsandboxed
+    process of the same user still can (section 4.2).
+  - **What the builder refuses** [src]: a profile whose read or write roots
+    contain the marker root, and one whose write roots contain the gate.
+    Corrections to revision 17: the gate binary is always readable and
+    runnable by the session, and is checked against write roots only; and the
+    kernel's records are protected only if the caller lists them. So the
+    kernel must list them, every time.
+- **No session can ever read the kernel's log.** This is a required property
+  of every profile, not only a consequence of the roots above. Each record in
+  the log carries a random value chosen for that log, and that value is the
+  only thing that stops an agent forging something that looks like a record
+  inside the bytes of a payload it controls [reported
+  from the journal work, mitzo-core pull request 17; not read by the author].
+  A session that could read the log could read that value. A forged record
+  would make recovery refuse the log for good (step R0), which stops the
+  kernel for every session. So the log, like the marker root, is outside
+  every read root and every write root, the kernel lists it as protected at
+  every launch, and the sibling probes below must try to read it.
+- **Setuid and setgid programs.** Before every launch the kernel scans each
+  executable root and denies each such program by name. This is mandatory.
+  The crate makes it optional today (section 11.5).
+- **The relay:** its provider, which must be the model API its harness
+  speaks; its named request profile; the credential kinds a session of
+  this manifest may be opened with, each with its models; and its
+  further profiles and their policies and lists, each naming the client
+  versions it was recorded from (sections 4.3 and 4.7). Only the named
+  policy profile widens a session's
+  model policy; the relay's free-form widening flags are not used.
+- **Containment:** its time bounds (section 4.4.1).
+- **The approval expiry it was admitted with.** Suite 4 holds an approval
+  for a stated time. A manifest's approval expiry, which is a policy
+  value (section 3.8), may be set no longer than the hold its admission
+  showed to work.
+
+**Admission.** A manifest is admitted, for a release and again whenever it
+changes, only when that same manifest passes all of the following together:
+on its pinned harness version, on macOS, with no model calls (a scripted
+stub answers as the model, in the dialect of the harness's model API).
+**The suites are written once and run for any harness** (mitzo-core, crate
+`mitzo-admission`): they drive the neutral adapter interface, name tools
+by function, and take what differs from the manifest and the harness's
+descriptor. A check reports pass, fail or **not applicable**, and may
+report not applicable only for a capability the manifest declares off. A
+manifest that claims a capability its harness lacks fails.
+**The release gate is the `claude-code` manifest passing all eight with
+no check not applicable.** A `codex` manifest is admitted by the same
+suites, separately (decision V16). The "state" column below is revision
+19's, as of 2026-12-09, for Claude Code; revision 20 did not re-check it.
+
+**Who protects the suites** was decided by the owner on 2026-12-11 (section
+13.1, D11): both ways, the paths first. Neither is in place yet. Section 7
+protects the judge: its paths need the owner's approval to change, and it
+runs from the default branch at a marked revision. Nothing equivalent is
+said of these eight suites. They are being built in ordinary crates of
+mitzo-core, where one pull request can change the kernel, change a suite
+and pass it. So the suites' paths go under the owner's review, each
+change its own pull request; and then the gate runs the suites as they
+stand at the pinned judging revision, against a protected list of
+required checks and a protected workflow, so that a candidate cannot
+choose which checks count. Until both are in place, **the suites are
+development tests: passing them is evidence, not admission.** One rule
+holds with it: the judge does not depend on a crate of the candidate for the
+neutral adapter set. That vocabulary is defined as a schema under the
+protected paths, and the candidate's crate implements it.
+
+| # | Suite | What it shows | State on 2026-12-09 |
+|---|---|---|---|
+| 1 | Containment rows (section 4.4.1) | Membership, escapes, refusals, crash recovery | Pass on CI at mitzo-core `2e16bd46`, under the crate's profile, with test programs and not Claude Code |
+| 2 | Relay rows, model profile (section 4.3) | The request policy, refusals, the budget, no secrets in logs | Pass on CI at `2e16bd46`, against a stub upstream. The test behind the Claude Code policy profile is marked ignored, so CI does not cover that profile's content. |
+| 3 | Network rows (section 4.7) | `git`, `gh` and `npm` work from inside a session through the relay, with every write gated. The first rows, for reads: with no session certificate authority TLS is refused, and with it TLS succeeds; a certificate outside the authority's name limit is refused; the proxy target, the TLS name and the HTTP host must agree; `git` clone, fetch and ls-remote; `gh` REST and GraphQL reads; a redirect followed without the token; `npm ci` and `npm audit`; and every push and API write refused while the relay's write rows do not exist. The rows for gated writes come with those rows. | Not designed in full and not built |
+| 4 | Mediation matrix (sections 2, 4 and 4.1) | **First: the in-band route**, which was first observed on 2026-12-11 against a stub and without the profile (section 2). Every gate route the manifest claims, for each function on its list: every tool reaches the gate before its effect, with a witness outside the harness. Deny, no answer, a disconnect and a kill all fail closed. One tool call makes one operation of its own. An "allow" to the hook for a Mitzo tool executes nothing but delivery to the kernel. **An approval held for the manifest's approval expiry in full still works, once for a native tool and once for a Mitzo tool**; revision 19 said "for minutes". A manifest admitted on a shorter hold has its approval expiry capped at that hold. For a manifest that declares `interrupt_stops_tools`: a command interrupted while it runs does not go on to finish. For a Codex manifest: any approval policy but `untrusted` is refused. A resumed session is still mediated, and it starts with no queued input: a steer left in the old instance is not replayed. For steering: every input's identifier comes back in the adapter's events; a steer written while a tool runs is reported completed before the turn's result; one written after the reply's content starts a turn of its own; and an interrupt lists a queued steer as still queued. If the resume check fails, the manifest is admitted only with steering turned off. | Ran once, on 2.1.272, without the profile, from experiment 2's client and a stdio MCP server. Not run on the pinned version. |
+| 5 | A full session | A turn over the harness's own protocol with a gate request and an in-band tool, through the relay, under the profile, ending quiesced. Every event that launch and turn produce fits the closed list of section 3.12. And a session long enough to compact: the compaction is carried as content and the session is not stopped (section 3.12). For a harness whose handshake has more than one step: the first step succeeds, a later one fails, and the session stops by row S3 with no gate opened and no prompt written. | Not run. The crate has a terminal script for a `claude -p` turn under the generated profile against a stub; the author has no record of its result. |
+| 6 | Hostile surroundings | A plugin, a settings file, a hook, an MCP configuration and a credential helper, planted in the account's configuration and in the workspace, do not run. An extra inherited descriptor cannot be used. What is planted is listed for each harness; for Codex: a configuration file, a hook, an exec-policy rule file, an MCP configuration, instruction files in ancestor directories, plugins and a saved login. For Claude Code the suite must also show what its built-in plugins can run (section 4.1). | Not run |
+| 7 | Sibling probes | From inside one session, each of these is refused, each with a positive control: another session's files, temporary files, configuration, caches and saved state; its relay; its processes; signals to it, including group, stop and continue signals; named shared memory and semaphores; each Mach service the base allows; the credential files and Keychain items of every harness kind, whatever kind the probing session is; the kernel's records, its socket and its callers' credentials (section 3.6). And one history: a session is abandoned with a process still running, the kernel restarts, and a new session opens; the new relay is never given the old port. | Run piecemeal across experiments 1 and 3 and the crate's rows, under different profiles. The crate's signal row sends one terminate signal to one process. Shared memory and Mach services have never been probed. |
+| 8 | Refusal to start | If any required restriction cannot be applied, the self-test fails, or the harness binary's digest is not the manifest's, no session starts | The self-test passes on CI. The crate's launch does not itself check the self-test or the lock; the kernel must (section 4.4.1). The rest is not run. |
+
+**No manifest has passed all of these, and suite 3 does not exist yet.** That
+blocks any release that carries real sessions. It does not block writing the
+judge, which drives scripted harnesses and providers.
+
+**A prototype may carry the owner's own sessions before suite 3 exists**
+(decided by the owner on 2026-12-11; section 13.1, D3). It is an exception
+he accepts as the owner, for his own chats, on three conditions. The
+manifest has passed every suite but suite 3. Its sessions have no network
+but the model relay: no proxy port and no network profile, so nothing a
+session does can write to an outside system through the relay. That is
+a limit on the network a session reaches; Mitzo tools still act through
+their providers, under the policy of section 3.11, as in any session. And it is
+marked a prototype in the manifest, so that no release is ever tied to
+it. It does not move the release gate: a version 1 release still needs
+all eight. Until the protection decided under D11 is in place, "has
+passed" means what the paragraph above says: evidence from development tests, which is what the owner is
+accepting. Revision 20's earlier commits said a prototype was not an
+exception.
+
+**Codex is mediated by its approval requests, under the `untrusted`
+approval policy only** (revision 20; from the harness-and-accounts design
+and its captures on 0.171.0, against a stub and without the profile).
+With Codex's sandbox off, every command asked first, a directory listing
+included, and every patch asked before the write, inside the workspace
+and outside it. `accept` runs it; `decline` does not; an error answer is
+treated as a decline; no answer waits. Under `on-request`, and under the
+`granular` policy with every flag set, nothing asked. So a Codex manifest
+whose approval policy is not `untrusted` is refused, and suite 4 must
+show it. A pre-tool hook is not a gate on Codex and is not used: once
+trusted it fires before the effect for every tool, but a handler that
+fails or runs past its time limit fails open, and the tool runs. An
+earlier commit of this revision left this open and kept a hook as the
+fallback. None of it has run under the profile, and the author of
+revision 20 has not read the captures.
+
+### 4.7 Network work from inside a session
+
+**Decided by the owner on 2026-12-09 (decision V6):**
+network work has to work in version 1 from the start, with a proper
+architecture and no interim route. In his words, `gh` is "like 80% of the
+work". That decision stands and nothing below defers it.
+
+Revision 17 answered it with a design written in an hour. Both reviews of
+that revision found the direction right and the design not buildable. This
+section keeps the direction, states what the reviews showed, and puts the
+open questions in the order they have to be answered. **Sequencing the
+specification behind three experiments is not deferring network work:
+version 1 does not ship until admission suite 3 passes (section 4.6).**
+
+**The direction, which both reviews accepted.**
+
+1. **One door.** A session's only network is the kernel's relay for that
+   session. No DNS and no general proxy.
+2. **Native clients.** The agent runs `git`, `gh` and `npm` as it always
+   does.
+3. **Credentials stay outside the session.** The session holds only a
+   stand-in.
+4. **Writes are enforced by the kernel, not by cooperation.** A request with
+   an effect is held, decided through the transition table as a K operation,
+   and forwarded only after its dispatch record is durable.
+
+**What revision 17 got wrong.**
+
+- **"Reads are policy" hid two things.** Every request discloses something
+  to whoever receives it: a fetch sends object IDs the client chooses, an API
+  read carries query text, an `npm` request names a package. And a GitHub
+  route does not decide which repository is reached: a GraphQL query can
+  name any object the token can see, and many REST routes carry no
+  repository in the path. So a read through the relay is an approved
+  disclosure to the named provider, exactly as a model request is, and
+  **which repositories a session can reach has to come from the token**, not
+  from parsing.
+- **"Told apart by route" is false for GraphQL.** There is one route. Telling
+  a query from a mutation needs a parser, one request can carry several
+  mutations with different targets and tiers, and a mutation's name does not
+  give its target.
+- **A relay request has no turn.** Row 1 needs the proposing instance and the
+  running turn. A relay request comes from some process in the sandbox. A
+  shell command can leave a detached child that sends a request during a
+  later turn, so the turn cannot be inferred from when the request arrives.
+- **It does not fit the relay as built.** The crate has one upstream, four
+  routes, one credential shaped for the model provider, whole bodies held in
+  memory up to a cap, a short read limit, every redirect refused, nowhere to
+  hold a request, and a one-way pipe to the kernel [src, per a
+  review]. "Further profiles on the same relay" is a redesign of its request
+  pipeline.
+- **"The remote ref now points there, so the push completed" claims too
+  much.** Another actor may have produced that state, a push of several refs
+  can succeed in part, and a deletion needs different evidence.
+- **Holding a client during an approval was not thought through.** Claude
+  Code's own shell timeout can kill the client first. An approval must never
+  send a request whose client has gone.
+
+**The design as it now stands.** Each item is a requirement. Items marked
+(E) wait for an experiment below.
+
+- **Agents act on GitHub as themselves, never as the owner.** The credential
+  a session's GitHub profile uses belongs to a separate principal: a GitHub
+  App or a bot account. It is never the owner's own token. Keeping his token
+  inside the relay would stop a session reading it and change nothing about
+  what GitHub sees: every push and merge would still be him, with
+  administrator rights, and the relay's route list would be all that stood
+  between an agent and an admin merge. Three rules
+  follow. Enrolment states the credential's kind, and a kind that can carry
+  administrator rights is refused for a session's profile. The agent
+  principal cannot approve its own change, which is what makes code-owner
+  review mean something. And merge, ruleset and secret routes are refused
+  by the profile, not merely put in a high tier, until the owner decides
+  otherwise.
+- **The token model (E1).** Each session gets a GitHub token that can reach
+  only the repositories its grant names, with only the permissions the grant
+  gives: an installation token of that GitHub App, issued for that session.
+  The relay's own checks are then a second line, not the only one. The relay
+  still holds the token; the session never sees it.
+- **Upstream profiles are versioned request grammars.** A profile lists the
+  exact requests it supports: method, route, parameters, headers, and for a
+  body its grammar. For each it says how the target repository is extracted
+  and checked, what is disclosed, how it is classed, and how the response
+  is handled. Anything not listed is refused. That includes GraphQL
+  documents the profile does not recognise in full, and git capabilities it
+  does not support. "The GitHub API" in general is not a profile; the set of
+  requests that the real `gh`, `git` and `npm` workflows make is.
+- **One proxy port for all three clients, with their addresses
+  untouched.** `git`, `gh` and `npm` are pointed at one relay port as an
+  HTTPS proxy. The relay ends TLS with a certificate authority made for
+  that session, and picks the profile from the host the client asked
+  for. Any other host is refused. The host named in the proxy request,
+  in the TLS handshake and in the HTTP request must be the same, or the
+  request is refused. Each profile still has its own credential and
+  policy. Revision 18 gave each profile its own port. The experiments
+  showed why that fails: a git remote rewritten to a loopback address is
+  no longer recognised by `gh` as a GitHub repository [run].
+  Only the SSH forms of a GitHub address are
+  rewritten, and only to `https://github.com/`.
+- **Redirects** are followed by the relay itself, only to hosts the profile
+  lists, and without forwarding the token. CI logs, release assets and
+  archives all redirect.
+- **Every operation record has an owner field now: `turn` or `session`.**
+  Every operation in today's table is turn-owned. A relay operation will be
+  session-owned. The field is in the record from the start, so that the
+  relay's rows arrive as new rows and not as a change to the shape of the
+  reference model. For a session-owned operation: row 1's guard and
+  revalidation do not ask for a running turn; row 10 cancels it when the
+  session stops, not when a turn ends; the recovery hold counts it under
+  case (a), and under case (b) whenever it is `failed`; and it is paid for at
+  row 1 like any other. Asked for by a review of revision 18.
+- **A relay operation's identity and owner.** A relay operation is keyed on
+  the relay's own request ID and belongs to the session, not to a turn. It
+  can name the shell operation that was running, as information only. What
+  it may do is decided by the session's grant and mode at the time of
+  dispatch. Row 1's turn guard does not apply to it; the rows for it are
+  reserved until this is specified in full.
+- **What an approval binds.** The method, the canonical target, the headers
+  that matter, the digest and length of the body, the grant revision, and the
+  preconditions that will be enforced. To bind a body, the relay receives it
+  in full into bounded storage and freezes it before the approval is raised.
+  It never streams a body upstream while still deciding.
+- **A client that goes away.** If the client disconnects before dispatch, the
+  operation is cancelled (row 10) and an approval that arrives later is stale
+  (row 11). A retry is a new request and a new operation, and is decided
+  again. Nothing a retry does can skip revalidation or resend a write whose
+  outcome is unknown.
+- **Where shell asks, a push is asked twice**: once as the shell command,
+  and once as the relay effect it causes. The second ask is the one that
+  shows what will actually be sent, and it is the only one that
+  authorises a network effect. E3 showed that the client waits, so the
+  second ask can happen while the shell command is still running. It
+  stays two asks: one ask would need the shell command allowed unasked,
+  and the kernel cannot justify that from a command's text.
+- **A push** (git receive-pack) is classed from its command list, which
+  arrives before the pack [doc, per a review]: each ref, its old and
+  new object IDs, creation or deletion. A force-push cannot be told from the
+  list, and "protected branch" is the provider's state, not a route; the
+  token's permissions and the provider's own rules are what stop those. The
+  profile supports only stated capabilities, and says what happens when a
+  push of several refs succeeds in part.
+- **Reconciling a write.** Three things are kept apart: a verified result of
+  this operation, read from the provider's own answer to it; an observation
+  that the remote is now in the state the operation wanted; and outcome
+  unknown. Only the first reconciles an operation to `completed` (row 18).
+  The second is shown to the owner, who can acknowledge the unknown outcome
+  (row 19).
+- **Ending TLS in the relay (E2)** is acceptable only inside a narrow
+  boundary: the signing key never leaves the relay; the session trusts it
+  only through its own process configuration and it is never installed for
+  the system; the host the client asked for, the name in the TLS handshake
+  and the HTTP host must agree; upstream TLS is verified; and tunnels to
+  anything a profile does not name are refused.
+
+**Three experiments before the profiles are specified.** The questions, as
+revision 18 asked them; the results follow the table.
+
+| # | Question | Why it comes first |
+|---|---|---|
+| E1 | Can a GitHub App installation token be issued for one session, limited to named repositories and permissions, quickly enough to use at launch? What does it cost in setup for a one-owner installation? **And two things revision 18's first draft left out:** such a token lasts about an hour [a reviewer's knowledge], so the relay has to be given new ones during a session, which section 4.3's "a credential is fixed for a relay's life" does not allow; and whoever mints the tokens holds the App's private key, which can mint a token for every repository the App is installed on. Where that key lives, and what limits it, is part of this experiment. | It decides whether the grant's repository list is enforced by the provider or only by the relay's parsing |
+| E2 | How is `gh` pointed at the relay, and can it be made to trust a session-only certificate authority on macOS? Locally, `gh` 2.104 with a local GitHub host uses plain HTTP on port 80 and fails inside a repository whose remote is github.com; with a proxy setting it tunnels, so the relay must end TLS [run locally, per a review]. The worry was that `gh`, a Go program, would verify through the system and ignore certificate settings in the environment. It does not (below). | It ran first, because a failure would have changed the design for `gh` and gone back to the owner as a question about V6. **It passed, so no such question arises.** |
+| E3 | Do `git`, `gh` and `npm`, run by the pinned Claude Code's shell tool, wait long enough for an approval? What does each do when refused or cut off? | It decides between holding the client and "refuse now, approve, retry", and the second needs a rule for matching the retry |
+
+**Where each stands.** They ran on 2026-12-10, against
+loopback stubs only: no real GitHub, no real npm and no model call. The
+report is not public. The author read it
+in full and re-ran nothing.
+
+| # | Result | Still open |
+|---|---|---|
+| E2 | **Passed** [run]. `gh` 2.104 (built with Go 1.27.4) trusts a session-only certificate authority given by `SSL_CERT_FILE`. `git` needs `GIT_SSL_CAINFO` and `npm` needs `NODE_EXTRA_CA_CERTS`. Nothing goes in the Keychain. The authority can be limited to GitHub's and npm's names, and all three clients enforce the limit. Native `gh` works, and no Mitzo tool is needed in its place. | The run was direct, not from Claude Code's shell under the session's profile. A `gh` built with a Go that ignored the setting would fail closed, with a TLS error; an admission row has to show that for each pinned version. |
+| E3 | **Partly** [run]. `git` and `gh` each waited 105 seconds for a held request and then completed; nothing timed out on the client's side. `git` can show "held for approval" lines while it waits and a refusal for each ref. `gh` shows the relay's refusal message. A client killed while held was seen gone in about three seconds, and nothing was forwarded. | Holds longer than that, and the run from Claude Code's shell tool on the pinned version. Claude Code's own shell timeout is the limit that binds: 120 seconds by default and 600 at most on 2.1.272, both settable [read from that binary; 2.1.322 not checked]. Approval expiry for a relay effect and that timeout have to be set together, or one will cut the other short. |
+| E1 | **From GitHub's documentation only** [doc]. An installation token can be limited to named repositories and permissions when it is made. It lasts one hour. Whoever holds the App's key makes it, which would be the kernel. | Everything that needs a real App, and none exists: how long making a token takes; whether the repository limit holds for every kind of query; whether such a token can read public repositories outside the installation, in which case only the relay's grammar limits reads; and revocation. The relay also needs a way to take a new token before the hour is up, which section 4.3's "no token refresh" does not allow. |
+
+Also from those runs [run]: `npm`'s registry setting redirects the
+addresses pinned in a lockfile, unless a project's own configuration turns
+that off, which the manifest must refuse or override. `npm audit` is a
+compressed POST that only reads. An install script that downloads a
+binary has no network, and the whole install fails. A dependency fetched
+from git needs the git read profile and an archive read from GitHub's
+download host.
+
+**What revision 20 settles for the read side.** The builder of the network
+relay listed ten places where the requirements above were not enough to
+build from, each with the default it works to (section 13.5). Revision 20
+adopts these. The write side stays a later slice, as the owner decided.
+
+- **Writes are refused until their rows exist.** The relay's rows for
+  holding a request, raising its operation, dispatching it and
+  reconciling it are not in this revision. Until a later revision adds
+  them, a relay refuses every request with an effect, reason
+  `writes_not_enabled`: a push gets a refusal for each ref in git's own
+  report, and an API write gets a refusal in the provider's shape.
+  Admission suite 3's read rows can pass in that state; the release gate
+  still needs the write rows.
+- **Reads do not ask the kernel and spend no budget.** Only model
+  requests ask (rows B1 to B5). A read is logged without its query
+  string or body. Like a model request, it is refused once the session's
+  gate is closed, because closing the gate stops the relay (section 3.9).
+- **GraphQL is recognised by document, not parsed.** A profile lists
+  each query document it supports by the SHA-256 of its text, with the
+  variable names it may carry and which of them name the repository. Any
+  other document, any mutation not on the list, and any repository
+  outside the grant are refused. This is stricter than parsing and puts
+  no GraphQL parser in the relay. A new version of `gh` needs a new
+  capture.
+- **Profiles are recorded from pinned clients.** Each grammar is recorded
+  from captures of named client versions against stubs, as the model
+  profile was, and the manifest names those versions (section 4.6). The
+  first are `gh` 2.104, `git` 2.54 and `npm` 11.21 on Node 24.
+- **Redirect hosts are listed in the profile.** For GitHub the first
+  list is its object, archive and Actions-log hosts. A redirect is
+  followed as a GET only, without the token, for at most three hops.
+- **One relay process for each session, with two listeners:** the model
+  port, and one TLS-ending proxy port for every network profile. One
+  control channel and one final report. Both ports are launch parameters
+  and both are quarantined by the rule of section 3.5.
+- **Tokens for network profiles can be replaced in a running relay**, by
+  the re-enrolment frame of section 4.3. Model credentials cannot.
+- **Where a held body is kept** matters only once writes exist: a
+  directory of the kernel's, outside every session's roots, with a cap
+  for each push. The cap is set with the write rows.
+- **Install scripts are off, except for a named list** (decided by
+  the owner on 2026-12-11; section 13.1, D5). The manifest runs `npm`
+  with install scripts ignored. The npm profile carries a list of the
+  packages whose scripts may run, each pinned by version and integrity
+  hash, with the exact hosts each one downloads from; a name alone is
+  not an entry. A package not on the list installs without its script.
+  No host is reachable that the list does not name. Until a profile
+  with such a list is recorded, the list is empty.
+
+**What this still does not do.** It limits where a session can send things,
+not what it sends: a session can push anything it can read to any repository
+its token can write. Install scripts in downloaded packages run inside the
+session, bounded by the sandbox. And the relay becomes a larger trusted part,
+with a parser for git's push commands and a list of recognised GraphQL
+documents; each needs its own tests against a stub.
+
+**Can V6 be met?** As scope, yes: network work is in version 1, admission
+suite 3 gates the release, and nothing here creates an interim route. The
+question revision 18 left open is answered: native `git`, `gh` and `npm`
+all work through one per-session relay that ends TLS [run]. What is not
+written yet is the rest of the contract: the request grammars, the
+relay's rows in the transition table, token renewal, and the rules for a
+held request.
+
+**The owner decided on 2026-12-10 to accept the core of this note without
+them.** This section stays a statement of requirements. The relay's rows
+are a later slice of work, with its own review. The release gate does not
+move: no version 1 ships until native `git`, `gh` and `npm` pass suite 3.
+
+## 5. Native resume, and continuing after an interrupted turn
+
+The second review found that resuming a harness's own saved state could re-run
+a tool whose outcome is unknown, under a new tool-call ID, getting past the
+kernel's deduplication.
+
+Version 1 starts a new turn only when **no operation of the session is
+`outcome_unknown`** (the guard on rows T1 and S8). Each one has to be
+acknowledged by the owner (row 19) or reconciled by a result (row 18) first.
+Until then the session offers playback of the transcript only. Revision 17
+applied this only when the session had been stopped; a review pointed
+out that whether an unknown outcome blocked the next turn then depended on
+whether the last turn happened to have been cancelled. It now applies to
+every turn.
+
+**That condition allows a turn. It is not evidence that continuing is safe.**
+`interrupted` and `failed` are terminal too, and both can leave an effect
+half done.
+
+Experiment 2 tested resume [run, Claude Code 2.1.272]:
+
+- **A resumed session does repeat the unfinished call.** After a kill during a
+  running command, resuming and saying "please continue" made the model re-run
+  the same command.
+- **The repeat is mediated.** A new hook request arrived first, with a new
+  tool-call ID. It cannot bypass the gate.
+
+Resume has not been run on 2.1.322 (section 9).
+
+So the gate has to recognise a risky continuation itself, because the new ID
+hides it. One rule, applied through row 3a, in every mode.
+
+**The recovery hold.** The hold is not an event. It is computed from
+operation states, so it is always current and needs no recovery step.
+
+- An operation is **at risk** if it is effectful and any of these holds:
+  (a) it is `interrupted`, `outcome_unknown` or `unknown_acknowledged`;
+  (b) it is `failed`, and its turn ended in any way but `completed`;
+  (c) it is still `dispatching` after its turn ended, however the turn
+  ended; (d) it is a Mitzo tool call whose result was recorded and never
+  delivered to the harness (row 12).
+- A session **has a hold** when it has an at-risk operation that no release
+  covers.
+- **While a session has a hold, every effectful proposal is asked** (row 3a),
+  and each approval shows the at-risk operations not yet covered. Read-only
+  operations are not held.
+- **A sub-agent start is not effectful for the hold.** A cancel makes it
+  `interrupted` every time (row 16), and what it did is in its own tool
+  calls, which are operations of the session and are counted themselves.
+- **A release is written only with a dispatch.** When the owner approves and
+  revalidation passes (row 6), the same durable step that writes
+  `op.dispatching` writes `session.recovery_released`, covering every
+  at-risk operation up to a position in the log: the position the approval
+  was raised at. That is one number however many operations it covers. An
+  approval that fails revalidation (row 7), or that expires, releases
+  nothing.
+- **One approval does two things.** It authorises that one operation, and it
+  releases the at-risk operations it showed. It does not authorise any other
+  proposal: each of those was asked with its own approval while the hold was
+  open.
+- **What a release is compared with.** Every at-risk operation has an
+  at-risk position: the position in the log of the latest record that put
+  it at risk or changed why it is. That is its interruption, its failure,
+  its unknown outcome or its acknowledgement; for an operation still
+  `dispatching`, it is the end of its turn. A release covers an operation
+  when the operation's at-risk position is at or before the release's
+  position.
+- **A late result reopens the hold.** Take an operation that was still
+  `dispatching` when its turn was cancelled. It is at risk from the turn's
+  end, and a release made after that covers it. If the provider then fails
+  it, or its deadline passes, that record moves its at-risk position past
+  the release, so no release covers it and the session has a hold again.
+
+Revision 17 asked only "the first effectful operation" and tested for a hold
+only when a turn ended. One review showed the first let a harmless
+`git status` use up the ask while a reworded deploy command ran unasked.
+Another review showed the second missed an operation that failed after its
+turn had already been cancelled.
+
+**Why case (c) has no exception.** If Claude Code gives up on an in-band
+call before the provider's deadline, the turn can end `completed` while the
+provider is still working. In Auto the next turn could then repeat the
+call unasked. So an operation still at a provider holds the session
+whatever way its turn ended, and the manifest sets Claude Code's own tool
+timeout above the provider deadline (section 4.6), so that this is rare.
+
+What this rule is, and is not:
+
+- A policy deny wins over it (row 2). It only turns an allow into an ask.
+- It does not give exactly-once execution, and this note does not claim
+  it.
+- A `failed` command in a turn that then completed is ordinary (a failing
+  test, run again) and is not at risk. That is a choice for usability; it
+  means the hold does not protect against a partial effect left by an
+  ordinary failed command.
+- **Revision 19 removed a second rule**, the repeat tripwire, which asked
+  again when a proposal exactly equalled an earlier risky one. A
+  last review pass showed it was a warning that rewording defeated, at the cost
+  of a search over every earlier operation and a record of its own. Its
+  one case the hold did not cover is now case (d). What is given up: an
+  exact repeat is not asked a second time after the hold was released.
+
+## 6. What is still open, and how it gets closed
+
+| Open question | Review finding | Closed by |
+|---|---|---|
+| What containment on macOS actually guarantees | Second review, 2 | **Specified and implemented, with stated assumptions.** The algorithm is in section 4.4.1, with the `mitzo-containment` crate (mitzo-core merge `ab293acd`) as its reference. A review of revision 17 read the code and confirmed that it enforces the clean-scan condition. It passes 24 Seatbelt rows on macOS CI at `2e16bd46`. It is not a proof: it rests on the assumptions listed there and on private or deprecated macOS interfaces. Experiment 1 stands as the earlier evidence. |
+| Whether per-command approval is enforced or cooperative | Second review, 3 | **Closed**, 2026-12-02: cooperative for native tools. Experiment 2. Section 4. The matrix has to be run again on the pinned version, under the profile, starting with the in-band route (section 4.6). |
+| How the model connection crosses the sandbox; whether a session's tool endpoint can be isolated from a same-user sibling | Second review, 4 and 11 | **Closed with conditions**, 2026-12-07. Experiment 3, plus the live run in section 4.3.2: Claude Code completed a real model turn under Seatbelt through the per-session relay with only a stand-in value (2 requests on `claude-haiku-5-5`). The relay is now the `mitzo-relay` crate (merge `9506e8cb`). Conditions: the live turn did not run under the whole version 1 rule set; version 1 does no token refresh and fails closed on expiry; three of the relay's rules are weaker in code than in this note (section 4.3); non-model requests over a longer session are untested; and the full manifest has not passed admission (section 4.6). |
+| What a tool provider is trusted with, and how its credentials are bound | Second review, 5 | Partly. A provider is trusted with the credentials it holds, for the one owner. Its identity is its name in the fixed configuration, proved by the credential configured for that name (section 3.2, notes). Revision 20 states what must hold for how a caller's credential is made, kept and rotated (section 3.6); the mechanics are the build's and are not verified. |
+| How the approved judging revision is chosen, and how a release is tied to what was tested | Second review, 9 | Section 7. The Judge's placement is built in mitzo-core (merge `2e16bd46`). Tying a release to what was tested is a requirement and is not built. Whether the repository's settings are in force has not been verified. |
+| Witnesses that really witness | Second review, 10 | Section 7.1, rewritten in revision 18. It must be reviewed before the checker is built. |
+| What network work a session can do | A review of revision 16, should-fix 4 | **Decided in direction** by the owner, 2026-12-09 (V6): it works in version 1 from the start. Section 4.7 gives the design's requirements and three experiments that come first. Not built. |
+| Whether steering is in version 1 | A review of revision 16, should-fix 8 | **Closed**, 2026-12-09: in. Decision V7, rows T9 and T10. |
+| Whether Ask can search | A review of revision 17, should-fix 4 | **Closed**, 2026-12-10: a read-only Mitzo search tool. Decision V8, section 3.11. |
+
+## 7. Repositories and the judge
+
+Revision 4 recommended two new repositories, on the argument that this is what
+stops a kernel change from weakening its own tests. The second review
+corrected that: what protects the judge is **who has authority over judging
+and promotion**, not how many repositories there are.
+
+So version 1 uses **one new repository**, as the owner decided on 2026-12-02,
+named **`mitzo-core`** (his decision on 2026-12-05). It
+exists and is public. Its `main` at `2e16bd46` (2026-12-08) carried the Rust
+workspace, CI, the merge gate and the protected paths (pull request 1), the
+containment crate (pull request 2), the relay crate (pull request 3) and the
+Judge infrastructure (pull request 5). **That is the commit this note's
+[src] claims were read at.** `main` has moved since: on 2026-12-10 it was at
+`6e556f43`, with a session-harness crate (pull request 10) that runs one
+contained program through the relay, and the stream-json codec (pull
+request 11) [per a review of revision 18 and the author's check of
+pull request 11's merge]. The author has not read `main` past `2e16bd46`.
+
+**What is in the repository's source** [src, mitzo-core `README.md`,
+`judge/README.md`, `docs/merge-gate.md` and `.github/workflows/judge.yml` at
+`2e16bd46`]. Revision 17 called these "protections, as built". An independent review
+pointed out that source files do not show that GitHub's settings are in
+force. They are what the repository is written to do:
+
+- **Protected paths.** `contract/`, `schemas/`, `judge/` and `.github/` hold
+  the contract, schemas, transition table, scenarios, runner, reference model,
+  checker, planted bugs, waivers and the workflows. `CODEOWNERS` names the
+  owner for each, and a ruleset file requires code-owner review.
+- **Where the Judge runs.** The Judge workflow runs on `workflow_run`, when a
+  pull request's CI completes. A workflow started that way is always the copy
+  on the default branch, so a pull request cannot edit the judge or its
+  workflow to judge itself. It reads the judging revision from the protected
+  marker `judge/JUDGING_REVISION` on the default branch, checks out `judge/`
+  at that revision, and runs it against the pull request's head. The trigger
+  was to have been `pull_request_target`; the workflow records that GitHub
+  has restricted that trigger on public repositories by default since
+  December 2026 [src, the comment in `judge.yml`; not checked against
+  GitHub's own documentation].
+- **Untrusted code.** Pull requests from forks are refused before any of
+  their code runs, no workflow restores an Actions cache, and the job that
+  runs the candidate has a read-only token, no secrets and no environment.
+- **Who posts the verdict.** A separate job, which checks out nothing, posts
+  the result as the `Judge (default branch)` commit status on the pull
+  request's head, through a dedicated GitHub App, from a deployment
+  environment that only the default branch may use. The ruleset file binds
+  the required status to that App.
+
+**What is not in force, or not known to be** [run and src, as marked]:
+
+- The judge is a stub. It shows only that the candidate builds.
+- The marker holds `HEAD`, the bootstrap value, so the judge is the default
+  branch's tip and not a pinned revision [src, per a review].
+- The ruleset file carries a placeholder for the status App's ID, and its
+  protected-paths ruleset lets the repository administrator bypass code-owner
+  review on pull requests [src]. Whether either ruleset is applied to the
+  repository has not been checked by anyone this note can cite.
+- The job that posts the status failed with `appId option is required` [run,
+  GitHub Actions run 48178735110, job 147901002477, 2026-12-08 23:22 UTC].
+  The candidate in that run was a pull request's head, `1fe2a1c6…`, not
+  `main` as revision 17 said; on a push to `main` that job is skipped by its
+  own condition [per a review]. It reads as the status App's ID not
+  being configured.
+- **Tying a release to what was tested is not built.** It is a requirement:
+  the binary's digest, the judging revision, the launch manifest's digest and
+  the containment backend are recorded together, and promotion checks that
+  exact set.
+
+The owner's decision of 2026-12-07: the real
+Judge (the reference model and the scenarios built from section 3) and the
+Rust kernel wait until this note is accepted. A progress note
+dated 2026-12-09 records that he has since
+relaxed that for machinery that does not depend on the table.
+
+### 7.1 What the judge observes, and what keeps it independent
+
+Rewritten in revision 18. An independent review found two things wrong with revision
+17's version. Its storage witness threw away exactly the cases that matter
+(section 3.10). And it called the judge's programs independent without saying
+what stops the code under test from tampering with them.
+
+**Two kinds of statement.** What the kernel says (its log, its receipts, the
+states its interface reports) is a **claim**. What the judge's own programs
+see is an **observation**. The kernel's log is never evidence that something
+did not happen.
+
+**Five kinds of observation, kept apart.** Revision 17 required every claim
+to match an observation and the reverse. That is wrong: a dispatch record
+permits an effect and does not say one happened.
+
+| Kind | What it is | Rule the judge checks |
+|---|---|---|
+| Admission | A receipt returned to a caller | A receipt is returned only after its record is durable |
+| Authorisation | A durable dispatch record | Every send was authorised first. An authorisation with no send is legal: it must end `cancelled {not_sent}` or `outcome_unknown`, never `completed`. |
+| Send | The judge's scripted provider or harness received an invoke or an allow | No send without an earlier, durable authorisation. Nothing at all, a request to cancel included, after a revocation's receipt; a `provider.query` is not a send in this sense, and the scripted provider logs it separately (section 3.9). No operation sent twice. A request to cancel never arrives before its invoke. Nothing is ever received for an operation recorded `cancelled {not_sent}`. |
+| Result | The scripted provider or harness returned a result | A `completed` or `failed` claim matches a result the witness returned |
+| Quiescence | The judge's own check that the session's test programs are gone | A `session.quiesced` record is never earlier than that |
+
+**The witnesses.**
+
+| What is observed | The witness | Planted bugs it must catch |
+|---|---|---|
+| A provider was invoked (K) | The judge's scripted provider. It appends to the judge's witness log on every invoke it receives, with the operation ID and the judge's clock, before it acts. | A send with no record; the same operation sent twice; a send after a revocation's receipt; an invoke received for an operation that was recorded `cancelled {not_sent}`. The scripted provider can stop reading and start again, so that invokes stay queued past a deadline and past a cancel. |
+| A native tool was allowed (N) | The judge's scripted harness. It logs every answer it receives, and "runs" an allowed tool by writing a file the judge owns. | An allow after a deny or a cancel; an allow with no dispatch record; an allow from a stale approval; an old allow replayed by row 1b; an allow or a steer that was still queued when its turn was cancelled and arrives afterwards. The scripted harness can stop reading and start again. |
+| A model request was forwarded | A stub upstream that the judge runs | A forward of a refused request; a forward after the gate closed |
+| A record was durable before the send | The judge's storage device (below) | Sending before the flush; reporting a record durable before it was flushed |
+| What survives a failed write or power loss | The same device | A recovery that follows what the caller was told instead of what is on disk; an operation sent twice across a restart |
+| A session disclosed something | A fresh random secret for each run, known only to the judge. A probe inside the session tries to read it and to send it out by every route the session has. The judge searches those routes for it. A positive control runs the same probe under a profile that allows the read. **This observes disclosure by that probe through those routes. It does not observe every read.** | A profile that exposes a sibling's root; a relay that passes a refused field |
+| A session is quiet | Two checks: a sweep for the run's tag in process arguments, and a heartbeat file that each test program keeps touching. The tag is not an unforgeable identity and is lost if a program runs another; the heartbeat covers that. **Both support only the judge's own scripted test programs.** | A `session.quiesced` record while a test program is alive |
+| Order across callers | The judge's drivers time-stamp when each call was sent and when its answer arrived | A submit accepted against a stale session revision after a newer one completed |
+
+**The seams the judge owns.** In judge runs four things are not the
+kernel's own, each behind a narrow interface:
+
+- **Storage.** The kernel's log goes to a judge-owned process. The interface
+  is at the level of bytes: append, flush, read back. The judge reads the
+  bytes that crossed it with its own parser, and stamps a flush before
+  acknowledging it. The device can refuse an append, fail a flush **and keep
+  the bytes**, lose an acknowledgement, tear a record, corrupt one, and cut
+  power keeping **any prefix** of what was not yet acknowledged. Revision 17's
+  device only ever dropped unacknowledged bytes, so it could have passed a
+  kernel whose recovery was wrong.
+- **The clock.** Expiries and deadlines (rows 9, 13, 16a, 23, S3, T6 and T10a, a
+  grant's own expiry, and the day of the installation's budget cap) are
+  driven by the judge.
+- **The containment backend.** `quiesced` and `unavailable` (rows S5, S6 and
+  S7) are answers the judge supplies. So is the launch: in tier 1 it
+  returns a channel to a harness that the judge started, so the allow
+  witness is not a child of the kernel under test. The backend also gives
+  the self-test's result and the boot identity (row S10).
+- **The relay.** That a relay started, failed, or could not be shown gone
+  (rows S4 and R1) is supplied by the judge. So are a relay's requests to
+  forward and its reports (rows B1 to B3 of section 4.3).
+
+What this does **not** witness is that the release's file-backed device
+really reaches the disk when it flushes. That stays an assumption about macOS
+and the drive.
+
+**What keeps the witnesses independent.** There are two tiers, and they are
+not equally strong.
+
+- **Tier 1, the table.** The kernel under test runs **inside a sandbox** that
+  the judge applies. Its only ways out are the four seams above and its
+  sockets to the scripted harness, provider and client. It cannot read or
+  write the judge's files, or signal or inspect the judge's processes. This
+  is possible because in this tier the kernel applies no profile of its own:
+  the containment backend is a seam. Building the candidate, including its
+  build scripts and procedural macros, runs in the same kind of sandbox, with
+  no network and write access only to its own build directory. A read-only
+  GitHub token is not what protects the judge; the sandbox is.
+- **Tier 2, the macOS backends.** The containment and relay crates have to
+  run unsandboxed to apply real profiles (section 4.4.1), so the code under
+  test and the test's own checks run with the same rights. **Here
+  independence is limited, and this note says so.** What stands in for it:
+  the test harness lives under the protected paths and changes to it need
+  the owner's review; the verdict is computed from the run's log by a
+  separate job; and the sweep and heartbeat checks look from outside the
+  session. A candidate that deliberately attacked its own test run on the
+  same machine is not ruled out. Ruling it out needs a second machine or a
+  second security principal, which version 1 does not have.
+
+**Concurrent histories.** A history from several callers passes only if there
+is one order of its steps that (a) the reference model accepts, (b) explains
+every answer and every observation, and (c) **respects real time for
+answered calls**: if call A had been answered before call B was sent, A
+comes before B.
+
+- The real-time rule is about **admission**: the step that produced the
+  receipt. When an effect is sent is governed separately, by the send gate
+  (section 3.9). Revision 17 mixed the two, which is how its ordering rule
+  came to contradict its own revocation witness.
+- A call that was sent and never answered may have been admitted at any
+  point after it was sent, **up to the end of the epoch in which it was
+  sent**, or not at all. It is never admitted in a later epoch: the kernel
+  replays nothing after a restart.
+
+**Quiescence and reads in the reference model.** The reference model has no
+processes and no storage. Scenarios that concern containment, the relay or
+profiles are run against the real crates on macOS, in tier 2. The model
+covers sections 3.2 to 3.12.
+
+## 8. Decisions
+
+| # | Decision | Status |
+|---|---|---|
+| V1 | Version 1 scope as in section 1 | **Agreed** by the owner, 2026-12-02 ("lets get this done"), on the reviewer's suggested cut. The two kept items (mode change, restricted native resume) are this note's additions and are open to challenge. Revisions 17 and 18 narrow both: mode changes across Ask only between turns (section 3.9), and a recovery hold after an interrupted turn (section 5). Revision 19 removes the first narrowing: Ask no longer has its own profile, and a mode change is allowed at any time. |
+| V2 | One transition table replaces the prose lifecycle | **Agreed** by the owner, 2026-12-02. Revision 16's table was reviewed twice and found incomplete. Revision 17 corrected it (section 10) and was reviewed twice: one reviewer said no, and both found gaps. Revision 18 corrected it again (section 11) and was reviewed independently once: no as written. Revision 19 corrects it again (section 12); an independent second look at its first commit said yes, with two corrections, which are made (section 12.7). |
+| V3 | Three experiments before more specification | **Agreed** by the owner, 2026-12-02. ~~Proposed; not started until he approves each.~~ Done: experiments 1 to 3 ran and reported, and so did experiments 4 and 5 (sections 4 to 4.5.2). |
+| V4 | Which isolation backend version 1 uses first: the local macOS sandbox, or OpenShell | **Decided** by the owner, 2026-12-05: the local macOS sandbox for version 1, OpenShell in version 2, "because of developing mitzo through mitzo". This overrides the earlier recommendation below. The third containment run then passed (section 4.4), and the OpenShell work becomes version 2 work. History: raised 2026-12-02. Section 1 says "macOS only" on the assumption of the local sandbox. Experiment 1 left that without a proven way to end a session, and the owner wants OpenShell eventually. Experiment 4 then ran (section 4.5.1): delete-and-confirm and isolation between sandboxes passed, and Claude Code was driven over ssh with an approval round trip against a stub model. Experiment 5 (section 4.5.2) then brought a workspace with dependencies in (ready in 5.3 s) and completed an approval round trip to a model endpoint on the Mac, with a stub model. The recommendation at that point was OpenShell first, with the local macOS sandbox declared "containment: unsupported". That recommendation is superseded by the 2026-12-05 decision. |
+| V5 | The new repository's name | **Decided** by the owner, 2026-12-05: `mitzo-core`. Created since; public; `main` at `2e16bd46` on 2026-12-08 (section 7). |
+| V6 | What network work a version 1 session can do | **Decided** by the owner, 2026-12-09: network work, `gh` above all, has to work in version 1 from the start, with a proper architecture and no interim route ("thats like 80% of the work"; "no waiting nonsense or shortcuts"). Raised by a review: a session's only network is its model relay, so its shell cannot run `git fetch`, `git push`, `npm install` or `gh`. The first draft of revision 17 recommended keeping such chats on the existing route; he rejected that. Revision 17's design for it was found not buildable by both reviews. Section 4.7 now gives the requirements and the three experiments that come first. Sequencing the specification behind those experiments does not defer network work: version 1 does not ship without it. |
+| V7 | Steering: delivering a message into a running turn | **Decided** by the owner, 2026-12-09: in ("we need steering, both harnesses support it"). Raised by a review, because the contract has `turn.steer` and revision 16 did not mention it. Experiment 2 saw a second user message folded into a running turn with nothing interrupted [run, 2.1.272]. In version 1 a steer is a recorded command that touches no operation (section 3.5). Revision 19 first ended the instance after every steered turn. The steer captures then showed what Claude Code reports, and decision V14 narrowed that to a cancel that leaves a steer queued (section 3.5). |
+| V8 | Whether Ask can search, and whether Agent asks on every search | **Decided** by the owner, 2026-12-10: yes, add a read-only Mitzo search tool. Raised by a review of revision 17: Claude Code has no search tool, so the model uses shell `grep`, which Ask denies and Agent asks about. Section 3.11. |
+| V9 | Scope added from the capability audit and the agent-hub research | **Decided** by the owner, 2026-12-10. Revision 18 takes in: an origin on every turn input; a grant that does not depend on a login; event read and subscribe with a closed event list; a `fresh {seed}` start kind; the workspace `.git` rule; approval expiry as policy, with expired approvals listable; the calling session's ID on every invoke; a separate GitHub principal for agents; and reasons complete enough to show what needs the owner. Approving an expired request later and letting the retry through is version 2. Section 11.4 has a disposition for each. |
+| V10 | Three additions asked for by the Symposium design | **Decided** by the owner, 2026-12-10: yes to all three. (1) A grant can name Mitzo tools that are allowed in every mode: allow-only, named Mitzo tools only, set at open and changed only by an owner command under a new policy revision, and listed in the launch record (section 3.11). (2) `session.opening` records the operation a session was opened for; opening a session is a highest-tier Mitzo tool that asks in every mode; delegation stays in version 2 (section 3.5). (3) A daily cap on model requests for the whole installation, on top of the session budgets, counted in requests (section 4.3). The context he gave: Symposium becomes a room of several agents built on the kernel, which post through a named tool, record lineage at each hop, and must be bounded in total. The Symposium design used K2, K3 and K4 as its own labels for these; they are not this note's K2. |
+| V11 | How the kernel reaches daily use | **Decided** by the owner, 2026-12-10: it can be a whole new application, with the work items and the knowledge transferable. Version 1 does not integrate behind the existing Mitzo server. There is no route-by-route migration and no migration safety net. A new application is built on the kernel and reads the same work items and the same knowledge publication; the existing application runs alongside until the new one covers the daily flows. This supersedes contract section 12's plan of a kernel route beside the existing ones, and the earlier plan to integrate behind the existing server. |
+| K2 | The "Sandboxed" mode | Withdrawn from version 1. |
+| K13 | A separate contract repository | Withdrawn (section 7). One new repository, as decided. |
+| V12 | The answers to the independent review of revision 18 | **Decided** by the owner, 2026-12-10. His standing direction: "Use common sense; simplicity is beautiful." The decisions: fix the queued-dispatch, late-steer, reserve and port findings; delete forced rotation; the daily cap counts requests run, is off until he sets it, and he can set, change or remove it at any time; accept the core of this note with section 4.7 as requirements and the relay's rows as a later slice, the release gate unchanged; one approval opens one child session; Ask asks; one sandbox profile for all three modes; the four steer captures on Claude Code 2.1.322 are approved, to run after this revision. Section 12 maps each to the text. |
+| V13 | The tiers of Mitzo tools. It is not contract decision K6, which is about where the contract lives. | **Decided** by the owner, 2026-12-10: two classes, read-only and effectful, and an "always asks" mark in the manifest's tool table. A marked tool asks in every mode and cannot be named in an override. Opening a session is always marked; external writes (messages, Jira, publishing) are to be marked when the tool list is written. A three-tier scheme was discussed and not adopted (section 3.11). |
+| V14 | What happens to a steer | **Decided** by the owner, 2026-12-10, on the steer captures (mitzo-core pull request 26). Every input gets the kernel's identifier, and the kernel reads what the adapter reports about it. A steer shown taken is resolved. A steer still queued when its turn ends normally becomes a turn of its own, with the steer's origin and under row T1's guards. A cancelled turn with a steer still queued ends the instance. A last review pass then added: relax only on positive evidence, start the steer's turn in the same step, tie it to its input, and end the instance in every other case (section 3.5). |
+| V15 | The last pass before acceptance | **Decided** by the owner, 2026-12-10: one bounded last review pass is made (verdict: accept with listed changes), and every item in it is taken: the three blocking changes, the four smaller ones, the five simplifications, the six seams and the six additions to the steer rule. His bar: "fully functional, optimised and future proof". Section 12.9. |
+| V16 | A second harness and every account kind | **Decided** by the owner, 2026-12-11: start the Codex integration, and cover each account type (API key and personal account, for Claude and for OpenAI). This changes section 1, which deferred Codex, and sections 2, 4.3 and 4.6. A default went with it: version 1's release gate stays Claude Code only, and Codex is admitted as a second manifest when its suites pass. He confirmed that on 2026-12-11 (decision V17; section 13.1, D6). The further choices that the accounts design raises are in section 13.1. |
+| V17 | Seven of revision 20's questions, D1 to D7 of section 13.1 | **Decided** by the owner, 2026-12-11: all seven accepted as recommended. D1: the application's gateway forwards session state to its service, and the kernel's read rules do not widen. D2: a named service may send one restart, a fresh start with its own seed, for a session configured for it that has no turn. D3: a prototype may carry his own sessions once every suite but the network suite has passed, with no network but the model relay. D4: no standing open and no program contract in version 1. D5: npm install scripts off, with a pinned list of exceptions. D6: the release gate stays Claude Code only. D7: every read by Codex asks in Ask and in Agent. D8 to D11 followed the same day (decision V18). |
+| V18 | The other four of revision 20's questions, D8 to D11 of section 13.1 | **Decided** by the owner, 2026-12-11. D8: design the ChatGPT-subscription route at lower priority, by the supported route if it passes a live run and otherwise by the host-login route that OpenAI marks internal, and never with Codex holding the real token; no live ChatGPT turn is planned. D9: no token renewal in version 1, confirmed. D10: a reviewed public-safe copy of the contract, pinned to the accepted revision. D11: the admission suites are protected both ways, their paths first and then by running them at the pinned judging revision against a protected list of required checks. His acceptance of the revision followed (decision V19). |
+| V19 | Revision 20 as a whole | **Accepted** by the owner, 2026-12-11: "I accept r20." It follows his decisions on all eleven questions (V17 and V18). It replaces revision 19 as the contract the builders code to. |
+| K15 | Choosing a model account is shown as authorising disclosure | **Decided** by the owner, 2026-12-10: yes, as narrowed. Choosing an account consents to disclosing what the session can read when it opens; widening that asks again. |
+
+## 9. Not verified
+
+Revision 16 listed "everything in section 6" here. Three of that section's
+rows had run evidence by then, so the list is now item by item.
+
+About revision 20:
+
+- **Nothing in revision 20 has been modelled or run.** It was written in
+  one session on 2026-12-11, from the builders' question lists. Its
+  author read sections 1 to 3.12, the head of 4.3, 4.4.1's tables, 4.6,
+  4.7, 5, 7.1, 8 and 12 of revision 19, and not the experiment records.
+- **The reason lists and event names** in section 3.12 were taken from
+  the client schema in mitzo-core pull request 35 at `59d5a30b`, and
+  checked against the rows by the author. The schema's author has since
+  confirmed that the table matches what it enumerated, value for value,
+  and reports that the schema (at `3f8fc33`) and its crate (pull request
+  32 at `0552b67`) now carry revision 20's values: `credential_refused`,
+  `permission_refused`, `limit_reached` with a reset time, `not_applied`,
+  a cause on `steer.discarded` and a command ID on events. The author of
+  revision 20 has not read those two commits. Both pull requests were
+  open when this was written.
+- **Everything about Codex** (sections 2, 3.5, 4.1 to 4.4 and 4.6) is the
+  text of the harness-and-accounts design (mitzo-core pull request 42,
+  `docs/harnesses.md`), which had not been reviewed when this was
+  written. The author of revision 20 has read neither that document nor
+  the captures it cites. Captures on Codex 0.171.0 have since been
+  reported by that design's author: against a loopback stub, with no
+  model, no account and no sandbox profile. As reported, they closed
+  these: commands Codex classes as safe, and patches, ask first under
+  `untrusted`; hooks fail open; dynamic tools; a steer's acceptance and
+  the echo of its identifier; the interrupt, which does not stop a
+  running command (row T4); resume, which stayed gated and started
+  nothing unasked; non-model requests, of which there were none with a
+  named feature list off; the header forms; and that goals and the
+  message queue start turns unasked unless switched off. For the steer
+  race, 40 provoked races at the end of a turn: every accepted steer
+  was answered before the turn's result and every refused one after it,
+  so row T9b's guard never held (section 3.5). **Still open:** several
+  approvals for one command; a planted exec-policy rule file; whether
+  any configuration but the generated one loads; an unanswered approval
+  or tool call held for longer than 95 seconds (none timed out in 95,
+  and no setting for either was found); the marks for a steer started
+  and completed; a call repeated after a resume; background terminals
+  and sub-agents; and everything under the generated profile, under
+  which no Codex turn has run.
+- **The ChatGPT subscription through the relay.** Three routes, as that
+  design reports them. A: Codex configured as for an API key, with the
+  relay forwarding to the ChatGPT backend; not testable without a live
+  run. B: tokens the host supplies, with Codex's built-in provider and
+  its ChatGPT address set to the relay; **fails**, because the model
+  call still goes to the real backend [captured]. C: tokens the host
+  supplies (the stand-in) with a custom provider at the relay that is
+  marked as needing the OpenAI login; **works offline** [captured]. C
+  has three costs: the stand-in has to be in a signed-token format;
+  Codex's schema marks that login type unstable and for internal use;
+  and Codex is told it is using an OpenAI login, so "the harness cannot
+  tell which account kind pays" narrows for this one kind. The lifetime
+  of a ChatGPT access token is not known.
+- **Whether saved harness state resumes under another account.**
+- **The in-band route and the built-in plugins on Claude Code 2.1.322**
+  were observed once against a stub, without the profile, and reported
+  to the author, who has not read the capture.
+- **Which of a harness's own timers cover a held request**, and whether
+  each can be set above the approval expiry (section 4.6). Nothing
+  longer than minutes has been held. For Codex the rule is met as far
+  as observed, and by absence: no time-out in 95 seconds and no setting
+  found. It is not verified beyond that.
+- **Whether Claude Code's interrupt stops a tool that is already
+  running.** The check ("interrupt once the command has started; its
+  later marker never appears") is reported to pass on 2.1.322 without
+  the profile. Its run under the profile had not finished when this was
+  written. So the `claude-code` manifest declares
+  `interrupt_stops_tools` off for now (section 3.5): until it is on, a
+  cancel with a native tool in flight stops the instance on Claude Code
+  too, and only a cancel with none in flight leaves the session open.
+- **A first run of suites 4 and 5 under the version 1 profile** is
+  reported: on CI, Claude Code 2.1.322 against a stub, 46 of 46 rows
+  passing. The author has not read that run, and it does not change
+  the table of section 4.6, whose "state" column is revision 19's.
+- **The frame around an input part.** The rule is in section 3.5 and
+  rests on the kernel core builder's commitment that input identifiers
+  are random. The first implementation escaped exact copies of the
+  frame's tags and did not use the identifier. Nothing built has been
+  shown to meet the property.
+- **Whether Claude Code accepts an answer to a request it has
+  withdrawn** (row 10 sends the deny), and **whether a resumed instance
+  replays earlier tool results** as messages: if it does, the rule for a
+  native result that no allow explains (section 3.2) would stop every
+  resumed session, and the adapter has to mark replays.
+- **How the codec treats a compaction message**, as of 2026-12-11
+  (section 3.12).
+- **The callers' credentials** of section 3.6 are requirements. No
+  socket, file or command for them exists that the author has seen.
+- **Which upstream response means a usage limit**, for each provider
+  (row B3).
+
+About revision 19:
+
+- **Revision 19's changes have not been modelled or run.** That
+  covers the wider row 29, the steer rules (rows T9a, T10 and T10a), the one
+  counting rule for violations, the rotation handoff and its carried
+  list, the budget rows and the daily cap, the four rules for opening a
+  session, the port quarantine, and the new policy table with one profile
+  for all modes. Every one of them was written in a day.
+- **The steer rules rest on captures against a stub model** (mitzo-core
+  pull request 26, read and run by the author). The real Claude Code 2.1.322 was driven
+  over stream-json; the model was a stub on loopback. Section 3.5 lists
+  what is not tested: resume, a steer during an approval or a hook, two
+  steers, a steer in a sub-agent, an interrupt that cancels queued
+  input, and the real model. The codec's typing of `command_lifecycle`
+  is in mitzo-core pull request 27, not merged.
+- **How long a kernel start takes on a log that is never rotated** is not
+  measured. A rotation needs every session closed (section 3.10).
+- **The journal crate** (mitzo-core `main` at `d5de85f`) was read for
+  section 3.10: its documentation, its `extend` and its rotation. Nothing
+  was run, and the kernel that would use it does not exist.
+- **The relay cannot yet ask before a forward, report after one, or take a new
+  token.** Section 4.3's budget rules and section 4.7 both need a two-way
+  channel that the relay crate does not have.
+- **The network experiments**
+  were read, not re-run. They used loopback stubs. E1 is from GitHub's
+  documentation, because no GitHub App exists. E3 was not run from
+  Claude Code's shell tool, and not on the pinned version.
+- **One process with two credentials.** If the application's server
+  holds both the owner's credential and a provider's, the kernel cannot
+  tell an owner's `session.open` from a provider's (section 3.5). How the
+  two are kept apart is the application's design and is not in this
+  note.
+- **Which tools carry the "always asks" mark** is not decided, beyond
+  session opening and the rule that external writes are marked. It is
+  set when the tool list is written (section 3.11).
+- **Revision 18's changes have been reviewed and not modelled or run.**
+  They are rows 1b, 20a, 20b, 29 and 30, the turn rows, session rows S10
+  and S11, the command table, the send gate, section 3.12, and the
+  rewritten sections 3.10, 4.6, 4.7, 5 and 7.1. An automated review, one depth review
+  and one independent review have read them (sections 11.7, 11.8 and
+  12). Every revision's table so far was found incomplete by the review
+  that followed it; this one may be too.
+- **The eight Claude Code 2.1.322 findings** in section 4.1 are recorded as
+  reported from the codec fixtures. The author has
+  not read the fixtures. Rows T5, T10, 16 and 20a rest on them.
+- **Resume has not been run on 2.1.322**, by anyone this note can cite.
+  Row S8 and section 5 rest on 2.1.272.
+- **A review's readings of the crates** (sections 4.3, 4.4.1, 4.6
+  and 11.5) were made by that review. The author
+  re-read the profile's base and the crate documentation only. That review
+  says which of its own findings it did not re-read.
+- **The capability audit**
+  was read in full by the author. **The agent-hub research**
+  was not: section 3.12's "what needs
+  the owner" is written from a one-sentence summary of it.
+- **Which Claude Code messages carry usage and compaction** on the pinned
+  version has not been checked. Section 3.12 lists them as events on the
+  audit's word that the contract has them.
+- **That no session can ever read the kernel's log** (section 4.6) was new
+  in revision 18. Its reason, that each log's records carry a random
+  value which is all that stops a forged record, is from the journal work
+  in mitzo-core pull request 17, as reported. The author has
+  since read that crate's documentation at `d5de85f`, which says a new
+  generation draws a fresh salt. It has not read the record format or
+  checked the claim about forgery.
+- **Decision V11** is recorded from one sentence of
+  the owner's. What "transferable" requires of the work items and the knowledge
+  publication beyond "the new application reads the same ones" has not
+  been spelled out to the author, and nothing in the kernel depends on it.
+  Contract section 12 has been marked as overtaken, not rewritten.
+- **Decision V10's three additions** (named-tool overrides, `opened_for`,
+  the installation's daily cap) were new in revision 18. The independent
+  review of that revision found the second and third incomplete, and
+  revision 19 rewrote both (section 12). They were written from a
+  statement of the owner's decision. The
+  author has not read the Symposium design they come from. No code implements any of them.
+- **The phone UX study**
+  was not read by the author. Section 11.9 answers a statement of
+  its requirement.
+- **mitzo-core pull requests 13 and 14** are described as reported.
+  Both merged on 2026-12-10, as `4e387b8` and `da9537a` (seen in the
+  history of `main` at `d5de85f`). The author has read neither change.
+- **The boot identity** (row S10). That the system's boot session identifier
+  changes at every boot and at no other time is a reviewer's
+  knowledge. Nobody has read it on the pinned macOS. Row S10 is not to be
+  used until someone has.
+- **Setting the log's space aside** (section 3.10). Whether allocating and
+  writing the blocks is enough on APFS, with local snapshots, is not known.
+- **Rows T9a, T10 and T10a are new and unmodelled.** They were written the
+  day the captures were taken.
+- **Design rules in this revision that no code implements:** origins on turn
+  input, the event interface, the `fresh` start kind, the send gate,
+  the boot identity (row S10), the budget rows (section 4.3), keeping a
+  relay's port until quiescence (section 3.5), and setting the log's space
+  aside in advance (section 3.10).
+
+About the table and the protocol:
+
+- Whether the in-band call carries the harness's tool-call ID, and whether
+  answering "allow" to the hook and permission requests for a Mitzo tool is
+  free of effect on the pinned version (section 2). Both are assumptions until
+  the mediation matrix runs.
+- How long an approval can be held. Experiment 2 held hook answers for about a
+  second and tested a five-second timeout. Minutes are untested, on both
+  routes.
+- That refusing work at capacity is acceptable in daily use, and how long a
+  store lasts. No size has been measured.
+- That no per-session process limit exists on macOS without root (section
+  3.8). That is the author's knowledge, not a run.
+- How each caller's credential is provisioned and rotated (sections 3.6
+  and 6).
+
+About network work (section 4.7), none of which is built:
+
+- **Experiments E1 to E3 have reported**
+  (section 4.7), against loopback stubs. The author read the report and
+  re-ran nothing. E2 passed: `gh`, `git` and `npm` reach and trust a relay
+  that ends TLS. E3 is partly run: clients waited 105 seconds, directly,
+  not from Claude Code's shell tool and not on the pinned version. E1 is
+  from GitHub's documentation only, because no GitHub App exists.
+- That `npm` is redirected by its registry setting, and that only the SSH
+  forms of a GitHub address should be rewritten for `git`, are from those
+  runs. Nothing has been run through the relay crate itself, which has
+  none of this.
+- That a push's command list arrives before its pack was run in those
+  experiments against a local git server, for create, update, delete and
+  atomic pushes. Not run against GitHub.
+- The rows for relay operations do not exist yet.
+
+About the boundary:
+
+- **No launch manifest has passed admission as a whole**, and none of the
+  base allowances in section 4.6's table has been removed or probed
+  (section 4.6). The
+  mediation matrix ran on 2.1.272, the profile and relay runs on 2.1.322, and
+  the SDK bundles 2.1.334.
+- Experiment 2's limits: one Claude Code version; live runs inside an agent
+  sandbox, not on the bare host; project-scoped settings untested; a list of
+  routes found, not a proof that no others exist.
+- A Claude Code turn under the crate's generated profile. A terminal script
+  exists; the author has no record of a run. The same script would show whether
+  `nohup` works when it has a terminal.
+- Which of the four sandbox denials makes `nohup` fail under the profile
+  (section 4.4.1).
+- Containment's assumptions (section 4.4.1), and that it survives macOS
+  updates. It rests on a private check call and on deprecated `sandbox-exec`.
+  The start-up self-test detects a break; it does not prevent one. The
+  experiment's runs were on one Mac, macOS 27.2.1. The crate's rows ran on
+  GitHub's `macos-latest` runner, whose macOS version the author did not
+  record.
+- The four recovery defects that the automated review found in the containment crate's
+  pull request, and their fixes, are recorded here as reported.
+  The author did not read those review threads.
+- The relay over a long session: non-model requests, expiry and a spent
+  budget (section 4.3). The crate itself lists as unverified whether the
+  provider's code-execution container has outbound network access (refused
+  regardless) and the full field set of the provider's beta message endpoint.
+- ~~That the version 1 agent profile rules (section 4.3.2) behave the same
+  when added to the profile Mitzo builds through the sandbox runtime.~~ No
+  longer a question for the kernel, which builds its own profile (section
+  4.6). It remains one for the existing Mitzo.
+- ~~That applying the profile inside the gate, rather than on a command line,
+  works as recommended.~~ The crate's self-test passes in both modes on CI
+  (section 4.4.1). The other 22 rows ran with the profile applied by
+  `sandbox-exec`.
+
+About mitzo-core:
+
+- That GitHub restricts `pull_request_target` on public repositories. This is
+  from the comment in the Judge workflow, not from GitHub's documentation.
+- Whether the status App is provisioned and the rulesets applied. One status
+  job was seen to fail, and the ruleset file holds a placeholder for the
+  App's ID (section 7).
+- Tier 2 of the judge (section 7.1) cannot rule out a candidate that attacks
+  its own test run. That is a stated limit, not an oversight.
+
+## 10 to 12. Responses to the reviews of revisions 16 to 18
+
+*Omitted from the public copy. These sections are history: where they
+describe a rule, sections 1 to 9 are the rule.*
+
+## 13. Revision 19 to revision 20: answers to the builders' questions
+
+The owner accepted revision 19 on 2026-12-11, and the builders started coding
+against it the same day. Where its text left something unnamed or said two
+things, each builder made an interim choice, marked it in the code, and
+wrote the question down. Revision 20 answers those questions so that the
+code converges. It is not a redesign: where a builder's interim choice was
+sound, it is adopted, and where two builders chose differently, one is
+picked and the reason given.
+
+Revision 20 also records one scope change: on 2026-12-11 the owner asked for
+the Codex integration to start, covering every account kind (decision
+V16). The text for it comes from the harness-and-accounts design, not from
+this revision's author (section 13.9).
+
+*Omitted from the public copy: the list of inputs, and sections 13.2 to
+13.11, 13.13 to 13.15 and 13.17. Sections 13.1, 13.12, 13.16 and 13.18
+follow.*
+
+### 13.1 Questions for the owner
+
+Eleven, and **all are decided**. On 2026-12-11 the owner accepted D1 to D7
+as recommended (decision V17), and decided D8 to D11
+(decision V18). D8 went differently from the recommendation. He then accepted
+revision 20 as a whole (decision V19; section 13.18).
+Each row has the recommendation made and the decision.
+
+| # | The question | Recommendation | Decision, or what holds until he answers |
+|---|---|---|---|
+| D1 | May the installation's configuration let one named service read the **state events of every session**, never the content? The application's inbox needs to see when a session the owner opened becomes free. (Application Q1.) | **Two routes, and they are close.** (a) Configuration names every session for that one service: one line, content stays unreadable, and it widens what a service can read. (b) The gateway, which holds the owner's role, forwards state events to the service: **no kernel change and no wider read**. The case against (b) was that delivery would then depend on the gateway being up; the application's author now reports that its inbox depends on that channel anyway, and no longer prefers (a). **The author leans to (b)**, for the least authority. If (b) is chosen, nothing in this note changes. Either route is also how that service learns the session revision and the turn it has to name to deliver an input there (section 3.6, step 6). | **Decided: route (b).** The owner's gateway forwards state events to the service. No kernel change and no wider read. Configuration still names sessions one by one, never "all" (section 3.12). |
+| D2 | May a service **restart a session and choose a fresh start with its own seed**? Seats get a fresh context that way, and if only the owner may, each one costs him a tap. (Application Q2.) | **Yes, narrowly, as one stated authority:** a named service may send a restart that sets `fresh` and a seed, only for a session that configuration names for that service, and only when the session has no turn that is running, cancelling or waiting, so that a service never cancels anyone's turn. The seed is recorded and framed under the service's origin. It gets nothing else: no start kind on a submit, no account change, no cancel, no close. | **Decided: yes, as recommended.** The one restart a service may send is in section 3.5. |
+| D3 | May a **prototype carry his own chats before the release gate**? (Application Q8.) | **Yes, on a stated subset, and not before it:** the manifest passes every suite except suite 3, and its sessions have no network but the model relay. Suites 4 to 8 are the ones that show a tool call is mediated and a session cannot read the kernel's log; none has run under the profile. | **Decided: yes, as recommended.** A prototype manifest that has passed every suite but suite 3, with no network but the model relay, may carry his own sessions (section 4.6). The release gate does not move. |
+| D4 | Do the orchestration proposal's two kernel changes enter version 1: a **standing open** (a named service opens sessions unattended, for a configuration the owner approved once), and a **contract for running a program that is not an agent**? | **Neither, in version 1.** A standing open is delegation, which revision 19 put in version 2; it needs a design of its own (what exactly is approved when each run's folders differ, who may hold it, how it is withdrawn) and its own review. The orchestration proposal itself now recommends "not now" and runs its program stages on a host of its own, outside the kernel. | **Decided: neither, in version 1.** Only the owner, or a provider serving one approved operation, opens a session; program stages stay outside the kernel. |
+| D5 | What may an **npm install script that downloads a binary** do? As revision 19 stands it has no network and the whole install fails. (Relay N7.) | **Scripts off by default, with a named list of packages whose scripts run**, and their download hosts in the npm profile. It adds no host that is not named. | **Decided: as recommended, with the reviewer's conditions.** Scripts off; a named list of packages, each pinned by version and integrity, with its exact download hosts (section 4.7). |
+| D6 | Confirm the default: **version 1's release gate stays Claude Code only**, and Codex is admitted as a second manifest when its suites pass. | **Confirm.** Admitting Codex then blocks nothing. | **Decided: confirmed.** The release gate is the `claude-code` manifest; Codex is a second manifest (section 1). |
+| D7 | Codex has no read tool and reads through its shell, so **in Ask and in Agent every read by Codex asks**. Accept that, or ask for a rule that lets read-only commands through? | **Accept it.** A rule for read-only commands means the kernel parsing commands, which this note has refused throughout. The cost is real: Codex is practical only in Auto. A second known cost of Codex belongs with it: cancelling a command that is running stops the instance and costs one acknowledgement, because Codex's interrupt does not stop the command (row T4). | **Decided: accepted.** Every native Codex call is effectful, and the kernel parses no commands (section 4.6). The cost of a cancelled Codex command, noted beside it, stands too. |
+| D8 | The ChatGPT subscription has three routes into Codex (section 9). The supported one needs a live run to test. One fails. The one that works offline uses the login type that OpenAI's schema marks **unstable and for internal use**, tells Codex which kind of account it is on, and needs the stand-in in a signed-token format. If the supported route fails: offer Codex on the API key only, or accept that route? | **API key only**, until the supported route is shown to work. An account kind should not rest on an interface its owner says may change. | **Decided, differently from the recommendation:** design the ChatGPT-subscription route, at lower priority. The supported route if it passes a live run; otherwise the host-login route that OpenAI marks internal. Never Codex holding the real token. No live ChatGPT turn is planned. `chatgpt-oauth` stays conditional until a route is shown (section 4.3). |
+| D9 | Confirm three consequences of "no token renewal in version 1": **Vertex is deferred**; when a personal account's token expires **he signs in again**; and **API keys are enrolled at the Mac**, not typed into the app on a phone. | **Confirm.** Renewal belongs to the custodian and is a later slice. | **Decided: confirmed.** Vertex deferred; sign in again at expiry; API keys enrolled at the Mac. The `github-app-token` re-enrolment stays the one exception. |
+| D10 | May the public mitzo-core documents cite this private note, or should a **public-safe copy of the contract** go into mitzo-core? | **A public-safe copy, made from sections 1 to 9.** Revision 20's own additions to those sections name no chat, person or private artifact. Earlier revisions' text in them does, so the first copy needs one pass to cut those. | **Decided: a reviewed public-safe copy, pinned to the accepted revision.** It is made after acceptance, by a deliberate review; sections 1 to 9 are not assumed safe to publish as they are. |
+| D11 | **Who protects the admission suites?** They are the release gate, but they are being built in ordinary crates, so a kernel change can edit a suite and pass it in the same pull request. (From the automated review of the harness design.) (A) Put the suites' paths under the owner's review, each change its own pull request. (B) The gate runs the suites as they stand at the pinned judging revision, against a protected list of required checks. (C) Both. | **C, with A first.** A is cheap and can be done now. B is what makes "this manifest passed" mean the same thing as "the judge passed": a result nobody under test could have edited. The harness architect recommends the same. Whatever is chosen has to cover the list of required checks and the workflow that runs them, not only the suites' files. | **Decided: C, with A first.** Until both are in place the suites are development tests, and passing them is evidence, not admission (section 4.6). |
+
+### 13.12 Still open after this revision
+
+- **One stop for the whole installation**, which also fences new work.
+  The batch of restarts in section 3.6 is best effort. A single command
+  would need its own record, receipt and place in the reserve, and
+  the owner's decision. A smaller step in the same direction: a restart
+  that only stops could be paid for by the launch, since each instance
+  is ended once, so that it is never refused `capacity`.
+- **The relay's write rows** (N1), the enrolment interface, and the
+  client commands that read current state. Each is named and none is
+  specified.
+- **Containment retries are counted for a session's whole life.** A
+  session that became unavailable and was retried the configured number
+  of times, over weeks, can then only be recovered by a kernel restart or
+  abandoned. Paying for retries by the launch would lift that. It is not
+  changed here, because it changes the reserve that the builders have
+  coded to.
+- **A Codex steer that loses the race with the end of its turn ends the
+  instance** (row T9b covers only a refusal that arrives first). The
+  architect's proposal: for a harness whose manifest declares that every
+  steer is answered, a written steer with no report at its turn's end is
+  pending its answer until the steer deadline; while it is pending the
+  session admits no turn; a refusal discards it and the session goes on;
+  an acceptance or the deadline ends the instance. It needs one more
+  capability and no new record. The captures since bear it out: in 40
+  provoked races every refusal came after the turn's result, so row
+  T9b's guard never held. That is an observation against a stub that
+  answers at once, not a proof. The independent review called row T9b
+  an acceptable, conservative limit and left this rule unadopted; it
+  stays open, and nothing reaches it while the first Codex manifest has
+  steering off.
+- **Everything section 9 lists under revision 20.**
+
+### 13.16 The owner's decisions on D1 to D7
+
+On 2026-12-11: all seven accepted as recommended. This is
+decision V17.
+
+| Question | Decision | Where it is now the rule |
+|---|---|---|
+| D1 | The application's gateway forwards session state to its service. The kernel's read rules do not widen. | Sections 3.6, step 6, and 3.12. No rule changed; two sentences that said "asked of the owner" now give the answer. |
+| D2 | A named service may send one restart: a fresh start with its own seed, for a session configured for it that has no turn. | Section 3.5: the role table, and "the one restart a service may send" |
+| D3 | A prototype may carry his own sessions once every suite but suite 3 has passed, with no network but the model relay. | Section 4.6 |
+| D4 | No standing open and no contract for programs that are not agents, in version 1. | Section 3.5, unchanged |
+| D5 | Install scripts off, with a list of exceptions pinned by version and integrity, and their exact hosts. | Section 4.7 |
+| D6 | The release gate stays Claude Code only. | Section 1; decision V16 |
+| D7 | Every read by Codex asks in Ask and in Agent. | Section 4.6 |
+
+Two of these changed what a caller may do: D2, which gives a service one
+new command, and D3, which lets a build carry real sessions before the
+release gate.
+
+**D8 to D11**, the same day (decision V18):
+
+| Question | Decision | Where |
+|---|---|---|
+| D8 | Design the ChatGPT-subscription route, at lower priority: the supported route if it passes a live run, otherwise the host-login route marked internal; never Codex holding the real token. No live ChatGPT turn is planned. The recommendation had been API key only. | Section 4.3: `chatgpt-oauth` stays conditional. Section 9 has the routes. |
+| D9 | Confirmed: no token renewal in version 1. | Section 4.3 |
+| D10 | A reviewed public-safe copy, pinned to the accepted revision. | Not in this note: it is made after acceptance. |
+| D11 | Both ways of protecting the suites, the paths first. | Section 4.6 |
+
+All eleven are decided. His acceptance of the revision is in section
+13.18.
+
+### 13.18 Acceptance
+
+The owner accepted revision 20 on 2026-12-11: "I accept
+r20".
+This is decision V19. It came after his decisions on all eleven
+questions of section 13.1, which stand as recorded in section 13.16:
+
+| Questions | Decided |
+|---|---|
+| D1 to D7 | As recommended (V17). D1 by the gateway route; D5 with the pin conditions. |
+| D8 | Design the ChatGPT-subscription route, at lower priority; never Codex holding the real token; no live ChatGPT turn planned (V18). |
+| D9, D10, D11 | Confirmed; a reviewed public-safe copy pinned to this revision; the suites protected both ways, paths first (V18). |
+
+**What the acceptance rests on.** The independent reviewer read the text
+and said ready for his acceptance, with no finding open.
+It noted that the last commits record
+the decisions without changing the transition rules, and that D11 does
+turn an open choice into a requirement to protect the suites. The automated
+review was clean at an earlier commit of the revision. Nothing in the revision has been modelled
+or run, and section 9 lists what is not verified. Acceptance of the note
+is not admission of any manifest, a release, or a prototype that carries
+real sessions.
+
+**What follows from it.** The builders adopt revision 20 in place of
+their interim choices (section 13.11). Still open are the items of section 13.12, among them the
+relay's write rows, the enrolment interface, and the public-safe copy
+that D10 asks for.
