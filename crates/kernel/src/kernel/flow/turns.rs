@@ -251,6 +251,7 @@ impl<S: Storage> Kernel<S> {
             backend: self.backend.kind().to_owned(),
             manifest: manifest.digest(),
             launch: launch.clone(),
+            launch_digest: launch.digest(),
             instructions: s.instructions,
             opener: None,
             config: None,

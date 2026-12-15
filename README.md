@@ -17,7 +17,7 @@ are here. The kernel that uses them is not yet.
 |---|---|
 | One fixed owner per installation | Multiple users and organisations |
 | macOS only | Linux and other platforms |
-| Claude Code only, over its stdio protocol | Other agent harnesses |
+| Claude Code, over its stdio protocol, as the release gate; Codex as a second harness, admitted as its own manifest when its suites pass | Further agent harnesses |
 | A fixed set of tool providers, configured at start | Providers registered at run time |
 | One grant per session, revocable | Narrower grants for sub-agents |
 | Ask, Agent and Auto permission modes | Further modes |
@@ -87,6 +87,10 @@ The judge must not be weakened by the code it judges. So `contract/`,
   revision. Whatever a pull request changes under `judge/`, it is judged by
   the pinned judge, not its own. See
   [`judge/README.md`](judge/README.md).
+- `docs/kernel.md`, the public copy of the kernel contract, is code-owned in
+  the same way. A change to it needs the owner's approval, and it changes
+  only by a reviewed copy of a later accepted revision of the kernel design
+  note.
 
 The judge's runner is in place, but no scenarios are defined yet, so the judge
 only checks that the candidate builds and says plainly that this is not
