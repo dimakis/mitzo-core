@@ -163,6 +163,14 @@
         "expiry"
       ]
     },
+    "grant_all_end_cause": {
+      "description": "Why an all-sessions grant ended (section 3.5): it lapsed at its expiry (including when found lapsed at recovery), the owner revoked it, or a new one for the same name replaced it.",
+      "enum": [
+        "expired",
+        "revoked",
+        "replaced"
+      ]
+    },
     "cancel_cause": {
       "description": "Why a turn is being cancelled (row T4).",
       "enum": [
@@ -295,6 +303,13 @@
         "permission_refused",
         "credential_expired",
         "limit_reached"
+      ]
+    },
+    "credential_profile": {
+      "description": "The relay profile a credential was issued for (section 4.3): a model account, or the session's GitHub network work.",
+      "enum": [
+        "model",
+        "github"
       ]
     },
     "group": {
