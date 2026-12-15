@@ -61,8 +61,9 @@ crates/
                       plans and the neutral command and event set shared by
                       the kernel, the adapters and the admission suites
   admission/          the launch manifest's admission suites 4 (mediation
-                      matrix) and 5 (full session), per harness kind,
-                      against a scripted stub model: `mitzo-admission`
+                      matrix), 5 (full session) and 6 (hostile
+                      surroundings), per harness kind, against a scripted
+                      stub model: `mitzo-admission`
   claude-driver/      the kernel's Claude Code driver: one worker per harness
                       instance, the kernel's harness actions and adapter
                       events to and from the admitted seam; never blocks the
@@ -88,6 +89,9 @@ apps/                 the application on the kernel; it may depend on crates/,
                       owner's role, the kernel's events relayed by cursor
   client/             the phone-first web client (React, Vite, TypeScript),
                       served by the gateway; not a crate
+  maintenance/        a scheduled job's model step as one turn in a session
+                      the owner opened: request file in, reply file out,
+                      delivered by a named service, once across restarts
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenario runner, scenarios, reference model,
