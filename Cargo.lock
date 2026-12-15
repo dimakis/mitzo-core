@@ -717,6 +717,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-launcher"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "mitzo-containment",
+ "mitzo-kernel",
+ "mitzo-relay",
+ "mitzo-session-harness",
+ "tempfile",
+]
+
+[[package]]
 name = "mitzo-protocol-support"
 version = "0.0.0"
 dependencies = [
