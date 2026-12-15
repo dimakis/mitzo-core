@@ -154,10 +154,12 @@ fn row_s1_opens_and_row_s2_makes_it_open() {
     assert_eq!(rig.session(s).state, SessionState::Opening);
     let calls = rig.backend.calls();
     assert!(calls.contains(&BackendCall::Launch(s, InstanceNo(1))));
-    // The launch comes after its record.
+    // The launch comes after its records: the opening, then (revision 21,
+    // section 4.3) the credential issued for its relay.
+    let kinds = rig.kinds();
     assert_eq!(
-        rig.kinds().last().map(String::as_str),
-        Some("session.opening")
+        kinds[kinds.len() - 2..],
+        ["session.opening", "relay.credential_issued"]
     );
     rig.ready(s, InstanceNo(1));
     assert_eq!(rig.session(s).state, SessionState::Open);

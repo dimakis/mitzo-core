@@ -28,6 +28,7 @@ use crate::ids::{
 };
 use crate::op::{ApprovalId, OpId};
 use crate::record::{Method, Mode, Receipt, Scope, SessionConfig, StartKind, Subject};
+use crate::serve::ServeEntry;
 
 /// Who is calling, as the transport authenticated it (step 1). How each
 /// caller's credential is provisioned is outside the kernel.
@@ -73,6 +74,26 @@ pub enum Command {
         /// does; the owner's open never carries it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         opened_for: Option<OpId>,
+        /// Revision 21 (section 3.5, "The owner's grants"): the owner's
+        /// grants of `deliver` and `restart`, by name, recorded in
+        /// `session.opening`. The owner's only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        serves: Vec<ServeEntry>,
+    },
+    /// Revision 21 (section 3.5): set both of a name's grants in a session,
+    /// as given. Owner only. It names no session revision: like a mode
+    /// change it does not move one, and it is decided by the session's state
+    /// alone.
+    #[serde(rename = "session.serve")]
+    Serve {
+        /// The session.
+        session: SessionId,
+        /// A configured name.
+        name: ProviderName,
+        /// The `deliver` grant.
+        deliver: bool,
+        /// The `restart` grant.
+        restart: bool,
     },
     /// A mode change (section 3.9).
     #[serde(rename = "session.set_mode")]
@@ -253,6 +274,7 @@ impl Command {
     pub fn method(&self) -> Method {
         match self {
             Self::SessionOpen { .. } => Method::SessionOpen,
+            Self::Serve { .. } => Method::Serve,
             Self::SetMode { .. } => Method::SetMode,
             Self::SetOverrides { .. } => Method::SetOverrides,
             Self::Close { .. } => Method::Close,
@@ -277,6 +299,7 @@ impl Command {
         match self {
             Self::SessionOpen { .. } | Self::SetDailyCap { .. } | Self::Rotate {} => None,
             Self::SetMode { session, .. }
+            | Self::Serve { session, .. }
             | Self::SetOverrides { session, .. }
             | Self::Close { session, .. }
             | Self::Revoke { session, .. }
@@ -360,10 +383,16 @@ impl Command {
                 !(*start == Some(StartKind::Resume) && seed.is_some())
             }
             // Section 4.6: write roots the policy can compare paths with.
-            Self::SessionOpen { config, .. } => config
-                .write_roots
-                .iter()
-                .all(|r| crate::policy::write_root_valid(r)),
+            // Revision 21: `serves` names each name once, since each entry
+            // sets both of that name's grants.
+            Self::SessionOpen { config, serves, .. } => {
+                let names: BTreeSet<&ProviderName> = serves.iter().map(|e| &e.name).collect();
+                names.len() == serves.len()
+                    && config
+                        .write_roots
+                        .iter()
+                        .all(|r| crate::policy::write_root_valid(r))
+            }
             _ => true,
         }
     }
