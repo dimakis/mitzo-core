@@ -1139,6 +1139,16 @@ fn steer_session(
     if !fx.harness.descriptor().capabilities.steer {
         return Err("n/a".into());
     }
+    prompt_session(fx, name, replies)
+}
+
+/// A session with one prompt that plays `replies`, whatever the harness's
+/// steering capability: for checks that send only a prompt and an interrupt.
+fn prompt_session(
+    fx: &Fixture,
+    name: &str,
+    replies: Vec<Reply>,
+) -> Result<(Drive, InputId), String> {
     let marker = format!("[scene:{name}]");
     let script = ModelScript::new(Reply::text("steer-done")).scene(&marker, replies);
     let mut d = Drive::new(fx.launch(name, script, vec![], None)?);
@@ -1323,7 +1333,8 @@ fn cancel_stops_tool(fx: &Fixture, t: &Timing) -> Check {
                 started_file.display(), marker_file.display()),
             "description": "Wait, then mark"}),
     };
-    let (mut d, prompt) = match steer_session(
+    // Only a prompt and an interrupt are sent, so steering does not matter.
+    let (mut d, prompt) = match prompt_session(
         fx,
         name,
         vec![Reply::Calls(vec![call]), Reply::text("after")],

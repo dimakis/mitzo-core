@@ -288,12 +288,7 @@ impl HarnessLauncher for ClaudeCode {
         inputs: &LaunchInputs,
         saved: &SavedState,
     ) -> Result<LaunchPlan, PlanError> {
-        if saved.harness_session.is_empty()
-            || !saved
-                .harness_session
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || c == '-')
-        {
+        if !is_uuid(&saved.harness_session) {
             return Err(PlanError::Invalid(
                 "the saved session id is not a UUID".into(),
             ));
@@ -477,6 +472,18 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `s` has a UUID's exact shape: hex digits in groups of 8, 4, 4, 4
+/// and 12, joined by hyphens. The saved session id goes after `--resume` in
+/// argv, so anything else (one starting with '-' above all) is refused.
+fn is_uuid(s: &str) -> bool {
+    let groups: Vec<&str> = s.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,7 +598,7 @@ mod tests {
     fn a_resume_names_a_uuid_session() {
         let c = ClaudeCode::new(digest("ab")).unwrap();
         let ok = SavedState {
-            harness_session: "0b2c7a1e-4000-8000".into(),
+            harness_session: "0b2c7a1e-4000-8000-9abc-0123456789ab".into(),
         };
         let p = c.resume_plan(&inputs(&digest("ab")), &ok).unwrap();
         assert!(
@@ -599,10 +606,26 @@ mod tests {
                 .join(" ")
                 .ends_with(&format!("--resume {}", ok.harness_session))
         );
-        let bad = SavedState {
-            harness_session: "--settings=/x".into(),
-        };
-        assert!(c.resume_plan(&inputs(&digest("ab")), &bad).is_err());
+        for bad in [
+            "",
+            "--settings=/x",
+            "--abc",
+            "----",
+            "0b2c7a1e-4000-8000",
+            "0b2c7a1e-4000-8000-9abc-0123456789ab-",
+            "-b2c7a1e-4000-8000-9abc-0123456789ab",
+            "0b2c7a1e04000-8000-9abc-0123456789ab",
+            "0b2c7a1g-4000-8000-9abc-0123456789ab",
+        ] {
+            let bad = SavedState {
+                harness_session: bad.into(),
+            };
+            assert!(
+                c.resume_plan(&inputs(&digest("ab")), &bad).is_err(),
+                "{:?}",
+                bad.harness_session
+            );
+        }
     }
 
     #[test]
