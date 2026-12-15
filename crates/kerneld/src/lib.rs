@@ -16,7 +16,9 @@
 pub mod admin;
 pub mod convert;
 pub mod credentials;
+pub mod custodian;
 pub mod daemon;
 pub mod events;
 pub mod nolauncher;
+pub mod session;
 pub mod source;
