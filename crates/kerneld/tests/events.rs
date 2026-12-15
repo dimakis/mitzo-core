@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_client_events::event::{DispatchTarget, StartKind};
+use mitzo_client_events::ids::Day;
 use mitzo_client_events::{Event, LoggedEvent};
 use mitzo_journal::FailStop;
 use mitzo_journal::sim::SimStorage;
@@ -14,14 +15,14 @@ use mitzo_kernel::ids::{
     SessionRevision, ToolName, TurnId,
 };
 use mitzo_kernel::log::DataDirLock;
-use mitzo_kernel::op::{ConnectionId, EffectClass};
+use mitzo_kernel::op::{CancelCause, ConnectionId, EffectClass, OpId};
 use mitzo_kernel::policy::{Mark, ToolSpec};
 use mitzo_kernel::ports::{
     Account, Capabilities, ContainOutcome, HarnessEvent, Manifest, ProviderMsg,
 };
 use mitzo_kernel::record::{
     Admitted, ContentKind, Digest, LaunchParams, Mode, Receipt, Record, SessionConfig, Step,
-    StopCause, UnavailableReason, Unit, UpstreamReason,
+    UnavailableReason, Unit,
 };
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kernel::{Answer, Caller, Config, Kernel, Ports, Refusal};
@@ -460,8 +461,9 @@ fn every_event_serializes_with_a_decimal_session() {
     assert_eq!(sessions, BTreeSet::from(["1".to_owned(), "2".to_owned()]));
 }
 
-/// (c): the client events have no member for the command ID (rule
-/// `EV-command-id`); a command's events are those of its receipt's step.
+/// (c): rule `EV-command-id`: every event of a command's step carries the
+/// command's ID, and a command's events are those of its receipt's step.
+/// A step no command caused (a harness report) carries none.
 #[test]
 fn a_commands_events_are_those_of_its_receipts_step() {
     let mut rig = Rig::new(false);
@@ -470,9 +472,9 @@ fn a_commands_events_are_those_of_its_receipts_step() {
     assert_eq!(summary(&events)[0].1, "session.opening");
     for e in &events {
         assert_eq!(e.position.seq, receipt.at.0);
-        // Nothing in the event carries the ID: it has no place for it.
-        let wire = serde_json::to_string(e).expect("encodes");
-        assert!(!wire.contains(&id), "{wire}");
+        assert_eq!(e.command_id.as_ref().map(|c| c.as_str()), Some(id.as_str()));
+        let wire = serde_json::to_value(e).expect("encodes");
+        assert_eq!(wire["command_id"], json!(id));
     }
     let steps = rig.recorder.steps();
     let (_, step) = steps
@@ -480,7 +482,9 @@ fn a_commands_events_are_those_of_its_receipts_step() {
         .find(|(p, _)| *p == receipt.at)
         .expect("the receipt's step");
     assert_eq!(step.command, Some(CommandId::new(id)));
-    rig.harness(s, HarnessEvent::Ready);
+    let ready = rig.harness(s, HarnessEvent::Ready);
+    assert!(!ready.is_empty());
+    assert!(ready.iter().all(|e| e.command_id.is_none()), "{ready:?}");
     let rev = rig.rev(s);
     let (r, _, events) =
         rig.admitted(json!({"method": "turn.submit", "session": s, "expect": rev, "prompt": "p"}));
@@ -818,7 +822,7 @@ fn budget_and_relay_records_are_budget_events() {
                    "reason": "credential_refused"}),
             "relay.upstream_refused",
             Some(rev),
-            json!({"reason": "credential_rejected"}),
+            json!({"reason": "credential_refused"}),
         ),
         (
             json!({"kind": "relay.upstream_refused", "session": s, "instance": 1,
@@ -826,6 +830,21 @@ fn budget_and_relay_records_are_budget_events() {
             "relay.upstream_refused",
             Some(rev),
             json!({"reason": "credential_expired"}),
+        ),
+        (
+            json!({"kind": "relay.upstream_refused", "session": s, "instance": 1, "turn": t,
+                   "reason": "permission_refused"}),
+            "relay.upstream_refused",
+            Some(rev),
+            json!({"reason": "permission_refused"}),
+        ),
+        // `resets_at` is carried, with `limit_reached` alone.
+        (
+            json!({"kind": "relay.upstream_refused", "session": s, "instance": 1, "turn": t,
+                   "reason": "limit_reached", "resets_at": 5000}),
+            "relay.upstream_refused",
+            Some(rev),
+            json!({"reason": "limit_reached", "resets_at": 5000}),
         ),
     ];
     for reason in ["session_budget", "daily_cap", "gate_closed", "capacity"] {
@@ -960,44 +979,49 @@ fn a_record_the_client_cannot_show_is_an_error_naming_it() {
                 field: "marker_dir",
             },
         ),
-        // Revision 20's upstream reasons the client events do not list.
+        // An accounting day not in the wire's `YYYY-MM-DD` form.
         (
-            Record::UpstreamRefused {
-                session: SessionId(1),
-                instance: InstanceNo(1),
-                turn: None,
-                reason: UpstreamReason::PermissionRefused,
-                resets_at: None,
+            Record::BudgetDay {
+                day: "14/12/2026".into(),
+                previous_count: 3,
+                unit: Unit::Requests,
             },
-            "relay.upstream_refused",
-            MapFailure::NoClientValue {
-                field: "reason",
-                value: "permission_refused",
-            },
+            "budget.day",
+            MapFailure::Identifier(Day::new("14/12/2026").unwrap_err()),
         ),
+        // A cancel cause outside its row's list: `session_stopped` is row
+        // 10's alone, never a send gate's (row 29).
         (
-            Record::UpstreamRefused {
+            Record::OpCancelled {
+                op: OpId {
+                    generation: 1,
+                    n: 1,
+                },
                 session: SessionId(1),
-                instance: InstanceNo(1),
-                turn: None,
-                reason: UpstreamReason::LimitReached,
-                resets_at: Some(5_000),
+                reason: CancelCause::SessionStopped,
+                not_sent: true,
             },
-            "relay.upstream_refused",
-            MapFailure::NoClientValue {
-                field: "reason",
-                value: "limit_reached",
-            },
-        ),
-        (
-            Record::SessionStopping {
-                session: SessionId(1),
-                cause: StopCause::InterruptCannotStop,
-            },
-            "session.stopping",
+            "op.cancelled",
             MapFailure::NoClientValue {
                 field: "cause",
-                value: "interrupt_cannot_stop",
+                value: "session_stopped",
+            },
+        ),
+        // And `gate_closed` is row 29's alone.
+        (
+            Record::OpCancelled {
+                op: OpId {
+                    generation: 1,
+                    n: 1,
+                },
+                session: SessionId(1),
+                reason: CancelCause::GateClosed,
+                not_sent: false,
+            },
+            "op.cancelled",
+            MapFailure::NoClientValue {
+                field: "reason",
+                value: "gate_closed",
             },
         ),
         (

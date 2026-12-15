@@ -33,17 +33,16 @@
 //! A record that cannot be represented honestly is a [`MapError`] naming its
 //! kind and why; no record that should be an event is ever dropped.
 //!
-//! The client events have no member for a step's command ID (rule
-//! `EV-command-id`), so it is not carried. A client links a command to its
-//! events by the receipt's step, which is the cursors' `<position>`.
+//! - **Command ID** (rule `EV-command-id`): every event of a step a command
+//!   caused carries that command's ID, as the step records it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use mitzo_client_events::event::{self as ce, Event, Scope};
 use mitzo_client_events::ids::{
-    ApprovalId, Digest, InvalidValue, Name, OperationId, Origin, Principal, SessionId, SteerId,
-    TurnId,
+    ApprovalId, CommandId, Day, Digest, InvalidValue, Name, OperationId, Origin, Principal,
+    SessionId, SteerId, TurnId,
 };
 use mitzo_client_events::{InvalidEvent, LoggedEvent, Position};
 use mitzo_kernel::ids::{self as kid, InstanceNo, OwnerId, ProviderName};
@@ -289,6 +288,12 @@ impl Mapper {
             let Some(event) = self.event(step, record).map_err(fail)? else {
                 continue;
             };
+            let command_id = step
+                .command
+                .as_ref()
+                .map(|c| CommandId::new(c.0.clone()))
+                .transpose()
+                .map_err(|e| fail(MapFailure::Identifier(e)))?;
             let cursor = Position::new(
                 position.0,
                 u32::try_from(index).map_err(|_| {
@@ -314,6 +319,7 @@ impl Mapper {
                 at: step.at,
                 session,
                 session_revision,
+                command_id,
                 event,
             };
             logged.check().map_err(|e| fail(MapFailure::Envelope(e)))?;
@@ -567,7 +573,7 @@ impl Mapper {
                 unit: u,
                 resumed: _,
             } => Event::BudgetCount(ce::BudgetCount {
-                day: day.clone(),
+                day: accounting_day(day)?,
                 unit: unit(*u),
                 session_count: *session_count,
                 day_count: *day_count,
@@ -577,7 +583,7 @@ impl Mapper {
                 previous_count,
                 unit: _,
             } => Event::BudgetDay(ce::BudgetDay {
-                day: day.clone(),
+                day: accounting_day(day)?,
                 previous_count: *previous_count,
             }),
             // Row B2. The launch and the turn it was refused in are the
@@ -599,13 +605,13 @@ impl Mapper {
                     })?;
                 Event::BudgetRefused(ce::BudgetRefused { reason })
             }
-            // Row B3. `resets_at` is recorded only with `limit_reached`,
-            // which has no client value yet, so nothing recorded is lost.
-            R::UpstreamRefused { reason, .. } => {
-                Event::RelayUpstreamRefused(ce::RelayUpstreamRefused {
-                    reason: upstream_reason(*reason)?,
-                })
-            }
+            // Row B3. `resets_at` is recorded only with `limit_reached`.
+            R::UpstreamRefused {
+                reason, resets_at, ..
+            } => Event::RelayUpstreamRefused(ce::RelayUpstreamRefused {
+                reason: upstream_reason(*reason),
+                resets_at: *resets_at,
+            }),
             // Section 3.10: the first record of a new generation.
             R::StoreRotated {
                 generation,
@@ -704,11 +710,23 @@ impl Mapper {
                 ..
             } => Event::OpCancelled(ce::OpCancelled {
                 op: op_id(*op)?,
-                reason: cancelled_reason(*reason),
-                not_sent: *not_sent,
+                cancellation: cancellation(*reason, *not_sent)?,
             }),
             R::OpCompleted { op, result, .. } => Event::OpCompleted(op_result(*op, result)?),
-            R::OpFailed { op, result, .. } => Event::OpFailed(op_result(*op, result)?),
+            R::OpFailed {
+                op,
+                result,
+                not_applied,
+                ..
+            } => {
+                let r = op_result(*op, result)?;
+                Event::OpFailed(ce::OpFailed {
+                    op: r.op,
+                    not_applied: *not_applied,
+                    result: r.result,
+                    content: r.content,
+                })
+            }
             R::OpInterrupted { op, .. } => Event::OpInterrupted(ce::OpRef { op: op_id(*op)? }),
             R::OpOutcomeUnknown {
                 op, reason, local, ..
@@ -721,7 +739,13 @@ impl Mapper {
                     ce::Locality::External
                 },
             }),
-            R::OpReconciled { op, ok, result, .. } => {
+            R::OpReconciled {
+                op,
+                ok,
+                result,
+                not_applied,
+                ..
+            } => {
                 // Row 18: the result arrived at or after the deadline its
                 // dispatch recorded. Interim until kernel note r21 settles
                 // it: the kernel does not record `late`, so it is computed
@@ -741,6 +765,7 @@ impl Mapper {
                         ce::Outcome::Failed
                     },
                     late,
+                    not_applied: *not_applied,
                     result: r.result,
                     content: r.content,
                 })
@@ -855,9 +880,14 @@ impl Mapper {
                 // Row T10: the turn it became has the steer's ID.
                 new_turn: turn_id(*steer)?,
             }),
-            R::SteerDiscarded {
-                steer, cause: _, ..
-            } => Event::SteerDiscarded(self.steer_ref(*steer)?),
+            R::SteerDiscarded { steer, cause, .. } => {
+                let r = self.steer_ref(*steer)?;
+                Event::SteerDiscarded(ce::SteerDiscarded {
+                    steer: r.steer,
+                    turn: r.turn,
+                    cause: discard_cause(*cause),
+                })
+            }
             R::SteerNotDelivered { steer, .. } => Event::SteerNotDelivered(self.steer_ref(*steer)?),
             R::SteerDeliveryUnknown { steer, .. } => {
                 Event::SteerDeliveryUnknown(self.steer_ref(*steer)?)
@@ -1081,13 +1111,7 @@ fn stop_cause(c: krec::StopCause) -> Result<ce::StopCause, MapFailure> {
         K::CancelDeadline => ce::StopCause::CancelDeadline,
         K::RelayFailed => ce::StopCause::RelayFailed,
         K::Retry => ce::StopCause::Retry,
-        // Row T4 (revision 20); the schema's `stop_cause` list predates it.
-        K::InterruptCannotStop => {
-            return Err(MapFailure::NoClientValue {
-                field: "cause",
-                value: "interrupt_cannot_stop",
-            });
-        }
+        K::InterruptCannotStop => ce::StopCause::InterruptCannotStop,
     })
 }
 
@@ -1110,27 +1134,29 @@ fn recorded_marker_dir(d: Option<&str>) -> Result<String, MapFailure> {
     })
 }
 
-fn upstream_reason(r: krec::UpstreamReason) -> Result<ce::UpstreamRefusal, MapFailure> {
+fn upstream_reason(r: krec::UpstreamReason) -> ce::UpstreamRefusal {
     use krec::UpstreamReason as K;
-    Ok(match r {
-        // HTTP 401. The client events still name it as revision 19 did;
-        // revision 20 calls it `credential_refused`.
-        K::CredentialRefused => ce::UpstreamRefusal::CredentialRejected,
+    match r {
+        K::CredentialRefused => ce::UpstreamRefusal::CredentialRefused,
         K::CredentialExpired => ce::UpstreamRefusal::CredentialExpired,
-        // Revision 20 added these two; the client events' list predates it.
-        K::PermissionRefused => {
-            return Err(MapFailure::NoClientValue {
-                field: "reason",
-                value: "permission_refused",
-            });
-        }
-        K::LimitReached => {
-            return Err(MapFailure::NoClientValue {
-                field: "reason",
-                value: "limit_reached",
-            });
-        }
-    })
+        K::PermissionRefused => ce::UpstreamRefusal::PermissionRefused,
+        K::LimitReached => ce::UpstreamRefusal::LimitReached,
+    }
+}
+
+/// The accounting day, `YYYY-MM-DD`, in its checked wire form.
+fn accounting_day(d: &str) -> Result<Day, MapFailure> {
+    Day::new(d).map_err(MapFailure::Identifier)
+}
+
+fn discard_cause(c: kop::DiscardCause) -> ce::DiscardCause {
+    use kop::DiscardCause as K;
+    match c {
+        K::LeftOver => ce::DiscardCause::LeftOver,
+        K::Stopped => ce::DiscardCause::Stopped,
+        K::KernelRestart => ce::DiscardCause::KernelRestart,
+        K::Refused => ce::DiscardCause::Refused,
+    }
 }
 
 fn deny_reason(r: kop::DenyReason) -> ce::DenyReason {
@@ -1145,19 +1171,36 @@ fn deny_reason(r: kop::DenyReason) -> ce::DenyReason {
     }
 }
 
-fn cancelled_reason(c: kop::CancelCause) -> ce::CancelledReason {
+/// `op.cancelled`: before dispatch (row 10) with a reason, or taken back by
+/// the send gate (row 29) with a cause. The kernel records one cause for
+/// both; a cause the row's closed list does not have is an error.
+fn cancellation(c: kop::CancelCause, not_sent: bool) -> Result<ce::Cancellation, MapFailure> {
     use kop::CancelCause as K;
-    match c {
+    let no_value = |field, value| MapFailure::NoClientValue { field, value };
+    if not_sent {
+        return Ok(ce::Cancellation::NotSent(match c {
+            K::TurnCancelled => ce::NotSentCause::TurnCancelled,
+            K::TurnEnded => ce::NotSentCause::TurnEnded,
+            K::Withdrawn => ce::NotSentCause::Withdrawn,
+            K::InBandCancelled => ce::NotSentCause::InBandCancelled,
+            K::Deadline => ce::NotSentCause::Deadline,
+            K::ProviderDisconnected => ce::NotSentCause::ProviderDisconnected,
+            K::GateClosed => ce::NotSentCause::GateClosed,
+            K::ResultBeforeSend => ce::NotSentCause::ResultBeforeSend,
+            K::SessionStopped => return Err(no_value("cause", "session_stopped")),
+        }));
+    }
+    Ok(ce::Cancellation::BeforeDispatch(match c {
         K::TurnCancelled => ce::CancelledReason::TurnCancelled,
         K::TurnEnded => ce::CancelledReason::TurnEnded,
         K::SessionStopped => ce::CancelledReason::SessionStopped,
         K::Withdrawn => ce::CancelledReason::Withdrawn,
-        K::InBandCancelled => ce::CancelledReason::InBandCancelled,
-        K::Deadline => ce::CancelledReason::Deadline,
-        K::ProviderDisconnected => ce::CancelledReason::ProviderDisconnected,
-        K::GateClosed => ce::CancelledReason::GateClosed,
-        K::ResultBeforeSend => ce::CancelledReason::ResultBeforeSend,
-    }
+        K::InBandCancelled => return Err(no_value("reason", "in_band_cancelled")),
+        K::Deadline => return Err(no_value("reason", "deadline")),
+        K::ProviderDisconnected => return Err(no_value("reason", "provider_disconnected")),
+        K::GateClosed => return Err(no_value("reason", "gate_closed")),
+        K::ResultBeforeSend => return Err(no_value("reason", "result_before_send")),
+    }))
 }
 
 fn unknown_reason(r: kop::UnknownReason) -> ce::UnknownReason {
