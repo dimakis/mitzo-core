@@ -16,7 +16,8 @@
 //! - [`fake::FakeSource`]: an in-memory source for tests and examples.
 //!
 //! The JSON schemas for the same wire are in `schemas/client/v1/` (kernel
-//! note revision 20). `tests/schema.rs` checks that this crate and they
+//! note revision 20, with the four events revision 21 adds).
+//! `tests/schema.rs` checks that this crate and they
 //! agree on every type, group, scope, data member, reason and identifier
 //! form.
 

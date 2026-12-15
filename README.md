@@ -44,6 +44,11 @@ crates/
   session-harness/    runs one program as a contained session: gated launch,
                       relay in front of a stub provider, bounded output,
                       always-quiesced end (used by tests and the Judge runner)
+  launcher/           the kernel's Backend port on macOS containment: the
+                      real start-up self-test, relay ports reserved outside
+                      the quarantine, one relay per launch, gated launch,
+                      recovery and quiesced ends, reported off the kernel's
+                      thread
   protocol-support/   shared parts of the harness codecs: tolerant tagged
                       unions, open string sets, the one decode error, checked
                       wire lines, and fixture support for their tests
@@ -58,6 +63,10 @@ crates/
   admission/          the launch manifest's admission suites 4 (mediation
                       matrix) and 5 (full session), per harness kind,
                       against a scripted stub model: `mitzo-admission`
+  claude-driver/      the kernel's Claude Code driver: one worker per harness
+                      instance, the kernel's harness actions and adapter
+                      events to and from the admitted seam; never blocks the
+                      kernel's thread
   journal/            durable append-only record log: checksummed versioned
                       envelopes, explicit flush, honest recovery, fail-stop
                       latch, preallocated reserve, byte-level storage seam
@@ -69,6 +78,10 @@ crates/
   client-transport/   the client wire v1 over one Unix socket: line-framed
                       JSON-RPC 2.0, caller authentication, commands with
                       receipts, event read and subscribe; server and client
+  kerneld/            the kernel as a service: its log on disk, a clock,
+                      callers' credentials made at the machine, the client
+                      transport, the records-to-events mapping, a launchd
+                      definition (no session launcher yet)
 apps/                 the application on the kernel; it may depend on crates/,
                       never the reverse (a test enforces it)
   gateway/            device sign-in, commands forwarded unchanged under the

@@ -611,6 +611,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-claude-driver"
+version = "0.0.0"
+dependencies = [
+ "mitzo-admission",
+ "mitzo-harness",
+ "mitzo-kernel",
+ "serde_json",
+]
+
+[[package]]
 name = "mitzo-claude-protocol"
 version = "0.0.0"
 dependencies = [
@@ -689,6 +699,33 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mitzo-kerneld"
+version = "0.0.0"
+dependencies = [
+ "mitzo-client-events",
+ "mitzo-client-transport",
+ "mitzo-journal",
+ "mitzo-kernel",
+ "ring",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+]
+
+[[package]]
+name = "mitzo-launcher"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "mitzo-containment",
+ "mitzo-kernel",
+ "mitzo-relay",
+ "mitzo-session-harness",
+ "tempfile",
 ]
 
 [[package]]
