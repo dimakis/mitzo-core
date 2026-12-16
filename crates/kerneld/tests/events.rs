@@ -470,6 +470,79 @@ fn every_event_serializes_with_a_decimal_session() {
     assert_eq!(sessions, BTreeSet::from(["1".to_owned(), "2".to_owned()]));
 }
 
+/// Revision 21 (section 3.5): the owner's grants on `session.open` are
+/// recorded in `session.opening` and reach clients as `session.served`, one
+/// for each name, after the step's own events at indices past its last
+/// record. `session.opening` itself is unchanged, so no other cursor moves.
+#[test]
+fn grants_on_an_open_are_session_served_after_the_opening() {
+    let mut rig = Rig::new(false);
+    let cfg = SessionConfig {
+        harness: HARNESS.to_owned(),
+        account: ACCOUNT.to_owned(),
+        model: MODEL.to_owned(),
+        instructions: Digest::of(b"instructions"),
+        mode: Mode::Auto,
+        overrides: BTreeSet::new(),
+        budget: 1000,
+        grant_expiry: None,
+        write_roots: BTreeSet::new(),
+    };
+    let (r, _, ev) = rig.admitted(json!({"method": "session.open", "config": cfg,
+        "serves": [{"name": PROVIDER, "deliver": true, "restart": false}]}));
+    let Admitted::Opened { session } = r.admitted else {
+        panic!("open: {r:?}")
+    };
+    let types: Vec<&str> = ev.iter().map(|e| e.event.type_name()).collect();
+    assert_eq!(
+        types.iter().filter(|t| **t == "session.served").count(),
+        1,
+        "{types:?}"
+    );
+    let opening = ev
+        .iter()
+        .find(|e| e.event.type_name() == "session.opening")
+        .expect("an opening");
+    assert!(
+        serde_json::to_value(opening).unwrap()["data"]
+            .get("serves")
+            .is_none(),
+        "session.opening carries no grants"
+    );
+    let served = ev
+        .iter()
+        .find(|e| e.event.type_name() == "session.served")
+        .unwrap();
+    // In the opening's step, after every event of its records.
+    let seq = opening.position.seq;
+    let records = rig
+        .recorder
+        .steps()
+        .into_iter()
+        .find(|(p, _)| p.0 == seq)
+        .expect("the opening's step")
+        .1
+        .records
+        .len();
+    assert_eq!(served.position.seq, seq);
+    assert!(
+        served.position.index as usize >= records,
+        "{} is past the step's {records} records",
+        served.position
+    );
+    assert_eq!(
+        served.session.as_ref().map(|s| s.as_str().to_owned()),
+        Some(session.0.to_string())
+    );
+    served.check().expect("a valid envelope");
+    assert_eq!(
+        serde_json::to_value(served).unwrap()["data"],
+        json!({"name": PROVIDER, "deliver": true, "restart": false})
+    );
+    // Cursors increase through the step.
+    assert!(ev.windows(2).all(|w| w[0].position < w[1].position));
+}
+
 /// Revision 21 (section 3.5): the owner's `session.serve` is the client's
 /// `session.served`, with the name and both grants as recorded.
 #[test]

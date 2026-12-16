@@ -6,9 +6,11 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use mitzo_client_events::Name;
 use mitzo_client_transport::ids::{ApprovalId, Digest, OpId, SessionId, TurnId};
 use mitzo_client_transport::wire::{
-    CallerRefusalCode, Command, CommandRefusalCode, Mode, ReadRefusalCode, SessionConfig, StartKind,
+    CallerRefusalCode, Command, CommandRefusalCode, Mode, ReadRefusalCode, ServeEntry,
+    SessionConfig, StartKind,
 };
 use mitzo_kernel::admission::{Command as K, Refusal};
 use mitzo_kernel::ids::{InstanceNo, SessionId as KSession, SessionRevision, ToolName};
@@ -63,13 +65,20 @@ fn kernel_commands() -> Vec<K> {
         write_roots: ["/w".to_owned()].into(),
     };
     let all = vec![
-        // `serves` (kernel note r21, section 3.5) is left empty, so it is not
-        // encoded: the client schema does not carry it yet (see
-        // `on_the_wire`).
         K::SessionOpen {
             config,
             opened_for: Some(op),
-            serves: Vec::new(),
+            serves: vec![mitzo_kernel::serve::ServeEntry {
+                name: mitzo_kernel::ids::ProviderName::new("x"),
+                deliver: true,
+                restart: false,
+            }],
+        },
+        K::Serve {
+            session: s,
+            name: mitzo_kernel::ids::ProviderName::new("x"),
+            deliver: true,
+            restart: false,
         },
         K::SetMode {
             session: s,
@@ -154,6 +163,7 @@ fn kernel_commands() -> Vec<K> {
 fn on_the_wire(c: &K) -> bool {
     match c {
         K::SessionOpen { .. }
+        | K::Serve { .. }
         | K::SetMode { .. }
         | K::SetOverrides { .. }
         | K::Close { .. }
@@ -173,10 +183,6 @@ fn on_the_wire(c: &K) -> bool {
         // r20 names no command for a rotation, and the kernel marks it a
         // question for r21, so the client wire does not carry it yet.
         K::Rotate {} => false,
-        // Kernel note r21's `session.serve` (section 3.5), with `serves` on
-        // `session.open`: the kernel admits them; the client schema adds them
-        // in its own reviewed change (schemas are a protected path).
-        K::Serve { .. } => false,
         // Kernel note r21's all-sessions grant (section 3.5): kernel-only
         // until the client schema adds `service.grant_all` and
         // `service.revoke_all`.
@@ -186,12 +192,6 @@ fn on_the_wire(c: &K) -> bool {
 
 #[test]
 fn kernel_only_commands_are_not_on_the_wire() {
-    let serve = K::Serve {
-        session: KSession(1),
-        name: mitzo_kernel::ids::ProviderName::new("x"),
-        deliver: true,
-        restart: false,
-    };
     let grant_all = K::GrantAll {
         name: mitzo_kernel::ids::ProviderName::new("x"),
         deliver: true,
@@ -201,7 +201,7 @@ fn kernel_only_commands_are_not_on_the_wire() {
     let revoke_all = K::RevokeAll {
         name: mitzo_kernel::ids::ProviderName::new("x"),
     };
-    for c in [K::Rotate {}, serve, grant_all, revoke_all] {
+    for c in [K::Rotate {}, grant_all, revoke_all] {
         let k = serde_json::to_value(&c).unwrap();
         let method = k["method"].as_str().unwrap();
         assert!(!on_the_wire(&c));
@@ -236,6 +236,17 @@ fn wire_commands() -> Vec<Command> {
                 write_roots: Some(vec!["/w".into()]),
             },
             opened_for: Some(op),
+            serves: vec![ServeEntry {
+                name: Name::new("x").unwrap(),
+                deliver: true,
+                restart: false,
+            }],
+        },
+        Command::Serve {
+            session: s,
+            name: Name::new("x").unwrap(),
+            deliver: true,
+            restart: false,
         },
         Command::SetMode {
             session: s,

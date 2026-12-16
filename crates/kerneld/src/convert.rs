@@ -19,6 +19,7 @@ use mitzo_kernel::ids::{
 };
 use mitzo_kernel::op::{ApprovalId, OpId};
 use mitzo_kernel::record::{self as krec, Digest, SessionConfig};
+use mitzo_kernel::serve::ServeEntry;
 
 /// The kernel's caller for an authenticated wire caller.
 pub fn caller(c: &CallerName) -> Caller {
@@ -64,10 +65,21 @@ pub fn command(c: wire::Command) -> K {
     use wire::Command as C;
     let rev = SessionRevision;
     match c {
-        // The wire's open carries no `serves` grants yet (revision 21,
-        // section 3.5), so none are given.
-        C::SessionOpen { config, opened_for } => K::SessionOpen {
-            serves: Vec::new(),
+        // Revision 21 (section 3.5): the owner's grants on the open, passed
+        // as given; the kernel checks the role, the names and the limit.
+        C::SessionOpen {
+            config,
+            opened_for,
+            serves,
+        } => K::SessionOpen {
+            serves: serves
+                .into_iter()
+                .map(|e| ServeEntry {
+                    name: ProviderName::new(e.name.as_str()),
+                    deliver: e.deliver,
+                    restart: e.restart,
+                })
+                .collect(),
             config: SessionConfig {
                 harness: config.harness,
                 account: config.account,
@@ -80,6 +92,17 @@ pub fn command(c: wire::Command) -> K {
                 write_roots: config.write_roots.unwrap_or_default().into_iter().collect(),
             },
             opened_for: opened_for.map(op),
+        },
+        C::Serve {
+            session: s,
+            name,
+            deliver,
+            restart,
+        } => K::Serve {
+            session: session(s),
+            name: ProviderName::new(name.as_str()),
+            deliver,
+            restart,
         },
         C::SetMode {
             session: s,

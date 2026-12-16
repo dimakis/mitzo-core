@@ -449,6 +449,7 @@ mod mac {
                     write_roots: None,
                 },
                 opened_for: None,
+                serves: Vec::new(),
             },
         )?;
         let sid = match opened {

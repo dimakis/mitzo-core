@@ -188,6 +188,7 @@ fn open_cmd(id: &str, generation: u64) -> CommandParams {
                 write_roots: Some(vec!["/workspace".into()]),
             },
             opened_for: None,
+            serves: Vec::new(),
         },
     }
 }
@@ -985,4 +986,119 @@ fn a_read_cursor_agrees_with_its_answer_under_concurrent_steps() {
         .unwrap();
     assert_eq!(r.installation.daily_cap, Some(60));
     assert!(seen <= 60);
+}
+
+/// Revision 21, decision E1(a), from the wire: the owner's `serves` on
+/// `session.open` and `session.serve` decide where a service's input may go.
+/// A service with `deliver` on a session submits there; on a session where
+/// it holds none it is refused `forbidden`; and a later `session.serve`
+/// grants it.
+#[test]
+fn a_services_submit_goes_only_where_the_owner_granted_deliver() {
+    use mitzo_client_transport::wire::ServeEntry;
+    let (dir, secret) = data_dir();
+    let (_, service_secret) = Store::new(dir.path()).add("service:mitzo").unwrap();
+    let run = start(dir.path(), |_| {});
+    let (c, generation) = run.owner(&secret);
+    let open = |id: &str, serves: Vec<ServeEntry>| {
+        let mut p = open_cmd(id, generation);
+        if let Command::SessionOpen { serves: s, .. } = &mut p.command {
+            *s = serves;
+        }
+        let r = c.command(&p).unwrap();
+        let CommandResult::Admitted { receipt } = r else {
+            panic!("{r:?}")
+        };
+        let Admitted::Opened { session } = receipt.admitted else {
+            panic!("{receipt:?}")
+        };
+        let sid = SessionId(session.0);
+        run.daemon
+            .kernel()
+            .drive(Box::new(move |k, now| {
+                k.harness(sid, InstanceNo(1), HarnessEvent::Ready, now)
+                    .expect("ready");
+            }))
+            .unwrap();
+        session
+    };
+    let granted = open(
+        "open-granted",
+        vec![ServeEntry {
+            name: mitzo_client_events::Name::new("mitzo").unwrap(),
+            deliver: true,
+            restart: false,
+        }],
+    );
+    let other = open("open-other", Vec::new());
+    let rev = |s| {
+        run.daemon.kernel().drive(Box::new(|_, _| {})).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        run.daemon
+            .kernel()
+            .drive(Box::new(move |k, _| {
+                let _unheard = tx.send(k.state().sessions[&SessionId(s)].revision.0);
+            }))
+            .unwrap();
+        rx.recv().unwrap()
+    };
+
+    let svc = run.connect();
+    svc.authenticate("service:mitzo".parse().unwrap(), &service_secret)
+        .unwrap();
+    let submit = |id: &str, session: mitzo_client_transport::ids::SessionId| {
+        svc.command(&CommandParams {
+            command: Command::SubmitTurn {
+                session,
+                expect: rev(session.0),
+                prompt: "go".into(),
+                start: None,
+                seed: None,
+                operation: None,
+                expect_policy: None,
+            },
+            ..open_cmd(id, generation)
+        })
+    };
+    let ok = submit("svc-1", granted).unwrap();
+    assert!(matches!(ok, CommandResult::Admitted { .. }), "{ok:?}");
+    match submit("svc-2", other) {
+        Err(ClientError::Command(e)) => assert_eq!(e.code.code(), "forbidden"),
+        other => panic!("{other:?}"),
+    }
+
+    // The owner grants deliver on the other session; now it is admitted.
+    let served = c
+        .command(&CommandParams {
+            command: Command::Serve {
+                session: other,
+                name: mitzo_client_events::Name::new("mitzo").unwrap(),
+                deliver: true,
+                restart: false,
+            },
+            ..open_cmd("serve-1", generation)
+        })
+        .unwrap();
+    assert!(
+        matches!(served, CommandResult::Admitted { .. }),
+        "{served:?}"
+    );
+    let t = types(&read_all(&c, After::Start));
+    assert!(t.contains(&"session.served".to_owned()), "{t:?}");
+    let ok = submit("svc-3", other).unwrap();
+    assert!(matches!(ok, CommandResult::Admitted { .. }), "{ok:?}");
+
+    // A service cannot grant itself.
+    match svc.command(&CommandParams {
+        command: Command::Serve {
+            session: granted,
+            name: mitzo_client_events::Name::new("mitzo").unwrap(),
+            deliver: true,
+            restart: true,
+        },
+        ..open_cmd("svc-serve", generation)
+    }) {
+        Err(ClientError::Command(e)) => assert_eq!(e.code.code(), "forbidden"),
+        other => panic!("{other:?}"),
+    }
 }
