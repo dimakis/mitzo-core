@@ -244,7 +244,9 @@ with no cursor. After the kernel restarts, clients read from their cursors.
   no newline inside it, ended by `\n`. No batch arrays. The transport bounds
   a line's length; a longer line closes the connection.
 - **Client requests:** `caller.authenticate`, `command`, `event.read`,
-  `event.subscribe` and `event.unsubscribe`. **Kernel notifications:**
+  `event.subscribe`, `event.unsubscribe`, and the current-state reads
+  `session.state`, `sessions.list`, `installation.state`, `accounts.list`
+  and `manifests.list` (below). **Kernel notifications:**
   `event.batch`, `event.end` and `kernel.failing`. Nothing else.
 - **Refusals.** A refusal is a JSON-RPC error with code `-32000` and the
   refusal object as `data`: the caller refusal for `caller.authenticate` and
@@ -300,8 +302,8 @@ closed list of seventeen, each with its own members:
 | `session.abandon` | `session`, `expect` | S11 |
 | `budget.set_cap` | `value` | B5 |
 | `budget.set_session` | `session`, `expect`, `value` | B5 |
-| `turn.submit` | `session`, `expect`, `prompt`; `start`, `seed`, `operation` | T1, S8 |
-| `turn.steer` | `session`, `turn`, `instance`, `text`; `operation` | T9 |
+| `turn.submit` | `session`, `expect`, `prompt`; `start`, `seed`, `operation`, `expect_policy` | T1, S8, 3.6 step 6 |
+| `turn.steer` | `session`, `turn`, `instance`, `text`; `operation`, `expect_policy` | T9, 3.6 step 6 |
 | `turn.cancel` | `session`, `turn` | T4, T4a, T8 |
 | `op.approve` | `session`, `op`, `approval` | 6, 7, 11 |
 | `op.reject` | `session`, `op`, `approval` | 8, 11 |
