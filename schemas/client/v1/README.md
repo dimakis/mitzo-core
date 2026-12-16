@@ -13,7 +13,7 @@ background services (timers, pull-request triggers, pipelines).
 | `event.schema.json` | One event as a client receives it: the envelope and, for each of the closed list of types, its `data` |
 | `event-methods.schema.json` | `event.read`, `event.subscribe` and `event.unsubscribe`: params, results, the notifications `event.batch`, `event.end` and `kernel.failing`, and the refusal carried as a JSON-RPC error's data |
 | `caller.schema.json` | `caller.authenticate`, the first request on a connection: params, result, and the caller refusal |
-| `command.schema.json` | `command`: the envelope and the closed list of sixteen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
+| `command.schema.json` | `command`: the envelope and the closed list of seventeen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
 | `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`) and of read refusals (`read-refusals.json`), each refused one with its reason |
 
 **What implements this, and what checks it.** The Rust crate
@@ -252,11 +252,12 @@ changes no session.
 ## Commands
 
 `command {id, owner, generation, command}`. `command.method` is one of a
-closed list of sixteen, each with its own members:
+closed list of seventeen, each with its own members:
 
 | Method | Names | Rows |
 |---|---|---|
-| `session.open` | `config`; `opened_for` (a provider's only) | S1 |
+| `session.open` | `config`; `opened_for` (a provider's only); `serves` (the owner's only) | S1 |
+| `session.serve` | `session`, `name`, `deliver`, `restart` (the owner's only; no revision) | 3.5 |
 | `session.set_mode` | `session`, `expect`, `mode` | 3.9 |
 | `session.set_overrides` | `session`, `expect`, `tools` | 3.11 |
 | `session.close` | `session`, `expect` | S3, S4, S9 |
@@ -334,7 +335,10 @@ follows:
 
 - `session.served {name, deliver, restart}`, session group, session scope
   (section 3.5): the owner's `session.serve` set both of a name's
-  per-session grants, as given.
+  per-session grants, as given. The owner's `serves` on `session.open`
+  reach clients the same way: one `session.served` for each name, in the
+  opening's step after its other events, so `session.opening` keeps its
+  version 1 members.
 - `relay.credential_issued {label, kind, profile, expiry?, reenrolment}`,
   budget group, session scope (section 4.3): a credential was issued for
   one profile of the session's relay, `model` or `github`. It never carries
@@ -350,6 +354,12 @@ It also adds one stop cause to `session.stopping`: `credential_unavailable`
 (row S3, section 4.3). The custodian issued no credential for the launch,
 because the account was removed or expired after the open's checks, so
 nothing reached the relay.
+
+Revision 21's client-wire row (section 14.7, decision E1) also adds two
+commands, which the kernel reads and no event reader sees: `serves` on
+`session.open` (a list of `{name, deliver, restart}`, the owner's only,
+each name at most once) and `session.serve {session, name, deliver,
+restart}`, making the commands seventeen.
 
 The shapes the note leaves to the schema are this schema's: `expiry` is
 optional, `kind` is an open string, and the two new closed lists are
@@ -369,8 +379,8 @@ refusal's `already_authenticated`, and the result's `answer` and
 This is version 1, marked by `c1` in cursors and `v1` in this path.
 Compatible means stricter than additive (contract section 9.1). Readers
 refuse unknown types, reasons and members, so any addition is a new version.
-The one exception is revision 21's four events and its stop cause above:
-the accepted contract adds them to version 1's own closed lists, and this
-repository's
+The one exception is revision 21's four events, its stop cause and its two
+commands above: the accepted contract adds them to version 1's own closed
+lists, and this repository's
 readers (the crate and the client's list of known types) follow in the same
 change.

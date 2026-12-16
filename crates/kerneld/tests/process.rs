@@ -187,6 +187,7 @@ fn the_binary_keeps_its_record_and_answers_once_across_a_kill() {
                 write_roots: Some(vec!["/workspace".into()]),
             },
             opened_for: None,
+            serves: Vec::new(),
         },
         ..cap("open-1", generation, 0)
     });

@@ -184,6 +184,19 @@ pub const LABEL_MAX: usize = 256;
 /// The longest write root, in characters.
 pub const WRITE_ROOT_MAX: usize = 4096;
 
+/// One entry of `serves` on the owner's `session.open` (revision 21,
+/// section 3.5): the grants it sets for one configured name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServeEntry {
+    /// A configured name.
+    pub name: Name,
+    /// Whether the name may deliver input to the session.
+    pub deliver: bool,
+    /// Whether the name may send the one restart a service may send.
+    pub restart: bool,
+}
+
 /// `session.open`'s configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -261,6 +274,24 @@ pub enum Command {
             skip_serializing_if = "Option::is_none"
         )]
         opened_for: Option<OpId>,
+        /// Revision 21 (section 3.5): the owner's grants of `deliver` and
+        /// `restart` in the new session, by name. The owner's only. Absent
+        /// is none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        serves: Vec<ServeEntry>,
+    },
+    /// Revision 21 (section 3.5): set both of a name's grants in a session.
+    /// Owner only; names no session revision.
+    #[serde(rename = "session.serve")]
+    Serve {
+        /// The session.
+        session: SessionId,
+        /// A configured name.
+        name: Name,
+        /// The `deliver` grant.
+        deliver: bool,
+        /// The `restart` grant.
+        restart: bool,
     },
     /// A mode change.
     #[serde(rename = "session.set_mode")]
@@ -464,6 +495,7 @@ impl Command {
     /// Every method name, in schema order.
     pub const METHODS: &'static [&'static str] = &[
         "session.open",
+        "session.serve",
         "session.set_mode",
         "session.set_overrides",
         "session.close",
@@ -485,6 +517,7 @@ impl Command {
     pub fn method(&self) -> &'static str {
         match self {
             Self::SessionOpen { .. } => "session.open",
+            Self::Serve { .. } => "session.serve",
             Self::SetMode { .. } => "session.set_mode",
             Self::SetOverrides { .. } => "session.set_overrides",
             Self::Close { .. } => "session.close",
@@ -512,9 +545,13 @@ impl Command {
                 && tools.iter().collect::<BTreeSet<_>>().len() == tools.len()
         };
         match self {
-            Self::SessionOpen { config, .. } => {
+            Self::SessionOpen { config, serves, .. } => {
                 if !(label(&config.harness) && label(&config.account) && label(&config.model)) {
                     return Err("a label is 1 to 256 characters");
+                }
+                let names: BTreeSet<&Name> = serves.iter().map(|e| &e.name).collect();
+                if names.len() != serves.len() {
+                    return Err("serves names each name at most once");
                 }
                 if !config.overrides.as_deref().is_none_or(unique) {
                     return Err("overrides are unique tool names of 1 to 256 characters");
