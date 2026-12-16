@@ -627,11 +627,6 @@ pub struct SessionOpening {
     pub opened_for: Option<OperationId>,
     /// How the instance starts.
     pub start_kind: StartKind,
-    /// Revision 21 (section 3.5): the owner's grants given on the open, on
-    /// the first instance only; each item has `session.served`'s members.
-    /// Absent is none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub serves: Vec<SessionServed>,
 }
 
 /// `session.open` (row S2).
@@ -717,7 +712,9 @@ pub struct GrantRevoked {
 }
 
 /// `session.served` (section 3.5, revision 21): the owner's
-/// `session.serve` set both of a name's per-session grants, as given.
+/// `session.serve` set both of a name's per-session grants, as given, or
+/// the owner's `serves` on `session.open` gave them (one for each name,
+/// after the opening's step's other events).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionServed {

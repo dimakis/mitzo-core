@@ -335,7 +335,10 @@ follows:
 
 - `session.served {name, deliver, restart}`, session group, session scope
   (section 3.5): the owner's `session.serve` set both of a name's
-  per-session grants, as given.
+  per-session grants, as given. The owner's `serves` on `session.open`
+  reach clients the same way: one `session.served` for each name, in the
+  opening's step after its other events, so `session.opening` keeps its
+  version 1 members.
 - `relay.credential_issued {label, kind, profile, expiry?, reenrolment}`,
   budget group, session scope (section 4.3): a credential was issued for
   one profile of the session's relay, `model` or `github`. It never carries
@@ -351,6 +354,12 @@ It also adds one stop cause to `session.stopping`: `credential_unavailable`
 (row S3, section 4.3). The custodian issued no credential for the launch,
 because the account was removed or expired after the open's checks, so
 nothing reached the relay.
+
+Revision 21's client-wire row (section 14.7, decision E1) also adds two
+commands, which the kernel reads and no event reader sees: `serves` on
+`session.open` (a list of `{name, deliver, restart}`, the owner's only,
+each name at most once) and `session.serve {session, name, deliver,
+restart}`, making the commands seventeen.
 
 The shapes the note leaves to the schema are this schema's: `expiry` is
 optional, `kind` is an open string, and the two new closed lists are
@@ -370,8 +379,8 @@ refusal's `already_authenticated`, and the result's `answer` and
 This is version 1, marked by `c1` in cursors and `v1` in this path.
 Compatible means stricter than additive (contract section 9.1). Readers
 refuse unknown types, reasons and members, so any addition is a new version.
-The one exception is revision 21's four events and its stop cause above:
-the accepted contract adds them to version 1's own closed lists, and this
-repository's
+The one exception is revision 21's four events, its stop cause and its two
+commands above: the accepted contract adds them to version 1's own closed
+lists, and this repository's
 readers (the crate and the client's list of known types) follow in the same
 change.

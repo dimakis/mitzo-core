@@ -122,11 +122,6 @@ fn samples() -> Vec<Event> {
             opened_by: Principal::Provider(name()),
             opened_for: Some(op()),
             start_kind: StartKind::Fresh,
-            serves: vec![SessionServed {
-                name: name(),
-                deliver: true,
-                restart: false,
-            }],
         }),
         Event::SessionOpen(SessionOpen { instance: 1 }),
         Event::SessionStopping(SessionStopping {

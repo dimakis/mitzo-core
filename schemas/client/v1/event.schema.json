@@ -147,30 +147,6 @@
               },
               "start_kind": {
                 "$ref": "common.schema.json#/$defs/start_kind"
-              },
-              "serves": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "name": {
-                      "$ref": "common.schema.json#/$defs/name"
-                    },
-                    "deliver": {
-                      "type": "boolean"
-                    },
-                    "restart": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "deliver",
-                    "name",
-                    "restart"
-                  ]
-                },
-                "description": "Revision 21 (section 3.5): the owner's grants given on session.open, on the first instance only. Absent means none. Later changes arrive as session.served."
               }
             },
             "required": [
