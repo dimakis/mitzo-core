@@ -412,11 +412,15 @@ async fn push_register(
     if !is_push_token(&token) {
         return refusal(GatewayCode::BadRequest);
     }
-    if let Err(e) = app.logins.register_push(login.id, &token).await {
-        app.report("push_register", "store_unavailable", e.to_string());
-        return refusal(GatewayCode::StoreUnavailable);
+    match app.logins.register_push(login.id, &token).await {
+        Ok(true) => json_response(StatusCode::OK, json!({})),
+        // Signed out between the login check and the store.
+        Ok(false) => refusal(GatewayCode::NotSignedIn),
+        Err(e) => {
+            app.report("push_register", "store_unavailable", e.to_string());
+            refusal(GatewayCode::StoreUnavailable)
+        }
     }
-    json_response(StatusCode::OK, json!({}))
 }
 
 async fn push_unregister(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) -> Response {

@@ -58,6 +58,12 @@ const WITHDRAW_KEPT_S: u64 = 60 * 60;
 /// The most bytes of an APNs answer read.
 const ANSWER_MAX: usize = 4096;
 
+/// The longest a new connection (TCP, TLS, HTTP/2) may take to be ready.
+const CONNECT_LIMIT: Duration = Duration::from_secs(20);
+
+/// The longest one request may take, from readiness to the answer's end.
+const SEND_LIMIT: Duration = Duration::from_secs(30);
+
 /// Which APNs the shell's build is registered with: `development` for a
 /// build installed from Xcode, `production` for TestFlight and the App Store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -278,7 +284,10 @@ pub fn requests(job: &Job, device: &str) -> Vec<Request> {
 pub enum Outcome {
     /// 200.
     Accepted,
-    /// The device token is no longer valid for this topic: forget it.
+    /// 410: the device has unregistered: forget it. A 400 `BadDeviceToken`
+    /// or `DeviceTokenNotForTopic` is not this: it is also what a wrong
+    /// `environment` or `topic` in the gateway's own configuration produces,
+    /// so it is [`Outcome::Refused`] and no device is forgotten.
     Unregistered,
     /// The provider token was refused: make a new one and try once more.
     ProviderToken,
@@ -294,11 +303,26 @@ pub fn classify(status: u16, body: &[u8]) -> Outcome {
         .unwrap_or_default();
     match (status, reason.as_str()) {
         (200, _) => Outcome::Accepted,
-        (410, _) | (400, "BadDeviceToken") | (400, "DeviceTokenNotForTopic") => {
-            Outcome::Unregistered
-        }
+        (410, _) => Outcome::Unregistered,
         (403, "ExpiredProviderToken") | (403, "InvalidProviderToken") => Outcome::ProviderToken,
         _ => Outcome::Refused(status, reason),
+    }
+}
+
+/// What to check for a refusal that usually means the gateway's own
+/// configuration does not match the shell's build.
+pub fn refusal_hint(reason: &str) -> &'static str {
+    match reason {
+        "BadDeviceToken" => {
+            " (check push.apns.environment: development for a shell run from Xcode, production for TestFlight or the App Store)"
+        }
+        "DeviceTokenNotForTopic" | "TopicDisallowed" => {
+            " (check push.apns.topic: it must be the shell's bundle ID)"
+        }
+        "InvalidProviderToken" | "provider token refused twice" => {
+            " (check push.apns.key_id, team_id and the key file)"
+        }
+        _ => "",
     }
 }
 
@@ -379,15 +403,22 @@ impl Http2 {
         handshake(tls, self.diag.clone()).await
     }
 
+    /// A connection ready for a request, the open one or a new one, within
+    /// [`CONNECT_LIMIT`]: TCP, TLS, the HTTP/2 handshake and readiness
+    /// together. A stalled peer cannot hold the one delivering task.
     async fn ready(&self) -> Result<h2::client::SendRequest<Bytes>, String> {
         let mut slot = self.connection.lock().await;
-        if let Some(s) = slot.take()
-            && let Ok(s) = s.ready().await
-        {
-            *slot = Some(s.clone());
-            return Ok(s);
-        }
-        let s = self.connect().await?;
+        let open = async {
+            if let Some(s) = slot.take()
+                && let Ok(s) = s.ready().await
+            {
+                return Ok(s);
+            }
+            self.connect().await
+        };
+        let s = tokio::time::timeout(CONNECT_LIMIT, open)
+            .await
+            .map_err(|_| format!("connecting to {} took over {CONNECT_LIMIT:?}", self.host))??;
         *slot = Some(s.clone());
         Ok(s)
     }
@@ -397,14 +428,14 @@ impl Transport for Http2 {
     fn send<'a>(&'a self, auth: &'a str, req: &'a Request) -> SendFuture<'a> {
         Box::pin(async move {
             let s = self.ready().await?;
-            match send_on(s, self.host, &self.topic, auth, req).await {
+            match send_on(s, self.host, &self.topic, auth, req, SEND_LIMIT).await {
                 Ok(answer) => Ok(answer),
                 Err(first) => {
-                    // The connection may have closed between uses: once more
-                    // on a new one.
+                    // The connection may have closed between uses, or hung:
+                    // once more on a new one.
                     *self.connection.lock().await = None;
                     let s = self.ready().await.map_err(|e| format!("{first}; {e}"))?;
-                    send_on(s, self.host, &self.topic, auth, req).await
+                    send_on(s, self.host, &self.topic, auth, req, SEND_LIMIT).await
                 }
             }
         })
@@ -443,8 +474,22 @@ fn now_s() -> u64 {
         .unwrap_or(0)
 }
 
-/// Sends `req` on an HTTP/2 connection and reads the answer.
+/// Sends `req` on an HTTP/2 connection and reads the answer, all of it
+/// (readiness, the request, the answer and its body) within `limit`.
 pub async fn send_on(
+    send: h2::client::SendRequest<Bytes>,
+    host: &str,
+    topic: &str,
+    auth: &str,
+    req: &Request,
+    limit: Duration,
+) -> Result<(u16, Vec<u8>), String> {
+    tokio::time::timeout(limit, exchange(send, host, topic, auth, req))
+        .await
+        .map_err(|_| format!("APNs did not answer within {limit:?}"))?
+}
+
+async fn exchange(
     send: h2::client::SendRequest<Bytes>,
     host: &str,
     topic: &str,
@@ -471,10 +516,7 @@ pub async fn send_on(
     stream
         .send_data(Bytes::from(req.body.clone()), true)
         .map_err(|e| format!("http/2 body: {e}"))?;
-    let answer = tokio::time::timeout(Duration::from_secs(30), answer)
-        .await
-        .map_err(|_| "APNs did not answer in 30s".to_owned())?
-        .map_err(|e| format!("http/2 answer: {e}"))?;
+    let answer = answer.await.map_err(|e| format!("http/2 answer: {e}"))?;
     let status = answer.status().as_u16();
     let mut body = answer.into_body();
     let mut out = Vec::new();
@@ -511,6 +553,8 @@ pub struct Delivered {
     pub unregistered: usize,
     /// Requests that failed, each reported.
     pub failed: usize,
+    /// The devices could not be read, so nothing was sent (reported).
+    pub store_unavailable: bool,
 }
 
 /// Delivers jobs: the key, the provider token in use, the transport and the
@@ -587,7 +631,7 @@ impl Deliverer {
             Ok(d) => d,
             Err(e) => {
                 self.report("store_unavailable", e.to_string());
-                done.failed = 1;
+                done.store_unavailable = true;
                 return done;
             }
         };
@@ -651,8 +695,10 @@ impl Deliverer {
                     self.report(
                         "apns_refused",
                         format!(
-                            "login {}: {} push: {status} {reason}",
-                            device.login_id, req.push_type
+                            "login {}: {} push: {status} {reason}{}",
+                            device.login_id,
+                            req.push_type,
+                            refusal_hint(&reason)
                         ),
                     );
                     return Some(outcome);

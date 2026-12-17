@@ -105,9 +105,9 @@ fn deliverer(c: ApnsConfig, database: &str, diag: DiagnosticSink) -> Result<Deli
 
 async fn push_test(cfg: Config) -> Result<(), String> {
     let diag = stderr_diagnostics();
-    let c = cfg
-        .push
-        .ok_or("gateway.json has no push section (see docs/install.md)")?;
+    let c = cfg.push.ok_or(
+        "gateway.json has no push section (see the config module and apps/gateway/README.md)",
+    )?;
     eprintln!(
         "mitzo-gateway: push to {} for {}",
         c.environment.host(),
@@ -127,15 +127,21 @@ async fn push_test(cfg: Config) -> Result<(), String> {
             badge: None,
         }))
         .await;
+    if done.store_unavailable {
+        return Err(
+            "the device registrations could not be read: see the store_unavailable diagnostic above"
+                .into(),
+        );
+    }
     println!(
         "devices {}: accepted {}, unregistered {}, failed {}",
         done.devices, done.accepted, done.unregistered, done.failed
     );
+    if done.failed > 0 {
+        return Err("some requests failed: see the apns diagnostics above".into());
+    }
     if done.devices == 0 {
         return Err("no device has push: open the shell on the phone and sign in".into());
-    }
-    if done.failed > 0 {
-        return Err("some requests failed: see the diagnostics above".into());
     }
     Ok(())
 }

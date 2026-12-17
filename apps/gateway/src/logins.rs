@@ -173,15 +173,13 @@ impl Logins {
 
     /// Registers `token` (see [`is_push_token`]) for login `login_id`,
     /// replacing that login's earlier token and taking the token from any
-    /// other login that had it.
-    pub async fn register_push(&self, login_id: i64, token: &str) -> Result<(), StoreError> {
+    /// other login that had it. `false`: the login no longer exists (signed
+    /// out meanwhile), and nothing was stored.
+    pub async fn register_push(&self, login_id: i64, token: &str) -> Result<bool, StoreError> {
         match self {
             Self::Postgres(p) => p.register_push(login_id, token).await,
             #[cfg(test)]
-            Self::Memory(m) => {
-                m.register_push(login_id, token);
-                Ok(())
-            }
+            Self::Memory(m) => Ok(m.register_push(login_id, token)),
         }
     }
 
@@ -197,9 +195,10 @@ impl Logins {
         }
     }
 
-    /// Every device with push, live or recently expired: a device whose
-    /// login has expired is still told that something waits, and signs in
-    /// again to see it. A signed-out device has no row.
+    /// Every device with push whose login is live or expired for less than
+    /// [`EXPIRED_KEPT_DAYS`]: a device whose login has just expired is still
+    /// told that something waits, and signs in again to see it; one that has
+    /// not signed in for longer gets nothing. A signed-out device has no row.
     pub async fn push_devices(&self) -> Result<Vec<PushDevice>, StoreError> {
         match self {
             Self::Postgres(p) => p.push_devices().await,
@@ -384,25 +383,40 @@ impl PgLogins {
         Ok(())
     }
 
-    async fn register_push(&self, login_id: i64, token: &str) -> Result<(), StoreError> {
+    async fn register_push(&self, login_id: i64, token: &str) -> Result<bool, StoreError> {
+        use tokio_postgres::error::SqlState;
         let c = self.client().await?;
-        // Two statements: a token moves to the login that registered it last.
-        // A race between two registrations of one token leaves one of them.
-        c.execute(
-            "DELETE FROM gateway.push_devices WHERE apns_token = $1 AND login_id <> $2",
-            &[&token, &login_id],
-        )
-        .await
-        .map_err(|e| StoreError(format!("register push: {e}")))?;
-        c.execute(
-            "INSERT INTO gateway.push_devices (login_id, apns_token) VALUES ($1, $2) \
-             ON CONFLICT (login_id) DO UPDATE \
-             SET apns_token = EXCLUDED.apns_token, registered_at = now()",
-            &[&login_id, &token],
-        )
-        .await
-        .map_err(|e| StoreError(format!("register push: {e}")))?;
-        Ok(())
+        // Two statements, on a connection other requests share, so not one
+        // transaction: a token moves to the login that registered it last.
+        // Another login registering the same token between the two makes
+        // the insert conflict on the token; then both run once more. A login
+        // signed out meanwhile fails the foreign key: no row, and its device
+        // is told it is not signed in.
+        for _ in 0..2 {
+            c.execute(
+                "DELETE FROM gateway.push_devices WHERE apns_token = $1 AND login_id <> $2",
+                &[&token, &login_id],
+            )
+            .await
+            .map_err(|e| StoreError(format!("register push: {e}")))?;
+            match c
+                .execute(
+                    "INSERT INTO gateway.push_devices (login_id, apns_token) VALUES ($1, $2) \
+                     ON CONFLICT (login_id) DO UPDATE \
+                     SET apns_token = EXCLUDED.apns_token, registered_at = now()",
+                    &[&login_id, &token],
+                )
+                .await
+            {
+                Ok(_) => return Ok(true),
+                Err(e) if e.code() == Some(&SqlState::FOREIGN_KEY_VIOLATION) => return Ok(false),
+                Err(e) if e.code() == Some(&SqlState::UNIQUE_VIOLATION) => continue,
+                Err(e) => return Err(StoreError(format!("register push: {e}"))),
+            }
+        }
+        Err(StoreError(
+            "register push: another login took the same token twice meanwhile".into(),
+        ))
     }
 
     async fn unregister_push(&self, login_id: i64) -> Result<(), StoreError> {
@@ -420,8 +434,12 @@ impl PgLogins {
         let c = self.client().await?;
         let rows = c
             .query(
-                "SELECT login_id, apns_token FROM gateway.push_devices ORDER BY login_id",
-                &[],
+                "SELECT p.login_id, p.apns_token \
+                 FROM gateway.push_devices p \
+                 JOIN gateway.device_logins l ON l.id = p.login_id \
+                 WHERE l.expires_at > now() - make_interval(days => $1) \
+                 ORDER BY p.login_id",
+                &[&EXPIRED_KEPT_DAYS],
             )
             .await
             .map_err(|e| StoreError(format!("push devices: {e}")))?;
@@ -564,6 +582,47 @@ mod pg_tests {
         super::tests::push_token_follows_its_login(Logins::Postgres(store().await)).await;
     }
 
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set MITZO_GATEWAY_TEST_DATABASE"]
+    async fn push_stops_once_a_login_has_been_expired_for_the_kept_days() {
+        let _one = SERIAL.lock().await;
+        let logins = Logins::Postgres(store().await);
+        let old = logins.sign_in("lost phone", 1).await.unwrap().login.id;
+        let recent = logins.sign_in("phone", 1).await.unwrap().login.id;
+        assert!(logins.register_push(old, &"d4".repeat(32)).await.unwrap());
+        assert!(
+            logins
+                .register_push(recent, &"e5".repeat(32))
+                .await
+                .unwrap()
+        );
+        let c = direct().await;
+        c.execute(
+            "UPDATE gateway.device_logins \
+             SET signed_in_at = now() - make_interval(days => $2 + 2), \
+                 expires_at = now() - make_interval(days => $2 + 1) WHERE id = $1",
+            &[&old, &EXPIRED_KEPT_DAYS],
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "UPDATE gateway.device_logins \
+             SET signed_in_at = now() - interval '2 hours', \
+                 expires_at = now() - interval '1 hour' WHERE id = $1",
+            &[&recent],
+        )
+        .await
+        .unwrap();
+        let ids: Vec<i64> = logins
+            .push_devices()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|d| d.login_id)
+            .collect();
+        assert_eq!(ids, [recent]);
+    }
+
     /// A connection of the test's own, beside the store's.
     async fn direct() -> tokio_postgres::Client {
         let url = std::env::var("MITZO_GATEWAY_TEST_DATABASE").unwrap();
@@ -671,10 +730,15 @@ pub mod memory {
             push
         }
 
-        pub fn register_push(&self, login_id: i64, token: &str) {
+        pub fn register_push(&self, login_id: i64, token: &str) -> bool {
+            let exists = self.rows.lock().unwrap().values().any(|l| l.id == login_id);
+            if !exists {
+                return false;
+            }
             let mut push = self.live_push();
             push.retain(|id, t| *id == login_id || t != token);
             push.insert(login_id, token.to_owned());
+            true
         }
 
         pub fn unregister_push(&self, login_id: i64) {
@@ -682,8 +746,19 @@ pub mod memory {
         }
 
         pub fn push_devices(&self) -> Vec<PushDevice> {
+            let cutoff = self.now_ms.load(Ordering::SeqCst)
+                - i64::from(super::EXPIRED_KEPT_DAYS) * 86_400_000;
+            let recent: Vec<i64> = self
+                .rows
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|l| l.expires_at_ms > cutoff)
+                .map(|l| l.id)
+                .collect();
             self.live_push()
                 .iter()
+                .filter(|(id, _)| recent.contains(id))
                 .map(|(id, t)| PushDevice {
                     login_id: *id,
                     token: t.clone(),
@@ -728,11 +803,33 @@ pub(crate) mod tests {
         logins.register_push(b, &t1).await.unwrap();
         logins.unregister_push(b).await.unwrap();
         assert!(logins.push_devices().await.unwrap().is_empty());
+        // A login that no longer exists registers nothing.
+        assert!(!logins.register_push(a, &t1).await.unwrap());
+        assert!(logins.push_devices().await.unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn a_push_token_follows_its_login_in_memory() {
         push_token_follows_its_login(Logins::Memory(MemoryLogins::default())).await;
+    }
+
+    #[tokio::test]
+    async fn push_stops_once_a_login_has_been_expired_for_the_kept_days() {
+        use std::sync::atomic::Ordering;
+        let m = MemoryLogins::default();
+        let a = m.sign_in("phone", 1).unwrap().login.id;
+        assert!(m.register_push(a, &"c3".repeat(32)));
+        m.expire(a);
+        // Just expired: still told something waits.
+        assert_eq!(m.push_devices().len(), 1);
+        let day = 86_400_000;
+        m.now_ms.fetch_add(
+            i64::from(super::EXPIRED_KEPT_DAYS) * day + 1,
+            Ordering::SeqCst,
+        );
+        // Expired for longer than the kept days, with no sign-in since to
+        // delete its row: nothing more.
+        assert!(m.push_devices().is_empty());
     }
 
     #[test]

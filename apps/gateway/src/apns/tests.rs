@@ -142,14 +142,19 @@ fn answers_are_classified() {
         classify(410, br#"{"reason":"Unregistered"}"#),
         Outcome::Unregistered
     );
+    // Also what a wrong environment or topic produces: refused, not
+    // unregistered, so no device is forgotten for a configuration error.
     assert_eq!(
         classify(400, br#"{"reason":"BadDeviceToken"}"#),
-        Outcome::Unregistered
+        Outcome::Refused(400, "BadDeviceToken".into())
     );
     assert_eq!(
         classify(400, br#"{"reason":"DeviceTokenNotForTopic"}"#),
-        Outcome::Unregistered
+        Outcome::Refused(400, "DeviceTokenNotForTopic".into())
     );
+    assert!(refusal_hint("BadDeviceToken").contains("push.apns.environment"));
+    assert!(refusal_hint("DeviceTokenNotForTopic").contains("push.apns.topic"));
+    assert_eq!(refusal_hint("TooManyRequests"), "");
     assert_eq!(
         classify(403, br#"{"reason":"ExpiredProviderToken"}"#),
         Outcome::ProviderToken
@@ -235,7 +240,7 @@ async fn devices(tokens: &[&str]) -> Arc<Logins> {
     let logins = Logins::Memory(MemoryLogins::default());
     for t in tokens {
         let id = logins.sign_in("phone", 24).await.unwrap().login.id;
-        logins.register_push(id, t).await.unwrap();
+        assert!(logins.register_push(id, t).await.unwrap());
     }
     Arc::new(logins)
 }
@@ -260,7 +265,8 @@ async fn an_unregistered_device_is_forgotten_and_the_other_served() {
             devices: 2,
             accepted: 1,
             unregistered: 1,
-            failed: 0
+            failed: 0,
+            store_unavailable: false,
         }
     );
     let left: Vec<String> = store
@@ -388,10 +394,14 @@ async fn the_request_goes_out_over_http2_as_apns_expects() {
         "dev.mitzo.core",
         "jwt",
         &req,
+        Duration::from_secs(5),
     )
     .await
     .unwrap();
-    assert_eq!(classify(status, &body), Outcome::Unregistered);
+    assert_eq!(
+        classify(status, &body),
+        Outcome::Refused(400, "BadDeviceToken".into())
+    );
     let (parts, got) = server.await.unwrap();
     assert_eq!(parts.method, http::Method::POST);
     assert_eq!(parts.uri.path(), format!("/3/device/{DEV_A}"));
@@ -403,4 +413,50 @@ async fn the_request_goes_out_over_http2_as_apns_expects() {
     assert_eq!(h("apns-collapse-id"), collapse_id("k"));
     assert!(h("apns-expiration").parse::<u64>().unwrap() > now_s());
     assert_eq!(String::from_utf8(got).unwrap(), req.body);
+}
+
+#[tokio::test]
+async fn a_peer_that_never_answers_is_cut_off_at_the_limit() {
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        let mut conn = h2::server::handshake(server_io).await.unwrap();
+        // Takes requests and never answers them.
+        let mut held = Vec::new();
+        while let Some(Ok(r)) = conn.accept().await {
+            held.push(r);
+        }
+    });
+    let (diag, _) = sink();
+    let send = handshake(client_io, diag).await.unwrap();
+    let req = requests(&Job::Notify(notice("k", None)), DEV_A).remove(0);
+    let started = std::time::Instant::now();
+    let err = send_on(
+        send,
+        "api.sandbox.push.apple.com",
+        "dev.mitzo.core",
+        "jwt",
+        &req,
+        Duration::from_millis(200),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("did not answer"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn an_unreadable_store_is_told_apart_from_no_devices() {
+    // A PostgreSQL store with nowhere to connect.
+    let store = Arc::new(Logins::Postgres(crate::logins::PgLogins::new(
+        "host=/nonexistent-socket-dir dbname=none user=none connect_timeout=1",
+        Arc::new(|_| {}),
+    )));
+    let fake = Fake::answering(vec![]);
+    let (diag, diags) = sink();
+    let mut d = Deliverer::new(key(), fake.clone(), store, diag);
+    let done = d.deliver(&Job::Notify(notice("k", None))).await;
+    assert!(done.store_unavailable);
+    assert_eq!((done.devices, done.failed), (0, 0));
+    assert_eq!(codes(&diags), ["store_unavailable"]);
+    assert!(fake.seen().is_empty());
 }
