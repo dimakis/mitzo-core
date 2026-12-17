@@ -20,10 +20,41 @@
 //! an open set. A client shows or ignores a kind it does not know; it is not
 //! a violation.
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::cursor::Position;
-use crate::ids::{ApprovalId, Digest, Name, OperationId, Origin, Principal, SteerId, TurnId};
+use crate::ids::{ApprovalId, Day, Digest, Name, OperationId, Origin, Principal, SteerId, TurnId};
+
+/// Decodes an optional member that, when present, is never `null`: the
+/// schema gives each optional member a type that `null` is not. Used with
+/// `#[serde(default)]`, so an absent member is `None`.
+pub(crate) fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
+}
+
+/// Why an event's data breaks a rule the schema states between its
+/// members, or a bound its types do not carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidData {
+    /// The event's type.
+    pub event_type: &'static str,
+    /// The rule it broke.
+    pub rule: &'static str,
+}
+
+impl fmt::Display for InvalidData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.event_type, self.rule)
+    }
+}
+
+impl std::error::Error for InvalidData {}
 
 macro_rules! closed_enum {
     ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $var:ident = $s:literal),+ $(,)? }) => {
@@ -86,6 +117,9 @@ closed_enum!(
         CancelDeadline = "cancel_deadline",
         /// A turn ended with a steer left over that row T10 did not make into a turn.
         SteerUnresolved = "steer_unresolved",
+        /// A cancel found a native operation in flight on a harness whose
+        /// manifest declares `interrupt_stops_tools` off (row T4).
+        InterruptCannotStop = "interrupt_cannot_stop",
         /// The instance broke the protocol (rows 17, 20a, 26, 29 and T10a).
         ProtocolViolation = "protocol_violation",
         /// The instance exited or its channel closed (row 22 and row S4).
@@ -94,6 +128,10 @@ closed_enum!(
         RelayFailed = "relay_failed",
         /// The owner asked for containment to be retried (row S7).
         Retry = "retry",
+        /// The custodian issued no credential for the launch: the account
+        /// was removed or expired after the open's checks (row S3;
+        /// revision 21, section 4.3). Nothing reached the relay.
+        CredentialUnavailable = "credential_unavailable",
     }
 );
 
@@ -118,6 +156,20 @@ closed_enum!(
         Owner = "owner",
         /// It reached its own expiry: a revocation made by the clock.
         Expiry = "expiry",
+    }
+);
+
+closed_enum!(
+    /// Why an all-sessions grant ended (`service.grant_all_ended {cause}`,
+    /// section 3.5, revision 21).
+    GrantAllEndCause {
+        /// It lapsed at its `expires_at`, including when found lapsed at
+        /// recovery.
+        Expired = "expired",
+        /// The owner ended it with `service.revoke_all`.
+        Revoked = "revoked",
+        /// A new all-sessions grant for the same name replaced it, in one step.
+        Replaced = "replaced",
     }
 );
 
@@ -192,27 +244,55 @@ closed_enum!(
 );
 
 closed_enum!(
-    /// Why an operation was cancelled (rows 10 and 29). With `not_sent`
-    /// true, its dispatch was recorded and the send gate took the action back.
+    /// Why an operation was cancelled before dispatch (`op.cancelled
+    /// {reason}` with `not_sent` false, row 10).
     CancelledReason {
         /// Its turn was cancelled.
         TurnCancelled = "turn_cancelled",
         /// Its turn ended.
         TurnEnded = "turn_ended",
-        /// Its session stopped (row 10).
+        /// Its session stopped.
         SessionStopped = "session_stopped",
         /// The harness withdrew the request.
         Withdrawn = "withdrawn",
-        /// The harness cancelled its in-band call (row 29, K).
+    }
+);
+
+closed_enum!(
+    /// Why the send gate took back a dispatched action before it left
+    /// (`op.cancelled {cause}` with `not_sent` true, row 29).
+    NotSentCause {
+        /// Its turn was cancelled.
+        TurnCancelled = "turn_cancelled",
+        /// Its turn ended.
+        TurnEnded = "turn_ended",
+        /// The harness withdrew the request.
+        Withdrawn = "withdrawn",
+        /// The harness cancelled its in-band call (K).
         InBandCancelled = "in_band_cancelled",
-        /// Its deadline passed while the invoke was still queued (row 29, K).
+        /// Its deadline passed while the invoke was still queued (K).
         Deadline = "deadline",
-        /// Its provider's connection was lost while the invoke was still queued (row 29, K).
+        /// Its provider's connection was lost while the invoke was still queued (K).
         ProviderDisconnected = "provider_disconnected",
-        /// The send gate closed (row 29).
+        /// The send gate closed, whatever closed it.
         GateClosed = "gate_closed",
-        /// Its sender reported a result for an action still queued (row 29).
+        /// Its sender reported a result for an action still queued.
         ResultBeforeSend = "result_before_send",
+    }
+);
+
+closed_enum!(
+    /// Why a written steer was discarded (`steer.discarded {cause}`; section
+    /// 3.5, row T9b, step R5).
+    DiscardCause {
+        /// It was left over when its session stopped with `steer_unresolved` (row S4).
+        LeftOver = "left_over",
+        /// Its instance was ended for any other cause (row S4).
+        Stopped = "stopped",
+        /// The kernel restarted (step R5).
+        KernelRestart = "kernel_restart",
+        /// The harness refused it and will never run it (row T9b).
+        Refused = "refused",
     }
 );
 
@@ -241,12 +321,30 @@ closed_enum!(
 closed_enum!(
     /// Where an unknown outcome's effect may be.
     Locality {
-        /// Inside the session: its processes have been ended.
+        /// Inside the session: its processes have been ended. A native tool.
         Local = "local",
-        /// At a provider: it may still finish there.
+        /// At a provider: it may still finish there. A Mitzo tool.
         External = "external",
     }
 );
+
+impl UnknownReason {
+    /// Whether this reason can go with `locality`: `external` (a Mitzo
+    /// tool) takes `timeout`, `provider_protocol` or `kernel_restart`;
+    /// `local` (a native tool) takes the others or `kernel_restart`.
+    pub const fn fits(self, locality: Locality) -> bool {
+        let external = matches!(locality, Locality::External);
+        match self {
+            UnknownReason::KernelRestart => true,
+            UnknownReason::Timeout | UnknownReason::ProviderProtocol => external,
+            UnknownReason::NoResult
+            | UnknownReason::HarnessLost
+            | UnknownReason::Revoked
+            | UnknownReason::ProtocolViolation
+            | UnknownReason::SessionStopped => !external,
+        }
+    }
+}
 
 closed_enum!(
     /// How a reconciled operation ended (row 18).
@@ -293,10 +391,27 @@ closed_enum!(
 closed_enum!(
     /// Why the upstream refused the model credential (row B3).
     UpstreamRefusal {
-        /// The upstream did not accept the credential.
-        CredentialRejected = "credential_rejected",
-        /// The upstream said the credential has expired.
+        /// The upstream answered that the credential is not valid.
+        CredentialRefused = "credential_refused",
+        /// The credential is valid and not allowed this.
+        PermissionRefused = "permission_refused",
+        /// The relay's own expiry check; nothing was sent.
         CredentialExpired = "credential_expired",
+        /// The account's usage limit was reached. The only reason that
+        /// carries `resets_at`.
+        LimitReached = "limit_reached",
+    }
+);
+
+closed_enum!(
+    /// The relay profile a credential was issued for
+    /// (`relay.credential_issued {profile}`, section 4.3, revision 21).
+    CredentialProfile {
+        /// A model account's credential.
+        Model = "model",
+        /// A GitHub App installation token, for the session's network work
+        /// (section 4.7).
+        Github = "github",
     }
 );
 
@@ -468,7 +583,11 @@ pub struct InputContent {
     /// The prompt.
     pub prompt: String,
     /// A `fresh` start's seed, delivered in front of the prompt as one input.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub seed: Option<String>,
 }
 
@@ -487,7 +606,11 @@ pub struct SessionOpening {
     /// The digest of the rendered launch parameters (on macOS, the profile).
     pub launch_digest: Digest,
     /// The session instructions' digest, if there are any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub instructions_digest: Option<Digest>,
     /// The mode in force.
     pub mode: Mode,
@@ -496,7 +619,11 @@ pub struct SessionOpening {
     /// Who opened the session. The same on every instance.
     pub opened_by: Principal,
     /// The approved operation this session was opened for (section 3.5).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub opened_for: Option<OperationId>,
     /// How the instance starts.
     pub start_kind: StartKind,
@@ -584,6 +711,21 @@ pub struct GrantRevoked {
     pub cause: RevokeCause,
 }
 
+/// `session.served` (section 3.5, revision 21): the owner's
+/// `session.serve` set both of a name's per-session grants, as given, or
+/// the owner's `serves` on `session.open` gave them (one for each name,
+/// after the opening's step's other events).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionServed {
+    /// The configured service or provider name.
+    pub name: Name,
+    /// Whether the name may deliver (submit and steer) here.
+    pub deliver: bool,
+    /// Whether the name may restart this session.
+    pub restart: bool,
+}
+
 // ----- Turn -----
 
 /// `turn.waiting` (row T1 on a quiesced session).
@@ -597,7 +739,11 @@ pub struct TurnWaiting {
     /// The digest of its input.
     pub input_digest: Digest,
     /// The input's text. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<InputContent>,
 }
 
@@ -610,12 +756,20 @@ pub struct TurnStarted {
     /// Where its input came from.
     pub origin: Origin,
     /// The steer it began as (row T10).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub from_steer: Option<SteerId>,
     /// The digest of its input.
     pub input_digest: Digest,
     /// The input's text. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<InputContent>,
 }
 
@@ -654,7 +808,11 @@ pub struct TurnSteer {
     /// The digest of its text.
     pub content_digest: Digest,
     /// Its text. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<SteerContent>,
 }
 
@@ -664,6 +822,19 @@ pub struct TurnSteer {
 pub struct SteerContent {
     /// The text.
     pub text: String,
+}
+
+/// `steer.discarded`: a written steer was discarded (section 3.5, row T9b,
+/// step R5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SteerDiscarded {
+    /// The steer.
+    pub steer: SteerId,
+    /// The turn it was written to.
+    pub turn: TurnId,
+    /// Why.
+    pub cause: DiscardCause,
 }
 
 /// `steer.became_turn` (row T10).
@@ -687,10 +858,18 @@ pub struct TurnContent {
     /// What it is. An open set.
     pub kind: ContentKind,
     /// The operation it is about, for a tool call or a tool result.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub op: Option<OperationId>,
     /// The content as the harness reported it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<DisplayContent>,
 }
 
@@ -727,7 +906,11 @@ pub struct OpProposed {
     /// The digest of the canonical arguments.
     pub arguments_digest: Digest,
     /// The canonical arguments. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<ArgumentsContent>,
 }
 
@@ -774,14 +957,22 @@ pub struct OpDispatching {
     /// Who was told.
     pub target: DispatchTarget,
     /// The approval that allowed it, if it was asked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub approval: Option<ApprovalId>,
     /// A Mitzo tool's deadline, in milliseconds since the Unix epoch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub deadline: Option<u64>,
 }
 
-/// `op.completed` and `op.failed` (rows 12 and 15).
+/// `op.completed` (rows 12 and 15).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpResult {
@@ -790,7 +981,31 @@ pub struct OpResult {
     /// What is known about the result.
     pub result: ResultMeta,
     /// The result. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub content: Option<ResultContent>,
+}
+
+/// `op.failed` (rows 12 and 15).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpFailed {
+    /// The operation.
+    pub op: OperationId,
+    /// The provider said it never applied the operation, on the strength of
+    /// a durable no-apply record (row 12).
+    pub not_applied: bool,
+    /// What is known about the result.
+    pub result: ResultMeta,
+    /// The result. Content.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<ResultContent>,
 }
 
@@ -803,23 +1018,95 @@ pub struct OpDenied {
     /// Why.
     pub reason: DenyReason,
     /// The policy rule, for a policy deny (row 2).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rule: Option<String>,
 }
 
 /// `op.cancelled` (rows 10 and 29).
+///
+/// On the wire: `{op, not_sent: false, reason}` (row 10) or `{op, not_sent:
+/// true, cause}` (row 29), never both and never neither.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "OpCancelledWire", into = "OpCancelledWire")]
 pub struct OpCancelled {
     /// The operation.
     pub op: OperationId,
-    /// Why.
-    pub reason: CancelledReason,
-    /// Its dispatch was recorded and the send gate took the action back (row 29).
-    pub not_sent: bool,
+    /// Before dispatch, or taken back by the send gate.
+    pub cancellation: Cancellation,
 }
 
-/// `op.outcome_unknown`.
+/// How an operation was cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cancellation {
+    /// Before dispatch (row 10). On the wire: `not_sent` false, with `reason`.
+    BeforeDispatch(CancelledReason),
+    /// Its dispatch was recorded and the send gate took the action back
+    /// before it left (row 29). On the wire: `not_sent` true, with `cause`.
+    NotSent(NotSentCause),
+}
+
+/// `op.cancelled`'s data as it is on the wire.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpCancelledWire {
+    op: OperationId,
+    not_sent: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    reason: Option<CancelledReason>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    cause: Option<NotSentCause>,
+}
+
+impl TryFrom<OpCancelledWire> for OpCancelled {
+    type Error = InvalidData;
+    fn try_from(w: OpCancelledWire) -> Result<Self, InvalidData> {
+        let cancellation = match (w.not_sent, w.reason, w.cause) {
+            (false, Some(r), None) => Cancellation::BeforeDispatch(r),
+            (true, None, Some(c)) => Cancellation::NotSent(c),
+            _ => {
+                return Err(InvalidData {
+                    event_type: "op.cancelled",
+                    rule: "reason exactly when not_sent is false, cause exactly when it is true",
+                });
+            }
+        };
+        Ok(OpCancelled {
+            op: w.op,
+            cancellation,
+        })
+    }
+}
+
+impl From<OpCancelled> for OpCancelledWire {
+    fn from(c: OpCancelled) -> Self {
+        let (not_sent, reason, cause) = match c.cancellation {
+            Cancellation::BeforeDispatch(r) => (false, Some(r), None),
+            Cancellation::NotSent(c) => (true, None, Some(c)),
+        };
+        OpCancelledWire {
+            op: c.op,
+            not_sent,
+            reason,
+            cause,
+        }
+    }
+}
+
+/// `op.outcome_unknown`. Its reason must fit its locality
+/// ([`UnknownReason::fits`]); decoding and [`Event::check`] refuse one that
+/// does not.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpOutcomeUnknown {
@@ -831,7 +1118,8 @@ pub struct OpOutcomeUnknown {
     pub locality: Locality,
 }
 
-/// `op.reconciled` (row 18).
+/// `op.reconciled` (row 18). `not_applied` is true only with outcome
+/// `failed`; decoding and [`Event::check`] refuse it otherwise.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpReconciled {
@@ -841,10 +1129,16 @@ pub struct OpReconciled {
     pub outcome: Outcome,
     /// The result arrived after its deadline.
     pub late: bool,
+    /// A failure the provider never applied (row 18).
+    pub not_applied: bool,
     /// What is known about the result.
     pub result: ResultMeta,
     /// The result. Content.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content: Option<ResultContent>,
 }
 
@@ -864,8 +1158,8 @@ pub struct OpQueryAnswer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetCount {
-    /// The accounting day, `YYYY-MM-DD`.
-    pub day: String,
+    /// The accounting day.
+    pub day: Day,
     /// The unit.
     pub unit: BudgetUnit,
     /// The session's count.
@@ -882,20 +1176,29 @@ pub struct BudgetRefused {
     pub reason: BudgetRefusal,
 }
 
-/// `relay.upstream_refused` (row B3).
+/// `relay.upstream_refused` (row B3). `resets_at` is present only with
+/// `limit_reached`; decoding and [`Event::check`] refuse it otherwise.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelayUpstreamRefused {
     /// Why.
     pub reason: UpstreamRefusal,
+    /// When the limit resets, in milliseconds since the Unix epoch, if the
+    /// provider said.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resets_at: Option<u64>,
 }
 
 /// `budget.day` (row B4): a new accounting day.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetDay {
-    /// The new day, `YYYY-MM-DD`.
-    pub day: String,
+    /// The new day.
+    pub day: Day,
     /// The day before's last count.
     pub previous_count: u64,
 }
@@ -905,7 +1208,11 @@ pub struct BudgetDay {
 #[serde(deny_unknown_fields)]
 pub struct BudgetCap {
     /// The cap; absent when removed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub value: Option<u64>,
     /// The unit.
     pub unit: BudgetUnit,
@@ -919,6 +1226,43 @@ pub struct BudgetSession {
     pub value: u64,
     /// The unit.
     pub unit: BudgetUnit,
+}
+
+/// The longest `label` and `kind` of `relay.credential_issued`, in
+/// characters: the command schema's label bound.
+pub const LABEL_MAX: usize = 256;
+
+/// Whether `s` is 1 to [`LABEL_MAX`] characters.
+fn is_label(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= LABEL_MAX
+}
+
+/// `relay.credential_issued` (section 4.3, revision 21): the custodian
+/// issued a credential for one profile of the session's relay. It never
+/// carries the value or a digest of it, and it is not content. `label` and
+/// `kind` are 1 to [`LABEL_MAX`] characters; decoding and [`Event::check`]
+/// refuse others.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayCredentialIssued {
+    /// The enrolled account, by its label.
+    pub label: String,
+    /// The credential's kind, such as `anthropic-api-key` or
+    /// `github-app-token`.
+    pub kind: String,
+    /// The relay profile it was issued for.
+    pub profile: CredentialProfile,
+    /// When it expires, in milliseconds since the Unix epoch; absent when
+    /// it does not expire.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expiry: Option<u64>,
+    /// A re-enrolment: a second issue for the same launch, sent on the
+    /// re-enrolment frame.
+    pub reenrolment: bool,
 }
 
 // ----- Recovery -----
@@ -960,7 +1304,8 @@ pub struct KernelSelfTest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StorageThreshold {
-    /// The threshold, in percent of the bound.
+    /// The threshold, in percent of the bound: at most 100. Decoding and
+    /// [`Event::check`] refuse more.
     pub percent: u8,
 }
 
@@ -990,6 +1335,33 @@ pub struct ProviderProtocolViolation {
     pub provider: Name,
 }
 
+/// `service.grant_all_started` (section 3.5, revision 21): the owner's
+/// `service.grant_all` gave a name a power in every session that is not
+/// `closed` or `abandoned`, until `expires_at`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceGrantAllStarted {
+    /// The configured service name.
+    pub name: Name,
+    /// Whether it gives deliver.
+    pub deliver: bool,
+    /// Whether it gives restart.
+    pub restart: bool,
+    /// When it lapses, in milliseconds since the Unix epoch.
+    pub expires_at: u64,
+}
+
+/// `service.grant_all_ended` (section 3.5, revision 21): a name's
+/// all-sessions grant ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceGrantAllEnded {
+    /// The configured service name.
+    pub name: Name,
+    /// Why.
+    pub cause: GrantAllEndCause,
+}
+
 with_content!(
     TurnWaiting,
     TurnStarted,
@@ -997,11 +1369,13 @@ with_content!(
     TurnContent,
     OpProposed,
     OpResult,
+    OpFailed,
     OpReconciled
 );
 without_content!(
     Empty,
     SteerRef,
+    SteerDiscarded,
     OpRef,
     SessionOpening,
     SessionOpen,
@@ -1013,6 +1387,7 @@ without_content!(
     SessionModeChanged,
     SessionOverridesChanged,
     GrantRevoked,
+    SessionServed,
     TurnCancelling,
     TurnEnded,
     SteerBecameTurn,
@@ -1028,22 +1403,44 @@ without_content!(
     BudgetDay,
     BudgetCap,
     BudgetSession,
+    RelayCredentialIssued,
     SessionRecoveryReleased,
     KernelStarted,
     KernelSelfTest,
     StorageThreshold,
     StoreRotated,
     AdapterProtocolViolation,
-    ProviderProtocolViolation
+    ProviderProtocolViolation,
+    ServiceGrantAllStarted,
+    ServiceGrantAllEnded
 );
 
 macro_rules! events {
     ($($(#[$vm:meta])* $var:ident($data:ty) = $s:literal, $group:ident, $scope:ident;)+) => {
         /// One event of the closed list. On the wire: `{"type": ..., "data": {...}}`.
+        ///
+        /// Decoding refuses an unknown type or member, and data that breaks
+        /// a rule [`Event::check`] states.
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[serde(tag = "type", content = "data", deny_unknown_fields)]
+        #[serde(tag = "type", content = "data", try_from = "RawEvent")]
         pub enum Event {
             $($(#[$vm])* #[serde(rename = $s)] $var($data),)+
+        }
+
+        /// The event as decoded, before [`Event::check`].
+        #[derive(Deserialize)]
+        #[serde(tag = "type", content = "data", deny_unknown_fields)]
+        enum RawEvent {
+            $(#[serde(rename = $s)] $var($data),)+
+        }
+
+        impl TryFrom<RawEvent> for Event {
+            type Error = InvalidData;
+            fn try_from(raw: RawEvent) -> Result<Self, InvalidData> {
+                let e = match raw { $(RawEvent::$var(d) => Event::$var(d)),+ };
+                e.check()?;
+                Ok(e)
+            }
         }
 
         impl Event {
@@ -1078,6 +1475,51 @@ macro_rules! events {
     };
 }
 
+impl Event {
+    /// Checks the rules the schema states between an event's data members,
+    /// and the bounds its Rust types do not carry. Decoding runs it;
+    /// [`LoggedEvent::check`](crate::LoggedEvent::check) runs it on what
+    /// the kernel emits.
+    ///
+    /// - `op.outcome_unknown`: the reason fits the locality ([`UnknownReason::fits`]);
+    /// - `op.reconciled`: `not_applied` only with outcome `failed`;
+    /// - `relay.upstream_refused`: `resets_at` only with `limit_reached`;
+    /// - `relay.credential_issued`: `label` and `kind` are 1 to
+    ///   [`LABEL_MAX`] characters;
+    /// - `storage.threshold`: `percent` at most 100;
+    /// - `turn.content`: `kind` is not empty.
+    ///
+    /// `op.cancelled`'s rule (`reason` or `cause`, by `not_sent`) is in its
+    /// type, [`Cancellation`].
+    pub fn check(&self) -> Result<(), InvalidData> {
+        let broken = match self {
+            Event::OpOutcomeUnknown(d) => (!d.reason.fits(d.locality)).then_some(
+                "reason fits locality: external takes timeout, provider_protocol or \
+                 kernel_restart; local takes the others or kernel_restart",
+            ),
+            Event::OpReconciled(d) => (d.not_applied && d.outcome != Outcome::Failed)
+                .then_some("not_applied is true only with outcome failed"),
+            Event::RelayUpstreamRefused(d) => (d.resets_at.is_some()
+                && d.reason != UpstreamRefusal::LimitReached)
+                .then_some("resets_at only with reason limit_reached"),
+            Event::RelayCredentialIssued(d) => (!is_label(&d.label))
+                .then_some("label is 1 to 256 characters")
+                .or_else(|| (!is_label(&d.kind)).then_some("kind is 1 to 256 characters")),
+            Event::StorageThreshold(d) => (d.percent > 100).then_some("percent is at most 100"),
+            Event::TurnContent(d) => matches!(&d.kind, ContentKind::Other(k) if k.is_empty())
+                .then_some("kind is not empty"),
+            _ => None,
+        };
+        match broken {
+            Some(rule) => Err(InvalidData {
+                event_type: self.type_name(),
+                rule,
+            }),
+            None => Ok(()),
+        }
+    }
+}
+
 events! {
     /// A harness instance is being launched.
     SessionOpening(SessionOpening) = "session.opening", Session, Session;
@@ -1105,6 +1547,8 @@ events! {
     GrantRevoked(GrantRevoked) = "grant.revoked", Session, Session;
     /// The backend's clean-up was done (on macOS, the markers were removed).
     SessionCleanedUp(Empty) = "session.cleaned_up", Session, Session;
+    /// The owner set a name's deliver and restart grants in the session.
+    SessionServed(SessionServed) = "session.served", Session, Session;
 
     /// A turn waits for its session to open.
     TurnWaiting(TurnWaiting) = "turn.waiting", Turn, Session;
@@ -1122,8 +1566,8 @@ events! {
     SteerTaken(SteerRef) = "steer.taken", Turn, Session;
     /// A steer became the next turn.
     SteerBecameTurn(SteerBecameTurn) = "steer.became_turn", Turn, Session;
-    /// A left-over steer was discarded with its instance.
-    SteerDiscarded(SteerRef) = "steer.discarded", Turn, Session;
+    /// A written steer was discarded.
+    SteerDiscarded(SteerDiscarded) = "steer.discarded", Turn, Session;
     /// A steer was not written, for certain.
     SteerNotDelivered(SteerRef) = "steer.not_delivered", Turn, Session;
     /// The kernel restarted between a steer's records; it is never sent again.
@@ -1138,7 +1582,7 @@ events! {
     /// It succeeded.
     OpCompleted(OpResult) = "op.completed", Operation, Session;
     /// It failed, on an authenticated report.
-    OpFailed(OpResult) = "op.failed", Operation, Session;
+    OpFailed(OpFailed) = "op.failed", Operation, Session;
     /// It was refused.
     OpDenied(OpDenied) = "op.denied", Operation, Session;
     /// Nothing was sent.
@@ -1166,6 +1610,8 @@ events! {
     BudgetCap(BudgetCap) = "budget.cap", Budget, Installation;
     /// A session's budget changed.
     BudgetSession(BudgetSession) = "budget.session", Budget, Session;
+    /// A credential was issued for one profile of the session's relay.
+    RelayCredentialIssued(RelayCredentialIssued) = "relay.credential_issued", Budget, Session;
 
     /// A recovery hold was released up to a position.
     SessionRecoveryReleased(SessionRecoveryReleased) = "session.recovery_released", Recovery, Session;
@@ -1185,6 +1631,10 @@ events! {
     AdapterProtocolViolation(AdapterProtocolViolation) = "adapter.protocol_violation", Installation, Session;
     /// A provider broke the protocol.
     ProviderProtocolViolation(ProviderProtocolViolation) = "provider.protocol_violation", Installation, Installation;
+    /// A name was granted a power in every session, for a stated time.
+    ServiceGrantAllStarted(ServiceGrantAllStarted) = "service.grant_all_started", Installation, Installation;
+    /// A name's all-sessions grant ended.
+    ServiceGrantAllEnded(ServiceGrantAllEnded) = "service.grant_all_ended", Installation, Installation;
 }
 
 #[cfg(test)]
@@ -1196,18 +1646,334 @@ mod tests {
         Digest::new(format!("sha256:{}", "ab".repeat(32))).unwrap()
     }
 
+    fn turn() -> TurnId {
+        TurnId::from_bits(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef)
+    }
+
+    fn op() -> OperationId {
+        OperationId::from_parts(1, 42)
+    }
+
+    fn result() -> ResultMeta {
+        ResultMeta {
+            digest: digest(),
+            length: 3,
+            truncated: false,
+        }
+    }
+
     #[test]
     fn event_wire_form_is_type_and_data() {
         let e = Event::TurnEnded(TurnEnded {
-            turn: TurnId::new("t-1").unwrap(),
+            turn: turn(),
             reason: TurnEndReason::Completed,
         });
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(
             v,
-            json!({"type": "turn.ended", "data": {"turn": "t-1", "reason": "completed"}})
+            json!({"type": "turn.ended", "data": {"turn": turn().as_str(), "reason": "completed"}})
         );
         assert_eq!(serde_json::from_value::<Event>(v).unwrap(), e);
+    }
+
+    #[test]
+    fn identifiers_in_data_have_their_own_forms() {
+        let ok =
+            json!({"type": "turn.ended", "data": {"turn": turn().as_str(), "reason": "completed"}});
+        assert!(serde_json::from_value::<Event>(ok).is_ok());
+        let bad = json!({"type": "turn.ended", "data": {"turn": "t-1", "reason": "completed"}});
+        assert!(serde_json::from_value::<Event>(bad).is_err());
+        let bad = json!({"type": "op.interrupted", "data": {"op": "op-1"}});
+        assert!(serde_json::from_value::<Event>(bad).is_err());
+        let ok = json!({"type": "op.interrupted", "data": {"op": "g1.2"}});
+        assert!(serde_json::from_value::<Event>(ok).is_ok());
+    }
+
+    #[test]
+    fn an_optional_member_is_never_null() {
+        let v = json!({"type": "op.denied", "data": {"op": "g1.2", "reason": "policy"}});
+        assert!(serde_json::from_value::<Event>(v).is_ok());
+        let v =
+            json!({"type": "op.denied", "data": {"op": "g1.2", "reason": "policy", "rule": null}});
+        assert!(serde_json::from_value::<Event>(v).is_err());
+    }
+
+    #[test]
+    fn op_cancelled_carries_reason_or_cause_by_not_sent() {
+        let before = Event::OpCancelled(OpCancelled {
+            op: op(),
+            cancellation: Cancellation::BeforeDispatch(CancelledReason::SessionStopped),
+        });
+        let v = serde_json::to_value(&before).unwrap();
+        assert_eq!(
+            v["data"],
+            json!({"op": "g1.42", "not_sent": false, "reason": "session_stopped"})
+        );
+        assert_eq!(serde_json::from_value::<Event>(v).unwrap(), before);
+        let not_sent = Event::OpCancelled(OpCancelled {
+            op: op(),
+            cancellation: Cancellation::NotSent(NotSentCause::GateClosed),
+        });
+        let v = serde_json::to_value(&not_sent).unwrap();
+        assert_eq!(
+            v["data"],
+            json!({"op": "g1.42", "not_sent": true, "cause": "gate_closed"})
+        );
+        assert_eq!(serde_json::from_value::<Event>(v).unwrap(), not_sent);
+        for bad in [
+            json!({"op": "g1.42", "not_sent": true, "reason": "withdrawn"}),
+            json!({"op": "g1.42", "not_sent": false, "cause": "withdrawn"}),
+            json!({"op": "g1.42", "not_sent": false}),
+            json!({"op": "g1.42", "not_sent": true}),
+            json!({"op": "g1.42", "not_sent": true, "reason": "withdrawn", "cause": "withdrawn"}),
+            json!({"op": "g1.42", "reason": "withdrawn"}),
+            // A row 29 cause is not a row 10 reason, and the reverse.
+            json!({"op": "g1.42", "not_sent": false, "reason": "gate_closed"}),
+            json!({"op": "g1.42", "not_sent": true, "cause": "session_stopped"}),
+            json!({"op": "g1.42", "not_sent": false, "reason": "withdrawn", "x": 1}),
+        ] {
+            let v = json!({"type": "op.cancelled", "data": bad});
+            assert!(serde_json::from_value::<Event>(v).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn outcome_unknown_reason_fits_locality() {
+        let external = [
+            UnknownReason::Timeout,
+            UnknownReason::ProviderProtocol,
+            UnknownReason::KernelRestart,
+        ];
+        for &reason in UnknownReason::ALL {
+            for &locality in Locality::ALL {
+                let fits = match locality {
+                    Locality::External => external.contains(&reason),
+                    Locality::Local => {
+                        reason == UnknownReason::KernelRestart || !external.contains(&reason)
+                    }
+                };
+                assert_eq!(reason.fits(locality), fits, "{reason:?} {locality:?}");
+                let e = Event::OpOutcomeUnknown(OpOutcomeUnknown {
+                    op: op(),
+                    reason,
+                    locality,
+                });
+                assert_eq!(e.check().is_ok(), fits);
+                let v = serde_json::to_value(&e).unwrap();
+                assert_eq!(serde_json::from_value::<Event>(v).is_ok(), fits);
+            }
+        }
+    }
+
+    #[test]
+    fn reconciled_not_applied_only_with_failed() {
+        for (outcome, not_applied, ok) in [
+            (Outcome::Completed, false, true),
+            (Outcome::Failed, false, true),
+            (Outcome::Failed, true, true),
+            (Outcome::Completed, true, false),
+        ] {
+            let e = Event::OpReconciled(OpReconciled {
+                op: op(),
+                outcome,
+                late: true,
+                not_applied,
+                result: result(),
+                content: None,
+            });
+            assert_eq!(e.check().is_ok(), ok);
+            let v = serde_json::to_value(&e).unwrap();
+            assert_eq!(v["data"]["not_applied"], json!(not_applied));
+            assert_eq!(serde_json::from_value::<Event>(v).is_ok(), ok);
+        }
+        let missing = json!({"type": "op.reconciled", "data": {"op": "g1.2",
+            "outcome": "failed", "late": false, "result": {"digest": digest(), "length": 1, "truncated": false}}});
+        assert!(serde_json::from_value::<Event>(missing).is_err());
+    }
+
+    #[test]
+    fn op_failed_says_whether_it_was_applied() {
+        let e = Event::OpFailed(OpFailed {
+            op: op(),
+            not_applied: true,
+            result: result(),
+            content: None,
+        });
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["data"]["not_applied"], json!(true));
+        assert_eq!(serde_json::from_value::<Event>(v.clone()).unwrap(), e);
+        let mut missing = v;
+        missing["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("not_applied");
+        assert!(serde_json::from_value::<Event>(missing).is_err());
+    }
+
+    #[test]
+    fn resets_at_only_with_limit_reached() {
+        for &reason in UpstreamRefusal::ALL {
+            for resets_at in [None, Some(1_796_950_000_000)] {
+                let ok = resets_at.is_none() || reason == UpstreamRefusal::LimitReached;
+                let e = Event::RelayUpstreamRefused(RelayUpstreamRefused { reason, resets_at });
+                assert_eq!(e.check().is_ok(), ok, "{reason:?}");
+                let v = serde_json::to_value(&e).unwrap();
+                assert_eq!(serde_json::from_value::<Event>(v).is_ok(), ok);
+            }
+        }
+        let old =
+            json!({"type": "relay.upstream_refused", "data": {"reason": "credential_rejected"}});
+        assert!(serde_json::from_value::<Event>(old).is_err());
+    }
+
+    #[test]
+    fn credential_issued_carries_no_secret_and_bounds_its_labels() {
+        let e = Event::RelayCredentialIssued(RelayCredentialIssued {
+            label: "work".into(),
+            kind: "github-app-token".into(),
+            profile: CredentialProfile::Github,
+            expiry: Some(1_796_950_000_000),
+            reenrolment: true,
+        });
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(
+            v,
+            json!({"type": "relay.credential_issued", "data": {"label": "work",
+                "kind": "github-app-token", "profile": "github",
+                "expiry": 1_796_950_000_000_u64, "reenrolment": true}})
+        );
+        assert_eq!(serde_json::from_value::<Event>(v).unwrap(), e);
+        assert_eq!(e.group(), Group::Budget);
+        assert_eq!(e.scope(), Scope::Session);
+        assert!(!e.has_content());
+
+        // No expiry: a credential that does not expire.
+        let v = json!({"type": "relay.credential_issued", "data": {"label": "personal",
+            "kind": "anthropic-api-key", "profile": "model", "reenrolment": false}});
+        assert!(serde_json::from_value::<Event>(v).is_ok());
+
+        let at_max = "a".repeat(LABEL_MAX);
+        let over = "a".repeat(LABEL_MAX + 1);
+        for (label, kind, ok) in [
+            (at_max.as_str(), at_max.as_str(), true),
+            ("", "anthropic-api-key", false),
+            ("work", "", false),
+            (over.as_str(), "anthropic-api-key", false),
+            ("work", over.as_str(), false),
+        ] {
+            let e = Event::RelayCredentialIssued(RelayCredentialIssued {
+                label: label.into(),
+                kind: kind.into(),
+                profile: CredentialProfile::Model,
+                expiry: None,
+                reenrolment: false,
+            });
+            assert_eq!(e.check().is_ok(), ok, "{label:?} {kind:?}");
+            let v = serde_json::to_value(&e).unwrap();
+            assert_eq!(serde_json::from_value::<Event>(v).is_ok(), ok);
+        }
+        let v = json!({"type": "relay.credential_issued", "data": {"label": "work",
+            "kind": "npm-token", "profile": "npm", "reenrolment": false}});
+        assert!(
+            serde_json::from_value::<Event>(v).is_err(),
+            "npm is not a version 1 profile"
+        );
+        let v = json!({"type": "relay.credential_issued", "data": {"label": "work",
+            "kind": "anthropic-api-key", "profile": "model", "reenrolment": false,
+            "value": "x"}});
+        assert!(
+            serde_json::from_value::<Event>(v).is_err(),
+            "never the value"
+        );
+    }
+
+    #[test]
+    fn service_grants_wire_form() {
+        let served = Event::SessionServed(SessionServed {
+            name: Name::new("pipeline").unwrap(),
+            deliver: true,
+            restart: false,
+        });
+        let v = serde_json::to_value(&served).unwrap();
+        assert_eq!(
+            v,
+            json!({"type": "session.served", "data": {"name": "pipeline", "deliver": true, "restart": false}})
+        );
+        assert_eq!(serde_json::from_value::<Event>(v).unwrap(), served);
+        assert_eq!(
+            (served.group(), served.scope()),
+            (Group::Session, Scope::Session)
+        );
+
+        let started = Event::ServiceGrantAllStarted(ServiceGrantAllStarted {
+            name: Name::new("pipeline").unwrap(),
+            deliver: true,
+            restart: true,
+            expires_at: 1_796_950_000_000,
+        });
+        let v = serde_json::to_value(&started).unwrap();
+        assert_eq!(
+            v["data"],
+            json!({"name": "pipeline", "deliver": true, "restart": true, "expires_at": 1_796_950_000_000_u64})
+        );
+        assert_eq!(serde_json::from_value::<Event>(v.clone()).unwrap(), started);
+        assert_eq!(
+            (started.group(), started.scope()),
+            (Group::Installation, Scope::Installation)
+        );
+        let mut no_expiry = v;
+        no_expiry["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("expires_at");
+        assert!(serde_json::from_value::<Event>(no_expiry).is_err());
+
+        for &cause in GrantAllEndCause::ALL {
+            let ended = Event::ServiceGrantAllEnded(ServiceGrantAllEnded {
+                name: Name::new("pipeline").unwrap(),
+                cause,
+            });
+            let v = serde_json::to_value(&ended).unwrap();
+            assert_eq!(v["data"]["cause"], json!(cause.as_str()));
+            assert_eq!(serde_json::from_value::<Event>(v).unwrap(), ended);
+            assert_eq!(ended.scope(), Scope::Installation);
+        }
+        let v = json!({"type": "service.grant_all_ended", "data": {"name": "pipeline", "cause": "owner"}});
+        assert!(serde_json::from_value::<Event>(v).is_err());
+        let v = json!({"type": "session.served", "data": {"name": "Pipeline", "deliver": true, "restart": true}});
+        assert!(
+            serde_json::from_value::<Event>(v).is_err(),
+            "a name's own form"
+        );
+    }
+
+    #[test]
+    fn steer_discarded_has_a_cause() {
+        let e = Event::SteerDiscarded(SteerDiscarded {
+            steer: SteerId::from_bits(1),
+            turn: turn(),
+            cause: DiscardCause::Refused,
+        });
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["data"]["cause"], json!("refused"));
+        assert_eq!(serde_json::from_value::<Event>(v.clone()).unwrap(), e);
+        let mut missing = v;
+        missing["data"].as_object_mut().unwrap().remove("cause");
+        assert!(serde_json::from_value::<Event>(missing).is_err());
+    }
+
+    #[test]
+    fn bounds_the_types_do_not_carry_are_checked() {
+        let v = json!({"type": "storage.threshold", "data": {"percent": 100}});
+        assert!(serde_json::from_value::<Event>(v).is_ok());
+        let v = json!({"type": "storage.threshold", "data": {"percent": 101}});
+        assert!(serde_json::from_value::<Event>(v).is_err());
+        let v = json!({"type": "turn.content", "data": {"turn": turn().as_str(), "kind": ""}});
+        assert!(serde_json::from_value::<Event>(v).is_err());
+        let v = json!({"type": "budget.day", "data": {"day": "yesterday", "previous_count": 1}});
+        assert!(serde_json::from_value::<Event>(v).is_err());
+        let v = json!({"type": "budget.day", "data": {"day": "2026-12-14", "previous_count": 1}});
+        assert!(serde_json::from_value::<Event>(v).is_ok());
     }
 
     #[test]
@@ -1221,15 +1987,16 @@ mod tests {
         assert!(
             serde_json::from_value::<Event>(json!({"type": "turn.paused", "data": {}})).is_err()
         );
+        let t = turn();
         assert!(
             serde_json::from_value::<Event>(
-                json!({"type": "turn.ended", "data": {"turn": "t", "reason": "refused"}})
+                json!({"type": "turn.ended", "data": {"turn": t.as_str(), "reason": "refused"}})
             )
             .is_err()
         );
         assert!(
             serde_json::from_value::<Event>(
-                json!({"type": "turn.ended", "data": {"turn": "t", "reason": "completed", "extra": 1}})
+                json!({"type": "turn.ended", "data": {"turn": t.as_str(), "reason": "completed", "extra": 1}})
             )
             .is_err()
         );
@@ -1237,7 +2004,7 @@ mod tests {
 
     #[test]
     fn content_kind_is_open() {
-        let v = json!({"type": "turn.content", "data": {"turn": "t", "kind": "hologram", "content": {"body": 1}}});
+        let v = json!({"type": "turn.content", "data": {"turn": turn().as_str(), "kind": "hologram", "content": {"body": 1}}});
         let e: Event = serde_json::from_value(v.clone()).unwrap();
         match &e {
             Event::TurnContent(c) => assert_eq!(c.kind, ContentKind::Other("hologram".into())),
@@ -1249,8 +2016,8 @@ mod tests {
     #[test]
     fn strip_content_removes_only_content() {
         let mut e = Event::OpProposed(OpProposed {
-            op: OperationId::new("op-1").unwrap(),
-            turn: TurnId::new("t-1").unwrap(),
+            op: op(),
+            turn: turn(),
             instance: 1,
             tool_call_id: "toolu_1".into(),
             tool: "Bash".into(),
@@ -1295,7 +2062,7 @@ mod tests {
     #[test]
     fn content_group_is_session_scoped() {
         let e = Event::TurnContent(TurnContent {
-            turn: TurnId::new("t").unwrap(),
+            turn: turn(),
             kind: ContentKind::Usage,
             op: None,
             content: None,

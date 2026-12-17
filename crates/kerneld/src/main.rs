@@ -1,0 +1,453 @@
+//! `mitzo-kerneld`: the Mitzo kernel as a service.
+//!
+//! ```text
+//! mitzo-kerneld serve --data-dir DIR
+//! mitzo-kerneld credential add CALLER --data-dir DIR
+//! mitzo-kerneld credential list --data-dir DIR
+//! mitzo-kerneld credential remove ID --data-dir DIR
+//! mitzo-kerneld store rotate --data-dir DIR
+//! ```
+//!
+//! `serve` reads `DIR/kerneld.json` (`{"owner": "...", "capacity": BYTES}`,
+//! and optionally `"services": ["name", ...]`, the configured service names
+//! the owner may grant in a session), starts the kernel on `DIR/journal`, and
+//! listens on `DIR/kernel.sock`.
+//! launchd restarts it; a restart is a kernel restart (section 3.3).
+//!
+//! `credential` is the owner's local command for callers' credentials
+//! (section 3.6): `add` prints a new credential's number and secret once,
+//! `remove` takes effect for the next connection and closes the connections
+//! that used it. A caller is `owner`, `service:<name>` or `provider:<name>`.
+//!
+//! `account` is the owner's local enrolment interface for model credentials
+//! (section 4.3): `enrol` reads the value from standard input and stores it
+//! under `DIR/accounts`, readable by the owner alone; a running daemon
+//! refreshes its view of that label (R6). Kinds are the relay's spellings:
+//! `anthropic-api-key`, `anthropic-oauth`, `openai-api-key`.
+//!
+//! With a `launcher` section in `kerneld.json` (macOS), `serve` runs real
+//! sessions: see `mitzo_kerneld::session`.
+//!
+//! `store rotate` rotates the log to a new generation (section 3.10). It runs
+//! with the daemon stopped, needs every session closed or abandoned, and is
+//! never on the client wire.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mitzo_client_events::{HubConfig, Name};
+use mitzo_client_transport::ServerConfig;
+use mitzo_journal::FailStop;
+use mitzo_kernel::Config;
+use mitzo_kernel::ids::{OwnerId, ProviderName, SessionId};
+use mitzo_kernel::ports::Secret;
+use mitzo_kernel::reserve::ReserveConfig;
+use mitzo_kerneld::admin::{Rotated, rotate};
+use mitzo_kerneld::credentials::Store;
+use mitzo_kerneld::custodian::{AccountStore, Enrolment};
+use mitzo_kerneld::daemon::{
+    Daemon, Diagnostic, DiagnosticSink, EffectsFactory, Options, system_clock,
+};
+use mitzo_kerneld::nolauncher;
+use mitzo_kerneld::session::{self, LauncherSection};
+use serde::Deserialize;
+
+const USAGE: &str = "usage:
+  mitzo-kerneld serve --data-dir DIR
+  mitzo-kerneld credential add CALLER --data-dir DIR
+  mitzo-kerneld credential list --data-dir DIR
+  mitzo-kerneld credential remove ID --data-dir DIR
+  mitzo-kerneld store rotate --data-dir DIR
+  mitzo-kerneld account enrol LABEL --kind KIND [--models M1,M2] [--expiry MS] --data-dir DIR  (value on stdin)
+  mitzo-kerneld account list --data-dir DIR
+  mitzo-kerneld account remove LABEL --data-dir DIR";
+
+/// `DIR/kerneld.json`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileConfig {
+    /// The installation's one owner.
+    owner: String,
+    /// The log's bound, in bytes.
+    capacity: u64,
+    /// Section 4.3: a budget count is written every this many requests.
+    #[serde(default = "default_budget_interval")]
+    budget_interval: u64,
+    /// Section 4.3: the installation's time zone, minutes east of UTC.
+    #[serde(default)]
+    utc_offset_minutes: i32,
+    /// Section 3.5 (revision 21): the configured service names. A name here
+    /// may be granted `deliver` and `restart` in a session by the owner's
+    /// `serves` on `session.open` or by `session.serve`; a name not here is
+    /// refused `invalid`. Configuration names no sessions: the grants are
+    /// the owner's, recorded in the log.
+    #[serde(default)]
+    services: Vec<String>,
+    /// Real sessions (macOS): the launcher, the harness and the relay.
+    /// Absent: this daemon launches nothing and its self-test does not pass.
+    #[serde(default)]
+    launcher: Option<LauncherSection>,
+}
+
+fn default_budget_interval() -> u64 {
+    100
+}
+
+/// The configured service names, each checked as the client wire names it
+/// (`service:<name>`). Each maps to no sessions: revision 21's configuration
+/// grants nothing itself (section 3.5).
+fn service_names(names: &[String]) -> Result<BTreeMap<ProviderName, BTreeSet<SessionId>>, String> {
+    let mut out = BTreeMap::new();
+    for n in names {
+        Name::new(n).map_err(|e| format!("kerneld.json services: {n:?}: {e}"))?;
+        if out
+            .insert(ProviderName::new(n.clone()), BTreeSet::new())
+            .is_some()
+        {
+            return Err(format!("kerneld.json services: {n:?} is named twice"));
+        }
+    }
+    Ok(out)
+}
+
+fn kernel_config(
+    f: &FileConfig,
+    accounts: BTreeSet<String>,
+    services: BTreeMap<ProviderName, BTreeSet<SessionId>>,
+) -> Config {
+    Config {
+        owner: OwnerId::new(f.owner.clone()),
+        capacity: f.capacity,
+        reserve: ReserveConfig::default(),
+        // Admitted with the launcher, in `serve` (step I4).
+        manifests: Default::default(),
+        // R6: the start refreshes the kernel's view of every enrolled label.
+        accounts,
+        services,
+        max_id_draws: 8,
+        max_served_names: 16,
+        // Section 3.8 (revision 21): the longest an all-sessions grant may
+        // last. One day; a longer expiry is refused `limit`.
+        max_grant_all_ms: 86_400_000,
+        launch_deadline_ms: 60_000,
+        providers: Default::default(),
+        provider_deadline_ms: 60_000,
+        native_deadline_ms: 600_000,
+        cancel_deadline_ms: 30_000,
+        approval_expiry_ms: 3_600_000,
+        max_in_flight: 16,
+        max_pending_approvals: 8,
+        max_steers_per_turn: 4,
+        steer_deadline_ms: 10_000,
+        budget_interval: f.budget_interval.max(1),
+        utc_offset_minutes: f.utc_offset_minutes,
+    }
+}
+
+/// One diagnostic per line on standard error, as JSON.
+fn report(d: Diagnostic) {
+    let line = serde_json::json!({
+        "stage": d.stage,
+        "code": d.code,
+        "session": d.session,
+        "step": d.step,
+        "detail": d.detail,
+    });
+    eprintln!("{line}");
+}
+
+fn data_dir(args: &[String]) -> Result<PathBuf, String> {
+    let at = args
+        .iter()
+        .position(|a| a == "--data-dir")
+        .ok_or("--data-dir is required")?;
+    args.get(at + 1)
+        .map(PathBuf::from)
+        .ok_or_else(|| "--data-dir needs a directory".into())
+}
+
+fn load_config(dir: &Path) -> Result<(Config, Option<LauncherSection>), String> {
+    let path = dir.join("kerneld.json");
+    let text = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file: FileConfig =
+        serde_json::from_slice(&text).map_err(|e| format!("kerneld.json: {e}"))?;
+    let accounts = AccountStore::new(dir).labels().map_err(|e| e.to_string())?;
+    let services = service_names(&file.services)?;
+    let kernel = kernel_config(&file, accounts, services);
+    Ok((kernel, file.launcher))
+}
+
+/// The effects of a daemon that launches nothing: `serve` without a
+/// launcher section, and `store rotate` always.
+fn no_effects() -> EffectsFactory {
+    Box::new(|_kernel| nolauncher::effects())
+}
+
+/// The effects for `serve`: with a launcher section, the `claude-code`
+/// manifest is admitted and sessions run contained.
+fn serve_effects(
+    dir: &Path,
+    kernel: &mut Config,
+    launcher: Option<LauncherSection>,
+    diag: DiagnosticSink,
+) -> Result<EffectsFactory, String> {
+    let Some(section) = launcher else {
+        return Ok(no_effects());
+    };
+    let prepared = session::prepare(&section, dir)?;
+    kernel
+        .manifests
+        .insert(session::HARNESS.to_owned(), prepared.manifest.clone());
+    launcher_effects(&section, prepared, dir, diag)
+}
+
+#[cfg(target_os = "macos")]
+fn launcher_effects(
+    section: &LauncherSection,
+    prepared: session::Prepared,
+    dir: &Path,
+    diag: DiagnosticSink,
+) -> Result<EffectsFactory, String> {
+    session::effects(section, prepared, dir, diag)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn launcher_effects(
+    _section: &LauncherSection,
+    _prepared: session::Prepared,
+    _dir: &Path,
+    _diag: DiagnosticSink,
+) -> Result<EffectsFactory, String> {
+    Err("the launcher section needs macOS containment, which this platform does not have".into())
+}
+
+fn serve(dir: PathBuf) -> Result<(), String> {
+    let (mut kernel, launcher) = load_config(&dir)?;
+    let diagnostics: DiagnosticSink = Arc::new(report);
+    let effects = serve_effects(&dir, &mut kernel, launcher, Arc::clone(&diagnostics))?;
+    let opts = Options {
+        kernel,
+        data_dir: dir,
+        hub: HubConfig::default(),
+        server: ServerConfig::default(),
+        tick: Duration::from_millis(250),
+        credential_poll: Duration::from_secs(2),
+        latch: FailStop::process(),
+        clock: system_clock(),
+        diagnostics,
+    };
+    let daemon = Daemon::start(opts, effects).map_err(|e| e.to_string())?;
+    eprintln!(
+        "mitzo-kerneld: epoch {} on {}",
+        daemon.report().epoch,
+        daemon.socket().display()
+    );
+    // Runs until the kernel latches fail-stop or its thread ends any other
+    // way (a panic); launchd stops it otherwise, and restarts it after
+    // either exit.
+    loop {
+        if daemon.failing() {
+            return Err("the kernel latched fail-stop on a failed durable write".into());
+        }
+        if daemon.kernel_ended() {
+            return Err("the kernel's thread ended; exiting so the daemon is restarted".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn credential(args: &[String], dir: PathBuf) -> Result<(), String> {
+    let store = Store::new(&dir);
+    if !dir.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    match args.first().map(String::as_str) {
+        Some("add") => {
+            let caller = args.get(1).ok_or("credential add CALLER")?;
+            let (id, secret) = store.add(caller).map_err(|e| e.to_string())?;
+            println!("credential {id} for {caller}");
+            println!("{secret}");
+            eprintln!("Shown once. Give it to the caller's process; it is not kept.");
+            Ok(())
+        }
+        Some("list") => {
+            for e in store.list().map_err(|e| e.to_string())? {
+                println!("{}\t{}", e.id, e.caller);
+            }
+            Ok(())
+        }
+        Some("remove") => {
+            let id: u64 = args
+                .get(1)
+                .ok_or("credential remove ID")?
+                .parse()
+                .map_err(|_| "ID is a number")?;
+            let e = store.remove(id).map_err(|e| e.to_string())?;
+            println!("removed credential {} for {}", e.id, e.caller);
+            Ok(())
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+/// The longest credential value `account enrol` reads, with its line end.
+const VALUE_MAX: u64 = 8192;
+
+/// The value of `--NAME`, if given.
+fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    let at = args.iter().position(|a| a == name)?;
+    args.get(at + 1).map(String::as_str)
+}
+
+fn account(args: &[String], dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    let store = AccountStore::new(dir);
+    match args.first().map(String::as_str) {
+        Some("enrol") => {
+            let label = args
+                .get(1)
+                .filter(|a| !a.starts_with("--"))
+                .ok_or("account enrol LABEL --kind KIND")?;
+            let kind = flag(args, "--kind").ok_or("account enrol needs --kind")?;
+            let models = flag(args, "--models")
+                .map(|m| {
+                    m.split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let expiry_ms = flag(args, "--expiry")
+                .map(|e| e.parse::<u64>().map_err(|_| "--expiry is milliseconds"))
+                .transpose()?;
+            // The value comes from standard input only, never the command
+            // line, where other processes could read it.
+            // One byte past the bound is read, so a longer value is refused
+            // rather than cut short and enrolled.
+            let mut value = String::new();
+            std::io::stdin()
+                .take(VALUE_MAX + 1)
+                .read_to_string(&mut value)
+                .map_err(|e| format!("reading the value from standard input: {e}"))?;
+            if value.len() as u64 > VALUE_MAX {
+                return Err(format!(
+                    "the value on standard input is longer than {VALUE_MAX} bytes; nothing was enrolled"
+                ));
+            }
+            let value = value.strip_suffix('\n').unwrap_or(&value);
+            let value = value.strip_suffix('\r').unwrap_or(value);
+            let enrolment = Enrolment {
+                kind: kind.to_owned(),
+                models,
+                expiry_ms,
+                value: Secret::new(value),
+            };
+            store.enrol(label, &enrolment).map_err(|e| e.to_string())?;
+            println!("enrolled {label} ({kind})");
+            Ok(())
+        }
+        Some("list") => {
+            let now = (system_clock())();
+            for label in store.labels().map_err(|e| e.to_string())? {
+                match store.status(&label, now) {
+                    Ok(a) => println!("{label}\t{}\t{:?}", a.kind, a.state),
+                    Err(e) => println!("{label}\tunreadable: {e}"),
+                }
+            }
+            Ok(())
+        }
+        Some("remove") => {
+            let label = args.get(1).ok_or("account remove LABEL")?;
+            store.remove(label).map_err(|e| e.to_string())?;
+            println!("removed {label}");
+            Ok(())
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn store(args: &[String], dir: &Path) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("rotate") => {
+            let (cfg, _launcher) = load_config(dir)?;
+            let now = (system_clock())();
+            match rotate(dir, cfg, no_effects(), FailStop::process(), now) {
+                Ok(Rotated::To(g)) => {
+                    println!("rotated: the log is now generation {g}");
+                    Ok(())
+                }
+                Ok(Rotated::NoEffect) => {
+                    println!("nothing to rotate");
+                    Ok(())
+                }
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("serve") => data_dir(&args).and_then(serve),
+        Some("credential") => data_dir(&args).and_then(|d| credential(&args[1..], d)),
+        Some("store") => data_dir(&args).and_then(|d| store(&args[1..], &d)),
+        Some("account") => data_dir(&args).and_then(|d| account(&args[1..], &d)),
+        _ => Err(USAGE.into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("mitzo-kerneld: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(n: &[&str]) -> Result<BTreeMap<ProviderName, BTreeSet<SessionId>>, String> {
+        service_names(&n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn configured_service_names_grant_no_session() {
+        let got = names(&["maintenance", "mitzo"]).unwrap();
+        assert_eq!(got.len(), 2);
+        assert!(got.values().all(BTreeSet::is_empty));
+        assert!(got.contains_key(&ProviderName::new("maintenance")));
+        assert!(names(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_bad_or_repeated_service_name_is_refused() {
+        assert!(names(&["maintenance", "maintenance"]).is_err());
+        assert!(names(&[""]).is_err());
+        assert!(names(&["service:maintenance"]).is_err());
+    }
+
+    #[test]
+    fn services_is_optional_and_a_list() {
+        let f: FileConfig = serde_json::from_str(r#"{"owner": "o", "capacity": 1}"#).unwrap();
+        assert!(f.services.is_empty());
+        let f: FileConfig =
+            serde_json::from_str(r#"{"owner": "o", "capacity": 1, "services": ["maintenance"]}"#)
+                .unwrap();
+        assert_eq!(f.services, ["maintenance"]);
+        assert!(
+            serde_json::from_str::<FileConfig>(
+                r#"{"owner": "o", "capacity": 1, "services": "maintenance"}"#
+            )
+            .is_err()
+        );
+    }
+}

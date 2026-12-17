@@ -13,21 +13,21 @@ background services (timers, pull-request triggers, pipelines).
 | `event.schema.json` | One event as a client receives it: the envelope and, for each of the closed list of types, its `data` |
 | `event-methods.schema.json` | `event.read`, `event.subscribe` and `event.unsubscribe`: params, results, the notifications `event.batch`, `event.end` and `kernel.failing`, and the refusal carried as a JSON-RPC error's data |
 | `caller.schema.json` | `caller.authenticate`, the first request on a connection: params, result, and the caller refusal |
-| `command.schema.json` | `command`: the envelope and the closed list of sixteen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
-| `examples/` | Accepted and refused samples of every command (`commands.json`) and of `caller.authenticate` (`caller.json`), each refused one with its reason |
+| `state-methods.schema.json` | The current-state reads `session.state`, `sessions.list`, `installation.state`, `accounts.list` and `manifests.list`: params, results and the views they carry |
+| `command.schema.json` | `command`: the envelope and the closed list of seventeen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
+| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`) and of read refusals (`read-refusals.json`), each refused one with its reason |
 
 **What implements this, and what checks it.** The Rust crate
-`crates/client-events` implements the event half as revision 19 and #35
-stated it. It does not yet follow this directory's revision 20 changes or
-its identifier forms (for example, it still emits `credential_rejected`, no
-`not_applied`, no `steer.discarded` cause, and identifiers such as `t-1`).
-A pull request that brings it into line follows this one. Until then, the
-crate's events do not all validate against these schemas.
-`examples/` holds accepted and refused samples of every command and of
-caller authentication. They were validated against these schemas with a
-draft 2020-12 validator when they were written. Nothing in CI checks them
-yet. The transport crate (`crates/client-transport`, proposed in #67) will
-decode each one in its tests when it lands.
+`crates/client-events` implements the event half; its `tests/schema.rs`
+checks every event type, group, scope, data member, closed list and
+identifier form against these files (#70). The transport crate
+(`crates/client-transport`, #67) implements the methods, and its
+`tests/schema.rs` checks the codes and members against them.
+`examples/` holds accepted and refused samples of every command, of
+caller authentication and of read refusals, each refused one with its
+reason. They were validated against these schemas with a draft 2020-12
+validator when they were written, and the transport crate's tests decode
+every one.
 
 ## An event
 
@@ -84,7 +84,7 @@ that does not.
 
 ## The closed lists
 
-The list of 50 `type`s is closed, and so is every reason list in
+The list of 54 `type`s is closed, and so is every reason list in
 `common.schema.json`. A value outside them is a protocol violation by the
 kernel, and the judge checks that none is ever emitted. Unknown members are
 refused too. A few events tie one field to another, and the schema checks
@@ -96,6 +96,9 @@ those too:
   Mitzo tool, `local` for a native one.
 - `op.reconciled` has `not_applied` only with `failed`.
 - `relay.upstream_refused` has `resets_at` only with `limit_reached`.
+
+`relay.credential_issued`'s `label` is the command schema's `label`, and
+its `kind` has the same bounds (1 to 256 characters); the crate checks both.
 
 One set is open. `turn.content` is the display-only envelope of section 3.7,
 and its `data.kind` is open: `assistant`, `tool_use`, `tool_result`, `usage`
@@ -159,6 +162,16 @@ longer hold.
   then arrive as `event.batch {subscription, events}`, in log order. A
   subscription that starts before the head first catches up from the log,
   then follows events as they are appended.
+- **Across a rotation** (kernel note revision 21, sections 3.10 and 3.12;
+  decision E3): version 1 serves only the current generation. A cursor at
+  or after the old generation's last record (the position just before
+  `store.rotated`) is accepted, and reading after it returns
+  `store.rotated` first, so a client that was caught up misses nothing. An
+  earlier cursor is refused `history_rotated`, with `first_cursor` set to
+  that position; the client reads current state, then reads or subscribes
+  after `first_cursor`. A read from `start` begins at `store.rotated`. A
+  subscriber dropped before a rotation gets the same refusal when it
+  resumes. Old generations stay on disk read-only; no client reads them.
 - **A subscriber never slows the kernel.** Each subscriber has a bounded
   buffer. One whose buffer fills is dropped: it receives what is already in
   its buffer, then `event.end {reason: "lagged", resume_after}`. It reads or
@@ -173,14 +186,47 @@ longer hold.
   content for one opens two subscriptions.
 - A client that goes away changes no session, turn or operation. When it
   returns, it reads from its cursor.
-- Refusals arrive as the JSON-RPC error's `data`: `{code, detail?, head?}`.
-  The codes are:
+- Refusals arrive as the JSON-RPC error's `data`:
+  `{code, detail?, head?, first_cursor?}`. The codes are:
   - `invalid`: a malformed request;
   - `forbidden`;
   - `unknown_session`;
   - `cursor_ahead`: the cursor is after the head, so it is not from this log; `head` says where the head is;
+  - `history_rotated`: the cursor is before the current generation; `first_cursor` is the earliest cursor still served (above);
   - `limit`: too many subscriptions;
   - `read_failed`: the kernel could not read its log. The detail stays in the kernel's diagnostics.
+
+## Current state
+
+Current state is not part of the event interface (kernel note revision 21,
+section 3.12). Five methods read it:
+
+| Method | Params | Result | Who |
+|---|---|---|---|
+| `session.state` | `{session}` | `{cursor, session}` | the owner, or a service for a session its provider side opened |
+| `sessions.list` | `{live_only?}` | `{cursor, sessions}` | the same: every session the caller reads |
+| `installation.state` | `{}` | `{cursor, installation}` | the owner |
+| `accounts.list` | `{}` | `{cursor, accounts}` | the owner |
+| `manifests.list` | `{}` | `{cursor, manifests}` | the owner |
+
+Each answer is the kernel's state at one step of the log. Its `cursor` is
+the newest event the log holds at or before that step, or `start`. To keep
+a view current without a gap, read it, then subscribe after its `cursor`:
+every later change arrives as an event, and none already in the answer is
+repeated. A read writes nothing and has no receipt.
+
+A session's view carries what the next command needs: `session_revision`
+for `expect`, `policy_revision` for the optional `expect_policy` on
+`turn.submit` and `turn.steer`, and `instance` and the current turn for a
+steer. `powers` lists the names that hold `deliver` or `restart` there,
+with the source (`opened`, `owner` or `grant_all`); none of them gives
+read. The pending seed's text is content: only the owner's read carries
+it, and a service sees only who set it.
+
+A refusal is a read refusal (above): `invalid`, `forbidden` (a service
+asking about a session it does not read, whether or not it exists, or a
+provider asking anything), `unknown_session` (the owner only) or
+`read_failed`.
 
 ## `kernel.failing`
 
@@ -198,7 +244,9 @@ with no cursor. After the kernel restarts, clients read from their cursors.
   no newline inside it, ended by `\n`. No batch arrays. The transport bounds
   a line's length; a longer line closes the connection.
 - **Client requests:** `caller.authenticate`, `command`, `event.read`,
-  `event.subscribe` and `event.unsubscribe`. **Kernel notifications:**
+  `event.subscribe`, `event.unsubscribe`, and the current-state reads
+  `session.state`, `sessions.list`, `installation.state`, `accounts.list`
+  and `manifests.list` (below). **Kernel notifications:**
   `event.batch`, `event.end` and `kernel.failing`. Nothing else.
 - **Refusals.** A refusal is a JSON-RPC error with code `-32000` and the
   refusal object as `data`: the caller refusal for `caller.authenticate` and
@@ -239,11 +287,12 @@ changes no session.
 ## Commands
 
 `command {id, owner, generation, command}`. `command.method` is one of a
-closed list of sixteen, each with its own members:
+closed list of seventeen, each with its own members:
 
 | Method | Names | Rows |
 |---|---|---|
-| `session.open` | `config`; `opened_for` (a provider's only) | S1 |
+| `session.open` | `config`; `opened_for` (a provider's only); `serves` (the owner's only) | S1 |
+| `session.serve` | `session`, `name`, `deliver`, `restart` (the owner's only; no revision) | 3.5 |
 | `session.set_mode` | `session`, `expect`, `mode` | 3.9 |
 | `session.set_overrides` | `session`, `expect`, `tools` | 3.11 |
 | `session.close` | `session`, `expect` | S3, S4, S9 |
@@ -253,8 +302,8 @@ closed list of sixteen, each with its own members:
 | `session.abandon` | `session`, `expect` | S11 |
 | `budget.set_cap` | `value` | B5 |
 | `budget.set_session` | `session`, `expect`, `value` | B5 |
-| `turn.submit` | `session`, `expect`, `prompt`; `start`, `seed`, `operation` | T1, S8 |
-| `turn.steer` | `session`, `turn`, `instance`, `text`; `operation` | T9 |
+| `turn.submit` | `session`, `expect`, `prompt`; `start`, `seed`, `operation`, `expect_policy` | T1, S8, 3.6 step 6 |
+| `turn.steer` | `session`, `turn`, `instance`, `text`; `operation`, `expect_policy` | T9, 3.6 step 6 |
 | `turn.cancel` | `session`, `turn` | T4, T4a, T8 |
 | `op.approve` | `session`, `op`, `approval` | 6, 7, 11 |
 | `op.reject` | `session`, `op`, `approval` | 8, 11 |
@@ -315,6 +364,42 @@ revision 20 adopts them: `session.mode_changed`,
 `store.rotated`, `provider.protocol_violation` and `turn.content`. The
 recovery event uses section 5's record name, `session.recovery_released`.
 
+Revision 21 (section 3.12) makes the closed list fifty-four. It adds four
+events, with the names and members the note gives them, and this schema
+follows:
+
+- `session.served {name, deliver, restart}`, session group, session scope
+  (section 3.5): the owner's `session.serve` set both of a name's
+  per-session grants, as given. The owner's `serves` on `session.open`
+  reach clients the same way: one `session.served` for each name, in the
+  opening's step after its other events, so `session.opening` keeps its
+  version 1 members.
+- `relay.credential_issued {label, kind, profile, expiry?, reenrolment}`,
+  budget group, session scope (section 4.3): a credential was issued for
+  one profile of the session's relay, `model` or `github`. It never carries
+  the value or a digest of it, and it is not content. `expiry` is absent
+  when the credential does not expire; `reenrolment` is true for a second
+  issue in the same launch.
+- `service.grant_all_started {name, deliver, restart, expires_at}` and
+  `service.grant_all_ended {name, cause}`, installation group and scope
+  (section 3.5): an all-sessions grant began, and ended `expired`,
+  `revoked` or `replaced`.
+
+It also adds one stop cause to `session.stopping`: `credential_unavailable`
+(row S3, section 4.3). The custodian issued no credential for the launch,
+because the account was removed or expired after the open's checks, so
+nothing reached the relay.
+
+Revision 21's client-wire row (section 14.7, decision E1) also adds two
+commands, which the kernel reads and no event reader sees: `serves` on
+`session.open` (a list of `{name, deliver, restart}`, the owner's only,
+each name at most once) and `session.serve {session, name, deliver,
+restart}`, making the commands seventeen.
+
+The shapes the note leaves to the schema are this schema's: `expiry` is
+optional, `kind` is an open string, and the two new closed lists are
+`credential_profile` and `grant_all_end_cause` in `common.schema.json`.
+
 The command lists follow kernel note revision 20, which spells them out: the
 refusal codes are section 3.5's code table, in its order, and the methods and
 their members are those of `crates/kernel` (`admission.rs`). The kernel's
@@ -329,3 +414,8 @@ refusal's `already_authenticated`, and the result's `answer` and
 This is version 1, marked by `c1` in cursors and `v1` in this path.
 Compatible means stricter than additive (contract section 9.1). Readers
 refuse unknown types, reasons and members, so any addition is a new version.
+The one exception is revision 21's four events, its stop cause and its two
+commands above: the accepted contract adds them to version 1's own closed
+lists, and this repository's
+readers (the crate and the client's list of known types) follow in the same
+change.

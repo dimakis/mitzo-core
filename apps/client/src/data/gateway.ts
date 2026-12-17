@@ -1,0 +1,158 @@
+// The gateway's HTTP interface (apps/gateway, `http` module). Plain requests
+// up; the event stream is in `events.ts`. No React here: screens use the
+// store, and the store uses this.
+
+/** The gateway's own refusal codes. The list is closed (`GatewayCode` in apps/gateway). */
+export const GATEWAY_CODES = [
+  'not_signed_in',
+  'login_expired',
+  'bad_request',
+  'forbidden_origin',
+  'sign_in_refused',
+  'sign_in_throttled',
+  'store_unavailable',
+  'kernel_unreachable',
+  'kernel_credential_refused',
+  'kernel_wrong_role',
+  'kernel_protocol',
+  'outcome_unknown',
+] as const;
+
+export type GatewayCode = (typeof GATEWAY_CODES)[number];
+
+/** Why a request did not succeed. */
+export type Refusal =
+  /** The gateway refused, or could not forward. */
+  | { source: 'gateway'; code: string }
+  /** The kernel refused a command, in its own shape. Nothing was written. */
+  | { source: 'command'; code: string; detail?: string }
+  /** The kernel refused a read. */
+  | { source: 'read'; code: string; detail?: string }
+  /** The gateway could not be reached, or answered something unexpected. */
+  | { source: 'network'; code: 'unreachable' | 'unexpected_answer' };
+
+export type Result<T> = { ok: true; value: T } | { ok: false; refusal: Refusal };
+
+/** The gateway's connection to the kernel. */
+export type KernelStatus =
+  | { state: 'connecting' }
+  | { state: 'connected'; owner: string; generation: number }
+  | { state: 'unreachable'; code: string };
+
+/** This device's login. */
+export interface Me {
+  device: string;
+  /** Milliseconds since the Unix epoch. */
+  expiresAt: number;
+  kernel: KernelStatus;
+}
+
+export interface SignedIn {
+  device: string;
+  expiresAt: number;
+}
+
+type Fetch = typeof fetch;
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** The refusal an error body carries, if it is one of the gateway's shapes. */
+function refusalOf(body: unknown): Refusal | null {
+  if (!isObject(body)) return null;
+  const g = body.gateway;
+  if (isObject(g) && typeof g.code === 'string') return { source: 'gateway', code: g.code };
+  const r = body.refused;
+  if (isObject(r) && typeof r.code === 'string') {
+    return {
+      source: 'command',
+      code: r.code,
+      ...(typeof r.detail === 'string' ? { detail: r.detail } : {}),
+    };
+  }
+  return null;
+}
+
+export interface Gateway {
+  signIn(passphrase: string, device: string): Promise<Result<SignedIn>>;
+  signOut(): Promise<Result<null>>;
+  me(): Promise<Result<Me>>;
+  /** Sends a command envelope as made. Retry with the same envelope (same command ID). */
+  command(envelope: unknown): Promise<Result<unknown>>;
+}
+
+/** The gateway on this page's origin. `base` is for tests. */
+export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = ''): Gateway {
+  async function call(path: string, init: RequestInit): Promise<Result<unknown>> {
+    let res: Response;
+    try {
+      res = await fetchImpl(base + path, { credentials: 'same-origin', ...init });
+    } catch {
+      return { ok: false, refusal: { source: 'network', code: 'unreachable' } };
+    }
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    if (res.ok) return { ok: true, value: body };
+    return {
+      ok: false,
+      refusal: refusalOf(body) ?? { source: 'network', code: 'unexpected_answer' },
+    };
+  }
+
+  function post(path: string, payload?: unknown): Promise<Result<unknown>> {
+    return call(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload ?? {}),
+    });
+  }
+
+  return {
+    async signIn(passphrase, device) {
+      const r = await post('/api/sign-in', { passphrase, device });
+      if (!r.ok) return r;
+      const v = r.value;
+      if (!isObject(v) || typeof v.device !== 'string' || typeof v.expires_at !== 'number') {
+        return { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+      }
+      return { ok: true, value: { device: v.device, expiresAt: v.expires_at } };
+    },
+    async signOut() {
+      const r = await post('/api/sign-out');
+      return r.ok ? { ok: true, value: null } : r;
+    },
+    async me() {
+      const r = await call('/api/me', { method: 'GET' });
+      if (!r.ok) return r;
+      const v = r.value;
+      if (
+        !isObject(v) ||
+        typeof v.device !== 'string' ||
+        typeof v.expires_at !== 'number' ||
+        !isObject(v.kernel)
+      ) {
+        return { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+      }
+      return {
+        ok: true,
+        value: {
+          device: v.device,
+          expiresAt: v.expires_at,
+          kernel: v.kernel as KernelStatus,
+        },
+      };
+    },
+    async command(envelope) {
+      const r = await post('/api/command', envelope);
+      if (!r.ok) return r;
+      return isObject(r.value) && 'result' in r.value
+        ? { ok: true, value: r.value.result }
+        : { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+    },
+  };
+}

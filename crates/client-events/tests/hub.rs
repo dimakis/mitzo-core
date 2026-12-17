@@ -19,14 +19,14 @@ fn setup(rules: ReadRules, config: HubConfig) -> (Arc<FakeSource>, Hub) {
     (src, hub)
 }
 
-/// A log with two sessions: s-own opened by the owner, s-svc opened by
+/// A log with two sessions: session 1 opened by the owner, session 2 opened by
 /// provider "pipeline" for an approved operation. Each has a turn with
 /// content and a tool call.
 fn seed(src: &FakeSource, hub: &Hub) {
     src.commit(hub, vec![i(kernel_started(1))]).unwrap();
     for (session, opener) in [
-        ("s-own", Principal::Owner),
-        ("s-svc", Principal::Provider(name("pipeline"))),
+        ("1", Principal::Owner),
+        ("2", Principal::Provider(name("pipeline"))),
     ] {
         src.commit(hub, vec![s(session, opening(opener))]).unwrap();
         src.commit(
@@ -36,7 +36,7 @@ fn seed(src: &FakeSource, hub: &Hub) {
         .unwrap();
         src.commit(hub, vec![s(session, output("t-1", "ok"))])
             .unwrap();
-        src.commit(hub, vec![s(session, proposed("op-1", "t-1", "ls"))])
+        src.commit(hub, vec![s(session, proposed("g1.1", "t-1", "ls"))])
             .unwrap();
         src.commit(hub, vec![s(session, ended("t-1"))]).unwrap();
     }
@@ -131,7 +131,7 @@ fn a_service_reads_the_sessions_it_opened_without_content() {
     seed(&src, &hub);
     let events = read_all(&hub, &service(), Filter::all());
     assert!(
-        events.iter().all(|e| e.session == Some(sid("s-svc"))),
+        events.iter().all(|e| e.session == Some(sid("2"))),
         "{:?}",
         types(&events)
     );
@@ -144,7 +144,7 @@ fn a_service_reads_the_sessions_it_opened_without_content() {
             "op.proposed",
             "turn.ended"
         ],
-        "no turn.content, no installation event, nothing of s-own"
+        "no turn.content, no installation event, nothing of session 1"
     );
     assert!(events.iter().all(|e| !e.event.has_content()));
     let json = serde_json::to_string(&events).unwrap();
@@ -160,7 +160,7 @@ fn a_service_reads_configured_sessions_and_installation_events_only_when_granted
     rules.services.insert(
         name("pipeline"),
         ServiceGrant {
-            sessions: [sid("s-own")].into_iter().collect(),
+            sessions: [sid("1")].into_iter().collect(),
             installation_events: true,
         },
     );
@@ -168,8 +168,8 @@ fn a_service_reads_configured_sessions_and_installation_events_only_when_granted
     seed(&src, &hub);
     let events = read_all(&hub, &service(), Filter::all());
     assert_eq!(events[0].event.type_name(), "kernel.started");
-    assert!(events.iter().any(|e| e.session == Some(sid("s-own"))));
-    assert!(events.iter().any(|e| e.session == Some(sid("s-svc"))));
+    assert!(events.iter().any(|e| e.session == Some(sid("1"))));
+    assert!(events.iter().any(|e| e.session == Some(sid("2"))));
 
     rules.opened_by_self = false;
     rules
@@ -179,7 +179,7 @@ fn a_service_reads_configured_sessions_and_installation_events_only_when_granted
         .installation_events = false;
     hub.set_rules(rules);
     let events = read_all(&hub, &service(), Filter::all());
-    assert!(events.iter().all(|e| e.session == Some(sid("s-own"))));
+    assert!(events.iter().all(|e| e.session == Some(sid("1"))));
 }
 
 #[test]
@@ -213,20 +213,20 @@ fn naming_a_session_is_checked() {
         limit: None,
     };
     assert_eq!(
-        hub.read(&Reader::Owner, &req("s-none")).unwrap_err(),
+        hub.read(&Reader::Owner, &req("9")).unwrap_err(),
         ReadRefusal::UnknownSession
     );
     // A service cannot tell a session it does not serve from one that does not exist.
     assert_eq!(
-        hub.read(&service(), &req("s-own")).unwrap_err(),
+        hub.read(&service(), &req("1")).unwrap_err(),
         ReadRefusal::Forbidden
     );
     assert_eq!(
-        hub.read(&service(), &req("s-none")).unwrap_err(),
+        hub.read(&service(), &req("9")).unwrap_err(),
         ReadRefusal::Forbidden
     );
-    let own = hub.read(&Reader::Owner, &req("s-own")).unwrap();
-    assert!(own.events.iter().all(|e| e.session == Some(sid("s-own"))));
+    let own = hub.read(&Reader::Owner, &req("1")).unwrap();
+    assert!(own.events.iter().all(|e| e.session == Some(sid("1"))));
     assert!(!own.events.is_empty());
 }
 
@@ -289,6 +289,158 @@ fn a_cursor_after_the_head_is_refused() {
     );
 }
 
+/// After a rotation the hub serves the current generation only (kernel note
+/// revision 21, sections 3.10 and 3.12; decision E3).
+#[test]
+fn after_a_rotation_only_the_current_generation_is_served() {
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    seed(&src, &hub);
+    let old = src.all();
+    let Cursor::At(old_last) = src.head() else {
+        panic!("seeded log is empty")
+    };
+    // The kernel rotates while stopped, then starts again.
+    drop(hub);
+    let rotated = src.rotate(digest(7));
+    assert_eq!(rotated.event.type_name(), "store.rotated");
+    assert!(rotated.position > old_last, "sequence numbers continue");
+    assert_eq!(src.first_cursor(), Some(old_last));
+    let hub = Hub::new(src.clone(), ReadRules::default(), HubConfig::default());
+    let read = |after: After| {
+        hub.read(
+            &Reader::Owner,
+            &ReadRequest {
+                after,
+                filter: Filter::all(),
+                limit: None,
+            },
+        )
+    };
+
+    // start begins at store.rotated.
+    let page = read(After::Start).unwrap();
+    assert_eq!(page.events, vec![rotated.clone()]);
+    assert_eq!(page.head, Cursor::At(rotated.position));
+    // A client caught up when the rotation happened misses nothing.
+    assert_eq!(
+        read(After::Cursor(old_last)).unwrap().events,
+        vec![rotated.clone()]
+    );
+    // Anything earlier is refused, with the cursor to resume after.
+    let refused = ReadRefusal::HistoryRotated {
+        first_cursor: old_last,
+    };
+    for e in &old[..old.len() - 1] {
+        assert_eq!(read(After::Cursor(e.position)).unwrap_err(), refused);
+    }
+    assert_eq!(refused.code(), "history_rotated");
+    // After store.rotated, and from the head, reads go on as before.
+    assert!(
+        read(After::Cursor(rotated.position))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    assert!(read(After::Head).unwrap().events.is_empty());
+
+    // A subscription is resolved the same way, including the resume of a
+    // subscriber dropped before the rotation.
+    let subscribe = |after: After| {
+        hub.subscribe(
+            &Reader::Owner,
+            &SubscribeRequest {
+                after,
+                filter: Filter::all(),
+            },
+        )
+    };
+    assert_eq!(
+        subscribe(After::Cursor(old[0].position)).err(),
+        Some(refused)
+    );
+    let mut sub = subscribe(After::Cursor(old_last)).unwrap();
+    assert_eq!(
+        sub.next(T).unwrap(),
+        Some(Delivery::Events(vec![rotated.clone()]))
+    );
+    let live = src.commit(&hub, vec![i(kernel_started(2))]).unwrap();
+    assert_eq!(sub.next(T).unwrap(), Some(Delivery::Events(live)));
+}
+
+#[test]
+fn a_log_never_rotated_serves_from_start() {
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    seed(&src, &hub);
+    assert_eq!(src.first_cursor(), None);
+    assert_eq!(read_all(&hub, &Reader::Owner, Filter::all()), src.all());
+}
+
+/// A source that knows only where `store.rotated` is, `(S, 0)`, and not the
+/// index of the old generation's last event, reports `(S - 1, u32::MAX)`.
+struct StepBoundary(Arc<FakeSource>);
+
+impl EventSource for StepBoundary {
+    fn read_after(&self, after: Cursor, limit: usize) -> Result<Vec<LoggedEvent>, SourceError> {
+        self.0.read_after(after, limit)
+    }
+    fn head(&self) -> Cursor {
+        self.0.head()
+    }
+    fn session_opened_by(&self, session: &SessionId) -> Option<Principal> {
+        self.0.session_opened_by(session)
+    }
+    fn first_cursor(&self) -> Option<Position> {
+        self.0.first_cursor()?;
+        let rotated = self.0.all()[0].position;
+        Some(Position::new(rotated.seq - 1, u32::MAX))
+    }
+}
+
+/// The fallback for a source that cannot name the old generation's last
+/// event: nothing is ever skipped, at the price of refusing a client that
+/// had read everything.
+#[test]
+fn a_step_boundary_first_cursor_loses_nothing() {
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    seed(&src, &hub);
+    // The old generation's last step holds two events.
+    let last_step = src
+        .commit(&hub, vec![i(kernel_started(1)), i(kernel_started(1))])
+        .unwrap();
+    drop(hub);
+    let rotated = src.rotate(digest(7));
+    let hub = Hub::new(
+        Arc::new(StepBoundary(src.clone())),
+        ReadRules::default(),
+        HubConfig::default(),
+    );
+    let first_cursor = Position::new(rotated.position.seq - 1, u32::MAX);
+    let read = |after: After| {
+        hub.read(
+            &Reader::Owner,
+            &ReadRequest {
+                after,
+                filter: Filter::all(),
+                limit: None,
+            },
+        )
+    };
+    // Part-way through the last step: refused, never served short.
+    // Having read all of it: also refused, which costs a state read only.
+    for e in &last_step {
+        assert_eq!(
+            read(After::Cursor(e.position)).unwrap_err(),
+            ReadRefusal::HistoryRotated { first_cursor }
+        );
+    }
+    // Resuming after first_cursor gives store.rotated, and start begins there.
+    assert_eq!(
+        read(After::Cursor(first_cursor)).unwrap().events,
+        vec![rotated.clone()]
+    );
+    assert_eq!(read(After::Start).unwrap().events, vec![rotated]);
+}
+
 #[test]
 fn a_failing_source_is_reported_not_hidden() {
     let (src, hub) = setup(ReadRules::default(), HubConfig::default());
@@ -329,7 +481,7 @@ fn a_scan_limit_bounds_one_read_and_still_advances() {
     };
     let (src, hub) = setup(ReadRules::default(), config);
     seed(&src, &hub);
-    // The service sees nothing of s-own, which comes first: each read
+    // The service sees nothing of session 1, which comes first: each read
     // examines at most 3 events and moves `next` past them.
     let mut after = After::Start;
     let mut reads = 0;
@@ -384,7 +536,7 @@ fn subscribe_catches_up_then_follows() {
     assert_eq!(got, src.all());
     assert!(!sub.catching_up());
     let live = src
-        .commit(&hub, vec![s("s-own", started("t-2", "again"))])
+        .commit(&hub, vec![s("1", started("t-2", "again"))])
         .unwrap();
     assert_eq!(sub.next(T).unwrap(), Some(Delivery::Events(live)));
     assert_eq!(sub.next(NOW).unwrap(), None);
@@ -404,7 +556,7 @@ fn subscribe_from_head_sees_only_new_events() {
         )
         .unwrap();
     assert_eq!(sub.next(NOW).unwrap(), None);
-    let live = src.commit(&hub, vec![s("s-own", ended("t-9"))]).unwrap();
+    let live = src.commit(&hub, vec![s("1", ended("t-9"))]).unwrap();
     assert_eq!(sub.next(T).unwrap(), Some(Delivery::Events(live)));
 }
 
@@ -414,7 +566,7 @@ fn a_step_durable_before_subscribe_but_published_after_is_delivered_once() {
     seed(&src, &hub);
     // The core has made the step durable and moved the head, and has not
     // yet called publish (rule 2 of the seam).
-    let step = src.append(vec![s("s-own", ended("t-x"))]).unwrap();
+    let step = src.append(vec![s("1", ended("t-x"))]).unwrap();
     let mut sub = hub
         .subscribe(
             &Reader::Owner,
@@ -451,7 +603,7 @@ fn a_subscriber_that_falls_behind_is_dropped_and_loses_nothing() {
         )
         .unwrap();
     for n in 0..10 {
-        src.commit(&hub, vec![s("s-own", ended(&format!("t-{n}")))])
+        src.commit(&hub, vec![s("1", ended(&format!("t-{n}")))])
             .unwrap();
     }
     let mut got = Vec::new();
@@ -509,7 +661,7 @@ fn publish_never_waits_for_a_subscriber() {
     // Nobody reads. Publishing many steps still completes, and memory stays
     // bounded by the buffers.
     for n in 0..5_000 {
-        src.commit(&hub, vec![s("s-own", ended(&format!("t-{n}")))])
+        src.commit(&hub, vec![s("1", ended(&format!("t-{n}")))])
             .unwrap();
     }
     // Every one was dropped, and an ended subscription no longer counts
@@ -551,10 +703,10 @@ fn rule_changes_and_subscribes_racing_never_leave_old_rules_running() {
         racer.join().unwrap();
         // Either it registered before the change and was closed by it, or
         // it registered after and runs under the narrowed rules: then it
-        // sees nothing of s-svc. The step is committed after both changes,
+        // sees nothing of session 2. The step is committed after both changes,
         // so any delivery at all went out under rules that were replaced.
         if let Ok(mut sub) = sub {
-            src.commit(&hub, vec![s("s-svc", ended("t-race"))]).unwrap();
+            src.commit(&hub, vec![s("2", ended("t-race"))]).unwrap();
             match sub.next(NOW).unwrap() {
                 None | Some(Delivery::Closed { .. }) => {}
                 Some(Delivery::Events(es)) => panic!("delivered under replaced rules: {es:?}"),
@@ -642,8 +794,8 @@ fn seam_violations_are_reported_as_read_failed() {
             },
         )
         .unwrap();
-    let first = src.append(vec![s("s-own", ended("t-1"))]).unwrap();
-    let second = src.append(vec![s("s-own", ended("t-2"))]).unwrap();
+    let first = src.append(vec![s("1", ended("t-1"))]).unwrap();
+    let second = src.append(vec![s("1", ended("t-2"))]).unwrap();
     hub.publish(&second);
     hub.publish(&first);
     assert!(matches!(sub.next(T).unwrap(), Some(Delivery::Events(_))));
@@ -659,6 +811,55 @@ fn seam_violations_are_reported_as_read_failed() {
         0,
         "a faulted subscription no longer counts"
     );
+}
+
+/// Seam rule 6: a first_cursor past the head is a fault in the source,
+/// reported as read_failed, not a page past the head that the client's next
+/// read would see as cursor_ahead.
+#[test]
+fn a_first_cursor_past_the_head_is_reported_as_read_failed() {
+    struct Ahead(FakeSource);
+    impl EventSource for Ahead {
+        fn read_after(&self, after: Cursor, limit: usize) -> Result<Vec<LoggedEvent>, SourceError> {
+            self.0.read_after(after, limit)
+        }
+        fn head(&self) -> Cursor {
+            self.0.head()
+        }
+        fn session_opened_by(&self, s: &SessionId) -> Option<Principal> {
+            self.0.session_opened_by(s)
+        }
+        fn first_cursor(&self) -> Option<Position> {
+            Some(Position::new(99, 0))
+        }
+    }
+    let src = Ahead(FakeSource::new(1, 0));
+    src.0.append(vec![i(kernel_started(1))]).unwrap();
+    let hub = Hub::new(Arc::new(src), ReadRules::default(), HubConfig::default());
+    let failed = |r: Result<(), ReadRefusal>| matches!(r, Err(ReadRefusal::ReadFailed(e)) if e.stage == "first_cursor_ahead");
+    for after in [
+        After::Start,
+        After::Head,
+        After::Cursor(Position::new(1, 0)),
+    ] {
+        let read = hub.read(
+            &Reader::Owner,
+            &ReadRequest {
+                after,
+                filter: Filter::all(),
+                limit: None,
+            },
+        );
+        assert!(failed(read.map(|_| ())), "read after {after:?}");
+        let sub = hub.subscribe(
+            &Reader::Owner,
+            &SubscribeRequest {
+                after,
+                filter: Filter::all(),
+            },
+        );
+        assert!(failed(sub.map(|_| ())), "subscribe after {after:?}");
+    }
 }
 
 #[test]
@@ -690,7 +891,7 @@ fn a_service_subscription_gets_only_what_it_may_read() {
     );
     assert!(
         got.iter()
-            .all(|e| !e.event.has_content() && e.session == Some(sid("s-svc")))
+            .all(|e| !e.event.has_content() && e.session == Some(sid("2")))
     );
 }
 
@@ -698,11 +899,8 @@ fn a_service_subscription_gets_only_what_it_may_read() {
 fn a_service_learns_an_opener_it_has_not_seen_from_the_source() {
     let (src, hub) = setup(ReadRules::default(), HubConfig::default());
     // Opened before this hub existed, as after a kernel restart.
-    src.append(vec![s(
-        "s-svc",
-        opening(Principal::Provider(name("pipeline"))),
-    )])
-    .unwrap();
+    src.append(vec![s("2", opening(Principal::Provider(name("pipeline"))))])
+        .unwrap();
     let hub2 = Hub::new(src.clone(), ReadRules::default(), HubConfig::default());
     let mut sub = hub2
         .subscribe(
@@ -713,7 +911,7 @@ fn a_service_learns_an_opener_it_has_not_seen_from_the_source() {
             },
         )
         .unwrap();
-    let live = src.commit(&hub2, vec![s("s-svc", ended("t-1"))]).unwrap();
+    let live = src.commit(&hub2, vec![s("2", ended("t-1"))]).unwrap();
     assert_eq!(sub.next(T).unwrap(), Some(Delivery::Events(live)));
     drop(hub);
 }
@@ -784,8 +982,8 @@ fn a_client_that_goes_away_changes_nothing_and_reads_on_from_its_cursor() {
     src.commit(
         &hub,
         vec![
-            s("s-own", started("t-2", "long job")),
-            s("s-own", proposed("op-2", "t-2", "make")),
+            s("1", started("t-2", "long job")),
+            s("1", proposed("g1.2", "t-2", "make")),
         ],
     )
     .unwrap();
@@ -803,7 +1001,7 @@ fn a_client_that_goes_away_changes_nothing_and_reads_on_from_its_cursor() {
     let before = src.all().len();
     drop(sub);
     assert_eq!(src.all().len(), before, "a disconnect writes nothing");
-    let later = src.commit(&hub, vec![s("s-own", ended("t-2"))]).unwrap();
+    let later = src.commit(&hub, vec![s("1", ended("t-2"))]).unwrap();
     let mut back = hub
         .subscribe(
             &Reader::Owner,
@@ -839,8 +1037,8 @@ fn concurrent_publish_and_subscribe_lose_and_repeat_nothing() {
             src.commit(
                 &hub,
                 vec![
-                    s("s-own", ended(&format!("t-a{n}"))),
-                    s("s-own", ended(&format!("t-b{n}"))),
+                    s("1", ended(&format!("t-a{n}"))),
+                    s("1", ended(&format!("t-b{n}"))),
                 ],
             )
             .unwrap();
@@ -858,7 +1056,7 @@ fn concurrent_publish_and_subscribe_lose_and_repeat_nothing() {
             let (src, hub) = (src.clone(), hub.clone());
             thread::spawn(move || {
                 for n in 0..500 {
-                    src.commit(&hub, vec![s("s-own", ended(&format!("t-c{n}")))])
+                    src.commit(&hub, vec![s("1", ended(&format!("t-c{n}")))])
                         .unwrap();
                 }
             })
@@ -941,7 +1139,7 @@ fn subscribing_while_the_core_publishes_under_its_lock_does_not_deadlock() {
                 let _g = src.core.lock().unwrap();
                 let step = src
                     .inner
-                    .append(vec![s("s-own", ended(&format!("t-{n}")))])
+                    .append(vec![s("1", ended(&format!("t-{n}")))])
                     .unwrap();
                 hub.publish(&step);
             }
@@ -969,4 +1167,106 @@ fn subscribing_while_the_core_publishes_under_its_lock_does_not_deadlock() {
     );
     subscriber.join().unwrap();
     publisher.join().unwrap();
+}
+
+#[test]
+fn a_failed_source_ends_subscriptions_after_what_they_have() {
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    seed(&src, &hub);
+    let all = src.all();
+    let mut live = hub
+        .subscribe(
+            &Reader::Owner,
+            &SubscribeRequest {
+                after: After::Start,
+                filter: Filter::all(),
+            },
+        )
+        .unwrap();
+    hub.fail(SourceError {
+        stage: "event_map",
+        detail: "test".into(),
+    });
+    // Everything before the failure is still delivered, then read_failed.
+    let mut got = Vec::new();
+    let err = loop {
+        match live.next(NOW) {
+            Ok(Some(Delivery::Events(e))) => got.extend(e),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(got, all);
+    assert_eq!(err.code(), "read_failed");
+    assert_eq!(live.next(NOW).unwrap_err().code(), "read_failed");
+
+    // A read short of the head still works.
+    let page = hub
+        .read(
+            &Reader::Owner,
+            &ReadRequest {
+                after: After::Start,
+                filter: Filter::all(),
+                limit: Some(1),
+            },
+        )
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+
+    // A read is given every event before the failure, the head's included,
+    // and the read after it, from the head, is the one refused.
+    let mut read = Vec::new();
+    let mut after = After::Start;
+    let refusal = loop {
+        match hub.read(
+            &Reader::Owner,
+            &ReadRequest {
+                after,
+                filter: Filter::all(),
+                limit: Some(1),
+            },
+        ) {
+            Ok(page) => {
+                assert!(!page.events.is_empty(), "an empty page before the head");
+                read.extend(page.events);
+                after = After::Cursor(read.last().unwrap().position);
+            }
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(read, all);
+    assert_eq!(refusal.code(), "read_failed");
+    let whole = hub
+        .read(
+            &Reader::Owner,
+            &ReadRequest {
+                after: After::Start,
+                filter: Filter::all(),
+                limit: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(whole.events, all);
+
+    let refused = hub.read(
+        &Reader::Owner,
+        &ReadRequest {
+            after: After::Head,
+            filter: Filter::all(),
+            limit: None,
+        },
+    );
+    assert_eq!(refused.unwrap_err().code(), "read_failed");
+
+    // A subscription made afterwards ends the same way.
+    let mut late = hub
+        .subscribe(
+            &Reader::Owner,
+            &SubscribeRequest {
+                after: After::Head,
+                filter: Filter::all(),
+            },
+        )
+        .unwrap();
+    assert_eq!(late.next(NOW).unwrap_err().code(), "read_failed");
 }

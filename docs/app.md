@@ -27,10 +27,11 @@ mechanism in preference to adding one. Section 7 is therefore as much a part
 of the design as section 4.
 
 **Sources.** Revision 20 of the kernel design note, accepted, at commit
-2e4f6ef0. The note is kept in the owner's private workspace. As the owner
-decided, it is cited here as text, by revision, commit and section number,
-until its public copy (pull request 58, `docs/kernel.md`) exists; this
-document will then cite that copy (section 13). Where this document
+2e4f6ef0. The note is kept in the owner's private workspace, and its
+public copy is `docs/kernel.md` (pull request 58). A citation here by
+revision 20 and section number is to that copy. Revision 21 has no public
+copy yet, so it is cited as text, by revision and commit (sections 3.10
+and 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
 existing application: a capability audit, a survival map of its server, and
@@ -521,13 +522,15 @@ section 12).
 - **`apps/gateway`** is a crate of this repository's Rust workspace. It
   reuses the kernel's client library, the one the version 1 integration
   builds for the kernel's transport, rather than a second client of its
-  own. That settles the gateway's language. Today the workspace takes
-  its members from `crates/` only, and the agent instructions say every
-  crate lives in `crates/<name>/` and is named `mitzo-<name>`. So the
-  skeleton (slice 1) changes both, in the same pull request: the
-  workspace's members add `apps/gateway`, and the crate rule says that
-  kernel crates live in `crates/` and application crates in `apps/`. The
-  gateway's crate keeps the naming rule: `mitzo-gateway`.
+  own. That settles the gateway's language. The workspace's members are
+  `crates/*` and each application crate by name, and the agent
+  instructions say that kernel crates live in `crates/` and application
+  crates in `apps/`. The gateway's crate keeps the naming rule:
+  `mitzo-gateway`.
+- **`apps/maintenance`** is a crate of the workspace too: the client that
+  runs a scheduled job's model step as one turn in a long-lived session
+  (section 3.10). It is a third process beside the gateway and the
+  services process, run by the job that needs it.
 - **`apps/client`** is the web client of section 4.10, built for the
   phone first. It is a port of today's app's frontend (React and Zustand),
   keeping its design language: its theme tokens, chat header, message list
@@ -536,11 +539,12 @@ section 12).
   follows the rules of the frontend audit, so that the workarounds of
   section 7.1 do not come with it.
 - **The kernel never depends on `apps/`.** No crate outside `apps/` may
-  name one inside it, and a check fails the build if one does.
+  name one inside it, and `apps/gateway/tests/dependency_direction.rs`
+  fails the build if one does.
 - **A pull request that changes only `apps/` skips the macOS containment
   jobs**, so the application does not spend the kernel's scarce macOS
-  runners. That is a change to CI under `.github/`, a protected path, so
-  it is made in a pull request of its own with the owner's approval.
+  runners. CI decides that with `.github/scripts/ci-scope.sh` (pull
+  request 72, with the owner's approval, since `.github/` is protected).
 
 | Option | For | Against |
 |---|---|---|
@@ -578,20 +582,46 @@ the backend's operations.
 | **Export and import** | Moves every entry with all its revisions, provenance and audience to another backend, with counts and hashes equal before and after. | Drop a revision or an audience. |
 
 **Consolidation is not a backend operation.** It needs judgement, which a
-backend does not have. It is done above the backend: a turn that reads
-with read and search, within its own session's audience, and writes its
-proposals with write, as
-drafts that cite the entries they would change: merge two entries, retire
-a stale one, promote a repeated note into curated guidance. Its output is
-drafts for the owner to accept, never accepted changes. In version 1 it is
-an agent turn on an inexpensive model, run as a pipeline that ends by
-waking a session (section 5.2). The owner chose that on 2026-12-14
-(section 12.2), as option E2(b) of revision 21 of the kernel design note.
-The owner accepted revision 21 that day, and it landed in his private
-workspace at commit 9c485aec, where it supersedes revision 20. The public
-copy, `docs/kernel.md`, is still revision 20 until a copy of revision 21
-is reviewed, so this point cites revision 21 as text, as this document
-cited revision 20 before its copy existed.
+backend does not have. It is done above the backend, by a job: its
+deterministic code reads the entries it needs, puts them in one request
+to a model, and turns the model's answer into drafts that cite the
+entries they would change: merge two entries, retire a stale one, promote
+a repeated note into curated guidance. Its output is drafts for the owner
+to accept, never accepted changes.
+
+In version 1 the model step is one agent turn on an inexpensive model, in
+a long-lived session, run by `apps/maintenance` (section 3.9). The owner
+chose that on 2026-12-14 (section 12.2), as option E2(b) of revision 21 of
+the kernel design note. The owner accepted revision 21 that day, and it
+landed in his private workspace at commit 9c485aec, where it supersedes
+revision 20. The public copy, `docs/kernel.md`, is still revision 20
+until a copy of revision 21 is reviewed, so this point cites revision 21
+as text. How it runs:
+
+- **The owner opens one session for the work**, in Agent mode, with the
+  exchange directory as a write root, and grants the job's service
+  `deliver` there and nothing else.
+- **`apps/maintenance` delivers the turn itself**, as `service:<name>`,
+  not through the session inbox of section 5.2. It leaves the request in
+  the exchange directory, delivers a short turn naming it, waits for the
+  turn to end from the session state the gateway forwards to the service,
+  and reads the JSON reply the model wrote there with its own Write tool.
+  It never opens, cancels, restarts or approves anything. A request is
+  named by the digest of its text and a resend carries the same command
+  ID, so one attempt never makes two turns.
+- **The model never calls the backend.** It sees only what the job put in
+  its request. Audience is enforced where the job reads: the job reads at
+  its own audience, which for the owner's store is the owner's. The
+  session's roots must not include the store's files, so that the rule
+  that the new application never reads those files outside the backend
+  holds.
+- **The reply is a proposal, not a write.** The job's deterministic code
+  validates it and writes the drafts. Today that job is the existing
+  memory maintenance of the owner's Markdown store: its leases,
+  validation, attribution and draft commits are unchanged, and the owner
+  accepts a draft by the reviewed merge that is the Markdown backend's
+  Accept. A job on another backend writes its drafts with Write, where
+  the draft-only rule and the drafts' audience labels apply.
 
 - **Every entry carries an audience label**, and the backend enforces it
   on every read, list and search. A backend that cannot enforce audiences
@@ -2092,13 +2122,13 @@ says where this document follows it.
   a restart that names another account, the approval expiry and the
   prototype. It did not read the rest of revision 20, the note's
   experiments, or its network section in full.
-- **The kernel's client schemas are proposed and not merged** (pull request
-  35, with the crate that types them in pull request 32), and the Judge's
-  reference model is being built one section of the table at a time. The
-  command and event names here are the note's. What section 3.3 says about
-  filters, cursors and the read of current state is what the event
-  interface's builder reported while this was written. Slice 5, and the
-  wave it starts, cannot be finished until the schemas land.
+- **The kernel's client schemas are merged** (`schemas/client/v1`, pull
+  requests 35 and 65, with later additions), and the Judge's reference
+  model is being built one section of the table at a time. The command
+  and event names here are the note's. What section 3.3 says about
+  filters, cursors and the read of current state was checked against the
+  event interface's builder while this was written, not against the
+  merged schemas line by line; where they differ, the schemas govern.
 - **The line on wakes in section 5.2 is agreed with the orchestration
   proposal's author**, and that proposal's pull request states the same
   test. The two things the documents had left to the owner are decided:
@@ -2109,11 +2139,10 @@ says where this document follows it.
   1. *How a public document may refer to the kernel design note.* Decided
      by the owner on 2026-12-11: a public document cites the note as text,
      by revision and commit, and by section where it needs one, until the
-     public copy of the note exists. That copy is proposed in this
-     repository's pull request 58, as `docs/kernel.md`, pinned to the
-     accepted revision. Until it lands, this document cites the note that
-     way and quotes none of it; once it lands, this document cites that
-     copy.
+     public copy of the note exists. That copy has landed (pull request
+     58, `docs/kernel.md`, pinned to accepted revision 20), so this
+     document cites it for revision 20, and cites revision 21 as text
+     until a reviewed copy of it replaces `docs/kernel.md`.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2159,14 +2188,15 @@ says where this document follows it.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.
-- **Where the code lives is decided; three things about it are not**
+- **Where the code lives is decided; two things about it are not**
   (section 3.9). Where the services process sits under `apps/`, and its
-  language, are not named; the decision names the gateway and the client.
-  The CI change that lets application-only pull requests skip the macOS
-  containment jobs is under `.github/`, so it waits for its own pull
-  request and the owner's approval. And how a scripted kernel built on the
-  Judge's reference model lives under `apps/` without the candidate
-  building its judge is not worked out (section 9, wave 1).
+  language, are not named; the decision names the gateway and the client,
+  and `apps/maintenance`, the third process, is the maintenance client of
+  section 3.10, not the services process. And how a scripted kernel built
+  on the Judge's reference model lives under `apps/` without the candidate
+  building its judge is not worked out (section 9, wave 1). The CI change
+  that lets application-only pull requests skip the macOS containment
+  jobs has landed (pull request 72).
 - **The database's details are not chosen**: its version, how it is backed
   up, and when it moves off the owner's machine. Section 3.5 names
   PostgreSQL and the roles, and nothing has been measured.

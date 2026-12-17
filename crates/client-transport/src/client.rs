@@ -225,6 +225,18 @@ impl Client {
         serde_json::from_value(value).map_err(|e| ClientError::Protocol(e.to_string()))
     }
 
+    /// A current-state read (`session.state`, `sessions.list`,
+    /// `installation.state`, `accounts.list` or `manifests.list`; see
+    /// [`crate::state`]). Its refusal is a read refusal. `T` is the method's
+    /// result type, such as [`crate::state::SessionStateResult`].
+    pub fn state<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &impl Serialize,
+    ) -> Result<T, ClientError> {
+        self.call(Kind::Read, method, params)
+    }
+
     /// `caller.authenticate`.
     pub fn authenticate(
         &self,
@@ -388,9 +400,12 @@ fn refusal(kind: Kind, code: i64, data: Option<Value>) -> ClientError {
         Kind::Command => serde_json::from_value(data)
             .map(ClientError::Command)
             .map_err(|e| e.to_string()),
-        Kind::Read | Kind::Subscribe => serde_json::from_value(data)
-            .map(ClientError::Read)
-            .map_err(|e| e.to_string()),
+        Kind::Read | Kind::Subscribe => serde_json::from_value::<ReadRefusal>(data)
+            .map_err(|e| e.to_string())
+            .and_then(|r| match r.check() {
+                Ok(()) => Ok(ClientError::Read(r)),
+                Err(rule) => Err(format!("a read refusal broke a rule: {rule}")),
+            }),
     };
     decoded.unwrap_or_else(ClientError::Protocol)
 }

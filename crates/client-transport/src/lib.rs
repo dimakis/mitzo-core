@@ -16,7 +16,7 @@
 //!
 //! - [`wire`]: the typed messages, decoded as strictly as the schemas state.
 //! - [`ids`]: the identifier forms of the wire.
-//! - [`server`]: the server, over a [`Service`](server::Service) the kernel
+//! - [`server`]: the server, over a [`Service`] the kernel
 //!   daemon implements and the [`Hub`](mitzo_client_events::Hub) of
 //!   `mitzo-client-events`.
 //! - [`client`]: the client library.
@@ -36,6 +36,7 @@ pub mod frame;
 pub mod ids;
 pub mod rpc;
 pub mod server;
+pub mod state;
 pub mod wire;
 
 pub use client::{Client, ClientError, ClientSubscription, SubscriptionMessage};

@@ -2,7 +2,7 @@
 
 ## Protected paths
 
-- [ ] This PR does not touch `contract/`, `schemas/`, `judge/` or `.github/`.
+- [ ] This PR does not touch `contract/`, `schemas/`, `judge/`, `.github/`, `docs/kernel.md` or any other path that `.github/CODEOWNERS` lists.
 - [ ] It does, and the owner's approval is needed before merge. Reason:
 
 ## Verification

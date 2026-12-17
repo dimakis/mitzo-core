@@ -118,6 +118,24 @@ fn decoded(frames: &[String]) -> Vec<(String, String)> {
 
 // ---- Row S8 -------------------------------------------------------------------
 
+/// Section 4: every launch hands the backend the grant's write roots, the
+/// first and the one a reopen (row S8) makes, so containment and policy
+/// agree on what the session may write.
+#[test]
+fn every_launch_hands_the_backend_the_grants_write_roots() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    let grant = rig.session(s).write_roots.clone();
+    assert!(!grant.is_empty(), "the open names write roots");
+    quiesce(&mut rig, s);
+    receipt(submit(&mut rig, s, json!({"prompt": "again"})));
+    let roots = rig.backend.launch_roots();
+    assert_eq!(
+        roots,
+        vec![(s, InstanceNo(1), grant.clone()), (s, InstanceNo(2), grant)]
+    );
+}
+
 #[test]
 fn row_s8_a_submit_reopens_a_quiesced_session_with_resume_and_the_turn_waits() {
     let mut rig = Rig::new();
@@ -151,7 +169,7 @@ fn row_s8_a_submit_reopens_a_quiesced_session_with_resume_and_the_turn_waits() {
 fn row_s8_fresh_with_a_seed_delivers_two_frames_each_under_its_own_origin() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
-    assert_eq!(s, SessionId(1));
+    rig.serve_seat(s);
     quiesce(&mut rig, s);
     // Decision D2: the service supplies the seed; the owner submits.
     receipt(rig.send_as(
@@ -888,9 +906,9 @@ fn step_r5_a_steer_recorded_and_not_written_is_delivery_unknown_and_never_sent_a
 
 // ---- Rule `ORIGIN` ------------------------------------------------------------------
 
-/// A steering kernel whose configuration names session 2 for the provider
-/// and for a second provider, `other`; session 1 holds a `post` operation
-/// dispatched to the provider; session 2 has a running turn.
+/// A steering kernel where the owner granted the provider and a second
+/// provider, `other`, `deliver` in session 2 (revision 21); session 1 holds a
+/// `post` operation dispatched to the provider; session 2 has a running turn.
 fn provider_steering() -> (Rig, SessionId, SessionId, TurnId, mitzo_kernel::op::OpId) {
     let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
         let m = manifest_with(Capabilities {
@@ -900,12 +918,6 @@ fn provider_steering() -> (Rig, SessionId, SessionId, TurnId, mitzo_kernel::op::
         });
         c.manifests.insert(HARNESS.to_owned(), m);
         c.providers.insert(ProviderName::new("other"));
-        for name in [common::PROVIDER, "other"] {
-            c.services.insert(
-                ProviderName::new(name),
-                [SessionId(2)].into_iter().collect(),
-            );
-        }
     });
     let a = rig.open_ready();
     rig.connect();
@@ -914,6 +926,9 @@ fn provider_steering() -> (Rig, SessionId, SessionId, TurnId, mitzo_kernel::op::
     let op = rig.op(a, "k1");
     let b = rig.open_ready();
     assert_eq!(b, SessionId(2));
+    for name in [common::PROVIDER, "other"] {
+        receipt(rig.serve(b, name, true, false));
+    }
     let tb = rig.turn(b, "y");
     (rig, a, b, tb, op)
 }
@@ -1034,18 +1049,14 @@ fn the_steer_allowance_is_given_back_at_each_outcome() {
     let _ = ACCOUNT_B;
 }
 
-/// CEN-33821031E77C (see r21 question): a service's steer goes only to a
-/// session the configuration names for it; another session's is `forbidden`,
-/// with nothing written.
+/// CEN-33821031E77C, and revision 21 (E1): a service's steer goes only to a
+/// session where it holds `deliver`; another session's is `forbidden`, with
+/// nothing written.
 #[test]
-fn origin_a_services_steer_goes_only_to_a_session_configured_for_it() {
+fn origin_a_services_steer_goes_only_to_a_session_where_it_holds_deliver() {
     let mut rig = steering();
     let named = rig.open_ready();
-    assert_eq!(
-        named,
-        SessionId(1),
-        "the session configured for the service"
-    );
+    rig.serve_seat(named);
     let tn = rig.turn(named, "x");
     let other = rig.open_ready();
     let to = rig.turn(other, "y");
@@ -1074,11 +1085,7 @@ fn origin_a_services_steer_goes_only_to_a_session_configured_for_it() {
 fn step_3_a_steer_to_an_unreachable_session_is_forbidden_before_it_is_judged() {
     let mut rig = steering();
     let named = rig.open_ready();
-    assert_eq!(
-        named,
-        SessionId(1),
-        "the session configured for the service"
-    );
+    rig.serve_seat(named);
     let tn = rig.turn(named, "x");
     let other = rig.open_ready();
     let to = rig.turn(other, "y");
