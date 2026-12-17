@@ -48,13 +48,12 @@ use mitzo_kernel::ports::Secret;
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::admin::{Rotated, rotate};
 use mitzo_kerneld::credentials::Store;
-use mitzo_kerneld::custodian::{AccountStore, Enrolment};
+use mitzo_kerneld::custodian::{AccountError, AccountStore, Enrolment, MODEL_KINDS};
 use mitzo_kerneld::daemon::{
     Daemon, Diagnostic, DiagnosticSink, EffectsFactory, Options, system_clock,
 };
 use mitzo_kerneld::nolauncher;
 use mitzo_kerneld::session::{self, LauncherSection};
-use mitzo_relay::{Credential, CredentialKind};
 use serde::Deserialize;
 
 const USAGE: &str = "usage:
@@ -278,15 +277,17 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 /// Checks a model credential as each session's relay will check it at every
 /// launch (section 4.3): its kind, its shape against that kind, its length
 /// and its expiry. A value that cannot serve is refused here, at the Mac,
-/// rather than enrolled and found out at the first launch. The error names
-/// the relay's code, never the value.
+/// rather than enrolled and found out at the first launch. It is the
+/// launch's own check ([`session::model_value`]). An unknown kind is
+/// reported as the store reports it, with the kinds it takes; a refused
+/// value names the relay's code, never the value.
 fn check_model_value(kind: &str, value: &str, expiry_ms: Option<u64>) -> Result<(), String> {
-    let refused = |code: &str| format!("the value is refused ({code}); nothing was enrolled");
-    let kind = CredentialKind::parse(kind).map_err(|e| refused(e.code()))?;
-    let expiry = expiry_ms.map(|ms| std::time::UNIX_EPOCH + Duration::from_millis(ms));
-    Credential::enrol(kind, value.as_bytes(), expiry, std::time::SystemTime::now())
+    if !MODEL_KINDS.contains(&kind) {
+        return Err(AccountError::Kind(kind.to_owned()).to_string());
+    }
+    session::model_value(kind, value, expiry_ms, std::time::SystemTime::now())
         .map(drop)
-        .map_err(|e| refused(e.code()))
+        .map_err(|e| format!("the value is refused ({}); nothing was enrolled", e.code()))
 }
 
 fn account(args: &[String], dir: &Path) -> Result<(), String> {

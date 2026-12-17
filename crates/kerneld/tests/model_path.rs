@@ -268,6 +268,22 @@ fn enrolment_refuses_what_the_relay_would_refuse_at_launch() {
     assert!(r.stub.requests().is_empty());
 }
 
+/// An unknown kind is the kind's error, listing the kinds enrolment takes,
+/// not a refusal of the value.
+#[test]
+fn an_unknown_kind_is_refused_with_the_kinds_it_takes() {
+    let r = rig();
+    let out = enrol_with(&r.data, "anthropic", &[], OAUTH);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success());
+    assert!(
+        err.contains("is not one of anthropic-api-key, anthropic-oauth, openai-api-key"),
+        "{err}"
+    );
+    assert!(!err.contains("the value is refused"), "{err}");
+    assert!(FileCustodian::system(&r.data).issue(&request()).is_err());
+}
+
 /// The same value under the kind it is enrolled as reaches the relay; with
 /// a future expiry, it is issued and configured.
 #[test]
