@@ -205,12 +205,15 @@ It needs:
   profile cannot be applied inside another);
 - Claude Code `2.1.322`'s native binary, as in step 4. Set `CLAUDE_BIN` to it
   if `claude` on your `PATH` is another version;
-- this checkout, and an hour in which the Mac does not sleep (`caffeinate`
-  below keeps it awake while the run lasts).
+- this checkout, and an hour in which the Mac does not sleep: keep it on AC
+  power with the lid open. `caffeinate -is` below stops idle and system
+  sleep while the run lasts (`-s` holds only on AC power). Closing the lid
+  or forcing sleep still ends the run part-way, and such a run proves
+  nothing either way.
 
 ```sh
 cargo build --release --locked -p mitzo-admission -p mitzo-containment
-caffeinate -i target/release/mitzo-admission --harness claude-code \
+caffeinate -is target/release/mitzo-admission --harness claude-code \
   --program "${CLAUDE_BIN:-$(command -v claude)}" \
   --suites 4 --only 4.hold --hold-secs 3600 --jobs 2 \
   --out ~/mitzo-suite4-hold-3600.txt
@@ -234,10 +237,13 @@ VERDICT: PARTIAL, NOT ADMITTED (… a narrowed run is not admission evidence)
 and the tool reports any narrowed run that way. What counts here is the two
 `PASS` lines at 3600 s. **Nothing changes on your Mac from this run.** Send
 `~/mitzo-suite4-hold-3600.txt` to the seat. The admitted hold, and so the
-cap, is raised by a reviewed pull request that cites this report. A `FAIL` on
-either line means some timer of Claude Code's gives up before an hour (section
-9, "Which of a harness's own timers cover a held request"). Send that report
-too: its evidence line says which call was dropped.
+cap, is raised by a reviewed pull request that cites this report. The tool
+sets Claude Code's own in-band timeout (`MCP_TOOL_TIMEOUT`) above the hold
+plus a turn, so a `FAIL` is not a timer it set. It means a timer of Claude
+Code's that it cannot set gives up before an hour (kernel design note,
+section 9, "Which of a harness's own timers cover a held request"), or the
+Mac slept. Send that report too: its evidence line says which call was
+dropped.
 
 ## Part 2: live setup (needs the owner's go)
 
