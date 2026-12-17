@@ -314,6 +314,7 @@ jobs:
       - name: Scan
         env:
           EVENT: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash .github/scripts/secret-scan.sh "$EVENT"
 
   ci:
