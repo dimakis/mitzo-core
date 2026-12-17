@@ -244,6 +244,35 @@ describe('a chat', () => {
     expect(commands).toHaveLength(1);
   });
 
+  it('a steer resent with a lost answer offers one "Send again", with the same ID, then none', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    answer = () => json(502, { gateway: { code: 'outcome_unknown' } });
+    const s = script();
+    await open('/chats/1', [
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+      s.ev('turn.steer', {
+        steer: STEER_1,
+        turn: TURN_1,
+        origin: 'owner',
+        content_digest: 'x',
+        content: { text: 'more' },
+      }),
+      s.ev('steer.delivery_unknown', { steer: STEER_1, turn: TURN_1 }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'kernel_restart' }),
+    ]);
+    await userEvent.click(await screen.findByRole('button', { name: 'Send again' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('it may or may not have happened');
+    expect(screen.getAllByRole('button', { name: 'Send again' })).toHaveLength(1);
+    answer = admitted;
+    await userEvent.click(screen.getByRole('button', { name: 'Send again' }));
+    expect(commands).toHaveLength(2);
+    expect(commands[1].id).toBe(commands[0].id);
+    expect(screen.getByText(/Sent again as a new message\./)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+  });
+
   it('stops the running turn, and says when it has stopped', async () => {
     const s = script();
     await open('/chats/1', [

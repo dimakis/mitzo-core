@@ -353,6 +353,39 @@ describe("the owner's commands", () => {
     expect(store.getState().resentSteers).toEqual({ [`steer:1:${STEER_1}`]: true });
   });
 
+  it('a resent steer whose answer was lost, retried and admitted, is offered no more', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const answers: Result<unknown>[] = [
+      { ok: false, refusal: { source: 'gateway', code: 'outcome_unknown' } },
+      admitted,
+    ];
+    const s = script();
+    const { store, sent } = withEvents(
+      [
+        s.ev('session.opening', opening()),
+        s.ev('session.open', { instance: 1 }),
+        s.ev('turn.started', prompt(TURN_1, 'go')),
+        s.ev('turn.steer', {
+          steer: STEER_1,
+          turn: TURN_1,
+          origin: 'owner',
+          content_digest: 'x',
+          content: { text: 'more' },
+        }),
+        s.ev('steer.not_delivered', { steer: STEER_1, turn: TURN_1 }),
+        s.ev('turn.ended', { turn: TURN_1, reason: 'completed' }),
+      ],
+      async () => answers.shift()!,
+    );
+    const key = `steer:1:${STEER_1}`;
+    expect(await store.getState().resendSteer('1', STEER_1)).toBe(false);
+    expect(store.getState().actions[key]).toMatchObject({ state: 'uncertain' });
+    expect(await store.getState().retry(key)).toBe(true);
+    expect(store.getState().resentSteers[key]).toBe(true);
+    expect(await store.getState().resendSteer('1', STEER_1)).toBe(false);
+    expect(sent.map((e) => (e as { id: string }).id)).toEqual(['x1', 'x1']);
+  });
+
   it('an approval no longer waiting is not answered', async () => {
     const { store, sent } = withEvents(waitingSession());
     expect(await store.getState().approve('1', 'g1.99')).toBe(false);
