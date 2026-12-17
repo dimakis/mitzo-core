@@ -571,6 +571,8 @@ wait_socket() {
 
 # Moves the shadow root to the Trash, recoverable, and prints what is left
 # for the owner: the database drop and the Git branch. Nothing is deleted.
+# The dry run's cleanup calls this with `set -e` off, so every step that
+# can fail says so itself.
 cmd_uninstall() {
   check_root "$ROOT" 1
   local db l out repo trash
@@ -581,15 +583,16 @@ cmd_uninstall() {
       *"$ROOT/"*) die "dev.mitzo.$l is loaded from $ROOT; first run: launchctl bootout gui/$(id -u)/dev.mitzo.$l" ;;
     esac
   done
-  repo="$(sed -n 's/^git_repo=//p' "$ROOT/$MARKER")"
+  repo="$(sed -n 's/^git_repo=//p' "$ROOT/$MARKER")" || die "uninstall: cannot read $ROOT/$MARKER"
   [ -d "$HOME/.Trash" ] || die "$HOME/.Trash does not exist"
   trash="$HOME/.Trash/mitzo-shadow-$NAME-$(date +%Y%m%d-%H%M%S)"
-  [ -e "$trash" ] && die "$trash exists; try again in a second"
-  mv "$ROOT" "$trash"
+  if [ -e "$trash" ]; then die "$trash exists; try again in a second"; fi
+  mv "$ROOT" "$trash" || die "uninstall: cannot move $ROOT to $trash; nothing was moved"
   ok "moved $ROOT to $trash"
   if [ -n "$repo" ]; then
     # The worktree went with the root; this drops Git's note of it.
-    git -C "$repo" worktree prune
+    git -C "$repo" worktree prune ||
+      die "uninstall: $ROOT is in the Trash, but 'git -C $repo worktree prune' failed; run it yourself"
     say "the scratch branch is kept; to delete it: git -C $repo branch -D $SHADOW_BRANCH"
   fi
   say "the database is kept; to drop it: dropdb $db"

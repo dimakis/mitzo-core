@@ -82,6 +82,10 @@ cat >"$STUBS" <<'EOF'
     plutil() { [ "${FAIL:-}" != plutil ]; }
     launchctl() { [ -n "${LOADED:-}" ] && echo "program = $LOADED/kerneld"; [ -n "${LOADED:-}" ]; }
     pgrep() { return 1; }
+    mv() {
+      if [ "${FAIL:-}" = trash ] && [[ "${*: -1}" == */.Trash/* ]]; then return 1; fi
+      command mv "$@"
+    }
 EOF
 
 # Runs shadow-run.sh's main with the stubs, as HOME=$1, in a new bash
@@ -139,6 +143,17 @@ for step in feed kernel plutil open; do
     pass "a dry run with a failing $step step exits $rc and keeps its root"
   fi
 done
+
+h="$(new_home)"
+out="$(FAIL=trash run "$h" dry-run 2>&1)"
+rc=$?
+if [ "$rc" = 0 ] || [[ "$out" == *"ok   moved"* ]] || [[ "$out" == *"dropdb"* ]]; then
+  fail "a dry run whose move to the Trash fails: exit $rc: $out"
+elif [ ! -e "$h/.mitzo-shadow/dry/.mitzo-shadow-root" ]; then
+  fail "a failed move to the Trash lost the root"
+else
+  pass "a dry run whose move to the Trash fails exits $rc, claims no move and keeps its root"
+fi
 
 # --- The guards.
 
