@@ -762,7 +762,7 @@ dependencies = [
 name = "mitzo-relay"
 version = "0.0.0"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "mitzo-relay-control",
  "rcgen",
  "ring",
