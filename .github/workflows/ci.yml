@@ -149,8 +149,10 @@ jobs:
   # in, checks session.open against scripts/smoke/expect.json, reads events
   # by cursor, restarts the daemon, and reads again from the saved cursor.
   # Linux, on every pull-request event: the daemon and the gateway both run
-  # here, and until a launcher is wired in the daemon answers the same on
-  # either platform.
+  # here. Linux has no containment, so session.open is refused self_test.
+  # The macOS path (a launcher section, so the open is admitted and a real
+  # contained session runs) is not run in CI: the owner runs
+  # scripts/smoke.sh on the Mac.
   e2e-smoke:
     name: e2e smoke
     runs-on: ubuntu-latest

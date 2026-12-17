@@ -537,7 +537,15 @@ def open_session(gw: Gateway, stage: str, cid: str, expect: dict) -> str | None:
         got: dict[str, Any] = {"answer": "refused", "code": body["refused"].get("code")}
     elif status == 200 and isinstance(body, dict) and "result" in body:
         result = body["result"]
-        got = {"answer": result.get("answer")}
+        answer = result.get("answer")
+        if answer == "duplicate":
+            # command_retrying resent the open with its ID after the gateway
+            # could not say whether it was admitted. It was: a refusal writes
+            # nothing, so only an admitted open has a receipt to return, and
+            # the duplicate carries that original receipt.
+            say(f"{stage}: session.open was admitted before a retry; the retry got its original receipt")
+            answer = "admitted"
+        got = {"answer": answer}
     else:
         raise Failure(stage, f"session.open: unexpected answer {status}: {body}")
     if got != expect:
