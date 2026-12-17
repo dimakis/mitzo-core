@@ -1727,13 +1727,22 @@ app, with four columns besides its design:
   for the function changed in the 30 days before 2026-12-10 (the server
   survival map: every pull-request watch and seat file, 4 of 26 OpenShell
   files). No session log was counted. His word replaces any value.
-- **Status**: the least advanced piece the owner needs to use the function
-  end to end, through the kernel, the gateway and a client screen.
-  - **none**: no section or slice in this repository designs it.
-  - **designed**: a section, or a slice with acceptance tests, designs it,
-    merged or in the open pull request named; none of its own code exists.
+- **Status**: how far the function's own pieces (in the kernel, the
+  gateway and a client screen) have got. **none**, **designed** and
+  **built** name the furthest any of those pieces has got; **merged** and
+  **smoke-tested** need every piece. So a row can be built while one of
+  its pieces is still only designed, and only merged rows are usable end
+  to end, which is why the count of merged rows is the switch criterion.
+  A piece the function relies on from another row (for example the phone
+  shell, row 50) is named under Owner and counted in that row, not this
+  one.
+  - **none**: no section or slice in this repository designs any of its
+    pieces.
+  - **designed**: a section, or a slice with acceptance tests, designs at
+    least one of its pieces, merged or in the open pull request named; none
+    of its own code exists.
   - **built**: some of its code exists, merged or in an open pull request,
-    and not all of it is on `main`.
+    and not every piece is on `main`.
   - **merged**: everything the owner needs to use it is on `main`.
   - **smoke-tested**: merged, and the end-to-end smoke test runs it on
     every pull request.
@@ -1830,7 +1839,7 @@ no row below is smoke-tested until this thread runs end to end.
 | | **Knowledge** | | | | | |
 | 38 | Published knowledge in a session's instructions, and read by agents | 1 | Knowledge | Section 3.7; slice 17 | designed | Slice 17 |
 | 39 | Saving drafts to the knowledge store; capturing notes from a chat; searching it; its upkeep | 2 | The knowledge store's interface, with the Markdown backend as the default | Section 3.10; slice 32 | designed | Slice 32 |
-| 40 | The existing entries' audience labels | 3 | Set before the switch by the labelling pass, reviewed by the owner, and run again for entries today's app writes until it retires | Section 3.10. **To slice** | designed | None |
+| 40 | The existing entries' audience labels | 3 | Set before the switch by the labelling pass, reviewed by the owner, and run again for entries today's app writes until it retires | Section 3.10 designs the labelling pass and its two cases; it is in no slice yet | designed | None |
 | | **Outside services** | | | | | |
 | 41 | Connections: credentials kept on the server side, and requests made through them | 2 | Tool providers, with anything that writes outside marked as always asking | **To slice**, one provider at a time | none | None |
 | 42 | Documents, calendar and mail reads | 2 | A tool provider | **To slice** | none | None |
@@ -2156,16 +2165,19 @@ says where this document follows it.
   Pipelines tab is built once, in the new application, first (section
   4.8); and seats drop their check-in on a clock (section 5.2).
 - **The checklist of section 8.4 is not an inventory.** It was drawn from
-  the three studies and from the tools today's app gives its agents, not
-  from today's screens or its code. Rows may be missing. It is the owner's
-  and the seat's to correct, and it is the criterion for the switch. Its
-  column of daily use is inferred, not measured, and waits for his word
-  (section 8.4.1).
+  the three studies (the capability audit, the server survival map and the
+  study of its use on the phone) and from the tools today's app gives its
+  agents, not by walking today's screens. Some rows (6, 12, 18, 19, 22 and 57) come from
+  the audit's and the survival map's reading of today's code. Rows may be
+  missing. It is the owner's and the seat's to correct, and it is the
+  criterion for the switch. Its column of daily use is inferred, partly
+  from how much of today's code changed, not measured, and waits for his
+  word (section 8.4.1).
 - **The rows of that checklist marked "to slice" need the owner's word**:
-  for each, whether it is built or dropped. Two of them, today's other
-  engines and every kind of account, are not that question: the owner
-  decided on 2026-12-14 that the switch needs them (section 12.2). They are
-  still to slice, and must be built.
+  for each, whether it is built or dropped. Three of them are not that
+  question: today's other engines (rows 8 and 9) and every kind of account
+  (row 10). The owner decided on 2026-12-14 that the switch needs them
+  (section 12.2). They are still to slice, and must be built.
 - **The knowledge store's interface is designed and not specified**
   (section 3.10). The backend's operations, the audience rule and the
   conformance suite are stated; the shape of an entry, of a query and of
