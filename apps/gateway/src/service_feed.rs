@@ -1,0 +1,358 @@
+//! Session state for named services, never content (kernel design note,
+//! decision D1, route (b)).
+//!
+//! A service holding `deliver` on a session the owner opened cannot read that
+//! session from the kernel: the kernel's read rules do not widen. It still has
+//! to know the session's revision (a `turn.submit` names it) and when the turn
+//! it delivered has ended. The owner decided that the gateway, which reads
+//! everything under the owner's role, forwards that state.
+//!
+//! This is that forwarder. It is a second listener, on its own Unix socket,
+//! speaking the same client wire as the kernel (`mitzo-client-transport`):
+//!
+//! - **`caller.authenticate`** as `service:<name>`, with the credential the
+//!   gateway's configuration names for it. No other caller is accepted.
+//! - **`event.read` and `event.subscribe`**, through the client-events hub
+//!   and its read rules. A service reads only the sessions the configuration
+//!   names for it, and every event of them **without content**: the hub's
+//!   service visibility. No installation events.
+//! - **Every command is refused `forbidden`.** A service sends its commands
+//!   to the kernel itself, under its own name; this listener composes and
+//!   forwards none (the application's rule 5).
+//!
+//! The hub's source is the gateway's own kernel connection, read on demand;
+//! its live events are published to the hub as they arrive. The kernel's
+//! log stays the only record: nothing here is stored.
+//!
+//! Which sessions a service may read is configuration, set by the owner.
+//! The kernel's `deliver` grants (revision 21) are recorded in the kernel's
+//! log but do not reach the client wire yet; when they do, the scope can be
+//! taken from them instead.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use mitzo_client_events::{
+    After, Cursor, EventSource, Hub, HubConfig, LoggedEvent, Name, Position, Principal, ReadRules,
+    ServiceGrant, SessionId, SourceError,
+};
+use mitzo_client_transport::ids::GeneralId;
+use mitzo_client_transport::state::{StateRequest, StateResult};
+use mitzo_client_transport::wire::{
+    CallerName, CommandParams, CommandRefusal, CommandRefusalCode, CommandResult, ReadParams,
+    ReadRefusal, ReadRefusalCode,
+};
+use mitzo_client_transport::{Authenticated, CredentialKey, Server, ServerConfig, Service};
+
+use tokio::sync::broadcast;
+
+use crate::kernel::{Kernel, Live, ReadError, Status, code_str};
+use crate::{Diagnostic, DiagnosticSink};
+
+/// One service the feed serves.
+#[derive(Debug, Clone)]
+pub struct FeedService {
+    /// Its credential at this listener.
+    pub credential: String,
+    /// The sessions whose state it receives.
+    pub sessions: BTreeSet<SessionId>,
+}
+
+/// The feed's configuration.
+#[derive(Debug, Clone)]
+pub struct FeedConfig {
+    /// Its socket. The directory that holds it must be the owner's alone.
+    pub socket: PathBuf,
+    /// The services, by name.
+    pub services: BTreeMap<Name, FeedService>,
+}
+
+impl FeedConfig {
+    /// The hub's read rules: each service, its sessions, no installation
+    /// events, and nothing for sessions merely opened under its name.
+    pub fn rules(&self) -> ReadRules {
+        ReadRules {
+            opened_by_self: false,
+            services: self
+                .services
+                .iter()
+                .map(|(name, s)| {
+                    (
+                        name.clone(),
+                        ServiceGrant {
+                            sessions: s.sessions.clone(),
+                            installation_events: false,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The gateway's kernel connection as the hub's event source.
+pub struct KernelSource {
+    kernel: Kernel,
+    head: Mutex<Cursor>,
+    first: Mutex<Option<Position>>,
+    diag: DiagnosticSink,
+}
+
+impl std::fmt::Debug for KernelSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KernelSource")
+            .field("kernel", &self.kernel)
+            .field("head", &self.head)
+            .field("first", &self.first)
+            .finish_non_exhaustive()
+    }
+}
+
+impl KernelSource {
+    /// A source reading through `kernel`, reporting failures to `diag`.
+    pub fn new(kernel: Kernel, diag: DiagnosticSink) -> Self {
+        Self {
+            kernel,
+            head: Mutex::new(Cursor::Start),
+            first: Mutex::new(None),
+            diag,
+        }
+    }
+
+    fn note_head(&self, head: Cursor) {
+        let mut h = self.head.lock().unwrap_or_else(PoisonError::into_inner);
+        if head > *h {
+            *h = head;
+        }
+    }
+
+    /// Turns a failed kernel read into the hub's error. A `history_rotated`
+    /// refusal records the kernel's first served cursor, so the hub tells a
+    /// service `history_rotated {first_cursor}` itself (decision E3) rather
+    /// than `read_failed`.
+    fn source_error(&self, stage: &'static str, e: &ReadError) -> SourceError {
+        let detail = match e {
+            ReadError::Gateway(code) => code_str(*code).to_owned(),
+            ReadError::Refused(r) => {
+                if let Some(first) = r.first_cursor {
+                    *self.first.lock().unwrap_or_else(PoisonError::into_inner) = Some(first);
+                }
+                r.code.code().to_owned()
+            }
+        };
+        (self.diag)(Diagnostic {
+            stage: "service_feed",
+            code: stage,
+            detail: detail.clone(),
+        });
+        SourceError { stage, detail }
+    }
+}
+
+impl EventSource for KernelSource {
+    fn read_after(&self, after: Cursor, limit: usize) -> Result<Vec<LoggedEvent>, SourceError> {
+        let page = self
+            .kernel
+            .read(&ReadParams {
+                after: After::from(after),
+                filter: None,
+                limit: Some(u64::try_from(limit).unwrap_or(u64::MAX)),
+            })
+            .map_err(|e| self.source_error("kernel_read_failed", &e))?;
+        self.note_head(page.head);
+        Ok(page.events)
+    }
+
+    fn head(&self) -> Cursor {
+        // One small read asks the kernel. If it cannot answer, the failure is
+        // reported and the last head seen is returned: the hub then reads
+        // from the kernel again on the next request, which fails the same
+        // way while the kernel is unreachable.
+        match self.kernel.read(&ReadParams {
+            after: After::Head,
+            filter: None,
+            limit: Some(1),
+        }) {
+            Ok(page) => self.note_head(page.head),
+            Err(e) => {
+                self.source_error("kernel_head_failed", &e);
+            }
+        }
+        *self.head.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn first_cursor(&self) -> Option<Position> {
+        *self.first.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn session_opened_by(&self, _session: &SessionId) -> Option<Principal> {
+        // The feed's rules never serve a session by who opened it.
+        None
+    }
+}
+
+/// The feed's callers: configured services only, and no commands.
+pub struct FeedCallers {
+    services: BTreeMap<Name, (CredentialKey, [u8; 32])>,
+    kernel: Kernel,
+}
+
+impl std::fmt::Debug for FeedCallers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FeedCallers")
+            .field("services", &self.services.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+fn sha256(s: &str) -> [u8; 32] {
+    let d = ring::digest::digest(&ring::digest::SHA256, s.as_bytes());
+    let mut out = [0; 32];
+    out.copy_from_slice(d.as_ref());
+    out
+}
+
+impl FeedCallers {
+    /// The callers `config` names, answering with `kernel`'s owner and
+    /// generation.
+    pub fn new(config: &FeedConfig, kernel: Kernel) -> Self {
+        let services = config
+            .services
+            .iter()
+            .zip(1u64..)
+            .map(|((name, s), n)| (name.clone(), (CredentialKey(n), sha256(&s.credential))))
+            .collect();
+        Self { services, kernel }
+    }
+}
+
+impl Service for FeedCallers {
+    fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
+        let CallerName::Service(name) = caller else {
+            return None;
+        };
+        let (key, digest) = self.services.get(name)?;
+        // Digests of equal length, compared whole.
+        let given = sha256(credential);
+        if given
+            .iter()
+            .zip(digest)
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            != 0
+        {
+            return None;
+        }
+        // The envelope a service would put on a kernel command; it is told
+        // only once the gateway has reached the kernel.
+        let status = self.kernel.status();
+        let Status::Connected { owner, generation } = &*status.borrow() else {
+            return None;
+        };
+        Some(Authenticated {
+            credential: *key,
+            owner: owner.parse::<GeneralId>().ok()?,
+            generation: *generation,
+        })
+    }
+
+    fn command(
+        &self,
+        _caller: &CallerName,
+        _params: CommandParams,
+    ) -> Result<CommandResult, CommandRefusal> {
+        Err(CommandRefusal::new(CommandRefusalCode::Forbidden))
+    }
+
+    /// The current-state reads are the kernel's, under its read rules,
+    /// which do not widen for a forwarded name. This listener forwards
+    /// events only, so it refuses them as it refuses commands.
+    fn state(
+        &self,
+        _caller: &CallerName,
+        _request: StateRequest,
+    ) -> Result<StateResult, ReadRefusal> {
+        Err(ReadRefusal::bare(ReadRefusalCode::Forbidden))
+    }
+}
+
+/// The running feed.
+#[derive(Debug)]
+pub struct Feed {
+    /// Its server.
+    pub server: Server,
+    /// Its hub, to publish live events to.
+    pub hub: Hub,
+}
+
+/// Starts the feed on `config.socket`. A stale socket left by an earlier
+/// run of the gateway (one nobody answers on) is removed first; a socket
+/// still being served, or any other file there, is an error.
+pub fn start(config: &FeedConfig, kernel: Kernel, diag: DiagnosticSink) -> Result<Feed, String> {
+    remove_stale_socket(&config.socket)?;
+    let hub = Hub::new(
+        Arc::new(KernelSource::new(kernel.clone(), diag.clone())),
+        config.rules(),
+        HubConfig::default(),
+    );
+    let callers = Arc::new(FeedCallers::new(config, kernel));
+    let server = Server::bind(
+        &config.socket,
+        callers,
+        hub.clone(),
+        ServerConfig::default(),
+        Arc::new(move |d: mitzo_client_transport::Diagnostic| {
+            diag(Diagnostic {
+                stage: "service_feed",
+                code: d.code,
+                detail: format!("{} (connection {}): {}", d.stage, d.connection, d.detail),
+            });
+        }),
+    )
+    .map_err(|e| format!("bind the service feed at {}: {e}", config.socket.display()))?;
+    Ok(Feed { server, hub })
+}
+
+/// Publishes the gateway's live kernel events to the feed's hub, until the
+/// gateway's live channel closes. Where events may have been missed (the
+/// gateway's own subscription was made again, or this task fell behind),
+/// every service subscription is ended (`rules_changed`), and each reads on
+/// from its own cursor, so nothing is skipped.
+pub async fn bridge(hub: Hub, mut live: broadcast::Receiver<Live>) {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        match live.recv().await {
+            Ok(Live::Events(events)) => hub.publish(&events),
+            Ok(Live::Resubscribed) | Err(RecvError::Lagged(_)) => hub.set_rules(hub.rules()),
+            Err(RecvError::Closed) => {
+                hub.shutdown();
+                return;
+            }
+        }
+    }
+}
+
+fn remove_stale_socket(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::FileTypeExt;
+    match std::fs::symlink_metadata(path) {
+        // A socket someone still answers on belongs to a running gateway:
+        // never unlink it. Only one that refuses a connection is stale.
+        Ok(m) if m.file_type().is_socket() => match std::os::unix::net::UnixStream::connect(path) {
+            Ok(_) => Err(format!(
+                "another process is serving {}; not replacing it",
+                path.display()
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                std::fs::remove_file(path)
+                    .map_err(|e| format!("remove the stale socket {}: {e}", path.display()))
+            }
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        },
+        Ok(_) => Err(format!(
+            "{} exists and is not a socket; not removing it",
+            path.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}

@@ -330,6 +330,45 @@ impl Relay {
     /// credential that has already expired, and a configuration its
     /// provider does not allow.
     pub fn bind(config: RelayConfig, log: Arc<dyn AccessLog>) -> io::Result<Relay> {
+        Self::check(&config)?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        Ok(Self::on(listener, config, log))
+    }
+
+    /// Serve on `listener`, a loopback listener the caller already holds:
+    /// the kernel's reservation of the relay's port (section 3.5), so the
+    /// port the session's profile names is the one the relay answers on,
+    /// with no window in which another program could take it. Refuses what
+    /// [`Relay::bind`] refuses, and a listener that is not on loopback.
+    pub fn on_listener(
+        listener: TcpListener,
+        config: RelayConfig,
+        log: Arc<dyn AccessLog>,
+    ) -> io::Result<Relay> {
+        Self::check(&config)?;
+        if !listener.local_addr()?.ip().is_loopback() {
+            return Err(invalid("listener_not_loopback"));
+        }
+        Ok(Self::on(listener, config, log))
+    }
+
+    fn on(listener: TcpListener, config: RelayConfig, log: Arc<dyn AccessLog>) -> Relay {
+        Relay {
+            listener,
+            shared: Arc::new(Shared {
+                config,
+                log,
+                totals: Totals::default(),
+                finished: RwLock::new(false),
+                expiry_told: AtomicBool::new(false),
+                active: AtomicUsize::new(0),
+                busy_closers: AtomicUsize::new(0),
+                stop: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    fn check(config: &RelayConfig) -> io::Result<()> {
         let name_ok = !config.name.is_empty()
             && config.name.len() <= 64
             && config
@@ -345,24 +384,11 @@ impl Relay {
         if config.policy.models.is_empty() {
             return Err(invalid("model_allowlist_empty"));
         }
-        check_provider(&config)?;
+        check_provider(config)?;
         if config.limits.max_connections == 0 {
             return Err(invalid("max_connections_zero"));
         }
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        Ok(Relay {
-            listener,
-            shared: Arc::new(Shared {
-                config,
-                log,
-                totals: Totals::default(),
-                finished: RwLock::new(false),
-                expiry_told: AtomicBool::new(false),
-                active: AtomicUsize::new(0),
-                busy_closers: AtomicUsize::new(0),
-                stop: AtomicBool::new(false),
-            }),
-        })
+        Ok(())
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {

@@ -1756,3 +1756,49 @@ fn an_upstream_certificate_for_another_host_is_refused() {
             .unwrap();
     refused_upstream(&stub, upstream);
 }
+
+#[test]
+fn a_relay_serves_on_a_listener_its_caller_reserved() {
+    let stub = Stub::start();
+    let si = StandIn::generate().unwrap();
+    let config = || {
+        let cred = mitzo_relay::Credential::enrol(
+            CredentialKind::OpenAiApiKey,
+            OPENAI_KEY.as_bytes(),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+        RelayConfig::new(
+            "reserved",
+            si.clone(),
+            cred,
+            stub.upstream(),
+            5,
+            RequestPolicy::for_provider(Provider::OpenAiChat, &[OPENAI_MODEL]),
+        )
+    };
+    // A listener off loopback is refused.
+    let wide = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let err = Relay::on_listener(wide, config(), Arc::new(MemoryLog::default())).unwrap_err();
+    assert!(err.to_string().contains("listener_not_loopback"), "{err}");
+    // The reserved port is the one the relay answers on.
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let relay = Relay::on_listener(held, config(), Arc::new(MemoryLog::default()))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    assert_eq!(relay.local_addr().port(), port);
+    let f = Fixture {
+        relay,
+        stub,
+        stand_in: si.clone(),
+        log: Arc::new(MemoryLog::default()),
+    };
+    assert_eq!(
+        post_openai(&f, "/v1/chat/completions", "", CHAT).status,
+        200
+    );
+    assert_eq!(f.relay.forwarded(), 1);
+}

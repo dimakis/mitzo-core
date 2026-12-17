@@ -17,7 +17,7 @@ are here. The kernel that uses them is not yet.
 |---|---|
 | One fixed owner per installation | Multiple users and organisations |
 | macOS only | Linux and other platforms |
-| Claude Code only, over its stdio protocol | Other agent harnesses |
+| Claude Code, over its stdio protocol, as the release gate; Codex as a second harness, admitted as its own manifest when its suites pass | Further agent harnesses |
 | A fixed set of tool providers, configured at start | Providers registered at run time |
 | One grant per session, revocable | Narrower grants for sub-agents |
 | Ask, Agent and Auto permission modes | Further modes |
@@ -30,7 +30,8 @@ changes cannot edit.
 ## Layout
 
 ```
-Cargo.toml            Rust workspace; every crate lives under crates/
+Cargo.toml            Rust workspace: the kernel's crates under crates/, the
+                      application's gateway under apps/
 rust-toolchain.toml   pinned toolchain
 crates/
   containment/        per-session process containment (macOS)
@@ -43,18 +44,54 @@ crates/
   session-harness/    runs one program as a contained session: gated launch,
                       relay in front of a stub provider, bounded output,
                       always-quiesced end (used by tests and the Judge runner)
+  launcher/           the kernel's Backend port on macOS containment: the
+                      real start-up self-test, relay ports reserved outside
+                      the quarantine, one relay per launch, gated launch,
+                      recovery and quiesced ends, reported off the kernel's
+                      thread
   protocol-support/   shared parts of the harness codecs: tolerant tagged
                       unions, open string sets, the one decode error, checked
                       wire lines, and fixture support for their tests
   claude-protocol/    typed codec for Claude Code's stdio stream-json
                       protocol, with fixtures captured from the pinned version
+  claude-adapter/     drives one Claude Code process over that protocol and
+                      reports typed events (turns, tools, control requests,
+                      exits); decides nothing
   harness/            the harness seam: harness kinds, capabilities, launch
                       plans and the neutral command and event set shared by
                       the kernel, the adapters and the admission suites
+  admission/          the launch manifest's admission suites 4 (mediation
+                      matrix), 5 (full session) and 6 (hostile
+                      surroundings), per harness kind, against a scripted
+                      stub model: `mitzo-admission`
+  claude-driver/      the kernel's Claude Code driver: one worker per harness
+                      instance, the kernel's harness actions and adapter
+                      events to and from the admitted seam; never blocks the
+                      kernel's thread
   journal/            durable append-only record log: checksummed versioned
                       envelopes, explicit flush, honest recovery, fail-stop
                       latch, preallocated reserve, byte-level storage seam
                       with a fault-injecting device for the judge
+  client-events/      the kernel's events as clients see them: the closed
+                      event list, cursors, per-role read rules, event.read
+                      and event.subscribe with bounded subscriber buffers,
+                      over an event source the kernel implements
+  client-transport/   the client wire v1 over one Unix socket: line-framed
+                      JSON-RPC 2.0, caller authentication, commands with
+                      receipts, event read and subscribe; server and client
+  kerneld/            the kernel as a service: its log on disk, a clock,
+                      callers' credentials made at the machine, the client
+                      transport, the records-to-events mapping, a launchd
+                      definition (no session launcher yet)
+apps/                 the application on the kernel; it may depend on crates/,
+                      never the reverse (a test enforces it)
+  gateway/            device sign-in, commands forwarded unchanged under the
+                      owner's role, the kernel's events relayed by cursor
+  client/             the phone-first web client (React, Vite, TypeScript),
+                      served by the gateway; not a crate
+  maintenance/        a scheduled job's model step as one turn in a session
+                      the owner opened: request file in, reply file out,
+                      delivered by a named service, once across restarts
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenario runner, scenarios, reference model,
@@ -77,6 +114,10 @@ The judge must not be weakened by the code it judges. So `contract/`,
   revision. Whatever a pull request changes under `judge/`, it is judged by
   the pinned judge, not its own. See
   [`judge/README.md`](judge/README.md).
+- `docs/kernel.md`, the public copy of the kernel contract, is code-owned in
+  the same way. A change to it needs the owner's approval, and it changes
+  only by a reviewed copy of a later accepted revision of the kernel design
+  note.
 
 The judge's runner is in place, but no scenarios are defined yet, so the judge
 only checks that the candidate builds and says plainly that this is not
