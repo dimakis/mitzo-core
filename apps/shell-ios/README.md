@@ -81,11 +81,14 @@ phone). The signing key is handled by you alone: no agent reads it.
 
    prints `devices 1: accepted 1, unregistered 0, failed 0`, and the phone
    shows **Push test**, from **Mitzo**. `devices 0` means the shell has not
-   registered: open it and sign in. `unregistered 1` means APNs refused the
-   phone's token for this topic and environment, and the gateway forgot it:
-   check that `topic` is the shell's App ID and `environment` matches the
-   build, restart the gateway, then close and reopen the shell, which
-   registers again. Any other failure prints APNs's status and reason.
+   registered: open it and sign in. `failed 1` prints an `apns_refused`
+   diagnostic with APNs's status and reason and what to check:
+   `BadDeviceToken` usually means `environment` does not match the build,
+   `DeviceTokenNotForTopic` that `topic` is not the shell's App ID. Fix
+   `gateway.json`, restart the gateway and run `push-test` again; the
+   phone's registration is kept. `unregistered 1` means APNs says the app
+   was removed from the phone; the gateway forgets that registration, and
+   the shell registers again the next time it is opened and signed in.
 
 To stop push from the phone, sign out in the shell. To remove it, delete
 the app and remove the `push` section; the key file goes to the Trash with
