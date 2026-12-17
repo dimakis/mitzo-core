@@ -75,12 +75,15 @@ impl Upstream {
     ) -> Result<Self, rustls::Error> {
         rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|_| rustls::Error::General("invalid upstream host name".into()))?;
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        // rustls 0.23.48 deprecates the ring provider because it has no
+        // post-quantum key exchange. Keeping ring leaves behaviour unchanged;
+        // moving to a post-quantum provider is a separate decision.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         Ok(Upstream {
             host: host.to_string(),
             port,

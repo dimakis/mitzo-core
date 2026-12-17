@@ -208,17 +208,19 @@ impl StubUpstream {
         roots
             .add(CertificateDer::from(ca.der().to_vec()))
             .map_err(StubError::Tls)?;
-        let server = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(StubError::Tls)?
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from(leaf.der().to_vec())],
-            PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
-        )
-        .map_err(StubError::Tls)?;
+        // rustls 0.23.48 deprecates the ring provider (no post-quantum key
+        // exchange); the stub keeps ring, like the relay.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .map_err(StubError::Tls)?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(leaf.der().to_vec())],
+                PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+            )
+            .map_err(StubError::Tls)?;
         let server = Arc::new(server);
 
         let listener = TcpListener::bind("127.0.0.1:0").map_err(StubError::Io)?;

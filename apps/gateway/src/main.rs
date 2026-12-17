@@ -173,10 +173,13 @@ fn main() -> ExitCode {
         Some("serve") => config_path(&args)
             .and_then(|p| config::load(&p))
             .and_then(|cfg| {
-                if rustls::crypto::ring::default_provider()
-                    .install_default()
-                    .is_err()
-                {
+                // rustls 0.23.48 deprecates the ring provider because it has no
+                // post-quantum key exchange. Keeping ring leaves behaviour
+                // unchanged; moving to a post-quantum provider is a separate
+                // decision.
+                #[allow(deprecated)]
+                let provider = rustls::crypto::ring::default_provider();
+                if provider.install_default().is_err() {
                     return Err("a TLS provider was already installed".into());
                 }
                 tokio::runtime::Builder::new_multi_thread()
