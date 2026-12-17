@@ -189,6 +189,56 @@ database `mitzo_shadow_dry` is reused as it is.
 `gateway/gateway.log` there. A failed self-test nearly always means the shell
 is sandboxed.
 
+### 3a. The one-hour approval hold (suite 4; about an hour, no model)
+
+The kernel caps every approval's expiry at the hold the manifest's admission
+showed to work (kernel design note, sections 3.8 and 4.6). Today that is suite
+4's default hold, **150 seconds**, so an approval on the phone expires after
+two and a half minutes. To allow an hour, suite 4's two hold checks must pass
+once, on this Mac, with the approval held for a full hour. This run does that.
+It uses suite 4's scripted stub model: no credential, no model call, no
+network.
+
+It needs:
+
+- a Terminal that is not sandboxed (the same as the dry run: a containment
+  profile cannot be applied inside another);
+- Claude Code `2.1.322`'s native binary, as in step 4. Set `CLAUDE_BIN` to it
+  if `claude` on your `PATH` is another version;
+- this checkout, and an hour in which the Mac does not sleep (`caffeinate`
+  below keeps it awake while the run lasts).
+
+```sh
+cargo build --release --locked -p mitzo-admission -p mitzo-containment
+caffeinate -i target/release/mitzo-admission --harness claude-code \
+  --program "${CLAUDE_BIN:-$(command -v claude)}" \
+  --suites 4 --only 4.hold --hold-secs 3600 --jobs 2 \
+  --out ~/mitzo-suite4-hold-3600.txt
+```
+
+The two checks run side by side, so the run takes a little over an hour.
+The report shows the hold in its header and both checks as `PASS`:
+
+```
+hold: 3600 s
+…
+PASS       4.hold.gate                          A shell approval held for 3600 s still runs the call
+…
+PASS       4.hold.inband                        …
+…
+2 checks: 2 pass, 0 fail, 0 n/a, 0 need a live run
+VERDICT: PARTIAL, NOT ADMITTED (… a narrowed run is not admission evidence)
+```
+
+`PARTIAL` and exit code 1 are expected. `--only` runs only the hold checks,
+and the tool reports any narrowed run that way. What counts here is the two
+`PASS` lines at 3600 s. **Nothing changes on your Mac from this run.** Send
+`~/mitzo-suite4-hold-3600.txt` to the seat. The admitted hold, and so the
+cap, is raised by a reviewed pull request that cites this report. A `FAIL` on
+either line means some timer of Claude Code's gives up before an hour (section
+9, "Which of a harness's own timers cover a held request"). Send that report
+too: its evidence line says which call was dropped.
+
 ## Part 2: live setup (needs the owner's go)
 
 Do not start this part until the owner has said go and named the charged
