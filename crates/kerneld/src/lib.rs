@@ -22,3 +22,4 @@ pub mod events;
 pub mod nolauncher;
 pub mod session;
 pub mod source;
+pub mod state;
