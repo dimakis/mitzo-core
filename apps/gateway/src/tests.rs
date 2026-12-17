@@ -1011,3 +1011,7 @@ async fn every_response_carries_the_security_headers() {
 // ----- The service state feed (decision D1, route (b)) -----
 
 mod feed;
+
+// ----- A chat's working copy (slice 13) -----
+
+mod working_copies;

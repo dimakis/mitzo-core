@@ -28,6 +28,10 @@
 //!   `{"socket": "/abs/feed.sock", "services": [{"name": "maintenance",
 //!   "credential_file": "/path", "sessions": ["7"]}]}`. Each credential file
 //!   must be readable by its owner only.
+//! - `working_copies` (optional) names the repositories a chat can have a
+//!   working copy of, and where copies are made (see `working_copies`):
+//!   `{"root": "/abs/copies", "repositories": {"mitzo-core": "/abs/repo"}}`,
+//!   with `git` (the program) and `clone_timeout_s` optional.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -38,6 +42,7 @@ use serde::Deserialize;
 
 use crate::passphrase::PassphraseHash;
 use crate::service_feed::{FeedConfig, FeedService};
+use crate::working_copies::{FileWorkingCopies, WorkingCopies};
 
 /// The longest a login may last, in hours (30 days).
 pub const MAX_LOGIN_HOURS: u32 = 720;
@@ -67,6 +72,8 @@ struct FileConfig {
     client_dir: Option<PathBuf>,
     #[serde(default)]
     service_feed: Option<FileFeed>,
+    #[serde(default)]
+    working_copies: Option<FileWorkingCopies>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +139,8 @@ pub struct Config {
     pub client_dir: Option<PathBuf>,
     /// The service state feed, if any.
     pub service_feed: Option<FeedConfig>,
+    /// The repositories chats can have working copies of, if any.
+    pub working_copies: Option<WorkingCopies>,
 }
 
 /// Reads and checks `path`.
@@ -160,6 +169,7 @@ pub fn load(path: &Path) -> Result<Config, String> {
         login_hours: f.login_hours,
         client_dir: f.client_dir,
         service_feed: f.service_feed.map(feed).transpose()?,
+        working_copies: f.working_copies.map(WorkingCopies::load).transpose()?,
     })
 }
 

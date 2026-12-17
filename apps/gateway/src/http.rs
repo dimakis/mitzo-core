@@ -8,13 +8,16 @@
 //! | `GET /api/me` | This device's login and the kernel connection's status |
 //! | `POST /api/command` | A command envelope, forwarded unchanged; the kernel's answer |
 //! | `GET /api/events?after=CURSOR` | The kernel's events after `CURSOR` (`start`, `head` or a cursor), as server-sent events |
+//! | `GET /api/repositories` | `{repositories: [{name}]}`: the repositories a chat can have a working copy of |
+//! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
 //!
 //! Every request but sign-in needs a live login. Answers:
 //!
 //! - `200 {"result": …}`: the kernel's command result, in its own shape.
+//! - `200 {…}`: the other routes' answers, as above.
 //! - `409 {"refused": …}`: the kernel's command refusal, in its own shape.
 //! - `{"gateway": {"code": …}}`: the gateway's own refusal (see
-//!   [`GatewayCode`]), with 400, 401, 403, 429 or 503.
+//!   [`GatewayCode`]), with 400, 401, 403, 404, 429 or 503.
 //!
 //! The event stream sends `kernel` events (`id` is the event's cursor, `data`
 //! the kernel's event), `status` events (the gateway's connection to the
@@ -46,6 +49,7 @@ use crate::client_files::{ClientFiles, security_headers};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
 use crate::logins::{Check, DEVICE_MAX, Login, Logins};
 use crate::passphrase::PassphraseHash;
+use crate::working_copies::{CopyError, WorkingCopies};
 use crate::{Diagnostic, DiagnosticSink};
 
 /// The login cookie's name.
@@ -74,6 +78,10 @@ pub struct App {
     pub diag: DiagnosticSink,
     /// The built client, when the gateway serves it.
     pub client: Option<ClientFiles>,
+    /// The repositories a chat can have a working copy of, when configured.
+    pub working_copies: Option<WorkingCopies>,
+    /// One working copy is made at a time.
+    copying: tokio::sync::Mutex<()>,
     throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
@@ -110,6 +118,8 @@ impl App {
             recheck: Duration::from_secs(30),
             diag,
             client: None,
+            working_copies: None,
+            copying: tokio::sync::Mutex::new(()),
             throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
@@ -132,6 +142,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me", get(me))
         .route("/api/command", post(command))
         .route("/api/events", get(events))
+        .route("/api/repositories", get(repositories))
+        .route("/api/working-copies", post(working_copy))
         .fallback(client_file)
         .layer(axum::middleware::map_response(with_security_headers))
         .with_state(app)
@@ -156,6 +168,7 @@ fn status_for(code: GatewayCode) -> StatusCode {
             StatusCode::UNAUTHORIZED
         }
         GatewayCode::BadRequest => StatusCode::BAD_REQUEST,
+        GatewayCode::UnknownRepository => StatusCode::NOT_FOUND,
         GatewayCode::ForbiddenOrigin => StatusCode::FORBIDDEN,
         GatewayCode::SignInThrottled => StatusCode::TOO_MANY_REQUESTS,
         GatewayCode::StoreUnavailable
@@ -163,7 +176,8 @@ fn status_for(code: GatewayCode) -> StatusCode {
         | GatewayCode::KernelCredentialRefused
         | GatewayCode::KernelWrongRole
         | GatewayCode::KernelProtocol
-        | GatewayCode::OutcomeUnknown => StatusCode::SERVICE_UNAVAILABLE,
+        | GatewayCode::OutcomeUnknown
+        | GatewayCode::WorkingCopyFailed => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 
@@ -425,6 +439,78 @@ async fn command(
             json_response(StatusCode::CONFLICT, json!({ "refused": r }))
         }
         Err(CommandError::Gateway(code)) => refusal(code),
+    }
+}
+
+async fn repositories(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let names: Vec<_> = app
+        .working_copies
+        .iter()
+        .flat_map(WorkingCopies::names)
+        .map(|name| json!({ "name": name }))
+        .collect();
+    json_response(StatusCode::OK, json!({ "repositories": names }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyRequest {
+    repository: String,
+    /// The device's identifier for this open: the same again after a lost
+    /// answer gets the same copy.
+    request: String,
+}
+
+/// A working copy for one open. The device names its path in the open's
+/// `write_roots`; nothing here touches the copy again.
+async fn working_copy(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Some(req) = json_body::<CopyRequest>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    if !crate::working_copies::valid_request(&req.request) {
+        return refusal(GatewayCode::BadRequest);
+    }
+    let Some(copies) = &app.working_copies else {
+        return refusal(GatewayCode::UnknownRepository);
+    };
+    let made = {
+        let _one = app.copying.lock().await;
+        copies.make(&req.repository, &req.request).await
+    };
+    match made {
+        Ok(copy) => match copy.path.to_str() {
+            Some(path) => json_response(
+                StatusCode::OK,
+                json!({ "repository": copy.repository, "path": path }),
+            ),
+            None => {
+                app.report(
+                    "working_copy_place",
+                    "working_copy_failed",
+                    "the copy's path is not UTF-8".into(),
+                );
+                refusal(GatewayCode::WorkingCopyFailed)
+            }
+        },
+        Err(CopyError::UnknownRepository) => refusal(GatewayCode::UnknownRepository),
+        Err(CopyError::Failed { stage, detail }) => {
+            app.report(stage, "working_copy_failed", detail);
+            refusal(GatewayCode::WorkingCopyFailed)
+        }
     }
 }
 

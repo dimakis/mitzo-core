@@ -125,6 +125,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
     if let Some(dir) = &cfg.client_dir {
         app.client = Some(ClientFiles::load(dir)?);
     }
+    app.working_copies = cfg.working_copies;
     let app = Arc::new(app);
     let service = router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
     let handle = axum_server::Handle::new();
