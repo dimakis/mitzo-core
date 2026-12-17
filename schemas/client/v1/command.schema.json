@@ -38,6 +38,9 @@
           "$ref": "#/$defs/session.open"
         },
         {
+          "$ref": "#/$defs/session.serve"
+        },
+        {
           "$ref": "#/$defs/session.set_mode"
         },
         {
@@ -99,6 +102,10 @@
     "expect": {
       "$ref": "common.schema.json#/$defs/u64",
       "description": "The session revision the caller expects, as the session's latest event carries it in session_revision. A different one is refused stale."
+    },
+    "expect_policy": {
+      "$ref": "common.schema.json#/$defs/u64",
+      "description": "Optional on turn.submit and turn.steer (kernel note revision 21, section 3.6, step 6): the policy revision the sender decided under, as session.mode_changed, session.overrides_changed and the session.state read carry it. A mode or override change makes a new policy revision without moving the session revision, so a sender whose decision depended on the mode names this. A different one is refused stale."
     },
     "session.open": {
       "type": "object",
@@ -170,11 +177,71 @@
         "opened_for": {
           "$ref": "common.schema.json#/$defs/op_id",
           "description": "Section 3.5, rules 3 and 4: the operation a provider opens this session for. Only a provider names it, and a provider always does: an owner's open that carries it is refused invalid, and a provider's open without it is refused forbidden."
+        },
+        "serves": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/serve_entry"
+          },
+          "description": "Revision 21 (section 3.5, 'The owner's grants'; decision E1): the owner's grants of deliver and restart to configured names in the new session, recorded in session.opening. The owner's only: from another role it is refused forbidden. Each name at most once, or it is refused invalid. A name that is not configured is refused invalid, and more names than the configured limit is refused limit. Absent means none. No grant gives read."
         }
       },
       "required": [
         "config",
         "method"
+      ]
+    },
+    "serve_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "common.schema.json#/$defs/name",
+          "description": "A configured name."
+        },
+        "deliver": {
+          "type": "boolean",
+          "description": "Whether the name may submit and steer in the session, as service:<name> or as provider:<name> naming an operation it serves."
+        },
+        "restart": {
+          "type": "boolean",
+          "description": "Whether the name may send the one restart a service may send (decision D2)."
+        }
+      },
+      "required": [
+        "deliver",
+        "name",
+        "restart"
+      ]
+    },
+    "session.serve": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Revision 21 (section 3.5): set both of a name's grants in a session, as given, recorded as session.served. Owner only. It names no session revision: like a mode change it does not move one. Setting the values already recorded is no_effect; setting false where nothing was recorded is a change, and it excludes the session from that name's all-sessions grant.",
+      "properties": {
+        "method": {
+          "const": "session.serve"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "name": {
+          "$ref": "common.schema.json#/$defs/name",
+          "description": "A configured name."
+        },
+        "deliver": {
+          "type": "boolean"
+        },
+        "restart": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deliver",
+        "method",
+        "name",
+        "restart",
+        "session"
       ]
     },
     "session.set_mode": {
@@ -489,6 +556,9 @@
         "operation": {
           "$ref": "common.schema.json#/$defs/op_id",
           "description": "Rule ORIGIN: a provider names the operation it is serving, and the input's origin is that operation's session."
+        },
+        "expect_policy": {
+          "$ref": "#/$defs/expect_policy"
         }
       },
       "required": [
@@ -533,6 +603,9 @@
         "operation": {
           "$ref": "common.schema.json#/$defs/op_id",
           "description": "Rule ORIGIN: a provider names the operation it is serving."
+        },
+        "expect_policy": {
+          "$ref": "#/$defs/expect_policy"
         }
       },
       "required": [

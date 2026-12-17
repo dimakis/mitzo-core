@@ -66,6 +66,18 @@ impl FakeService {
 }
 
 impl Service for FakeService {
+    fn state(
+        &self,
+        _caller: &CallerName,
+        _request: mitzo_client_transport::state::StateRequest,
+    ) -> Result<mitzo_client_transport::state::StateResult, mitzo_client_transport::wire::ReadRefusal>
+    {
+        // The gateway does not use the current-state reads yet.
+        Err(mitzo_client_transport::wire::ReadRefusal::bare(
+            mitzo_client_transport::wire::ReadRefusalCode::Forbidden,
+        ))
+    }
+
     fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
         let key = match (caller, credential) {
             (CallerName::Owner, OWNER_SECRET) => CredentialKey(1),
@@ -872,6 +884,17 @@ async fn a_kernel_that_does_not_answer_is_cut_off_at_the_deadline() {
             .any(|d| d.code == "kernel_deadline")
     );
     release.send(()).unwrap();
+    // The held command is applied on the fake service's own thread, some
+    // time after the release. A resend that raced it would be admitted
+    // afresh, so wait until the first one has taken effect.
+    let until = std::time::Instant::now() + WAIT;
+    while rig.service.effects.load(Ordering::SeqCst) < 1 {
+        assert!(
+            std::time::Instant::now() < until,
+            "the held command was never applied"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     // The resent command, on a new connection: the kernel's once-only rule
     // answers with the original receipt.
     let (s, b) = rig.command(Some(&cookie), &close_cmd("c1", 1)).await;

@@ -36,6 +36,7 @@ pub mod frame;
 pub mod ids;
 pub mod rpc;
 pub mod server;
+pub mod state;
 pub mod wire;
 
 pub use client::{Client, ClientError, ClientSubscription, SubscriptionMessage};

@@ -327,6 +327,7 @@ mod mac {
                 start: None,
                 seed: None,
                 operation: None,
+                expect_policy: None,
             },
         )? {
             CommandResult::Admitted { .. } => Ok(()),
@@ -448,6 +449,7 @@ mod mac {
                     write_roots: None,
                 },
                 opened_for: None,
+                serves: Vec::new(),
             },
         )?;
         let sid = match opened {
