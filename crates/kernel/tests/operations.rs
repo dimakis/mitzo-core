@@ -373,7 +373,10 @@ fn row_9_a_longer_hold_does_not_lengthen_the_configured_expiry() {
     rig.set_mode(s, Mode::Agent);
     rig.hook(s, "c1", "Bash");
     let op = rig.op(s, "c1");
-    rig.at(rig.now + APPROVAL_EXPIRY);
+    let t0 = rig.now;
+    rig.at(t0 + APPROVAL_EXPIRY - 1);
+    assert_eq!(rig.op_state(op), OpState::AwaitingApproval);
+    rig.at(t0 + APPROVAL_EXPIRY);
     assert_eq!(
         rig.op_state(op),
         OpState::Denied {
