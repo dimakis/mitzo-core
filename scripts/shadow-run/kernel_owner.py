@@ -48,8 +48,11 @@ def read_secret(path: str) -> str:
         raise Failure("credential", "unreadable", str(e)) from e
     if mode & (stat.S_IRWXG | stat.S_IRWXO):
         raise Failure("credential", "readable_by_others", f"chmod 600 {path}")
-    with open(path, encoding="utf-8") as f:
-        secret = f.read().strip()
+    try:
+        with open(path, encoding="utf-8") as f:
+            secret = f.read().strip()
+    except (OSError, UnicodeDecodeError) as e:
+        raise Failure("credential", "unreadable", str(e)) from e
     if not secret:
         raise Failure("credential", "empty", path)
     return secret
@@ -59,41 +62,59 @@ class Kernel:
     """One authenticated connection."""
 
     def __init__(self, path: str, caller: str, secret: str, timeout: float = 30.0):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(timeout)
         try:
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(timeout)
             self.sock.connect(path)
         except OSError as e:
             raise Failure("connect", "kernel_unreachable", str(e)) from e
         self.buf = b""
         self.next_id = 0
         ok = self.call("caller.authenticate", {"caller": caller, "credential": secret})
-        self.owner = ok["owner"]
-        self.generation = ok["generation"]
+        try:
+            self.owner = ok["owner"]
+            self.generation = ok["generation"]
+        except KeyError as e:
+            raise Failure("caller.authenticate", "malformed_answer", str(e)) from e
 
     def call(self, method: str, params: dict) -> dict:
         self.next_id += 1
         rid = self.next_id
         line = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
-        self.sock.sendall(json.dumps(line).encode() + b"\n")
+        try:
+            self.sock.sendall(json.dumps(line).encode() + b"\n")
+        except OSError as e:
+            raise Failure(method, "send_failed", str(e)) from e
         while True:
-            msg = self._line()
+            msg = self._line(method)
             if msg.get("id") != rid:
                 continue  # a notification
             if "error" in msg:
-                data = msg["error"].get("data") or {}
+                err = msg["error"] if isinstance(msg["error"], dict) else {}
+                data = err.get("data") or {}
                 code = data.get("code") if isinstance(data, dict) else None
-                raise Failure(method, str(code or msg["error"].get("message")), data)
+                raise Failure(method, str(code or err.get("message")), data)
+            if not isinstance(msg.get("result"), dict):
+                raise Failure(method, "malformed_answer", "no result object")
             return msg["result"]
 
-    def _line(self) -> dict:
-        while b"\n" not in self.buf:
-            chunk = self.sock.recv(65536)
-            if not chunk:
-                raise Failure("read", "disconnected")
-            self.buf += chunk
+    def _line(self, method: str) -> dict:
+        try:
+            while b"\n" not in self.buf:
+                chunk = self.sock.recv(65536)
+                if not chunk:
+                    raise Failure(method, "disconnected")
+                self.buf += chunk
+        except OSError as e:  # including a timeout
+            raise Failure(method, "read_failed", str(e)) from e
         raw, self.buf = self.buf.split(b"\n", 1)
-        return json.loads(raw)
+        try:
+            msg = json.loads(raw)
+        except ValueError as e:
+            raise Failure(method, "malformed_line", str(e)) from e
+        if not isinstance(msg, dict):
+            raise Failure(method, "malformed_line", "not a JSON object")
+        return msg
 
     def command(self, command: dict) -> dict:
         params = {
@@ -109,10 +130,13 @@ class Kernel:
         after = "start"
         while True:
             page = self.call("event.read", {"after": after})
-            out.extend(page["events"])
-            if page["next"] == page["head"]:
-                return out
-            after = page["next"]
+            try:
+                out.extend(e for e in page["events"] if isinstance(e, dict))
+                if page["next"] == page["head"]:
+                    return out
+                after = page["next"]
+            except (KeyError, TypeError) as e:
+                raise Failure("event.read", "malformed_answer", str(e)) from e
 
 
 def session_events(events: list[dict], session: str) -> list[dict]:
@@ -162,7 +186,16 @@ def open_session(k: Kernel, a: argparse.Namespace) -> str:
         raise Failure("open", "unexpected_result", r) from e
 
 
-FAILED = {"session.unavailable", "adapter.protocol_violation"}
+# Before `session.open`, any of these means the launch will not open: a
+# stop (its data names the cause, such as launch_failed or
+# credential_unavailable), a quiesce, or an unavailable or broken harness.
+FAILED = {
+    "session.unavailable",
+    "adapter.protocol_violation",
+    "session.stopping",
+    "session.quiesced",
+    "session.closed",
+}
 
 
 def wait_open(k: Kernel, session: str, timeout: float) -> dict:
@@ -170,11 +203,11 @@ def wait_open(k: Kernel, session: str, timeout: float) -> dict:
     while True:
         mine = session_events(k.events(), session)
         kinds = [e.get("type") for e in mine]
-        bad = [e for e in mine if e.get("type") in FAILED]
-        if bad:
-            raise Failure("wait_open", bad[-1]["type"], bad[-1].get("data"))
         if "session.open" in kinds:
             return {"session": session, "events": kinds}
+        bad = [e for e in mine if e.get("type") in FAILED]
+        if bad:
+            raise Failure("wait_open", str(bad[0]["type"]), bad[0].get("data"))
         if time.monotonic() > deadline:
             raise Failure("wait_open", "timed_out", kinds)
         time.sleep(0.2)
@@ -220,6 +253,10 @@ def main(argv: list[str]) -> int:
     for name in ("wait-open", "close", "status"):
         sub.add_parser(name).add_argument("session")
     a = p.parse_args(argv)
+    if a.cmd in ("wait-open", "close", "status") and not a.session.isdigit():
+        print(json.dumps({"stage": "usage", "code": "bad_session", "detail": a.session}),
+              file=sys.stderr)
+        return 2
     try:
         k = Kernel(a.socket, a.caller, read_secret(a.credential_file))
         if a.cmd == "self-test":

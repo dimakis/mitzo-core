@@ -20,14 +20,46 @@ Part 1, the dry run, needs no credential and calls no model. Part 2 is the
 live setup, and it starts only with the owner's explicit go, naming the
 charged account and the model.
 
+## What it touches, and what it never does
+
+**Nothing outside the shadow root and the shadow database is ever written,
+moved or deleted,** except these, each named where it happens:
+
+- the installed binaries in `~/.mitzo-core`,
+- the PostgreSQL role `mitzo_gateway` (created if missing, never dropped),
+- in the job's Git repository, the local branch `memory/shadow-run` and Git's
+  record of its worktree (step 10).
+
+The shadow root is `~/.mitzo-shadow/NAME` and the shadow database is
+`mitzo_shadow_NAME`. `NAME` is `live` by default and `dry` for the dry run;
+`--name NAME` chooses another. Both are fixed by the name: no path or database
+comes from the environment, and an old override that is still set
+(`MITZO_SHADOW_ROOT`, `MITZO_DATABASE`, `MITZO_PREFIX`) stops the script.
+
+**Nothing is deleted.** The script contains no recursive `rm` and never runs
+`dropdb`. `uninstall` does four things:
+
+- It **moves** the root to `~/.Trash`, under a timestamped name, so it can be
+  recovered.
+- It does so only if the root holds the marker `.mitzo-shadow-root` that the
+  script wrote when it made the root, for this name, and only if the root is
+  not the home directory, `/`, or a parent of the home directory.
+- It refuses while a `dev.mitzo.*` launchd job is loaded from that root.
+- It **prints** `dropdb mitzo_shadow_NAME`, and the branch deletion, for you
+  to run if you want to. It does this only for a `mitzo_shadow_*` database
+  that the marker records.
+
+These guards are tested in `scripts/shadow-run/test-shadow-run.sh`, which CI
+runs.
+
 | | |
 |---|---|
 | Model | `claude-haiku-5-5` (the only model in the installation's manifest) |
 | Harness | Claude Code `2.1.322`, its native binary (the adapter and relay policy are pinned to it) |
-| Install prefix | `~/.mitzo-core/bin` (`MITZO_PREFIX`) |
-| Shadow root | `~/.mitzo-shadow` (`--root`; keep it short, because a socket path is bounded) |
-| Gateway | `127.0.0.1:8743`, loopback only, no TLS (`MITZO_GATEWAY_LISTEN`) |
-| Database | `mitzo` on Homebrew `postgresql@17` (`MITZO_DATABASE`) |
+| Install prefix | `~/.mitzo-core/bin` |
+| Shadow root | `~/.mitzo-shadow/live` (dry run: `~/.mitzo-shadow/dry`) |
+| Database | `mitzo_shadow_live` (dry run: `mitzo_shadow_dry`) on Homebrew `postgresql@17` |
+| Gateway | `127.0.0.1:8743` (any other name: `8744`), loopback only, no TLS |
 
 Run every command in an ordinary Terminal window. Containment cannot apply its
 profile from inside another sandbox, such as an agent's shell, so its
@@ -40,7 +72,9 @@ checkout of this repository at `main`. Each step shows the output to expect;
 ```
 ~/.mitzo-core/bin/        mitzo-kerneld, mitzo-gateway, mitzo-maintenance,
                           mitzo-containment-gate, mitzo-fake-claude
-~/.mitzo-shadow/          0700
+~/.mitzo-shadow/live/     0700
+  .mitzo-shadow-root      the marker: name, database, and the job's Git repository once step 10 has run
+  setup.log               the setup commands' own messages
   kerneld/                the kernel's data dir (0700): kerneld.json, journal, accounts, kernel.sock, kerneld.log
   launcher/               the launcher's root: each session's home, work and tmp
   secrets/                0700; each file 0600: gateway-owner, cli-owner, maintenance-kernel, maintenance-feed
@@ -101,19 +135,22 @@ is your `launchctl` action, not the script's. The script finds the keg's
 ### 3. Dry run
 
 ```sh
-S dry-run --root ~/.mitzo-dry
+S dry-run
 ```
 
-This runs every step below with `mitzo-fake-claude` as the harness, in its
-own root, and against its own database (`mitzo_shadow_dry`, gateway on
-`127.0.0.1:8744`). It then closes the session, stops both processes and
-removes the root and the database. The account it enrols is a placeholder
+This runs every step below with `mitzo-fake-claude` as the harness, in the
+shadow root `~/.mitzo-shadow/dry`, against the database `mitzo_shadow_dry`,
+with the gateway on `127.0.0.1:8744`. The account it enrols is a placeholder
 string, not a credential. The fake answers by itself and makes no model
 request, and its relay's upstream is a closed local port. It stops before
 the first turn.
 
+Then it closes the session and stops both processes. On success it moves the
+root to the Trash. On any failure it keeps the root, logs included, and exits
+non-zero.
+
 ```
-ok   kerneld data dir …/kerneld (harness …/mitzo-fake-claude, model claude-haiku-5-5, service maintenance)
+ok   kerneld data dir …/.mitzo-shadow/dry/kerneld (harness …/mitzo-fake-claude, model claude-haiku-5-5, service maintenance)
 1	owner
 2	owner
 3	service:maintenance
@@ -133,23 +170,29 @@ ok   maintenance client configuration loads (nothing sent)
 ok   launchd definitions generate and lint
 ok   DRY RUN PASSED: everything up to the first turn
 ok   session 1 closed
-ok   dry run removed (…/.mitzo-dry, database mitzo_shadow_dry)
+ok   moved …/.mitzo-shadow/dry to …/.Trash/mitzo-shadow-dry-<time>
+the database is kept; to drop it: dropdb mitzo_shadow_dry
+the binaries are kept; they are in …/.mitzo-core/bin
 ```
 
 The last check runs the maintenance client with a model the session does not
 run. The client loads its whole configuration, including both credential
 files, and then refuses with `model_mismatch` (exit 2) before it connects or
-sends anything. Add `--keep` to keep the dry run's root for inspection, and
-remove it later with `S uninstall --root ~/.mitzo-dry --drop-database`.
+sends anything. Every check is fatal: the first one that fails stops the run.
 
-**If it fails,** each line names the failing stage. The kernel's diagnostics
-are one JSON object per line in `kerneld/kerneld.log`. A failed self-test
-nearly always means the shell is sandboxed.
+`--keep` keeps the root after a successful run, for inspection. To run the
+dry run again, first move the old root away with `S uninstall --name dry`. The
+database `mitzo_shadow_dry` is reused as it is.
+
+**If it fails,** each line names the failing stage, and the root is kept. Read
+`setup.log`, `kerneld/kerneld.log` (one JSON diagnostic per line) and
+`gateway/gateway.log` there. A failed self-test nearly always means the shell
+is sandboxed.
 
 ## Part 2: live setup (needs the owner's go)
 
 Do not start this part until the owner has said go and named the charged
-account. From step 6 on, Claude Code runs with the enrolled credential
+account. From step 7 on, Claude Code runs with the enrolled credential
 reachable through its relay. No turn is sent until step 10.
 
 ### 4. The kernel's data directory
@@ -161,17 +204,19 @@ S kerneld
 This checks that `claude` on `PATH` (or `CLAUDE_BIN`) is Claude Code's native
 binary at version `2.1.322`, and refuses otherwise. It records that binary's
 SHA-256; the kernel refuses to start, or to launch, a binary that has changed
-since. It then writes `kerneld.json` and the caller credentials.
+since. It then makes the shadow root and its marker, and writes
+`kerneld.json` and the caller credentials.
 
 ```
-ok   kerneld data dir …/.mitzo-shadow/kerneld (harness …/claude, model claude-haiku-5-5, service maintenance)
+ok   kerneld data dir …/.mitzo-shadow/live/kerneld (harness …/claude, model claude-haiku-5-5, service maintenance)
 1	owner
 2	owner
 3	service:maintenance
 ```
 
 When Claude Code updates, the digest no longer matches and every launch fails.
-Re-run `S uninstall` and this part, or edit `harness.digest` deliberately.
+Either run `S uninstall` and this part again, or edit `harness.digest`
+deliberately.
 
 ### 5. Enrol the model account (yours to type)
 
@@ -183,8 +228,8 @@ a Console API key. `LABEL` is your name for the account, for example
 
 ```sh
 read -rs T && printf '%s\n' "$T" | ~/.mitzo-core/bin/mitzo-kerneld account enrol LABEL \
-  --kind anthropic-oauth --models claude-haiku-5-5 --data-dir ~/.mitzo-shadow/kerneld; unset T
-~/.mitzo-core/bin/mitzo-kerneld account list --data-dir ~/.mitzo-shadow/kerneld
+  --kind anthropic-oauth --models claude-haiku-5-5 --data-dir ~/.mitzo-shadow/live/kerneld; unset T
+~/.mitzo-core/bin/mitzo-kerneld account list --data-dir ~/.mitzo-shadow/live/kerneld
 ```
 
 `read -rs` does not echo the value. `printf` is a shell built-in, so the value
@@ -202,8 +247,8 @@ kernel records that a credential was issued to a launch, never its value.
 
 ```sh
 S plists
-launchctl bootstrap gui/$(id -u) ~/.mitzo-shadow/launchd/dev.mitzo.kerneld.plist
-tail -2 ~/.mitzo-shadow/kerneld/kerneld.log
+launchctl bootstrap gui/$(id -u) ~/.mitzo-shadow/live/launchd/dev.mitzo.kerneld.plist
+tail -2 ~/.mitzo-shadow/live/kerneld/kerneld.log
 ```
 
 ```
@@ -212,7 +257,7 @@ tail -2 ~/.mitzo-shadow/kerneld/kerneld.log
 ok   launchd definitions in …/launchd (not loaded). To load them yourself:
   launchctl bootstrap gui/<uid> …/dev.mitzo.kerneld.plist
   launchctl bootstrap gui/<uid> …/dev.mitzo.gateway.plist
-mitzo-kerneld: epoch 1 on …/.mitzo-shadow/kerneld/kernel.sock
+mitzo-kerneld: epoch 1 on …/.mitzo-shadow/live/kerneld/kernel.sock
 ```
 
 Both jobs are `KeepAlive`. A restart is a kernel restart: nothing is re-run,
@@ -234,6 +279,11 @@ ok   self-test passed
 ok   session <N> open: Agent mode, write root …/maintenance/exchange, maintenance may deliver
 ```
 
+If the launch stops before it opens (for example `credential_unavailable` or
+`launch_failed`), the command fails at once with the kernel's stop cause, and
+no session is recorded. The stopped session stays in the kernel's log. Fix
+the cause and run `S open` again.
+
 In Agent mode, the kernel's policy lets the model read the request and write
 its reply inside the write root with no approval (`POL-N-read`,
 `POL-N-edit-inside`). Anything outside it asks. The session's tools are only
@@ -243,16 +293,17 @@ its reply inside the write root with no approval (`POL-N-read`,
 
 ```sh
 S gateway
-launchctl bootstrap gui/$(id -u) ~/.mitzo-shadow/launchd/dev.mitzo.gateway.plist
+launchctl bootstrap gui/$(id -u) ~/.mitzo-shadow/live/launchd/dev.mitzo.gateway.plist
 ```
 
-This creates the database `mitzo` if it is missing, then the role
-`mitzo_gateway` and the schema `gateway`. It asks for the owner's passphrase,
-which is not echoed and is stored only as a hash. It then writes
-`gateway.json`, whose `service_feed` names `maintenance` and session `<N>`.
+This creates the database `mitzo_shadow_live` if it is missing. If they are
+missing, it then creates the role `mitzo_gateway` and that database's schema
+`gateway`. It asks for the owner's passphrase, which is not echoed and is
+stored only as a hash. It then writes `gateway.json`, whose `service_feed`
+names `maintenance` and session `<N>`.
 
 ```
-ok   database mitzo: role mitzo_gateway, schema gateway
+ok   database mitzo_shadow_live: role mitzo_gateway, schema gateway
 Type the owner's passphrase and press return:
 ok   gateway.json: listen 127.0.0.1:8743, service feed for session <N>
 ```
@@ -292,14 +343,15 @@ ok   environment for the shadow run in …/mgmt/shadow.env
 
 The live state is only read: SQLite files are copied with SQLite's online
 backup, so a write in progress cannot tear them. The branch
-`memory/shadow-run` is local and is never pushed; the job publishes only when
-given `--repository`. `shadow.env` sets the following:
+`memory/shadow-run` is created in `GIT_CHECKOUT`. It is local and is never
+pushed; the job publishes only when given `--repository`. `shadow.env` holds
+shell-quoted `export` lines for the following:
 
 | Variable | Value |
 |---|---|
 | `MGMT_MEMORY_BACKEND` | `kernel` |
 | `MGMT_MEMORY_KERNEL_CLIENT` | `~/.mitzo-core/bin/mitzo-maintenance` |
-| `MGMT_MEMORY_KERNEL_CONFIG` | `~/.mitzo-shadow/maintenance/maintenance.json` |
+| `MGMT_MEMORY_KERNEL_CONFIG` | `~/.mitzo-shadow/live/maintenance/maintenance.json` |
 | `MGMT_MEMORY_MODEL` | `claude-haiku-5-5` |
 | `MGMT_MEMORY_STATE_DIR` | the copy |
 | `MGMT_MEMORY_WORKTREE` | the scratch worktree |
@@ -308,7 +360,7 @@ given `--repository`. `shadow.env` sets the following:
 **The first live turn**, run once by hand with the job's own Python:
 
 ```sh
-set -a; . ~/.mitzo-shadow/mgmt/shadow.env; set +a
+set -a; . ~/.mitzo-shadow/live/mgmt/shadow.env; set +a
 export MGMT_MEMORY_ACCOUNT=LABEL
 cd "$MGMT_MEMORY_SOURCE_ROOT" && PYTHONPATH="$MGMT_MEMORY_SOURCE_ROOT" JOB_PYTHON \
   -m mgmt_lib.memory_maintenance --source-root "$MGMT_MEMORY_SOURCE_ROOT" \
@@ -320,7 +372,7 @@ It prints one JSON result. One batch is one turn: the client writes the
 request into the exchange, delivers it as `service:maintenance`, follows the
 turn on the gateway's feed, and returns the model's reply. Its draft lands as
 a commit in the scratch worktree only. Its kernel events can be read with
-`python3 scripts/shadow-run/kernel_owner.py --socket ~/.mitzo-shadow/kerneld/kernel.sock --credential-file ~/.mitzo-shadow/secrets/cli-owner status <N>`.
+`python3 scripts/shadow-run/kernel_owner.py --socket ~/.mitzo-shadow/live/kerneld/kernel.sock --credential-file ~/.mitzo-shadow/live/secrets/cli-owner status <N>`.
 
 Two failures only the owner can clear come back as the job's
 `owner_action_required` notice, and are not retried within the run:
@@ -337,17 +389,19 @@ runs, and the cut-over, are later decisions.
 ```sh
 launchctl bootout gui/$(id -u)/dev.mitzo.gateway
 launchctl bootout gui/$(id -u)/dev.mitzo.kerneld
-S uninstall --drop-database            # add --prefix to remove ~/.mitzo-core too
+S uninstall
 brew services stop postgresql@17        # if nothing else uses it
 ```
 
 ```
-ok   removed the scratch worktree and local branch memory/shadow-run
-ok   dropped database mitzo (the role mitzo_gateway is kept)
-ok   removed …/.mitzo-shadow
+ok   moved …/.mitzo-shadow/live to …/.Trash/mitzo-shadow-live-<time>
+the scratch branch is kept; to delete it: git -C GIT_CHECKOUT branch -D memory/shadow-run
+the database is kept; to drop it: dropdb mitzo_shadow_live
+the binaries are kept; they are in …/.mitzo-core/bin
 ```
 
-`uninstall` refuses while a `dev.mitzo.*` job is still loaded from that root.
-It removes the root, which holds the enrolled account, the caller credentials
-and the kernel's log, as well as the scratch worktree and its local branch.
-The job's own state, worktree and launchd definition are untouched.
+The moved root holds the enrolled account, the caller credentials and the
+logs. Empty the Trash when you no longer need it. Moving the scratch worktree
+with the root leaves Git a stale record of it, which `uninstall` prunes. The
+printed commands are yours to run. The job's own state, worktree and launchd
+definition are untouched.

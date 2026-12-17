@@ -3,29 +3,37 @@
 # kernel daemon, the gateway and the maintenance client, side by side with
 # the existing scheduled job. See docs/shadow-run.md, which is the runbook.
 #
-#   shadow-run.sh install                    build from this checkout, install to $PREFIX
+#   shadow-run.sh install                    build from this checkout, install to ~/.mitzo-core/bin
 #   shadow-run.sh kerneld [--fake]           data dir, kerneld.json, caller credentials
 #   shadow-run.sh open --account LABEL       open the maintenance session (kerneld running)
 #   shadow-run.sh gateway                    database, gateway.json with the service feed
 #   shadow-run.sh maintenance                the maintenance client's configuration
 #   shadow-run.sh check                      check every credential and configuration
 #   shadow-run.sh plists                     write launchd definitions (never loads them)
-#   shadow-run.sh mgmt --source-root R --state-dir S
+#   shadow-run.sh mgmt --source-root R --state-dir S [--git-repo G]
 #                                            a copied state dir and a scratch worktree
-#   shadow-run.sh dry-run                    all of it with mitzo-fake-claude, then tear down
-#   shadow-run.sh uninstall [--prefix] [--drop-database]
+#   shadow-run.sh dry-run [--keep]           all of it with mitzo-fake-claude, then tidy up
+#   shadow-run.sh uninstall                  move the shadow root to the Trash
 #
-# Every subcommand takes --root DIR (default $HOME/.mitzo-shadow). Nothing here
-# loads a launchd job, calls a model, or reads or writes a model credential.
+# Every subcommand takes --name NAME (default: live; dry-run's default: dry).
+# Everything it writes is in its shadow root, ~/.mitzo-shadow/NAME, and its
+# database, mitzo_shadow_NAME. Both are fixed by the name, never taken from
+# the environment. Nothing here deletes a file tree: uninstall moves the root
+# to ~/.Trash and prints the commands for the database and the Git branch. It
+# loads no launchd job, calls no model, and reads or writes no model
+# credential.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-PREFIX="${MITZO_PREFIX:-$HOME/.mitzo-core}"
-ROOT="${MITZO_SHADOW_ROOT:-$HOME/.mitzo-shadow}"
+PREFIX="$HOME/.mitzo-core"
+BIN="$PREFIX/bin"
+PARENT="$HOME/.mitzo-shadow"
+MARKER=".mitzo-shadow-root"
 MODEL="claude-haiku-5-5"
 CLAUDE_VERSION="2.1.322"
 SERVICE="maintenance"
+SHADOW_BRANCH="memory/shadow-run"
 PACKAGES=(mitzo-kerneld mitzo-gateway mitzo-maintenance mitzo-containment mitzo-claude-adapter)
 BINARIES=(mitzo-kerneld mitzo-gateway mitzo-maintenance mitzo-containment-gate mitzo-fake-claude)
 
@@ -33,17 +41,84 @@ say() { printf '%s\n' "$*"; }
 die() { printf 'shadow-run: %s\n' "$*" >&2; exit 1; }
 ok() { printf 'ok   %s\n' "$*"; }
 
-# Derived paths. A socket path is bounded (about 104 bytes): keep ROOT short.
-paths() {
+# The settings an earlier version read from the environment. They are fixed
+# now; one still set is a mistake to stop on, not to ignore.
+refuse_overrides() {
+  local v
+  for v in MITZO_SHADOW_ROOT MITZO_DATABASE MITZO_PREFIX; do
+    if [ -n "${!v+x}" ]; then
+      die "$v is set; the shadow root, database and prefix are fixed by --name. Unset it."
+    fi
+  done
+}
+
+# Everything follows from the name.
+select_name() {
+  NAME="$1"
+  [[ "$NAME" =~ ^[a-z][a-z0-9_]{0,15}$ ]] || die "--name must match [a-z][a-z0-9_]{0,15}"
+  ROOT="$PARENT/$NAME"
+  DATABASE="mitzo_shadow_$NAME"
+  if [ "$NAME" = live ]; then LISTEN="127.0.0.1:8743"; else LISTEN="127.0.0.1:8744"; fi
   KD="$ROOT/kerneld"
   LAUNCHER="$ROOT/launcher"
   SECRETS="$ROOT/secrets"
   GW="$ROOT/gateway"
   MAINT="$ROOT/maintenance"
   EXCHANGE="$MAINT/exchange"
-  BIN="$PREFIX/bin"
+  LOG="$ROOT/setup.log"
+}
+
+# A socket path is bounded (about 104 bytes).
+check_socket_path() {
   local sock="$KD/kernel.sock"
-  [ "${#sock}" -lt 100 ] || die "--root is too long for a Unix socket path: $sock"
+  [ "${#sock}" -lt 100 ] || die "the home directory is too long for a Unix socket path: $sock"
+}
+
+# A root that may be written to or moved away: under the fixed parent, not
+# the home directory, / or any parent of the home directory, and (unless it
+# is being created) marked by this script with this name.
+check_root() {
+  local root="$1" expect_marker="$2"
+  case "$root" in
+    "$PARENT"/?*) ;;
+    *) die "refusing $root: a shadow root is a directory under $PARENT" ;;
+  esac
+  local home_real root_real
+  home_real="$(cd "$HOME" && pwd -P)"
+  if [ -e "$root" ]; then
+    root_real="$(cd "$root" && pwd -P)"
+    case "$home_real/" in
+      "$root_real"/*) die "refusing $root: it is the home directory or one of its parents" ;;
+    esac
+    [ "$root_real" != / ] || die "refusing /"
+    if [ "$expect_marker" = 1 ]; then
+      grep -qx "name=$NAME" "$root/$MARKER" 2>/dev/null ||
+        die "refusing $root: it has no $MARKER for the name $NAME, so this script did not make it"
+    fi
+  elif [ "$expect_marker" = 1 ]; then
+    die "$root does not exist"
+  fi
+}
+
+# The marker's database, checked: only ever a mitzo_shadow_* database.
+marked_database() {
+  local db
+  db="$(sed -n 's/^database=//p' "$ROOT/$MARKER")"
+  [[ "$db" =~ ^mitzo_shadow_[a-z][a-z0-9_]{0,15}$ ]] ||
+    die "refusing: $ROOT/$MARKER names the database '$db', not a mitzo_shadow_* one"
+  printf '%s\n' "$db"
+}
+
+# Creates the root and its marker, once.
+init_root() {
+  check_root "$ROOT" 0
+  mkdir -p "$PARENT"
+  chmod 700 "$PARENT"
+  if [ ! -e "$ROOT" ]; then
+    mkdir -m 700 "$ROOT"
+    printf 'mitzo-shadow-root v1\nname=%s\ndatabase=%s\n' "$NAME" "$DATABASE" >"$ROOT/$MARKER"
+  fi
+  check_root "$ROOT" 1
 }
 
 # A new private file, written from standard input; never echoed.
@@ -65,32 +140,36 @@ owner() {
     --credential-file "$SECRETS/cli-owner" "$@"
 }
 
+# The maintenance service's authentication at SOCKET with its CREDENTIAL.
+service_whoami() {
+  python3 "$HERE/kernel_owner.py" --socket "$1" --credential-file "$2" \
+    --caller "service:$SERVICE" whoami >/dev/null
+}
+
 cmd_install() {
   command -v cargo >/dev/null || die "cargo is not on PATH (rustup installs the pinned toolchain)"
   say "Building ${PACKAGES[*]} (release, --locked) from $(git -C "$REPO" rev-parse --short HEAD)"
-  local args=()
+  local args=() p b target
   for p in "${PACKAGES[@]}"; do args+=(-p "$p"); done
   (cd "$REPO" && cargo build --release --locked "${args[@]}")
-  local target
   target="$(cd "$REPO" && cargo metadata --format-version 1 --no-deps |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
-  mkdir -p "$PREFIX/bin"
+  mkdir -p "$BIN"
   for b in "${BINARIES[@]}"; do
-    install -m 0755 "$target/release/$b" "$PREFIX/bin/$b"
+    install -m 0755 "$target/release/$b" "$BIN/$b"
   done
   git -C "$REPO" rev-parse HEAD >"$PREFIX/REVISION"
-  ok "installed ${BINARIES[*]} to $PREFIX/bin at $(cat "$PREFIX/REVISION")"
+  ok "installed ${BINARIES[*]} to $BIN at $(cat "$PREFIX/REVISION")"
 }
 
 # The real Claude Code: the native binary at the pinned version.
 real_claude() {
-  local c="${CLAUDE_BIN:-$(command -v claude || true)}"
+  local c="${CLAUDE_BIN:-$(command -v claude || true)}" v
   [ -n "$c" ] || die "claude is not on PATH; set CLAUDE_BIN to Claude Code $CLAUDE_VERSION"
   c="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$c")"
-  if head -c 2 "$c" | grep -q '#!'; then
+  if [ "$(head -c 2 "$c")" = '#!' ]; then
     die "$c is a script; the harness must be Claude Code's native binary (set CLAUDE_BIN)"
   fi
-  local v
   v="$("$c" --version 2>/dev/null | head -1)"
   case "$v" in
     "$CLAUDE_VERSION"*) ;;
@@ -104,12 +183,13 @@ cmd_kerneld() {
   [ "${1:-}" = "--fake" ] && fake=1
   need mitzo-kerneld
   need mitzo-containment-gate
+  check_socket_path
+  init_root
   [ -e "$KD/kerneld.json" ] && die "$KD/kerneld.json exists; run uninstall first to start again"
-  private_dir "$ROOT"
   private_dir "$KD"
   private_dir "$SECRETS"
   mkdir -p "$LAUNCHER"
-  local harness base_url exec_roots
+  local harness base_url digest
   if [ "$fake" = 1 ]; then
     need mitzo-fake-claude
     harness="$BIN/mitzo-fake-claude"
@@ -119,13 +199,11 @@ cmd_kerneld() {
     harness="$(real_claude)"
     base_url="https://api.anthropic.com"
   fi
-  exec_roots='["/bin", "/usr/bin"]'
-  local digest
   digest="sha256:$(shasum -a 256 "$harness" | cut -d' ' -f1)"
   python3 - "$KD/kerneld.json" "$LAUNCHER" "$BIN/mitzo-containment-gate" "$harness" \
-    "$digest" "$MODEL" "$base_url" "$SERVICE" "$exec_roots" <<'PY'
+    "$digest" "$MODEL" "$base_url" "$SERVICE" <<'PY'
 import json, sys
-out, root, gate, harness, digest, model, base_url, service, exec_roots = sys.argv[1:]
+out, root, gate, harness, digest, model, base_url, service = sys.argv[1:]
 config = {
     "owner": "owner",
     "capacity": 268435456,
@@ -138,7 +216,7 @@ config = {
             "digest": digest,
             # The only model this installation's manifest lists.
             "model": model,
-            "exec_roots": json.loads(exec_roots),
+            "exec_roots": ["/bin", "/usr/bin"],
             # Read the request, write the reply: nothing else.
             "tools": ["read", "write"],
         },
@@ -150,13 +228,15 @@ with open(out, "w") as f:
     f.write("\n")
 PY
   # Caller credentials: printed once by the daemon's own command, kept only
-  # in files the owner alone can read. The secret is the second line.
+  # in files the owner alone can read. The secret is the second line; the
+  # command's own messages go to the setup log.
   local pair caller file
   for pair in "owner:gateway-owner" "owner:cli-owner" "service:$SERVICE:$SERVICE-kernel"; do
     caller="${pair%:*}"
     file="${pair##*:}"
-    "$BIN/mitzo-kerneld" credential add "$caller" --data-dir "$KD" 2>/dev/null |
-      sed -n 2p | secret_file "$SECRETS/$file"
+    "$BIN/mitzo-kerneld" credential add "$caller" --data-dir "$KD" 2>>"$LOG" |
+      sed -n 2p | secret_file "$SECRETS/$file" ||
+      die "credential add $caller failed: $(tail -3 "$LOG")"
   done
   # The feed credential is the gateway's, not the kernel's: a random value.
   python3 -c 'import secrets; print(secrets.token_hex(32))' | secret_file "$SECRETS/$SERVICE-feed"
@@ -165,7 +245,7 @@ PY
 }
 
 cmd_open() {
-  local account=""
+  local account="" sid
   while [ $# -gt 0 ]; do
     case "$1" in
       --account) account="$2"; shift 2 ;;
@@ -173,16 +253,25 @@ cmd_open() {
     esac
   done
   [ -n "$account" ] || die "open needs --account LABEL (the enrolled model account)"
+  check_root "$ROOT" 1
   [ -e "$MAINT/session" ] && die "a session is already recorded in $MAINT/session"
   private_dir "$MAINT"
   private_dir "$EXCHANGE"
-  owner self-test >/dev/null || die "the kernel's self-test did not pass (see kerneld.log)"
+  owner self-test >/dev/null || die "the kernel's self-test did not pass (see $KD/kerneld.log)"
   ok "self-test passed"
-  local sid
-  sid="$(owner open --account "$account" --model "$MODEL" --write-root "$EXCHANGE" --serve "$SERVICE")"
-  printf '%s\n' "$sid" >"$MAINT/session"
-  owner wait-open "$sid" >/dev/null
+  sid="$(owner open --account "$account" --model "$MODEL" --write-root "$EXCHANGE" --serve "$SERVICE")" ||
+    die "the open was refused"
+  # Kept until the session is open, so a dry run can close it either way.
+  printf '%s\n' "$sid" >"$MAINT/session.opening"
+  owner wait-open "$sid" >/dev/null ||
+    die "session $sid did not open (above: why). It stays stopped in the log; fix the cause and run open again."
+  mv "$MAINT/session.opening" "$MAINT/session"
   ok "session $sid open: Agent mode, write root $EXCHANGE, $SERVICE may deliver"
+}
+
+session_id() {
+  [ -s "$MAINT/session" ] || die "no session recorded; run: $0 open --account LABEL"
+  cat "$MAINT/session"
 }
 
 # postgresql@17 is keg-only: its tools are not linked onto PATH.
@@ -195,22 +284,17 @@ postgres_path() {
   fi
 }
 
-session_id() {
-  [ -s "$MAINT/session" ] || die "no session recorded; run: $0 open --account LABEL"
-  cat "$MAINT/session"
-}
-
 cmd_gateway() {
   need mitzo-gateway
-  local sid db listen
+  check_root "$ROOT" 1
+  local sid db hash pgsock
   sid="$(session_id)"
-  db="${MITZO_DATABASE:-mitzo}"
-  listen="${MITZO_GATEWAY_LISTEN:-127.0.0.1:8743}"
+  db="$(marked_database)"
   postgres_path
   pg_isready -q || die "PostgreSQL is not accepting connections: brew services start postgresql@17"
   [ -e "$GW/gateway.json" ] && die "$GW/gateway.json exists"
   private_dir "$GW"
-  if ! psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$db'" | grep -q 1; then
+  if ! psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$db'" | grep -qx 1; then
     createdb "$db"
   fi
   psql -v ON_ERROR_STOP=1 -q -d "$db" <<'SQL'
@@ -222,15 +306,13 @@ END $$;
 CREATE SCHEMA IF NOT EXISTS gateway AUTHORIZATION mitzo_gateway;
 SQL
   ok "database $db: role mitzo_gateway, schema gateway"
-  local hash
-  if [ -n "${MITZO_GATEWAY_PASSPHRASE_FILE:-}" ]; then
-    hash="$("$BIN/mitzo-gateway" passphrase <"$MITZO_GATEWAY_PASSPHRASE_FILE" 2>/dev/null)"
+  if [ -n "${DRY_PASS:-}" ]; then
+    hash="$("$BIN/mitzo-gateway" passphrase <"$DRY_PASS" 2>>"$LOG")"
   else
     hash="$("$BIN/mitzo-gateway" passphrase)"
   fi
-  local pgsock
   pgsock="$(psql -d postgres -tAc 'SHOW unix_socket_directories' | cut -d, -f1)"
-  python3 - "$GW/gateway.json" "$listen" "$KD/kernel.sock" "$SECRETS/gateway-owner" \
+  python3 - "$GW/gateway.json" "$LISTEN" "$KD/kernel.sock" "$SECRETS/gateway-owner" \
     "host=$pgsock dbname=$db user=mitzo_gateway" "$hash" "$GW/feed.sock" "$SERVICE" \
     "$SECRETS/$SERVICE-feed" "$sid" <<'PY'
 import json, os, sys
@@ -252,11 +334,12 @@ with os.fdopen(fd, "w") as f:
     json.dump(config, f, indent=2)
     f.write("\n")
 PY
-  ok "gateway.json: listen $listen, service feed for session $sid"
+  ok "gateway.json: listen $LISTEN, service feed for session $sid"
 }
 
 cmd_maintenance() {
   need mitzo-maintenance
+  check_root "$ROOT" 1
   local sid
   sid="$(session_id)"
   private_dir "$MAINT/state"
@@ -285,26 +368,29 @@ PY
   ok "maintenance client config $MAINT/maintenance.json (session $sid, model $MODEL)"
 }
 
-# Checks that prove the path up to the first turn and send nothing.
+# Checks that prove the path up to the first turn and send nothing. Each
+# failure stops the script with its stage.
 cmd_check() {
-  local sid
+  check_root "$ROOT" 1
+  local sid err rc=0
   sid="$(session_id)"
-  owner self-test >/dev/null && ok "kernel self-test passed"
-  owner status "$sid" && ok "owner reads session $sid"
-  python3 "$HERE/kernel_owner.py" --socket "$KD/kernel.sock" \
-    --credential-file "$SECRETS/$SERVICE-kernel" --caller "service:$SERVICE" whoami >/dev/null &&
-    ok "service:$SERVICE authenticates at the kernel"
-  python3 "$HERE/kernel_owner.py" --socket "$GW/feed.sock" \
-    --credential-file "$SECRETS/$SERVICE-feed" --caller "service:$SERVICE" whoami >/dev/null &&
-    ok "service:$SERVICE authenticates at the gateway's feed"
+  owner self-test >/dev/null || die "check: the kernel's self-test did not pass"
+  ok "kernel self-test passed"
+  owner status "$sid" || die "check: the owner cannot read session $sid"
+  ok "owner reads session $sid"
+  service_whoami "$KD/kernel.sock" "$SECRETS/$SERVICE-kernel" ||
+    die "check: service:$SERVICE is refused at the kernel"
+  ok "service:$SERVICE authenticates at the kernel"
+  service_whoami "$GW/feed.sock" "$SECRETS/$SERVICE-feed" ||
+    die "check: service:$SERVICE is refused at the gateway's feed"
+  ok "service:$SERVICE authenticates at the gateway's feed"
   # A step that names another model is refused after the configuration is
   # loaded and before anything is sent: exit 2, code model_mismatch.
-  local err rc=0
   err="$("$BIN/mitzo-maintenance" step --config "$MAINT/maintenance.json" \
     --model not-the-session-model </dev/null 2>&1 >/dev/null)" || rc=$?
   case "$rc:$err" in
     2:*model_mismatch*) ok "maintenance client configuration loads (nothing sent)" ;;
-    *) die "maintenance client: exit $rc: $err" ;;
+    *) die "check: maintenance client: exit $rc: $err" ;;
   esac
 }
 
@@ -332,23 +418,26 @@ PY
 }
 
 cmd_plists() {
-  local out="$ROOT/launchd"
+  check_root "$ROOT" 1
+  local out="$ROOT/launchd" l
   mkdir -p "$out"
   plist dev.mitzo.kerneld "$out/dev.mitzo.kerneld.plist" "$KD/kerneld.log" \
     "$BIN/mitzo-kerneld" serve --data-dir "$KD"
   plist dev.mitzo.gateway "$out/dev.mitzo.gateway.plist" "$GW/gateway.log" \
     "$BIN/mitzo-gateway" serve --config "$GW/gateway.json"
-  plutil -lint "$out"/*.plist
+  plutil -lint "$out/dev.mitzo.kerneld.plist" "$out/dev.mitzo.gateway.plist" ||
+    die "plists: the launchd definitions do not lint"
   ok "launchd definitions in $out (not loaded). To load them yourself:"
   for l in kerneld gateway; do
     say "  launchctl bootstrap gui/$(id -u) $out/dev.mitzo.$l.plist"
   done
 }
 
-SHADOW_BRANCH="memory/shadow-run"
+# shell-quoted `export NAME=value`.
+export_line() { printf 'export %s=%q\n' "$1" "$2"; }
 
 cmd_mgmt() {
-  local src="" state="" repo=""
+  local src="" state="" repo="" d f sid
   while [ $# -gt 0 ]; do
     case "$1" in
       --source-root) src="$2"; shift 2 ;;
@@ -363,8 +452,9 @@ cmd_mgmt() {
     die "--git-repo (default: --source-root) must be a Git checkout of the job's repository"
   [ -d "$state" ] || die "--state-dir must be the job's existing state directory"
   if git -C "$repo" show-ref --verify --quiet "refs/heads/$SHADOW_BRANCH"; then
-    die "branch $SHADOW_BRANCH exists in $repo; run uninstall first"
+    die "branch $SHADOW_BRANCH exists in $repo (an earlier shadow run's): git -C $repo branch -D $SHADOW_BRANCH"
   fi
+  init_root
   local dst="$ROOT/mgmt"
   [ -e "$dst" ] && die "$dst exists"
   private_dir "$dst"
@@ -383,69 +473,65 @@ cmd_mgmt() {
   # A scratch worktree on a local branch the job accepts (memory/...). It is
   # never pushed: the job publishes only when given --repository.
   git -C "$repo" worktree add -q -b "$SHADOW_BRANCH" "$dst/worktree" HEAD
+  printf 'git_repo=%s\n' "$(cd "$repo" && pwd -P)" >>"$ROOT/$MARKER"
   ok "scratch worktree $dst/worktree on local branch $SHADOW_BRANCH at $(git -C "$dst/worktree" rev-parse --short HEAD)"
-  local sid
   sid="$(cat "$MAINT/session" 2>/dev/null || echo '?')"
   {
-    say "export MGMT_MEMORY_BACKEND=kernel"
-    say "export MGMT_MEMORY_KERNEL_CLIENT=$BIN/mitzo-maintenance"
-    say "export MGMT_MEMORY_KERNEL_CONFIG=$MAINT/maintenance.json"
-    say "export MGMT_MEMORY_MODEL=$MODEL"
-    say "export MGMT_MEMORY_STATE_DIR=$dst/state"
-    say "export MGMT_MEMORY_WORKTREE=$dst/worktree"
-    say "export MGMT_MEMORY_SOURCE_ROOT=$src"
+    export_line MGMT_MEMORY_BACKEND kernel
+    export_line MGMT_MEMORY_KERNEL_CLIENT "$BIN/mitzo-maintenance"
+    export_line MGMT_MEMORY_KERNEL_CONFIG "$MAINT/maintenance.json"
+    export_line MGMT_MEMORY_MODEL "$MODEL"
+    export_line MGMT_MEMORY_STATE_DIR "$dst/state"
+    export_line MGMT_MEMORY_WORKTREE "$dst/worktree"
+    export_line MGMT_MEMORY_SOURCE_ROOT "$src"
     say "# session $sid. Set MGMT_MEMORY_ACCOUNT to the enrolled account's label."
   } >"$dst/shadow.env"
   ok "environment for the shadow run in $dst/shadow.env"
 }
 
-# Every step, with the fake harness, in its own root and database; then the
-# whole of it is torn down. The fake makes no model request; the relay's
-# upstream is a closed local port.
+# Every step, with the fake harness, in the shadow root `dry` and its own
+# database; then the root goes to the Trash. The fake makes no model request;
+# the relay's upstream is a closed local port. A failed dry run keeps its
+# root, logs included.
 DRY_KEEP=0
 DRY_PASS=""
 DRY_KPID=""
 DRY_GPID=""
+DRY_PASSED=0
 
 # Runs at exit, after cmd_dry_run's own variables are gone: globals only.
 dry_cleanup() {
-  local rc=$? s
+  local rc=$? s=""
   set +e
-  s="$(cat "$MAINT/session" 2>/dev/null)"
+  [ "$DRY_PASSED" = 1 ] || rc=1
+  s="$(cat "$MAINT/session" "$MAINT/session.opening" 2>/dev/null | head -1)"
   if [ -n "$s" ] && [ -n "$DRY_KPID" ]; then
     if owner close "$s" >/dev/null; then ok "session $s closed"; else say "FAIL closing session $s"; rc=1; fi
   fi
   [ -n "$DRY_GPID" ] && kill "$DRY_GPID" 2>/dev/null && wait "$DRY_GPID" 2>/dev/null
   [ -n "$DRY_KPID" ] && kill "$DRY_KPID" 2>/dev/null && wait "$DRY_KPID" 2>/dev/null
-  [ -n "$DRY_PASS" ] && rm -f "$DRY_PASS"
-  if pgrep -f "$BIN/mitzo-fake-claude" >/dev/null; then
+  if pgrep -f "$BIN/mitzo-fake-claude" >/dev/null 2>&1; then
     say "FAIL harness processes left: $(pgrep -f "$BIN/mitzo-fake-claude" | tr '\n' ' ')"
     rc=1
   fi
-  if [ "$DRY_KEEP" = 0 ]; then
-    if cmd_uninstall --drop-database >/dev/null; then
-      ok "dry run removed ($ROOT, database $MITZO_DATABASE)"
-    else
-      say "FAIL removing the dry run; see: $0 uninstall --root $ROOT --drop-database"
-      rc=1
-    fi
+  if [ "$rc" != 0 ] || [ "$DRY_KEEP" = 1 ]; then
+    say "kept $ROOT for inspection (logs: $LOG, $KD/kerneld.log, $GW/gateway.log)"
+    say "to tidy up later: $0 uninstall --name $NAME"
   else
-    say "kept $ROOT (remove with: $0 uninstall --root $ROOT --drop-database)"
+    (cmd_uninstall) || { say "FAIL moving the dry run to the Trash"; rc=1; }
   fi
   exit "$rc"
 }
 
 cmd_dry_run() {
   [ "${1:-}" = "--keep" ] && DRY_KEEP=1
-  [ -e "$ROOT" ] && die "$ROOT exists; remove it or choose another --root"
-  export MITZO_DATABASE="${MITZO_DATABASE:-mitzo_shadow_dry}"
-  export MITZO_GATEWAY_LISTEN="${MITZO_GATEWAY_LISTEN:-127.0.0.1:8744}"
+  [ -e "$ROOT" ] && die "$ROOT exists; tidy it up first: $0 uninstall --name $NAME"
   trap dry_cleanup EXIT
-  DRY_PASS="$(mktemp)"
-  python3 -c 'import secrets; print(secrets.token_urlsafe(24))' >"$DRY_PASS"
-  export MITZO_GATEWAY_PASSPHRASE_FILE="$DRY_PASS"
 
   cmd_kerneld --fake
+  # A throwaway passphrase for the dry run's gateway, kept with its secrets.
+  DRY_PASS="$SECRETS/dry-run-passphrase"
+  python3 -c 'import secrets; print(secrets.token_urlsafe(24))' | secret_file "$DRY_PASS"
   # A placeholder for the model account: not a credential, never sent.
   printf 'dry-run-placeholder-not-a-credential\n' |
     "$BIN/mitzo-kerneld" account enrol dry-run --kind anthropic-api-key --data-dir "$KD"
@@ -460,70 +546,68 @@ cmd_dry_run() {
   DRY_GPID=$!
   wait_socket "$GW/feed.sock" "$DRY_GPID" "$GW/gateway.log"
   cmd_check
-  cmd_plists >/dev/null && ok "launchd definitions generate and lint"
+  cmd_plists >/dev/null
+  ok "launchd definitions generate and lint"
+  DRY_PASSED=1
   ok "DRY RUN PASSED: everything up to the first turn"
 }
 
 wait_socket() {
   local sock="$1" pid="$2" log="$3" i
   for i in $(seq 1 300); do
-    python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])' \
-      "$sock" 2>/dev/null && return 0
+    if python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])' \
+      "$sock" 2>/dev/null; then
+      return 0
+    fi
     kill -0 "$pid" 2>/dev/null || die "the process for $sock exited: $(tail -5 "$log")"
     sleep 0.2
   done
   die "nothing listening on $sock after 60s: $(tail -5 "$log")"
 }
 
+# Moves the shadow root to the Trash, recoverable, and prints what is left
+# for the owner: the database drop and the Git branch. Nothing is deleted.
 cmd_uninstall() {
-  local prefix=0 drop=0
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --prefix) prefix=1; shift ;;
-      --drop-database) drop=1; shift ;;
-      *) die "uninstall: unknown argument $1" ;;
+  check_root "$ROOT" 1
+  local db l out repo trash
+  db="$(marked_database)"
+  for l in kerneld gateway; do
+    out="$(launchctl print "gui/$(id -u)/dev.mitzo.$l" 2>/dev/null || true)"
+    case "$out" in
+      *"$ROOT/"*) die "dev.mitzo.$l is loaded from $ROOT; first run: launchctl bootout gui/$(id -u)/dev.mitzo.$l" ;;
     esac
   done
-  local l
-  for l in kerneld gateway; do
-    if launchctl print "gui/$(id -u)/dev.mitzo.$l" >/dev/null 2>&1 &&
-      launchctl print "gui/$(id -u)/dev.mitzo.$l" | grep -q "$ROOT/"; then
-      die "dev.mitzo.$l is loaded from $ROOT; first run: launchctl bootout gui/$(id -u)/dev.mitzo.$l"
-    fi
-  done
-  if [ -e "$ROOT/mgmt/worktree" ]; then
-    local common
-    common="$(git -C "$ROOT/mgmt/worktree" rev-parse --path-format=absolute --git-common-dir)"
-    git --git-dir "$common" worktree remove --force "$ROOT/mgmt/worktree"
-    git --git-dir "$common" branch -q -D "$SHADOW_BRANCH"
-    ok "removed the scratch worktree and local branch $SHADOW_BRANCH"
+  repo="$(sed -n 's/^git_repo=//p' "$ROOT/$MARKER")"
+  [ -d "$HOME/.Trash" ] || die "$HOME/.Trash does not exist"
+  trash="$HOME/.Trash/mitzo-shadow-$NAME-$(date +%Y%m%d-%H%M%S)"
+  [ -e "$trash" ] && die "$trash exists; try again in a second"
+  mv "$ROOT" "$trash"
+  ok "moved $ROOT to $trash"
+  if [ -n "$repo" ]; then
+    # The worktree went with the root; this drops Git's note of it.
+    git -C "$repo" worktree prune
+    say "the scratch branch is kept; to delete it: git -C $repo branch -D $SHADOW_BRANCH"
   fi
-  if [ "$drop" = 1 ]; then
-    postgres_path
-    dropdb --if-exists "${MITZO_DATABASE:-mitzo}"
-    ok "dropped database ${MITZO_DATABASE:-mitzo} (the role mitzo_gateway is kept)"
-  fi
-  rm -rf "$ROOT"
-  ok "removed $ROOT"
-  if [ "$prefix" = 1 ]; then
-    rm -rf "$PREFIX"
-    ok "removed $PREFIX"
-  fi
+  say "the database is kept; to drop it: dropdb $db"
+  say "the binaries are kept; they are in $BIN"
 }
 
 main() {
-  [ $# -ge 1 ] || die "usage: $0 SUBCOMMAND [--root DIR] [ARGS] (see the header)"
-  local sub="$1"
+  [ $# -ge 1 ] || die "usage: $0 SUBCOMMAND [--name NAME] [ARGS] (see the header)"
+  local sub="$1" name="" rest=()
   shift
-  local rest=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      --root) ROOT="$2"; shift 2 ;;
+      --name) name="$2"; shift 2 ;;
+      --root) die "--root is gone: the shadow root is $PARENT/NAME (--name NAME)" ;;
       *) rest+=("$1"); shift ;;
     esac
   done
-  case "$ROOT" in /*) ;; *) die "--root must be absolute" ;; esac
-  paths
+  refuse_overrides
+  if [ -z "$name" ]; then
+    if [ "$sub" = dry-run ]; then name=dry; else name=live; fi
+  fi
+  select_name "$name"
   case "$sub" in
     install) cmd_install ;;
     kerneld) cmd_kerneld ${rest[@]+"${rest[@]}"} ;;
@@ -534,9 +618,12 @@ main() {
     plists) cmd_plists ;;
     mgmt) cmd_mgmt ${rest[@]+"${rest[@]}"} ;;
     dry-run) cmd_dry_run ${rest[@]+"${rest[@]}"} ;;
-    uninstall) cmd_uninstall ${rest[@]+"${rest[@]}"} ;;
+    uninstall) cmd_uninstall ;;
     *) die "unknown subcommand $sub" ;;
   esac
 }
 
-main "$@"
+# Sourced by the tests for its functions; run as a command otherwise.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi
