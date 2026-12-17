@@ -266,7 +266,6 @@ fn the_binary_keeps_its_record_and_answers_once_across_a_kill() {
     assert_eq!(caps, 1, "{:?}", types(&all));
 }
 
-/// `account enrol` with `input` on standard input.
 /// Revision 21, section 3.5, through the shipped binary: a name the owner
 /// grants in `serves` must be configured, and `kerneld.json`'s `services`
 /// configures it. Without it the open is refused `invalid` at step 2; with
@@ -344,6 +343,7 @@ fn kerneld_json_services_configures_the_names_an_open_may_grant() {
     );
 }
 
+/// `account enrol` with `input` on standard input.
 fn enrol(dir: &Path, label: &str, input: &[u8]) -> std::process::Output {
     let mut child = Process::new(BIN)
         .args(["account", "enrol", label, "--kind", "anthropic-api-key"])
