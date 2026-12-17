@@ -11,7 +11,7 @@ import { create } from 'zustand';
 import { openEventStream, type EventSourceFactory, type KernelEvent } from '../events';
 import { createGateway, type Gateway, type Refusal } from '../gateway';
 import { useSession } from '../store';
-import { applyEvents, EMPTY_CHATS, wouldSteer, type Chats } from './model';
+import { applyEvents, EMPTY_CHATS, wouldSteer, type ChatSession, type Chats } from './model';
 
 /** The stream as the screens show it. */
 export type StreamState =
@@ -148,6 +148,21 @@ export function askAgainPrompt(tool: string): string {
     `Your request to use ${tool} was denied because its approval expired before I answered. ` +
     'If it is still needed, ask for it again.'
   );
+}
+
+/**
+ * Whether the log already holds this device's or another's "Ask again" for an
+ * expired operation: an owner's input with the standard prompt after the
+ * operation. So the offer is once per operation across reloads and devices,
+ * not only in this page's memory.
+ */
+export function wasAskedAgain(chat: ChatSession, op: string, tool: string): boolean {
+  const at = chat.opRows[op];
+  if (at === undefined) return false;
+  const prompt = askAgainPrompt(tool);
+  return chat.items
+    .slice(at + 1)
+    .some((i) => i.kind === 'input' && i.origin === 'owner' && i.text === prompt);
 }
 
 export function createChatStore(deps: ChatDeps = {}) {
@@ -392,7 +407,16 @@ export function createChatStore(deps: ChatDeps = {}) {
       async retry(key) {
         const a = get().actions[key];
         if (a?.state !== 'uncertain') return false;
-        return dispatch(key, a.envelope);
+        const ok = await dispatch(key, a.envelope);
+        // A once-only action admitted on its retry is done, as if admitted
+        // the first time: it is offered no more.
+        if (ok && key.startsWith('ask:')) {
+          set((st) => ({ askedAgain: { ...st.askedAgain, [key]: true } }));
+        }
+        if (ok && key.startsWith('steer:')) {
+          set((st) => ({ resentSteers: { ...st.resentSteers, [key]: true } }));
+        }
+        return ok;
       },
 
       async cancel(session) {
@@ -429,8 +453,14 @@ export function createChatStore(deps: ChatDeps = {}) {
 
       async askAgain(session, op, tool) {
         const key = actionKey.ask(session, op);
-        if (get().askedAgain[key]) return false;
-        const v = get().sessions[session]?.view;
+        const chat = get().sessions[session];
+        if (get().askedAgain[key] || (chat && wasAskedAgain(chat, op, tool))) return false;
+        // After a lost answer the same command goes again, with the same ID,
+        // so it cannot submit two turns.
+        const prior = get().actions[key];
+        if (prior?.state === 'sending') return false;
+        if (prior?.state === 'uncertain') return get().retry(key);
+        const v = chat?.view;
         if (!v) {
           setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
           return false;

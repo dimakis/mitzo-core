@@ -3,7 +3,7 @@
 // identity, so a new event renders only its own row (FE-05).
 
 import { memo, useId, useLayoutEffect, useRef, useState } from 'react';
-import { actionKey, useChat } from '../../data/chat/store';
+import { actionKey, useChat, wasAskedAgain } from '../../data/chat/store';
 import {
   noticeText,
   opStatusText,
@@ -252,15 +252,23 @@ function OpRow({ session, item }: { session: string; item: Item<'op'> }) {
 export function AskAgain({ session, op, tool }: { session: string; op: string; tool: string }) {
   const key = actionKey.ask(session, op);
   const askAgain = useChat((s) => s.askAgain);
-  const asked = useChat((s) => s.askedAgain[key] === true);
-  const sending = useChat((s) => s.actions[key]?.state === 'sending');
+  // Asked here, or found in the log (another device, or before a reload).
+  const asked = useChat((s) => {
+    const chat = s.sessions[session];
+    return s.askedAgain[key] === true || (chat !== undefined && wasAskedAgain(chat, op, tool));
+  });
+  // While an answer is lost, only "Send again" (the same command) is offered.
+  const busy = useChat((s) => {
+    const state = s.actions[key]?.state;
+    return state === 'sending' || state === 'uncertain';
+  });
   return (
     <div className="chat-command-meta" role="status" data-tone={asked ? undefined : 'warning'}>
       <span>
         Expired, not answered.{asked && ' Asked the agent again.'}
       </span>
       {!asked && (
-        <button type="button" disabled={sending} onClick={() => void askAgain(session, op, tool)}>
+        <button type="button" disabled={busy} onClick={() => void askAgain(session, op, tool)}>
           Ask again
         </button>
       )}

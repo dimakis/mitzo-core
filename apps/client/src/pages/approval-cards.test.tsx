@@ -7,6 +7,7 @@ import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { expiry } from '../components/chat/ApprovalCard';
 import { EMPTY_CHATS } from '../data/chat/model';
 import { askAgainPrompt, useChat } from '../data/chat/store';
 import {
@@ -175,6 +176,48 @@ describe('the approval card', () => {
     await stream(s.ev('op.denied', { op: 'g1.1', reason: 'expired' }));
     expect(card()).toBeNull();
     expect(await screen.findByText(/Too late: the kernel refused the answer as stale/)).toBeVisible();
+  });
+
+  it('Ask again after a lost answer sends the same command, once, and is then done', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = script();
+    await open('/chats/1', waitingSession(s));
+    await stream(s.ev('op.denied', { op: 'g1.1', reason: 'expired' }));
+    answer = () => json(503, { gateway: { code: 'outcome_unknown' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    // Lost: Ask again cannot send a second, different command.
+    expect(await screen.findByRole('button', { name: 'Send again' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Ask again' })).toBeDisabled();
+    answer = admitted;
+    await userEvent.click(screen.getByRole('button', { name: 'Send again' }));
+    await vi.waitFor(() => expect(commands).toHaveLength(2));
+    expect(commands[1]).toEqual(commands[0]);
+    expect(await screen.findByText(/Asked the agent again\./)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
+  });
+
+  it('an Ask again already in the log is not offered again, after a reload or on another device', async () => {
+    const s = script();
+    await open('/chats/1', [
+      ...waitingSession(s),
+      s.ev('op.denied', { op: 'g1.1', reason: 'expired' }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'completed' }),
+      s.ev('turn.started', prompt('3'.repeat(32), askAgainPrompt('Bash'))),
+    ]);
+    expect(await screen.findByText(/Asked the agent again\./)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
+  });
+
+  it('the expiry shows its day when it is not today', () => {
+    const now = new Date(2026, 11, 17, 14, 5);
+    const today = new Date(2026, 11, 17, 18, 0);
+    const tomorrow = new Date(2026, 11, 18, 14, 5);
+    const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    const day = (d: Date) =>
+      d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+    expect(expiry(today.getTime(), now)).toBe(`Expires ${time(today)}`);
+    expect(expiry(tomorrow.getTime(), now)).toBe(`Expires ${day(tomorrow)}, ${time(tomorrow)}`);
   });
 
   it('an expired approval stays in the chat with "Ask again", which submits one standard turn', async () => {
