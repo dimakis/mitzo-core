@@ -24,12 +24,15 @@ let commands: { command: Record<string, unknown> }[];
 let reads: string[];
 let list: NeedsYouView;
 let readsFail: boolean;
+/** While set, reads of the list wait for it. */
+let holdReads: Promise<void> | null;
 
 beforeEach(() => {
   commands = [];
   reads = [];
   list = viewOf([]);
   readsFail = false;
+  holdReads = null;
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -44,6 +47,7 @@ beforeEach(() => {
       if (url.startsWith('/api/needs-you')) {
         reads.push(url);
         if (readsFail) return json(503, { gateway: { code: 'kernel_unreachable' } });
+        if (holdReads) await holdReads;
         return json(200, { needs_you: list });
       }
       if (url === '/api/command') {
@@ -180,6 +184,44 @@ describe('the needs-you tab', () => {
     expect(row).toHaveAttribute('id', 'approval_waiting:1:g1.1');
     expect(reads.length).toBeGreaterThan(before);
     expect(screen.queryByText(/no longer needs you/)).toBeNull();
+  });
+
+  it('opening a second item never shows the first item’s check as its own', async () => {
+    list = viewOf([approvalItem(), storageItem()]);
+    await open(`/needs-you?item=${encodeURIComponent('approval_waiting:1:g1.1')}`, []);
+    await screen.findByRole('listitem', { current: true });
+    // Every change to the page from here on is watched, so that even one
+    // render of the false message is seen.
+    let shown = false;
+    // Each record's own nodes are read, not the page as it is when the
+    // observer runs: a message added and removed again before then counts.
+    const watch = new MutationObserver((records) => {
+      for (const r of records) {
+        const nodes = r.type === 'characterData' ? [r.target] : [...r.addedNodes];
+        if (nodes.some((n) => n.textContent?.includes('no longer needs you'))) shown = true;
+      }
+    });
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    let release: () => void = () => {};
+    holdReads = new Promise((r) => (release = r));
+    // Another notification is tapped, for an item the held list lacks.
+    await act(async () => {
+      window.history.pushState({}, '', `/needs-you?item=${encodeURIComponent('approval_waiting:2:g1.5')}`);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(screen.getByText('Checking that item…')).toBeVisible();
+    watch.disconnect();
+    // Not once, before its own read answered.
+    expect(shown).toBe(false);
+    await act(async () => {
+      release();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    // Its own read has answered now, and it is not in the list.
+    expect(
+      await screen.findByText('That item no longer needs you: it was answered or resolved.'),
+    ).toBeVisible();
   });
 
   it('while the list cannot be read, an item not in it is not called gone', async () => {

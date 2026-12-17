@@ -206,14 +206,20 @@ export function NeedsYou() {
   // again, and only that read, or a later one, can say the item has gone.
   const refresh = useNeedsYou((s) => s.refresh);
   const readSeq = useNeedsYou((s) => s.readSeq);
-  const [checkedFrom, setCheckedFrom] = useState<number | null>(null);
+  // The read that can answer for the opened item, tied to that item: a read
+  // made for one item never answers for the next one opened.
+  const [checkedFrom, setCheckedFrom] = useState<{ item: string; from: number } | null>(null);
   useEffect(() => {
     if (opened === null) return;
-    setCheckedFrom(useNeedsYou.getState().nextReadSeq());
+    setCheckedFrom({ item: opened, from: useNeedsYou.getState().nextReadSeq() });
     void refresh(useChat.getState().cursor);
   }, [opened, refresh]);
   const listed = opened !== null && items.some((i) => i.id === opened);
-  const checked = checkedFrom !== null && readSeq >= checkedFrom && !failure;
+  const checked =
+    checkedFrom !== null &&
+    checkedFrom.item === opened &&
+    readSeq >= checkedFrom.from &&
+    !failure;
   const openedGone = opened !== null && !listed && checked;
   const openedChecking = opened !== null && !listed && !checked;
   // Times are as of this render; nothing ticks (FE-12).
