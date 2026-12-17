@@ -126,6 +126,15 @@ fn a_withdrawal_is_a_background_push_and_the_count_its_own() {
         serde_json::from_str::<Value>(&r[1].body).unwrap(),
         json!({"aps": {"badge": 0}})
     );
+    // The count alone: one push, nothing but the badge.
+    let r = requests(&Job::Badge(4), DEV_A);
+    assert_eq!(r.len(), 1);
+    assert_eq!((r[0].push_type, r[0].priority), ("alert", 10));
+    assert_eq!(r[0].collapse_id.as_deref(), Some("needs-you-count"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&r[0].body).unwrap(),
+        json!({"aps": {"badge": 4}})
+    );
 }
 
 #[test]

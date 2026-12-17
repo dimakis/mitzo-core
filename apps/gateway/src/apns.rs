@@ -265,17 +265,25 @@ pub fn requests(job: &Job, device: &str) -> Vec<Request> {
                 body: json!({"aps": {"content-available": 1}, "withdraw": key}).to_string(),
             }];
             if let Some(b) = badge {
-                out.push(Request {
-                    device: device.to_owned(),
-                    push_type: "alert",
-                    priority: 10,
-                    collapse_id: None,
-                    kept_s: WITHDRAW_KEPT_S,
-                    body: json!({"aps": {"badge": b}}).to_string(),
-                });
+                out.push(badge_request(device, *b));
             }
             out
         }
+        Job::Badge(count) => vec![badge_request(device, *count)],
+    }
+}
+
+/// A push that only sets the icon's count. APNs takes a badge only on an
+/// alert push; with no alert and no sound, the phone shows nothing else.
+fn badge_request(device: &str, count: u32) -> Request {
+    Request {
+        device: device.to_owned(),
+        push_type: "alert",
+        priority: 10,
+        // The newest count replaces any count still waiting.
+        collapse_id: Some("needs-you-count".into()),
+        kept_s: WITHDRAW_KEPT_S,
+        body: json!({"aps": {"badge": count}}).to_string(),
     }
 }
 
@@ -540,6 +548,8 @@ pub enum Job {
     Notify(Notice),
     /// [`Push::withdraw`].
     Withdraw(String, Option<u32>),
+    /// [`Push::badge`].
+    Badge(u32),
 }
 
 /// What one job did, for the owner's `push-test` and for tests.
@@ -755,6 +765,9 @@ impl Push for ApnsPush {
     }
     fn withdraw(&self, key: &str, badge: Option<u32>) {
         self.enqueue(Job::Withdraw(key.to_owned(), badge));
+    }
+    fn badge(&self, count: u32) {
+        self.enqueue(Job::Badge(count));
     }
 }
 
