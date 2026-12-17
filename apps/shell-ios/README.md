@@ -7,10 +7,10 @@ under its own bundle ID, so no notification crosses between them.
 
 | What | How |
 |---|---|
-| Notifications | Registers for push and posts the device token to the gateway (`POST /api/push/device`) as the signed-in page, whenever the login cookie appears or changes. The gateway sends through APNs (`apps/gateway`, the `apns` module) |
-| Withdrawal | A background push `{"withdraw": key}` removes the shown notification for that key |
-| Tap | Opens the notification's `path`, a route of the client on the gateway's own origin; anything else is refused |
-| Links to other sites | Open in Safari |
+| Notifications | Registers for push and posts the device token to the gateway (`POST /api/push/device`) as the signed-in page, once per login: when the login cookie appears, at each page load, when the app comes to the front and every 15 seconds while it is in front. The gateway sends through APNs (`apps/gateway`, the `apns` module) |
+| Withdrawal | A background push `{"withdraw": key}` removes the shown notification for that key. **Best effort:** iOS may delay or drop background pushes, and delivers none to an app the owner has force-quit, so an answered item's notification can stay on the lock screen; the Needs-you list in the app is always current |
+| Tap | Opens the notification's `path`, a route of the client on the gateway's own origin (scheme, host and port); anything else is refused (`Sources/Route.swift`, tested by `Tests/RouteTests.swift`) |
+| Links to other sites | A page navigation off the gateway's origin opens in Safari |
 
 It holds no credential: the login is the client's `HttpOnly` cookie, and a
 notification carries the item's kind and its chat's name, no content.
@@ -23,12 +23,34 @@ never committed.
 
 Not yet: biometric unlock, and an app icon of its own.
 
+## Checking it without Xcode's GUI
+
+CI does not build iOS. On a Mac with Xcode, from this directory, the app
+compiles and links for the simulator, and the route tests run on the Mac:
+
+```
+swiftc -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  -target arm64-apple-ios17.0-simulator -swift-version 5 -parse-as-library \
+  -emit-executable -o /tmp/MitzoCore Sources/Shell.swift Sources/Route.swift
+swiftc -D ROUTE_TESTS_MAIN Sources/Route.swift Tests/RouteTests.swift \
+  -o /tmp/route-tests && /tmp/route-tests        # all 13 passed
+```
+
+In Xcode, the `MitzoCoreTests` target runs the same route tests.
+
 ## Installing it (the owner's steps)
 
-This assumes the application is installed on the Mac and reachable from the
-phone ([`docs/install.md`](../../docs/install.md) once it has merged; the
-gateway at `https://<mac>.<tailnet>.ts.net:8643`, its CA trusted on the
-phone). The signing key is handled by you alone: no agent reads it.
+This depends on pull requests that may not have merged yet; check before
+starting:
+
+- **The installation** (#110): `docs/install.md` and
+  `scripts/app-install/app-install.sh`, which put the gateway at
+  `https://<mac>.<tailnet>.ts.net:8643` with its CA trusted on the phone.
+- **The gateway's push** (#119, after #112): the `push` section,
+  `/api/push/device` and `mitzo-gateway push-test`. The log line and the
+  `push-test` output quoted below are that pull request's.
+
+The signing key is handled by you alone: no agent reads it.
 
 1. **App ID.** In the Apple developer site, Certificates, Identifiers &
    Profiles > Identifiers > +: an App ID for the shell (for example

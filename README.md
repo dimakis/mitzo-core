@@ -92,6 +92,8 @@ apps/                 the application on the kernel; it may depend on crates/,
   maintenance/        a scheduled job's model step as one turn in a session
                       the owner opened: request file in, reply file out,
                       delivered by a named service, once across restarts
+  shell-ios/          the thin iOS shell around the served client, for
+                      notifications; Swift, built in Xcode, not by CI
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenario runner, scenarios, reference model,

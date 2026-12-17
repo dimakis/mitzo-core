@@ -30,16 +30,6 @@ let gatewayURL: URL = {
     return url
 }()
 
-/// A client route from a notification, or nil if it is not one: a path on
-/// the gateway's own origin, never another site.
-func clientRoute(_ path: String) -> URL? {
-    guard path.hasPrefix("/"), !path.hasPrefix("//"),
-          let url = URL(string: path, relativeTo: gatewayURL)?.absoluteURL,
-          url.scheme == gatewayURL.scheme, url.host == gatewayURL.host, url.port == gatewayURL.port
-    else { return nil }
-    return url
-}
-
 @main
 struct MitzoCoreApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
@@ -58,6 +48,8 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKHTTPCooki
     let webView: WKWebView
     private var deviceToken: String?
     private var registeredFor: String?
+    private var registering = false
+    private var recheck: Timer?
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -68,11 +60,41 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKHTTPCooki
         webView.allowsBackForwardNavigationGestures = true
         config.websiteDataStore.httpCookieStore.add(self)
         webView.load(URLRequest(url: gatewayURL))
+        // Sign-in is a request, not a navigation, and the cookie observer is
+        // not always told of a cookie a response sets. So the shell also
+        // looks again whenever it comes to the front, and every 15 seconds
+        // while it is in front; each look reads cookies only, and posts
+        // only when the login is one it has not registered with.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.startRechecking()
+                await self?.registerIfSignedIn()
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.stopRechecking() }
+        }
+    }
+
+    private func startRechecking() {
+        recheck?.invalidate()
+        recheck = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.registerIfSignedIn() }
+        }
+    }
+
+    private func stopRechecking() {
+        recheck?.invalidate()
+        recheck = nil
     }
 
     /// Opens a client route from a tapped notification.
     func open(path: String) {
-        guard let url = clientRoute(path) else {
+        guard let url = clientRoute(path, gateway: gatewayURL) else {
             log.error("notification path refused: not a route of the gateway")
             return
         }
@@ -94,7 +116,11 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKHTTPCooki
     /// not been registered with. The request is the page's own, so it
     /// carries the login cookie and passes the gateway's origin check.
     private func registerIfSignedIn() async {
-        guard let token = deviceToken else { return }
+        // One look at a time: the observer, a page load and the timer can
+        // all ask at once during a sign-in.
+        guard let token = deviceToken, !registering else { return }
+        registering = true
+        defer { registering = false }
         let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
         guard let login = cookies.first(where: {
             $0.name == "mitzo_login" && $0.domain == gatewayURL.host && !$0.value.isEmpty
@@ -130,13 +156,19 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKHTTPCooki
         Task { await registerIfSignedIn() }
     }
 
-    /// Links to other sites open in Safari, not in the shell.
+    /// A page navigation off the gateway's origin (scheme, host and port)
+    /// opens in Safari, not in the shell. Frames within the page are the
+    /// client's content security policy's business.
     func webView(
         _ webView: WKWebView,
         decidePolicyFor action: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        guard let url = action.request.url, url.host != nil, url.host != gatewayURL.host else {
+        let isPage = action.targetFrame?.isMainFrame ?? true
+        guard isPage, let url = action.request.url,
+              url.scheme == "https" || url.scheme == "http",
+              !sameOrigin(url, gatewayURL)
+        else {
             decisionHandler(.allow)
             return
         }

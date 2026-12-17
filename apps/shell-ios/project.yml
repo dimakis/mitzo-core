@@ -39,3 +39,26 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         GENERATE_INFOPLIST_FILE: NO
+  # The origin rule a tapped notification passes, as unit tests. They also
+  # run on a Mac without a simulator (Tests/RouteTests.swift says how).
+  MitzoCoreTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+      - path: Sources/Route.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(MITZO_BUNDLE_ID).tests
+        DEVELOPMENT_TEAM: $(MITZO_TEAM_ID)
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+schemes:
+  MitzoCore:
+    build:
+      targets:
+        MitzoCore: all
+        MitzoCoreTests: [test]
+    test:
+      targets:
+        - MitzoCoreTests
