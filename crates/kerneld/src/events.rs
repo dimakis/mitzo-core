@@ -280,14 +280,60 @@ impl Mapper {
         step: &Step,
     ) -> Result<Vec<LoggedEvent>, MapError> {
         let mut out = Vec::new();
+        // Revision 21 (section 3.5): the owner's grants on an open are
+        // recorded in `session.opening`, whose client event has no member for
+        // them. They reach clients as `session.served`, one for each name,
+        // after the step's own events: at indices past the step's last
+        // record, so no other event's cursor moves. Only a step that records
+        // grants on an open has them.
+        let mut granted: Vec<(usize, Event)> = Vec::new();
         for (index, record) in step.records.iter().enumerate() {
+            if let Record::SessionOpening { serves, .. } = record {
+                for e in serves {
+                    let name = name_of(&e.name).map_err(|why| MapError::Record {
+                        position: position.0,
+                        index,
+                        kind: kind(record),
+                        why,
+                    })?;
+                    granted.push((
+                        index,
+                        Event::SessionServed(ce::SessionServed {
+                            name,
+                            deliver: e.deliver,
+                            restart: e.restart,
+                        }),
+                    ));
+                }
+            }
+        }
+        let records = step.records.iter().enumerate();
+        let mapped: Vec<(usize, usize, Option<Event>)> = records
+            .map(|(index, record)| {
+                self.event(step, record)
+                    .map(|e| (index, index, e))
+                    .map_err(|why| MapError::Record {
+                        position: position.0,
+                        index,
+                        kind: kind(record),
+                        why,
+                    })
+            })
+            .collect::<Result<_, _>>()?;
+        let past = step.records.len();
+        let extra = granted
+            .into_iter()
+            .enumerate()
+            .map(|(j, (index, e))| (past + j, index, Some(e)));
+        for (slot, index, event) in mapped.into_iter().chain(extra) {
+            let record = &step.records[index];
             let fail = |why| MapError::Record {
                 position: position.0,
                 index,
                 kind: kind(record),
                 why,
             };
-            let Some(event) = self.event(step, record).map_err(fail)? else {
+            let Some(event) = event else {
                 continue;
             };
             let command_id = step
@@ -298,10 +344,10 @@ impl Mapper {
                 .map_err(|e| fail(MapFailure::Identifier(e)))?;
             let cursor = Position::new(
                 position.0,
-                u32::try_from(index).map_err(|_| {
+                u32::try_from(slot).map_err(|_| {
                     fail(MapFailure::TooLarge {
                         field: "cursor",
-                        value: index as u64,
+                        value: slot as u64,
                     })
                 })?,
             );
@@ -466,17 +512,10 @@ impl Mapper {
                 opener,
                 config: _,
                 launched,
-                serves,
+                // Published as `session.served` events after the step's own
+                // (see `events`).
+                serves: _,
             } => {
-                // Grants given on the open have no member in the client's
-                // `session.opening`, and the wire's open carries none, so a
-                // record with some cannot be represented honestly.
-                if !serves.is_empty() {
-                    return Err(MapFailure::NoClientValue {
-                        field: "serves",
-                        value: "grants on session.opening",
-                    });
-                }
                 let s = self.session(*session)?;
                 // The same on every instance: the record names it on the
                 // first, the state keeps it.
@@ -561,6 +600,29 @@ impl Mapper {
                 deliver: *deliver,
                 restart: *restart,
             }),
+            // Revision 21 (section 3.5): the installation's all-sessions
+            // grants. Installation events: no session.
+            R::GrantAllStarted {
+                name,
+                deliver,
+                restart,
+                expires_at,
+            } => Event::ServiceGrantAllStarted(ce::ServiceGrantAllStarted {
+                name: name_of(name)?,
+                deliver: *deliver,
+                restart: *restart,
+                expires_at: *expires_at,
+            }),
+            R::GrantAllEnded { name, cause } => {
+                Event::ServiceGrantAllEnded(ce::ServiceGrantAllEnded {
+                    name: name_of(name)?,
+                    cause: match cause {
+                        krec::GrantAllEndCause::Expired => ce::GrantAllEndCause::Expired,
+                        krec::GrantAllEndCause::Revoked => ce::GrantAllEndCause::Revoked,
+                        krec::GrantAllEndCause::Replaced => ce::GrantAllEndCause::Replaced,
+                    },
+                })
+            }
             R::OverridesChanged { tools, policy, .. } => {
                 Event::SessionOverridesChanged(ce::SessionOverridesChanged {
                     tools: tools.iter().map(|t| t.0.clone()).collect(),
@@ -1013,6 +1075,8 @@ fn kind(record: &Record) -> &'static str {
         R::OverridesChanged { .. } => "session.overrides_changed",
         R::SessionServed { .. } => "session.served",
         R::ServeListConverted {} => "serve.list_converted",
+        R::GrantAllStarted { .. } => "service.grant_all_started",
+        R::GrantAllEnded { .. } => "service.grant_all_ended",
         R::GrantRevoked { .. } => "grant.revoked",
         R::BudgetCap { .. } => "budget.cap",
         R::BudgetSession { .. } => "budget.session",
@@ -1165,7 +1229,7 @@ fn credential_profile(p: CredentialProfile) -> ce::CredentialProfile {
     }
 }
 
-fn unavailable_reason(r: &krec::UnavailableReason) -> ce::UnavailableReason {
+pub(crate) fn unavailable_reason(r: &krec::UnavailableReason) -> ce::UnavailableReason {
     use krec::UnavailableReason as K;
     match r {
         K::NotQuiesced => ce::UnavailableReason::NotQuiesced,
@@ -1184,7 +1248,7 @@ fn recorded_marker_dir(d: Option<&str>) -> Result<String, MapFailure> {
     })
 }
 
-fn upstream_reason(r: krec::UpstreamReason) -> ce::UpstreamRefusal {
+pub(crate) fn upstream_reason(r: krec::UpstreamReason) -> ce::UpstreamRefusal {
     use krec::UpstreamReason as K;
     match r {
         K::CredentialRefused => ce::UpstreamRefusal::CredentialRefused,

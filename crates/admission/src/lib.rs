@@ -3,9 +3,9 @@
 //! kernel-v1 section 4.6: no release that carries real sessions ships until
 //! one launch manifest passes every admission suite together, on the pinned
 //! harness version, on macOS, with no model calls: a scripted stub answers
-//! as the model. This crate holds suites 4 (the mediation matrix) and 5 (a
-//! full session), and the session-launch fixture the other harness suites
-//! share.
+//! as the model. This crate holds suites 4 (the mediation matrix), 5 (a
+//! full session) and 6 (hostile surroundings), and the session-launch fixture
+//! they share.
 //!
 //! The suites are written once over tool functions and the neutral harness
 //! events of [`mitzo_harness`]. Each harness kind implements
@@ -23,6 +23,7 @@ pub mod fixture;
 pub mod report;
 pub mod suite4;
 pub mod suite5;
+pub mod suite6;
 pub mod under_test;
 
 use std::sync::Mutex;
@@ -41,6 +42,7 @@ pub fn plan(suites: &[u8], only: &[String]) -> Result<Vec<Planned>, String> {
         match s {
             4 => v.extend(suite4::checks()),
             5 => v.extend(suite5::checks()),
+            6 => v.extend(suite6::checks()),
             other => return Err(format!("suite {other} is not in this crate")),
         }
     }
@@ -50,12 +52,13 @@ pub fn plan(suites: &[u8], only: &[String]) -> Result<Vec<Planned>, String> {
     Ok(v)
 }
 
-/// The ID of every check an admission needs: suites 4 and 5 in full. A run
-/// that leaves any of them out is partial and never admits.
+/// The ID of every check an admission needs: suites 4, 5 and 6 in full. A
+/// run that leaves any of them out is partial and never admits.
 pub fn required_checks() -> Vec<String> {
     suite4::checks()
         .into_iter()
         .chain(suite5::checks())
+        .chain(suite6::checks())
         .map(|p| p.id)
         .collect()
 }
@@ -102,6 +105,7 @@ pub fn run(fx: &Fixture, timing: &Timing, checks: Vec<Planned>, jobs: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mitzo_harness::HarnessLauncher as _;
 
     fn ids(suites: &[u8], only: &[&str]) -> Vec<String> {
         let only: Vec<String> = only.iter().map(|s| s.to_string()).collect();
@@ -115,10 +119,62 @@ mod tests {
     #[test]
     fn only_the_full_plan_is_complete() {
         let required = required_checks();
-        assert_eq!(ids(&[4, 5], &[]), required);
-        for narrowed in [ids(&[4], &[]), ids(&[5], &[]), ids(&[4, 5], &["4.resume"])] {
+        assert_eq!(ids(&[4, 5, 6], &[]), required);
+        for narrowed in [
+            ids(&[4], &[]),
+            ids(&[5], &[]),
+            ids(&[6], &[]),
+            ids(&[4, 5], &[]),
+            ids(&[4, 5, 6], &["4.resume"]),
+            ids(&[4, 5, 6], &["6.hostile"]),
+        ] {
             assert!(narrowed.len() < required.len());
             assert!(narrowed.iter().all(|i| required.contains(i)));
         }
+    }
+
+    #[test]
+    fn suite_6_is_required_and_a_run_without_it_is_partial() {
+        let required = required_checks();
+        let six = ids(&[6], &[]);
+        assert!(!six.is_empty());
+        assert!(six.iter().all(|i| i.starts_with("6.")));
+        assert!(six.iter().all(|i| required.contains(i)));
+        // Every planned check is unique, so none can stand in for another.
+        let mut all = ids(&[4, 5, 6], &[]);
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), required.len());
+
+        let basis = Basis {
+            under_profile: true,
+            required: required.clone(),
+            capabilities: claude::ClaudeCode::new(format!("sha256:{}", "0".repeat(64)))
+                .unwrap()
+                .descriptor()
+                .capabilities,
+        };
+        let passed = |ids: Vec<String>| -> Vec<Check> {
+            ids.into_iter()
+                .map(|i| Check::new(&i, "t").pass("e"))
+                .collect()
+        };
+        // Suites 4, 5 and 6 in full, all passing: admits.
+        assert_eq!(
+            report::run_verdict(&passed(ids(&[4, 5, 6], &[])), &basis),
+            RunVerdict::Admit
+        );
+        // Suites 4 and 5 without suite 6: partial, by every suite 6 check.
+        assert_eq!(
+            report::run_verdict(&passed(ids(&[4, 5], &[])), &basis),
+            RunVerdict::Partial { missing: six.len() }
+        );
+        // Suite 6 reported not applicable (a harness kind without hostile
+        // surroundings) refuses: it is never counted a pass.
+        let mut na = passed(ids(&[4, 5, 6], &[]));
+        for c in na.iter_mut().filter(|c| c.id.starts_with("6.")) {
+            c.verdict = Verdict::NotApplicable;
+        }
+        assert_eq!(report::run_verdict(&na, &basis), RunVerdict::Refuse);
     }
 }

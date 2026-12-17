@@ -64,6 +64,7 @@ fn config_with(interrupt_stops_tools: bool) -> Config {
         services: BTreeMap::new(),
         max_id_draws: 4,
         max_served_names: 4,
+        max_grant_all_ms: 3_600_000,
         launch_deadline_ms: 600_000,
         providers: BTreeSet::from([ProviderName::new("mitzo")]),
         provider_deadline_ms: 600_000,
@@ -128,7 +129,7 @@ fn start_polling(
     };
     let daemon = Daemon::start_unattached(
         opts,
-        Box::new(move || {
+        Box::new(move |_kernel| {
             let (transport, _) = FakeTransport::new();
             Effects {
                 backend: Box::new(backend),
@@ -187,6 +188,7 @@ fn open_cmd(id: &str, generation: u64) -> CommandParams {
                 write_roots: Some(vec!["/workspace".into()]),
             },
             opened_for: None,
+            serves: Vec::new(),
         },
     }
 }
@@ -563,7 +565,7 @@ fn one_kernel_per_data_directory() {
             clock: system_clock(),
             diagnostics: Arc::new(|_| {}),
         },
-        Box::new(move || {
+        Box::new(move |_kernel| {
             let (transport, _) = FakeTransport::new();
             Effects {
                 backend: Box::new(backend),
@@ -583,7 +585,7 @@ fn fake_effects() -> mitzo_kerneld::daemon::EffectsFactory {
     let (backend, handle) = FakeBackend::new();
     enrol(&handle);
     let custodian = handle.custodian();
-    Box::new(move || {
+    Box::new(move |_kernel| {
         let (transport, _) = FakeTransport::new();
         Effects {
             backend: Box::new(backend),
@@ -722,4 +724,381 @@ fn store_rotate_is_local_and_needs_the_daemon_stopped() {
         })
         .map(|_| ()),
     );
+}
+
+/// The kernel's view of `label`, read on its thread.
+fn view(daemon: &Daemon, label: &str) -> Option<Account> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let label = label.to_owned();
+    daemon
+        .kernel()
+        .drive(Box::new(move |k, _now| {
+            let _sent = tx.send(k.accounts().get(&label).cloned());
+        }))
+        .expect("the kernel runs");
+    rx.recv().expect("an answer")
+}
+
+/// Waits until the kernel's view of `label` satisfies `ok`.
+fn view_becomes(daemon: &Daemon, label: &str, ok: impl Fn(Option<&Account>) -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let now = view(daemon, label);
+        if ok(now.as_ref()) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "view of {label}: {now:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// R6: an enrolment and a removal at the Mac, while the daemon runs,
+/// refresh the kernel's view of that label through the file custodian.
+#[test]
+fn the_view_follows_enrolments_made_while_the_daemon_runs() {
+    use mitzo_kernel::ports::{AccountState, Secret};
+    use mitzo_kerneld::custodian::{AccountStore, Enrolment, FileCustodian};
+
+    let (dir, _secret) = data_dir();
+    let store = AccountStore::new(dir.path());
+    let enrolment = |expiry_ms| Enrolment {
+        kind: "anthropic-api-key".into(),
+        models: BTreeSet::new(),
+        expiry_ms,
+        value: Secret::new("mitzo-daemon-test-credential-value"),
+    };
+    // Enrolled before the start: the kernel's start reads it.
+    store.enrol("early", &enrolment(None)).unwrap();
+    let mut kernel = config();
+    kernel.accounts = BTreeSet::from(["early".to_owned()]);
+    let data = dir.path().to_owned();
+    let (backend, _handle) = FakeBackend::new();
+    let daemon = Daemon::start_unattached(
+        Options {
+            data_dir: dir.path().to_owned(),
+            kernel,
+            hub: HubConfig::default(),
+            server: ServerConfig::default(),
+            tick: Duration::from_millis(20),
+            credential_poll: Duration::from_millis(40),
+            latch: FailStop::isolated(),
+            clock: system_clock(),
+            diagnostics: Arc::new(|_| {}),
+        },
+        Box::new(move |_kernel| {
+            let (transport, _) = FakeTransport::new();
+            Effects {
+                backend: Box::new(backend),
+                transport: Box::new(transport),
+                random: Box::new(FakeRandom::default()),
+                custodian: Box::new(FileCustodian::system(&data)),
+            }
+        }),
+    )
+    .expect("starts");
+    view_becomes(&daemon, "early", |a| {
+        a.is_some_and(|a| a.state == AccountState::Usable)
+    });
+
+    // Enrolled while it runs: the first poll after it refreshes the view.
+    assert_eq!(view(&daemon, "late"), None);
+    store.enrol("late", &enrolment(None)).unwrap();
+    view_becomes(&daemon, "late", |a| {
+        a.is_some_and(|a| a.kind == "anthropic-api-key" && a.state == AccountState::Usable)
+    });
+
+    // Enrolled again with a past expiry: the changed file is seen.
+    store.enrol("late", &enrolment(Some(1))).unwrap();
+    view_becomes(&daemon, "late", |a| {
+        a.is_some_and(|a| a.state == AccountState::Expired)
+    });
+
+    // Removed: the view says not enrolled, never keeps the old entry.
+    store.remove("late").unwrap();
+    view_becomes(&daemon, "late", |a| {
+        a.is_some_and(|a| a.state == AccountState::NotEnrolled)
+    });
+}
+
+// ---- The current-state reads (revision 21, section 3.12) ---------------------
+
+fn opened_session(
+    run: &Run,
+    c: &Client,
+    generation: u64,
+) -> mitzo_client_transport::ids::SessionId {
+    let opened = c.command(&open_cmd("open-1", generation)).unwrap();
+    let CommandResult::Admitted { receipt } = opened else {
+        panic!("{opened:?}")
+    };
+    let Admitted::Opened { session } = receipt.admitted else {
+        panic!("{receipt:?}")
+    };
+    let sid = SessionId(session.0);
+    run.daemon
+        .kernel()
+        .drive(Box::new(move |k, now| {
+            k.harness(sid, InstanceNo(1), HarnessEvent::Ready, now)
+                .expect("ready");
+        }))
+        .unwrap();
+    session
+}
+
+/// A session read over the wire shows the session and names, as its
+/// cursor, the newest event the log holds: subscribing after it misses
+/// nothing and repeats nothing.
+#[test]
+fn a_session_read_names_the_newest_event_as_its_cursor() {
+    use mitzo_client_transport::state::{
+        SessionStateName, SessionStateResult, SessionsListResult, method,
+    };
+    let (dir, secret) = data_dir();
+    let run = start(dir.path(), |_| {});
+    let (c, generation) = run.owner(&secret);
+    let session = opened_session(&run, &c, generation);
+
+    let r: SessionStateResult = c
+        .state(
+            method::SESSION_STATE,
+            &serde_json::json!({"session": session}),
+        )
+        .unwrap();
+    assert_eq!(r.session.session, session);
+    assert_eq!(r.session.state, SessionStateName::Open);
+    assert_eq!(r.session.mode, Mode::Agent);
+    assert_eq!(r.session.budget, 100);
+    let all = read_all(&c, After::Start);
+    assert_eq!(r.cursor, Cursor::At(all.last().unwrap().position));
+    // After the cursor: nothing yet.
+    assert!(read_all(&c, r.cursor.into()).is_empty());
+
+    let l: SessionsListResult = c
+        .state(method::SESSIONS_LIST, &serde_json::json!({}))
+        .unwrap();
+    assert_eq!(l.sessions, vec![r.session.clone()]);
+    assert_eq!(l.cursor, r.cursor);
+
+    // An unknown session is unknown to the owner.
+    match c.state::<serde_json::Value>(method::SESSION_STATE, &serde_json::json!({"session": "99"}))
+    {
+        Err(ClientError::Read(e)) => assert_eq!(e.code, ReadRefusalCode::UnknownSession),
+        other => panic!("{other:?}"),
+    }
+
+    // The submit fence on the policy revision reaches the kernel from the
+    // wire: a mode change moves the policy revision, not the session
+    // revision, and a submit naming the old one is stale.
+    let policy = r.session.policy_revision;
+    let changed = c
+        .command(&CommandParams {
+            command: Command::SetMode {
+                session,
+                expect: r.session.session_revision,
+                mode: Mode::Ask,
+            },
+            ..open_cmd("mode-1", generation)
+        })
+        .unwrap();
+    assert!(
+        matches!(changed, CommandResult::Admitted { .. }),
+        "{changed:?}"
+    );
+    let now: SessionStateResult = c
+        .state(
+            method::SESSION_STATE,
+            &serde_json::json!({"session": session}),
+        )
+        .unwrap();
+    assert_ne!(now.session.policy_revision, policy);
+    assert_eq!(now.session.session_revision, r.session.session_revision);
+    let submit = |id: &str, expect_policy: u64| {
+        c.command(&CommandParams {
+            command: Command::SubmitTurn {
+                session,
+                expect: now.session.session_revision,
+                prompt: "go".into(),
+                start: None,
+                seed: None,
+                operation: None,
+                expect_policy: Some(expect_policy),
+            },
+            ..open_cmd(id, generation)
+        })
+    };
+    match submit("submit-old", policy) {
+        Err(ClientError::Command(e)) => assert_eq!(e.code.code(), "stale"),
+        other => panic!("{other:?}"),
+    }
+    let ok = submit("submit-now", now.session.policy_revision).unwrap();
+    assert!(matches!(ok, CommandResult::Admitted { .. }), "{ok:?}");
+}
+
+/// Reads race a stream of commands. Each answer is the state at one step,
+/// and its cursor is consistent with it: the newest `budget.cap` event at
+/// or before the cursor carries the cap the answer shows.
+#[test]
+fn a_read_cursor_agrees_with_its_answer_under_concurrent_steps() {
+    use mitzo_client_transport::state::{InstallationStateResult, method};
+    let (dir, secret) = data_dir();
+    let run = start(dir.path(), |_| {});
+    let (c, generation) = run.owner(&secret);
+    let (writer, _) = run.owner(&secret);
+    let caps = std::thread::spawn(move || {
+        for n in 0..60u64 {
+            let r = writer
+                .command(&CommandParams {
+                    command: Command::SetDailyCap { value: Some(n + 1) },
+                    ..open_cmd(&format!("cap-{n}"), generation)
+                })
+                .unwrap();
+            assert!(matches!(r, CommandResult::Admitted { .. }), "{r:?}");
+        }
+    });
+    let mut seen = 0;
+    for _ in 0..60 {
+        let r: InstallationStateResult = c
+            .state(method::INSTALLATION_STATE, &serde_json::json!({}))
+            .unwrap();
+        let events = read_all(&c, After::Start);
+        let upto: Vec<&LoggedEvent> = events
+            .iter()
+            .filter(|e| Cursor::At(e.position) <= r.cursor)
+            .collect();
+        let last_cap = upto.iter().rev().find_map(|e| {
+            let v = serde_json::to_value(e).unwrap();
+            (v["type"] == "budget.cap").then(|| v["data"]["value"].as_u64())
+        });
+        assert_eq!(
+            last_cap.flatten(),
+            r.installation.daily_cap,
+            "cursor {} against the answer",
+            r.cursor
+        );
+        seen = seen.max(r.installation.daily_cap.unwrap_or(0));
+    }
+    caps.join().unwrap();
+    let r: InstallationStateResult = c
+        .state(method::INSTALLATION_STATE, &serde_json::json!({}))
+        .unwrap();
+    assert_eq!(r.installation.daily_cap, Some(60));
+    assert!(seen <= 60);
+}
+
+/// Revision 21, decision E1(a), from the wire: the owner's `serves` on
+/// `session.open` and `session.serve` decide where a service's input may go.
+/// A service with `deliver` on a session submits there; on a session where
+/// it holds none it is refused `forbidden`; and a later `session.serve`
+/// grants it.
+#[test]
+fn a_services_submit_goes_only_where_the_owner_granted_deliver() {
+    use mitzo_client_transport::wire::ServeEntry;
+    let (dir, secret) = data_dir();
+    let (_, service_secret) = Store::new(dir.path()).add("service:mitzo").unwrap();
+    let run = start(dir.path(), |_| {});
+    let (c, generation) = run.owner(&secret);
+    let open = |id: &str, serves: Vec<ServeEntry>| {
+        let mut p = open_cmd(id, generation);
+        if let Command::SessionOpen { serves: s, .. } = &mut p.command {
+            *s = serves;
+        }
+        let r = c.command(&p).unwrap();
+        let CommandResult::Admitted { receipt } = r else {
+            panic!("{r:?}")
+        };
+        let Admitted::Opened { session } = receipt.admitted else {
+            panic!("{receipt:?}")
+        };
+        let sid = SessionId(session.0);
+        run.daemon
+            .kernel()
+            .drive(Box::new(move |k, now| {
+                k.harness(sid, InstanceNo(1), HarnessEvent::Ready, now)
+                    .expect("ready");
+            }))
+            .unwrap();
+        session
+    };
+    let granted = open(
+        "open-granted",
+        vec![ServeEntry {
+            name: mitzo_client_events::Name::new("mitzo").unwrap(),
+            deliver: true,
+            restart: false,
+        }],
+    );
+    let other = open("open-other", Vec::new());
+    let rev = |s| {
+        run.daemon.kernel().drive(Box::new(|_, _| {})).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        run.daemon
+            .kernel()
+            .drive(Box::new(move |k, _| {
+                let _unheard = tx.send(k.state().sessions[&SessionId(s)].revision.0);
+            }))
+            .unwrap();
+        rx.recv().unwrap()
+    };
+
+    let svc = run.connect();
+    svc.authenticate("service:mitzo".parse().unwrap(), &service_secret)
+        .unwrap();
+    let submit = |id: &str, session: mitzo_client_transport::ids::SessionId| {
+        svc.command(&CommandParams {
+            command: Command::SubmitTurn {
+                session,
+                expect: rev(session.0),
+                prompt: "go".into(),
+                start: None,
+                seed: None,
+                operation: None,
+                expect_policy: None,
+            },
+            ..open_cmd(id, generation)
+        })
+    };
+    let ok = submit("svc-1", granted).unwrap();
+    assert!(matches!(ok, CommandResult::Admitted { .. }), "{ok:?}");
+    match submit("svc-2", other) {
+        Err(ClientError::Command(e)) => assert_eq!(e.code.code(), "forbidden"),
+        other => panic!("{other:?}"),
+    }
+
+    // The owner grants deliver on the other session; now it is admitted.
+    let served = c
+        .command(&CommandParams {
+            command: Command::Serve {
+                session: other,
+                name: mitzo_client_events::Name::new("mitzo").unwrap(),
+                deliver: true,
+                restart: false,
+            },
+            ..open_cmd("serve-1", generation)
+        })
+        .unwrap();
+    assert!(
+        matches!(served, CommandResult::Admitted { .. }),
+        "{served:?}"
+    );
+    let t = types(&read_all(&c, After::Start));
+    assert!(t.contains(&"session.served".to_owned()), "{t:?}");
+    let ok = submit("svc-3", other).unwrap();
+    assert!(matches!(ok, CommandResult::Admitted { .. }), "{ok:?}");
+
+    // A service cannot grant itself.
+    match svc.command(&CommandParams {
+        command: Command::Serve {
+            session: granted,
+            name: mitzo_client_events::Name::new("mitzo").unwrap(),
+            deliver: true,
+            restart: true,
+        },
+        ..open_cmd("svc-serve", generation)
+    }) {
+        Err(ClientError::Command(e)) => assert_eq!(e.code.code(), "forbidden"),
+        other => panic!("{other:?}"),
+    }
 }

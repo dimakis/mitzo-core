@@ -137,6 +137,9 @@ MUTATIONS = {
         "judge.yml",
         lambda d: d["jobs"]["report"].__setitem__("if", "github.event_name == 'workflow_run'"),
     ),
+    "the judge job runs on macOS again": edit_yaml(
+        "judge.yml", lambda d: d["jobs"]["judge"].__setitem__("runs-on", "macos-latest")
+    ),
     "admission runs on every push to main": edit_yaml(
         "admission.yml", lambda d: d[True]["push"].pop("paths")
     ),

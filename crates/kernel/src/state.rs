@@ -130,6 +130,17 @@ pub struct Session {
 }
 
 impl Session {
+    /// The write roots policy compares edits with (sections 3.11 and 4): the
+    /// grant's, and the current launch's own working directory, which the
+    /// session's sandbox lets it write in every mode. Nothing wider.
+    pub fn write_roots_in_force(&self) -> BTreeSet<String> {
+        let mut roots = self.write_roots.clone();
+        if let Some(work) = self.launch.work_dir() {
+            roots.insert(work.to_owned());
+        }
+        roots
+    }
+
     /// Section 3.10: an abandoned session carried into a new generation.
     /// Only what the carried list holds is known; it is never opened again.
     fn carried(
@@ -242,10 +253,16 @@ pub struct State {
     pub instance_violations: BTreeSet<(SessionId, InstanceNo)>,
     /// Providers whose violation is recorded, by epoch (section 3.7).
     pub provider_violations: BTreeSet<(ProviderName, Epoch)>,
+    /// Revision 21 (section 3.5): the live all-sessions grants, at most one
+    /// for each name.
+    pub grant_all: BTreeMap<ProviderName, crate::serve::GrantAll>,
     /// Section 3.5, rule 3: the session each operation opened, with the
     /// digest of its configuration and the first open's receipt, which a
     /// repeat of that open is answered with.
     pub children: BTreeMap<OpId, Child>,
+    /// The position of the newest step applied: the cursor a current-state
+    /// read is as of (section 3.12, revision 21).
+    pub head: Option<Position>,
 }
 
 /// A session opened for an operation (section 3.5, rule 3).
@@ -431,7 +448,9 @@ impl State {
             next_approval: 1,
             instance_violations: BTreeSet::new(),
             provider_violations: BTreeSet::new(),
+            grant_all: BTreeMap::new(),
             children: BTreeMap::new(),
+            head: None,
         }
     }
 
@@ -472,7 +491,14 @@ impl State {
         power: crate::serve::Power,
     ) -> Option<crate::serve::Source> {
         let s = self.sessions.get(&session)?;
-        crate::serve::source(&s.opener, s.served.get(name), name, power)
+        crate::serve::source(
+            &s.opener,
+            s.served.get(name),
+            self.grant_all.get(name),
+            !s.state.is_final(),
+            name,
+            power,
+        )
     }
 
     /// The next session ID.
@@ -497,6 +523,7 @@ impl State {
 
     /// Apply a durable step.
     pub fn apply_step(&mut self, cfg: &ReserveConfig, position: Position, step: &Step) {
+        self.head = self.head.max(Some(position));
         for r in &step.records {
             self.apply(cfg, position, step.epoch, step.at, r);
         }
@@ -753,6 +780,27 @@ impl State {
                     s.mode = *mode;
                     s.policy = *policy;
                 }
+            }
+            // Revision 21 (section 3.5): the all-sessions grant. A start
+            // replaces any live one for the name (its end is in the same
+            // step, first).
+            GrantAllStarted {
+                name,
+                deliver,
+                restart,
+                expires_at,
+            } => {
+                self.grant_all.insert(
+                    name.clone(),
+                    crate::serve::GrantAll {
+                        deliver: *deliver,
+                        restart: *restart,
+                        expires_at: *expires_at,
+                    },
+                );
+            }
+            GrantAllEnded { name, .. } => {
+                self.grant_all.remove(name);
             }
             // Revision 21 (section 3.5): `session.serve` sets both of the
             // name's grants as given. It moves neither the session revision

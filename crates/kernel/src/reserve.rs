@@ -182,6 +182,9 @@ pub enum Payer {
     Turn(TurnId),
     /// A steer's allowance.
     Steer(TurnId),
+    /// Revision 21: an all-sessions grant's allowance, for its one end. The
+    /// grant is the one the record names.
+    GrantAll,
 }
 
 /// The allowances still held.
@@ -195,6 +198,9 @@ pub struct Ledger {
     ops: BTreeMap<OpId, u64>,
     turns: BTreeMap<TurnId, u64>,
     steers: BTreeMap<TurnId, u64>,
+    /// Revision 21 (section 3.10's reserve table): a live all-sessions
+    /// grant's room for its one end, whatever the cause.
+    grant_all: BTreeMap<crate::ids::ProviderName, u64>,
     /// Bytes charged beyond an allowance. A correct kernel keeps this zero.
     overdrawn: u64,
 }
@@ -208,7 +214,8 @@ impl Ledger {
             + self.kept.values().sum::<u64>()
             + self.ops.values().sum::<u64>()
             + self.turns.values().sum::<u64>()
-            + self.steers.values().sum::<u64>();
+            + self.steers.values().sum::<u64>()
+            + self.grant_all.values().sum::<u64>();
         allowances + cfg.further_starts * cfg.start(live)
     }
 
@@ -319,8 +326,11 @@ impl Ledger {
             RestartRequested { .. }
             | ContentSeed { .. }
             | ModeChanged { .. }
-            // Revision 21: paid from free space, like a change of mode.
+            // Revision 21: paid from free space, like a change of mode; an
+            // all-sessions grant's start is paid when it is admitted, and
+            // pays for its end (section 3.10's reserve table).
             | SessionServed { .. }
+            | GrantAllStarted { .. }
             | ServeListConverted {}
             | OverridesChanged { .. }
             | BudgetCap { .. }
@@ -338,6 +348,7 @@ impl Ledger {
             | CarriedAbandoned { .. }
             | CarriedBudget { .. } => Payer::Start,
             BudgetCount { .. } | BudgetDay { .. } => Payer::Admission,
+            GrantAllEnded { .. } => Payer::GrantAll,
             // A refusal in a turn is paid for by the turn's allowance, and
             // outside a turn by the launch's: one for each reason.
             BudgetRefused { turn: Some(t), .. } | UpstreamRefused { turn: Some(t), .. } => {
@@ -389,6 +400,12 @@ impl Ledger {
             Record::TurnSteer { steer, .. } => {
                 self.steers.insert(*steer, cfg.steer());
             }
+            // Its one end, whatever the cause. A replacement's step ends the
+            // old grant (charged to the old allowance) before it starts the
+            // new one.
+            Record::GrantAllStarted { name, .. } => {
+                self.grant_all.insert(name.clone(), cfg.record());
+            }
             _ => {}
         }
         let size = record_size(record.encoded_len() + cfg.step_framing);
@@ -398,6 +415,11 @@ impl Ledger {
             Payer::Op(o) => Self::charge(&mut self.ops, o, size, &mut self.overdrawn),
             Payer::Turn(t) => Self::charge(&mut self.turns, t, size, &mut self.overdrawn),
             Payer::Steer(t) => Self::charge(&mut self.steers, t, size, &mut self.overdrawn),
+            Payer::GrantAll => {
+                if let Record::GrantAllEnded { name, .. } = record {
+                    Self::charge(&mut self.grant_all, name.clone(), size, &mut self.overdrawn)
+                }
+            }
             Payer::Launch(s, i) => {
                 let left = self.launches.get_mut(&(s, i));
                 match left {
@@ -427,6 +449,9 @@ impl Ledger {
             }
             Record::TurnEnded { turn, .. } => {
                 self.turns.remove(turn);
+            }
+            Record::GrantAllEnded { name, .. } => {
+                self.grant_all.remove(name);
             }
             // A steer's reservation is given back at its outcome.
             Record::SteerTaken { steer, .. }

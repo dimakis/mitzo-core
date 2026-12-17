@@ -29,7 +29,8 @@ Judge (judge.yml)
    its own concurrency group per commit with cancel-in-progress: a report can
    wait out a rate limit, and an older run's delayed verdict must never land
    after a newer run's verdict for the same commit.
-9. Only the judge job runs on macOS.
+9. No Judge job runs on macOS. The judging is host-neutral and the judge
+   contains the candidate with a Linux sandbox (judge/contain.sh).
 
 Admission (admission.yml, when present)
 10. It runs only where it tests something: pull_request and push share one
@@ -178,8 +179,8 @@ def check_judge(doc: dict) -> list[str]:
         )
 
     macos = sorted(job_id for job_id, job in jobs.items() if is_macos(job or {}))
-    if macos != ["judge"]:
-        problems.append(f"judge.yml: only the judge job may run on macOS; macOS jobs: {macos}")
+    if macos:
+        problems.append(f"judge.yml: no Judge job may run on macOS; macOS jobs: {macos}")
     return problems
 
 
