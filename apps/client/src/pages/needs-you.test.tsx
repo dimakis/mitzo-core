@@ -23,11 +23,17 @@ const json = (status: number, body: unknown) =>
 let commands: { command: Record<string, unknown> }[];
 let reads: string[];
 let list: NeedsYouView;
+/** The kernel's answer to every command, when set; admitted otherwise. */
+let refuseCommands: string | null;
+/** The gateway's list answer as sent, when set: for malformed answers. */
+let rawList: unknown;
 
 beforeEach(() => {
   commands = [];
   reads = [];
   list = viewOf([]);
+  refuseCommands = null;
+  rawList = undefined;
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -41,10 +47,11 @@ beforeEach(() => {
       }
       if (url.startsWith('/api/needs-you')) {
         reads.push(url);
-        return json(200, { needs_you: list });
+        return json(200, { needs_you: rawList ?? list });
       }
       if (url === '/api/command') {
         commands.push(JSON.parse(String(init?.body)));
+        if (refuseCommands) return json(409, { refused: { code: refuseCommands } });
         return json(200, { result: { answer: 'admitted', receipt: { command: 'c', step: 1 } } });
       }
       return json(404, {});
@@ -122,6 +129,7 @@ describe('the needs-you tab', () => {
 
   it('approving sends the item’s command, under the chat card’s key', async () => {
     list = viewOf([approvalItem()]);
+    refuseCommands = 'stale';
     await open('/needs-you', waitingSession(script()));
     await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
     await vi.waitFor(() => expect(commands).toHaveLength(1));
@@ -131,6 +139,35 @@ describe('the needs-you tab', () => {
       op: 'g1.1',
       approval: '1',
     });
+    // The outcome is the chat card's: one key, so both show the same.
+    await vi.waitFor(() =>
+      expect(useChat.getState().actions['op:1:g1.1']).toEqual({
+        state: 'refused',
+        refusal: { source: 'command', code: 'stale' },
+      }),
+    );
+    expect(Object.keys(useChat.getState().actions)).toEqual(['op:1:g1.1']);
+  });
+
+  it('a first read that fails says there is no list yet', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    rawList = { sources: [], items: [{ id: 'x' }] };
+    await open('/needs-you', []);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('There is no list to show yet');
+    expect(alert).not.toHaveTextContent('Showing the last list');
+  });
+
+  it('a malformed answer is refused, and the page stays up', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    rawList = {
+      sources: viewOf([]).sources,
+      items: [{ ...approvalItem(), resolve: [{ by: 'command' }] }],
+    };
+    await open('/needs-you', []);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t check the gateway');
+    expect(screen.getByRole('heading', { name: 'Needs you' })).toBeVisible();
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0);
   });
 
   it('a command that needs a value sends the owner’s value', async () => {

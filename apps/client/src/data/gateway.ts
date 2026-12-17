@@ -130,24 +130,67 @@ export interface NeedsYouView {
   items: NeedsYouItem[];
 }
 
-function isNeedsYouView(v: unknown): v is NeedsYouView {
+const optional = (v: unknown, type: 'string' | 'number') => v === undefined || typeof v === type;
+
+function isResolve(r: unknown): r is Resolve {
+  if (!isObject(r)) return false;
+  switch (r.by) {
+    case 'command':
+      return (
+        isObject(r.command) &&
+        typeof r.command.method === 'string' &&
+        (r.needs === undefined ||
+          (Array.isArray(r.needs) && r.needs.every((n) => typeof n === 'string')))
+      );
+    case 'application':
+      return typeof r.action === 'string';
+    case 'outside':
+      return typeof r.action === 'string' && optional(r.until, 'number');
+    default:
+      return false;
+  }
+}
+
+function isSource(s: unknown): s is NeedsYouSource {
   return (
-    isObject(v) &&
-    Array.isArray(v.sources) &&
-    v.sources.every(
-      (s) => isObject(s) && typeof s.source === 'string' && typeof s.cursor === 'string',
-    ) &&
-    Array.isArray(v.items) &&
-    v.items.every(
-      (i) =>
-        isObject(i) &&
-        typeof i.id === 'string' &&
-        typeof i.kind === 'string' &&
-        (i.group === 'blocking' || i.group === 'decision') &&
-        typeof i.since === 'number' &&
-        Array.isArray(i.resolve),
-    )
+    isObject(s) &&
+    typeof s.source === 'string' &&
+    typeof s.cursor === 'string' &&
+    (s.health === 'ok' || s.health === 'couldnt_check') &&
+    optional(s.code, 'string')
   );
+}
+
+/**
+ * The gateway's list, checked member by member for everything a screen reads
+ * (an item's `detail` defaults to empty when absent), or null: an answer that
+ * does not fit is refused as `unexpected_answer`, never rendered.
+ */
+export function parseNeedsYouView(v: unknown): NeedsYouView | null {
+  if (!isObject(v) || !Array.isArray(v.sources) || !Array.isArray(v.items)) return null;
+  if (!v.sources.every(isSource)) return null;
+  const items: NeedsYouItem[] = [];
+  for (const i of v.items) {
+    if (
+      !isObject(i) ||
+      typeof i.id !== 'string' ||
+      typeof i.kind !== 'string' ||
+      (i.group !== 'blocking' && i.group !== 'decision') ||
+      typeof i.reason !== 'string' ||
+      typeof i.since !== 'number' ||
+      typeof i.cursor !== 'string' ||
+      !optional(i.session, 'string') ||
+      !optional(i.session_revision, 'number') ||
+      !optional(i.mode, 'string') ||
+      (i.detail !== undefined && !isObject(i.detail)) ||
+      !Array.isArray(i.resolve) ||
+      !i.resolve.every(isResolve)
+    ) {
+      return null;
+    }
+    items.push({ ...(i as unknown as NeedsYouItem), detail: isObject(i.detail) ? i.detail : {} });
+  }
+  return { sources: v.sources, items };
 }
 
 /** The gateway on this page's origin. `base` is for tests. */
@@ -226,9 +269,9 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
       const q = after && after !== 'start' ? `?after=${encodeURIComponent(after)}` : '';
       const r = await call(`/api/needs-you${q}`, { method: 'GET' });
       if (!r.ok) return r;
-      const v = isObject(r.value) ? r.value.needs_you : undefined;
-      return isNeedsYouView(v)
-        ? { ok: true, value: v }
+      const view = parseNeedsYouView(isObject(r.value) ? r.value.needs_you : undefined);
+      return view
+        ? { ok: true, value: view }
         : { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
     },
     async dismissNeedsYou(id) {
