@@ -148,6 +148,22 @@ describe('the needs-you tab', () => {
     });
   });
 
+  it('a notification’s route opens its item, focused; one already answered says so', async () => {
+    list = viewOf([approvalItem(), storageItem()]);
+    await open(`/needs-you?item=${encodeURIComponent('approval_waiting:1:g1.1')}`, []);
+    const row = await screen.findByRole('listitem', { current: true });
+    expect(row).toHaveAttribute('id', 'approval_waiting:1:g1.1');
+    await vi.waitFor(() => expect(row).toHaveFocus());
+    cleanup();
+    FakeSource.opened = [];
+    useNeedsYou.setState({ view: null, failure: null });
+    list = viewOf([storageItem()]);
+    await open(`/needs-you?item=${encodeURIComponent('approval_waiting:1:g1.1')}`, []);
+    expect(
+      await screen.findByText('That item no longer needs you: it was answered or resolved.'),
+    ).toBeVisible();
+  });
+
   it('the chat list shows the same count on its tab', async () => {
     list = viewOf([approvalItem(), storageItem()]);
     await open('/', waitingSession(script()));

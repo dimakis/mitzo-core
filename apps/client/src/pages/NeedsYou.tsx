@@ -3,8 +3,8 @@
 // checked, and its items are then the last it gave. Each item names its
 // chat, why it waits, for how long, and the commands that resolve it.
 
-import { memo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { memo, useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ActionOutcome } from '../components/chat/ActionOutcome';
 import { MitzoBrand } from '../components/shell';
 import { TabBar } from '../components/TabBar';
@@ -121,11 +121,33 @@ function DismissOutcome({ id }: { id: string }) {
   );
 }
 
-const Item = memo(function Item({ item, now }: { item: NeedsYouItem; now: number }) {
+const Item = memo(function Item({
+  item,
+  now,
+  opened,
+}: {
+  item: NeedsYouItem;
+  now: number;
+  /** Opened from a notification (`?item=`): shown and focused. */
+  opened: boolean;
+}) {
   const session = useChat((s) => (item.session ? s.sessions[item.session] : undefined));
   const where = item.session ? (session ? chatName(session) : `Chat ${item.session}`) : 'Mitzo';
+  const ref = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (!opened || !ref.current) return;
+    ref.current.scrollIntoView?.({ block: 'center' });
+    ref.current.focus();
+  }, [opened]);
   return (
-    <li className="needs-you-item" id={item.id} data-kind={item.kind}>
+    <li
+      ref={ref}
+      className="needs-you-item"
+      id={item.id}
+      data-kind={item.kind}
+      tabIndex={-1}
+      aria-current={opened ? 'true' : undefined}
+    >
       <div className="needs-you-item-head">
         <span className="needs-you-kind">{kindTitle(item.kind)}</span>
         <time dateTime={new Date(item.since).toISOString()}>{relativeTime(item.since, now)}</time>
@@ -176,6 +198,10 @@ export function NeedsYou() {
   const items = view?.items ?? [];
   const blocking = items.filter((i) => i.group === 'blocking');
   const decisions = items.filter((i) => i.group === 'decision');
+  // A notification opens `?item=ID` (slice 14).
+  const [params] = useSearchParams();
+  const opened = params.get('item');
+  const openedGone = opened !== null && view !== null && !items.some((i) => i.id === opened);
   // Times are as of this render; nothing ticks (FE-12).
   const now = Date.now();
   return (
@@ -201,12 +227,17 @@ export function NeedsYou() {
             </p>
           ) : null;
         })}
+        {openedGone && (
+          <p className="chat-status-message" role="status">
+            That item no longer needs you: it was answered or resolved.
+          </p>
+        )}
         {blocking.length > 0 && (
           <section aria-label="Blocking an agent">
             <p className="conversation-list-caption">Blocking an agent</p>
             <ul className="needs-you-list">
               {blocking.map((i) => (
-                <Item key={i.id} item={i} now={now} />
+                <Item key={i.id} item={i} now={now} opened={i.id === opened} />
               ))}
             </ul>
           </section>
@@ -216,7 +247,7 @@ export function NeedsYou() {
             <p className="conversation-list-caption">Your decision, nothing blocked</p>
             <ul className="needs-you-list">
               {decisions.map((i) => (
-                <Item key={i.id} item={i} now={now} />
+                <Item key={i.id} item={i} now={now} opened={i.id === opened} />
               ))}
             </ul>
           </section>
