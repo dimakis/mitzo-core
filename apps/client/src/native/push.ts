@@ -1,33 +1,22 @@
-// Push in the phone app (Capacitor); nothing on the web.
+// Push, through whatever native shell runs the client; nothing on the web.
 //
-// The app registers with APNs through the Capacitor push plugin and hands the
-// device token to the gateway (`POST /api/push/device`) once for each login:
-// after the token arrives and whenever the device signs in. A tapped
-// notification opens its `path`, a route on this page's own origin. Removing
-// a notification the gateway withdraws is native code (the app delegate),
-// because it must run while the app is in the background.
+// The shell registers with its push service (APNs on iOS) and the token goes
+// to the gateway (`POST /api/push/device`) once for each login: after the
+// token arrives and whenever the device signs in. A tapped notification
+// opens its `path`, a route on this page's own origin. Removing a
+// notification the gateway withdraws is the shell's native code, because it
+// must run while the app is in the background.
+//
+// This file knows nothing of Capacitor: it talks to `NativeBridge`.
 
-import { Capacitor } from '@capacitor/core';
-import { PushNotifications } from '@capacitor/push-notifications';
 import { createGateway, type Gateway } from '../data/gateway';
 import { useSession, type SessionState } from '../data/store';
+import type { NativeBridge } from './bridge';
+import { nativeBridge } from './index';
 import { clientRoute } from './route';
 
-/** The plugin calls this uses. */
-export interface PushPlugin {
-  requestPermissions(): Promise<{ receive: string }>;
-  register(): Promise<void>;
-  addListener(event: 'registration', fn: (t: { value: string }) => void): Promise<unknown>;
-  addListener(event: 'registrationError', fn: (e: { error: string }) => void): Promise<unknown>;
-  addListener(
-    event: 'pushNotificationActionPerformed',
-    fn: (a: { notification: { data?: Record<string, unknown> } }) => void,
-  ): Promise<unknown>;
-}
-
 export interface PushDeps {
-  native: boolean;
-  plugin: PushPlugin;
+  bridge: Pick<NativeBridge, 'push'>;
   gateway: Pick<Gateway, 'registerPush'>;
   session: {
     getState(): Pick<SessionState, 'auth'>;
@@ -40,8 +29,7 @@ export interface PushDeps {
 
 function defaults(): PushDeps {
   return {
-    native: Capacitor.isNativePlatform(),
-    plugin: PushNotifications as unknown as PushPlugin,
+    bridge: nativeBridge(),
     gateway: createGateway(),
     session: useSession,
     open: (route) => window.location.assign(route),
@@ -49,9 +37,10 @@ function defaults(): PushDeps {
   };
 }
 
-/** Starts push in the phone app. Resolves once registration has been asked for. */
+/** Starts push in a native shell. Resolves once registration has been asked for. */
 export async function startPush(deps: PushDeps = defaults()): Promise<void> {
-  if (!deps.native) return;
+  const push = deps.bridge.push;
+  if (!push) return;
   let token: string | null = null;
   let registeredFor: string | null = null;
   let inFlight = false;
@@ -90,26 +79,26 @@ export async function startPush(deps: PushDeps = defaults()): Promise<void> {
   }
 
   deps.session.subscribe(() => void registerIfSignedIn());
-  await deps.plugin.addListener('registration', (t) => {
-    token = t.value;
+  await push.onToken((t) => {
+    token = t;
     registeredFor = null;
     void registerIfSignedIn();
   });
-  await deps.plugin.addListener('registrationError', (e) => {
-    console.warn('[mitzo] APNs registration failed', { stage: 'apns_register', error: e.error });
+  await push.onRegistrationError((error) => {
+    console.warn('[mitzo] push service registration failed', { stage: 'push_service', error });
   });
-  await deps.plugin.addListener('pushNotificationActionPerformed', (a) => {
-    const route = clientRoute(a.notification.data?.path, deps.origin);
+  await push.onOpen((data) => {
+    const route = clientRoute(data.path, deps.origin);
     if (route) deps.open(route);
     else console.warn('[mitzo] notification path refused', { stage: 'push_open' });
   });
-  const permission = await deps.plugin.requestPermissions();
-  if (permission.receive !== 'granted') {
+  const permission = await push.requestPermission();
+  if (permission !== 'granted') {
     console.info('[mitzo] notifications not allowed on this device', {
       stage: 'push_permission',
-      receive: permission.receive,
+      permission,
     });
     return;
   }
-  await deps.plugin.register();
+  await push.register();
 }

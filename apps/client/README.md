@@ -75,10 +75,28 @@ no notification crosses between them.
 | What | Where |
 |---|---|
 | The client | Loaded from the gateway (`server.url`), so the phone always runs what the gateway serves. `dist/` is only Capacitor's fallback |
-| Push registration | `src/native/push.ts`: the Capacitor push plugin registers with APNs, and the token goes to `POST /api/push/device` once for each login (when the token arrives, and on each sign-in) |
+| Push registration | `src/native/push.ts`, through the native bridge: the shell registers with APNs, and the token goes to `POST /api/push/device` once for each login (when the token arrives, and on each sign-in) |
 | A tapped notification | Opens its `path`, a route on the gateway's own origin; anything else is refused (`src/native/route.ts`, tested) |
 | Withdrawal | `ios/App/App/AppDelegate.swift`: a background push `{"withdraw": key}` removes the shown notification for that key. **Best effort**: iOS may delay or drop background pushes and sends none to a force-quit app; the Needs-you list is always current |
-| The web | `startPush` does nothing outside the native app |
+| The web | The web bridge has no push; nothing is asked for |
+
+### The native bridge: the wrapper is swappable
+
+The client never imports a wrapper's packages. It talks to one small
+interface, `NativeBridge` (`src/native/bridge.ts`): the platform, the app's
+version, and push (permission, registration, the token, a tapped
+notification). Planned next, each added to the interface first with a web
+fallback: secure storage, haptics, share.
+
+| Adapter | Where | Chosen when |
+|---|---|---|
+| Web | `src/native/web.ts` | No shell: everything absent or a no-op |
+| Capacitor | `src/native/capacitor.ts` | Inside the Capacitor app. **The only file that imports `@capacitor/*`** |
+
+`src/native/index.ts` picks one at startup. `src/native/bridge-imports.test.ts`
+fails the build if any other file imports a wrapper's packages (`@capacitor/*`,
+`@tauri-apps/*`). Another shell, Tauri for example, is one new adapter in
+`src/native/` and its line in `index.ts`, plus its native project.
 
 The app holds no credential: the login is the client's `HttpOnly` cookie, and
 a notification carries the item's kind and its chat's name, no content.

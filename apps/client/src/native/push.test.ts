@@ -1,21 +1,25 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Auth } from '../data/store';
-import { startPush, type PushDeps, type PushPlugin } from './push';
+import type { NativePush, NotificationData } from './bridge';
+import { startPush, type PushDeps } from './push';
+import { webBridge } from './web';
 
 const ORIGIN = 'https://mac.example-tailnet.ts.net:8643';
 const TOKEN = 'ab'.repeat(32);
 
-type Listener = (arg: never) => void;
-
-function rig(opts: { native?: boolean; permission?: string; registerOk?: boolean } = {}) {
-  const listeners = new Map<string, Listener>();
-  const plugin: PushPlugin = {
-    requestPermissions: vi.fn(async () => ({ receive: opts.permission ?? 'granted' })),
+function rig(opts: { permission?: 'granted' | 'denied'; registerOk?: boolean } = {}) {
+  let onToken: (t: string) => void = () => {};
+  let onOpen: (d: NotificationData) => void = () => {};
+  const push: NativePush = {
+    requestPermission: vi.fn(async () => opts.permission ?? 'granted'),
     register: vi.fn(async () => {}),
-    addListener: vi.fn(async (event: string, fn: Listener) => {
-      listeners.set(event, fn);
-      return {};
-    }) as unknown as PushPlugin['addListener'],
+    onToken: async (fn) => {
+      onToken = fn;
+    },
+    onRegistrationError: async () => {},
+    onOpen: async (fn) => {
+      onOpen = fn;
+    },
   };
   let auth: Auth = { state: 'signed_out' };
   const subscribers: Array<(s: { auth: Auth }) => void> = [];
@@ -26,8 +30,7 @@ function rig(opts: { native?: boolean; permission?: string; registerOk?: boolean
   );
   const open = vi.fn();
   const deps: PushDeps = {
-    native: opts.native ?? true,
-    plugin,
+    bridge: { push },
     gateway: { registerPush },
     session: {
       getState: () => ({ auth }),
@@ -43,24 +46,31 @@ function rig(opts: { native?: boolean; permission?: string; registerOk?: boolean
     auth = a;
     for (const s of subscribers) s({ auth });
   };
-  const fire = (event: string, arg: unknown) => (listeners.get(event) as (a: unknown) => void)(arg);
-  return { deps, plugin, registerPush, open, setAuth, fire };
+  return {
+    deps,
+    push,
+    registerPush,
+    open,
+    setAuth,
+    token: (t: string) => onToken(t),
+    tap: (d: NotificationData) => onOpen(d),
+  };
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-describe('push in the phone app', () => {
+describe('push through the native bridge', () => {
   it('does nothing on the web', async () => {
-    const r = rig({ native: false });
-    await startPush(r.deps);
-    expect(r.plugin.requestPermissions).not.toHaveBeenCalled();
+    const r = rig();
+    await startPush({ ...r.deps, bridge: webBridge });
+    expect(r.push.requestPermission).not.toHaveBeenCalled();
   });
 
   it('registers the token once per login, after the token and after sign-in', async () => {
     const r = rig();
     await startPush(r.deps);
-    expect(r.plugin.register).toHaveBeenCalledOnce();
-    r.fire('registration', { value: TOKEN });
+    expect(r.push.register).toHaveBeenCalledOnce();
+    r.token(TOKEN);
     await flush();
     expect(r.registerPush).not.toHaveBeenCalled();
     r.setAuth({ state: 'signed_in', device: 'iPhone', expiresAt: 1 });
@@ -79,7 +89,7 @@ describe('push in the phone app', () => {
     const r = rig({ registerOk: false });
     await startPush(r.deps);
     r.setAuth({ state: 'signed_in', device: 'iPhone', expiresAt: 1 });
-    r.fire('registration', { value: TOKEN });
+    r.token(TOKEN);
     await flush();
     r.setAuth({ state: 'signed_in', device: 'iPhone', expiresAt: 1 });
     await flush();
@@ -89,17 +99,15 @@ describe('push in the phone app', () => {
   it('asks for nothing more when notifications are not allowed', async () => {
     const r = rig({ permission: 'denied' });
     await startPush(r.deps);
-    expect(r.plugin.register).not.toHaveBeenCalled();
+    expect(r.push.register).not.toHaveBeenCalled();
   });
 
   it('opens a tapped route on the gateway and refuses any other', async () => {
     const r = rig();
     await startPush(r.deps);
-    r.fire('pushNotificationActionPerformed', {
-      notification: { data: { path: '/needs-you?item=a%3A1' } },
-    });
-    r.fire('pushNotificationActionPerformed', { notification: { data: { path: '//evil.example' } } });
-    r.fire('pushNotificationActionPerformed', { notification: {} });
+    r.tap({ path: '/needs-you?item=a%3A1' });
+    r.tap({ path: '//evil.example' });
+    r.tap({});
     expect(r.open.mock.calls).toEqual([['/needs-you?item=a%3A1']]);
   });
 });
