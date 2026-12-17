@@ -80,6 +80,69 @@ export interface Gateway {
   me(): Promise<Result<Me>>;
   /** Sends a command envelope as made. Retry with the same envelope (same command ID). */
   command(envelope: unknown): Promise<Result<unknown>>;
+  /**
+   * The Needs-you list (`GET /api/needs-you`). With `after`, the gateway
+   * answers once its index has read past that kernel cursor.
+   */
+  needsYou(after?: string): Promise<Result<NeedsYouView>>;
+}
+
+/** One source of the Needs-you list, as of its own cursor. */
+export interface NeedsYouSource {
+  source: string;
+  cursor: string;
+  health: 'ok' | 'couldnt_check';
+  code?: string;
+}
+
+/** One way to resolve an item. */
+export type Resolve =
+  /** A kernel command's body (`method` and members), less the members in `needs`. */
+  | { by: 'command'; command: { method: string } & Record<string, unknown>; needs?: string[] }
+  /** Something the application does: `ask_again`, `not_needed`. */
+  | { by: 'application'; action: string }
+  /** Nothing the owner can command: wait, or act outside the kernel. */
+  | { by: 'outside'; action: string; until?: number };
+
+/** One item waiting on the owner (apps/gateway `needs_you::Item`). */
+export interface NeedsYouItem {
+  id: string;
+  kind: string;
+  group: 'blocking' | 'decision';
+  reason: string;
+  /** Milliseconds since the Unix epoch, by the kernel's clock. */
+  since: number;
+  cursor: string;
+  session?: string;
+  session_revision?: number;
+  mode?: string;
+  detail: Record<string, unknown>;
+  resolve: Resolve[];
+}
+
+export interface NeedsYouView {
+  sources: NeedsYouSource[];
+  items: NeedsYouItem[];
+}
+
+function isNeedsYouView(v: unknown): v is NeedsYouView {
+  return (
+    isObject(v) &&
+    Array.isArray(v.sources) &&
+    v.sources.every(
+      (s) => isObject(s) && typeof s.source === 'string' && typeof s.cursor === 'string',
+    ) &&
+    Array.isArray(v.items) &&
+    v.items.every(
+      (i) =>
+        isObject(i) &&
+        typeof i.id === 'string' &&
+        typeof i.kind === 'string' &&
+        (i.group === 'blocking' || i.group === 'decision') &&
+        typeof i.since === 'number' &&
+        Array.isArray(i.resolve),
+    )
+  );
 }
 
 /** The gateway on this page's origin. `base` is for tests. */
@@ -152,6 +215,15 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
       if (!r.ok) return r;
       return isObject(r.value) && 'result' in r.value
         ? { ok: true, value: r.value.result }
+        : { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+    },
+    async needsYou(after) {
+      const q = after && after !== 'start' ? `?after=${encodeURIComponent(after)}` : '';
+      const r = await call(`/api/needs-you${q}`, { method: 'GET' });
+      if (!r.ok) return r;
+      const v = isObject(r.value) ? r.value.needs_you : undefined;
+      return isNeedsYouView(v)
+        ? { ok: true, value: v }
         : { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
     },
   };
