@@ -252,6 +252,10 @@ impl ClaudeSeam {
                         .chain(announced_agents(&init.extra))
                         .collect(),
                     credential_source: init.api_key_source.clone(),
+                    permission_mode: serde_json::to_value(&init.permission_mode)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default(),
                 });
                 self.queue.push_back(Event::TurnAnnounced);
             }
@@ -1366,6 +1370,7 @@ mod tests {
                     "planted-agent".into()
                 ],
                 credential_source: "ANTHROPIC_API_KEY".into(),
+                permission_mode: "default".into(),
             })
         );
         // A later init replaces it: the announcement is the most recent.

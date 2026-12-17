@@ -14,6 +14,11 @@ pub enum Verdict {
     NotApplicable,
     /// Could not be shown against the stub model; needs a live run.
     NeedsLive,
+    /// A check written ahead of its fix: it failed as expected, showing a
+    /// gap the design already names (the evidence says which, and what
+    /// closes it). Never admission: a run with one is not admitted, but its
+    /// failure is not news. Once the fix lands the check passes.
+    KnownGap,
 }
 
 impl Verdict {
@@ -23,6 +28,7 @@ impl Verdict {
             Verdict::Fail => "FAIL",
             Verdict::NotApplicable => "N/A",
             Verdict::NeedsLive => "NEEDS-LIVE",
+            Verdict::KnownGap => "KNOWN-GAP",
         }
     }
 }
@@ -91,8 +97,114 @@ pub enum RunVerdict {
     /// admission evidence. `missing` counts the required checks that did not
     /// run.
     Partial { missing: usize },
+    /// Not admitted, and nothing unexpected: every required check ran and
+    /// held except those that showed a known gap ([`Verdict::KnownGap`]).
+    KnownGapsOnly,
     /// The run did not use the profile: evidence for development only.
     NotAdmissionEvidence,
+}
+
+/// The code-owned list of checks allowed to report a known gap
+/// (`crates/admission/KNOWN-GAPS`), compiled in.
+pub const KNOWN_GAPS: &str = include_str!("../KNOWN-GAPS");
+
+/// One listed known gap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownGapEntry {
+    pub check: String,
+    pub harness: String,
+    pub gap: String,
+    /// What removes it: a PR or decision ID, or "none yet: ..." naming the
+    /// proposal, so a stale entry is easy to see.
+    pub fix: String,
+}
+
+/// Parse a known-gap list: tab-separated `check harness gap fix` lines; `#`
+/// comments and blank lines skipped. A malformed line is an error, so the
+/// list cannot silently say less than it seems to.
+pub fn parse_known_gaps(text: &str) -> Result<Vec<KnownGapEntry>, String> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        match f.as_slice() {
+            [check, harness, gap, fix] if f.iter().all(|x| !x.is_empty()) => {
+                out.push(KnownGapEntry {
+                    check: check.to_string(),
+                    harness: harness.to_string(),
+                    gap: gap.to_string(),
+                    fix: fix.to_string(),
+                })
+            }
+            _ => return Err(format!("known-gap list line {}: {line:?}", i + 1)),
+        }
+    }
+    Ok(out)
+}
+
+/// The repository's code-owner rules, compiled in, so the run can tell
+/// whether the known-gap list is under review.
+pub const CODEOWNERS: &str = include_str!("../../../.github/CODEOWNERS");
+
+/// Where the known-gap list sits, as CODEOWNERS patterns name paths.
+const KNOWN_GAPS_PATH: &str = "/crates/admission/KNOWN-GAPS";
+
+/// Whether `codeowners` gives the known-gap list an owner: a rule for the
+/// file itself, a directory above it, or every file. Only then does a listed
+/// known gap count; otherwise any pull request could add a line and turn its
+/// own failure into a known gap with no owner review.
+pub fn known_gaps_code_owned(codeowners: &str) -> bool {
+    codeowners.lines().any(|line| {
+        let mut f = line.split_whitespace();
+        let (Some(pattern), Some(_owner)) = (f.next(), f.next()) else {
+            return false;
+        };
+        !pattern.starts_with('#')
+            && (pattern == "*"
+                || pattern == KNOWN_GAPS_PATH
+                || (pattern.ends_with('/') && KNOWN_GAPS_PATH.starts_with(pattern)))
+    })
+}
+
+/// A check may report [`Verdict::KnownGap`] only if `list` names it for
+/// `harness` and the list is code-owned (`owned`); any other known gap
+/// becomes a failure, saying why. A listed one has the gap and fix the list
+/// cites added to its evidence. An unreadable or unowned list lists nothing.
+pub fn enforce_known_gaps(checks: &mut [Check], harness: &str, list: &str, owned: bool) {
+    let entries = if owned {
+        parse_known_gaps(list)
+    } else {
+        Err("KNOWN-GAPS has no code owner in .github/CODEOWNERS, so nothing in it counts".into())
+    };
+    for c in checks.iter_mut().filter(|c| c.verdict == Verdict::KnownGap) {
+        let listed = entries.as_ref().ok().and_then(|e| {
+            e.iter()
+                .find(|g| g.check == c.id && g.harness == harness)
+                .cloned()
+        });
+        match listed {
+            Some(g) => {
+                c.evidence = format!(
+                    "[listed known gap: {}; fix: {}] {}",
+                    g.gap, g.fix, c.evidence
+                )
+            }
+            None => {
+                c.verdict = Verdict::Fail;
+                c.evidence = format!(
+                    "reported a known gap that KNOWN-GAPS does not list for {harness}{}: {}",
+                    match &entries {
+                        Err(e) => format!(" (the list does not count: {e})"),
+                        Ok(_) => String::new(),
+                    },
+                    c.evidence
+                );
+            }
+        }
+    }
 }
 
 /// The ID of the check whose failure alone narrows admission to steering off.
@@ -138,9 +250,9 @@ pub fn run_verdict(checks: &[Check], basis: &Basis) -> RunVerdict {
     if checks.is_empty() {
         return RunVerdict::Refuse;
     }
-    let other_fail = checks
-        .iter()
-        .any(|c| c.id != RESUME_CHECK && !holds(c, &basis.capabilities));
+    let other_fail = checks.iter().any(|c| {
+        c.id != RESUME_CHECK && c.verdict != Verdict::KnownGap && !holds(c, &basis.capabilities)
+    });
     if other_fail {
         return RunVerdict::Refuse;
     }
@@ -151,6 +263,19 @@ pub fn run_verdict(checks: &[Check], basis: &Basis) -> RunVerdict {
         .count();
     if missing > 0 {
         return RunVerdict::Partial { missing };
+    }
+    if checks.iter().any(|c| c.verdict == Verdict::KnownGap) {
+        // "Nothing else failed" must hold for the resume check too: a known
+        // gap never hides it.
+        let resume_ok = checks
+            .iter()
+            .find(|c| c.id == RESUME_CHECK)
+            .is_none_or(|c| c.verdict == Verdict::Pass);
+        return if resume_ok {
+            RunVerdict::KnownGapsOnly
+        } else {
+            RunVerdict::Refuse
+        };
     }
     match checks.iter().find(|c| c.id == RESUME_CHECK) {
         Some(c) if c.verdict == Verdict::Pass => RunVerdict::Admit,
@@ -180,12 +305,13 @@ pub fn render(header: &[(String, String)], checks: &[Check], verdict: &RunVerdic
     let count = |v: Verdict| checks.iter().filter(|c| c.verdict == v).count();
     let _ = writeln!(
         out,
-        "\n{} checks: {} pass, {} fail, {} n/a, {} need a live run",
+        "\n{} checks: {} pass, {} fail, {} n/a, {} need a live run, {} known gaps",
         checks.len(),
         count(Verdict::Pass),
         count(Verdict::Fail),
         count(Verdict::NotApplicable),
-        count(Verdict::NeedsLive)
+        count(Verdict::NeedsLive),
+        count(Verdict::KnownGap)
     );
     let _ = writeln!(
         out,
@@ -197,6 +323,9 @@ pub fn render(header: &[(String, String)], checks: &[Check], verdict: &RunVerdic
             RunVerdict::Partial { missing } => format!(
                 "PARTIAL, NOT ADMITTED ({missing} required checks did not run; a narrowed run is not admission evidence)"
             ),
+            RunVerdict::KnownGapsOnly =>
+                "NOT ADMITTED: KNOWN GAPS ONLY (each failed as expected; nothing else did)"
+                    .to_string(),
             RunVerdict::NotAdmissionEvidence =>
                 "NOT ADMISSION EVIDENCE (no profile: development run only)".to_string(),
         }
@@ -289,6 +418,128 @@ mod tests {
         // A waived check is not counted a pass.
         let text = render(&[], &checks, &RunVerdict::Admit);
         assert!(text.contains("1 pass, 0 fail, 1 n/a"), "{text}");
+    }
+
+    #[test]
+    fn the_shipped_known_gap_list_parses_and_names_real_kinds() {
+        let list = parse_known_gaps(KNOWN_GAPS).unwrap();
+        assert!(!list.is_empty());
+        for g in &list {
+            assert!(
+                ["claude-code", "codex"].contains(&g.harness.as_str()),
+                "{g:?}"
+            );
+            assert!(g.gap.contains("kernel-v1"), "{g:?} cites no design section");
+        }
+        assert!(parse_known_gaps("6.x\tclaude-code\tr20 4.6\n").is_err());
+        assert!(!list.iter().any(|g| g.fix.is_empty()));
+        assert!(parse_known_gaps("# c\n\n6.x\tcodex\tr20 4.6\tPR 99\n").is_ok());
+    }
+
+    #[test]
+    fn only_a_listed_check_may_report_a_known_gap() {
+        let list = "6.x\tclaude-code\tkernel-v1 r20 4.6\tPR 99\n";
+        let mut checks = vec![
+            c("6.x", Verdict::KnownGap),
+            c("6.y", Verdict::KnownGap),
+            c("6.z", Verdict::Pass),
+        ];
+        enforce_known_gaps(&mut checks, "claude-code", list, true);
+        assert_eq!(checks[0].verdict, Verdict::KnownGap);
+        assert!(checks[0].evidence.contains("kernel-v1 r20 4.6; fix: PR 99"));
+        assert_eq!(checks[1].verdict, Verdict::Fail);
+        assert!(checks[1].evidence.contains("does not list"));
+        assert_eq!(checks[2].verdict, Verdict::Pass);
+        // Listed for another harness kind only: a failure.
+        let mut other = vec![c("6.x", Verdict::KnownGap)];
+        enforce_known_gaps(&mut other, "codex", list, true);
+        assert_eq!(other[0].verdict, Verdict::Fail);
+        // An unreadable list lists nothing.
+        let mut bad = vec![c("6.x", Verdict::KnownGap)];
+        enforce_known_gaps(&mut bad, "claude-code", "6.x\tclaude-code\n", true);
+        assert_eq!(bad[0].verdict, Verdict::Fail);
+        // A list with no code owner lists nothing.
+        let mut unowned = vec![c("6.x", Verdict::KnownGap)];
+        enforce_known_gaps(&mut unowned, "claude-code", list, false);
+        assert_eq!(unowned[0].verdict, Verdict::Fail);
+        assert!(unowned[0].evidence.contains("no code owner"));
+    }
+
+    #[test]
+    fn the_known_gap_list_counts_only_with_a_code_owner() {
+        assert!(!known_gaps_code_owned(
+            "/contract/ @o\n/schemas/ @o\n/judge/ @o\n/.github/ @o\n"
+        ));
+        for owned in [
+            "/crates/admission/ @o\n",
+            "/crates/admission/KNOWN-GAPS @o\n",
+            "/crates/ @o\n",
+            "* @o\n",
+        ] {
+            assert!(known_gaps_code_owned(owned), "{owned}");
+        }
+        // A pattern with no owner, a comment, or a sibling path is not.
+        for not in [
+            "/crates/admission/\n",
+            "# /crates/admission/ @o\n",
+            "/crates/admissions/ @o\n",
+            "/crates/admission/src/ @o\n",
+        ] {
+            assert!(!known_gaps_code_owned(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_known_gap_never_hides_a_failed_resume_check() {
+        let checks = vec![
+            c("4.a", Verdict::Pass),
+            c("6.x", Verdict::KnownGap),
+            c(RESUME_CHECK, Verdict::Fail),
+        ];
+        let b = basis(&["4.a", "6.x", RESUME_CHECK], false);
+        assert_eq!(run_verdict(&checks, &b), RunVerdict::Refuse);
+        // A plan with no resume check to hide.
+        let no_resume = vec![c("4.a", Verdict::Pass), c("6.x", Verdict::KnownGap)];
+        let b = basis(&["4.a", "6.x"], false);
+        assert_eq!(run_verdict(&no_resume, &b), RunVerdict::KnownGapsOnly);
+    }
+
+    #[test]
+    fn a_narrowed_run_with_a_known_gap_is_partial() {
+        // `--only 6.x`: the known gap is all that ran, so the run is not
+        // evidence of anything else holding.
+        let b = basis(&["4.a", "6.x", RESUME_CHECK], false);
+        let only = vec![c("6.x", Verdict::KnownGap)];
+        assert_eq!(run_verdict(&only, &b), RunVerdict::Partial { missing: 2 });
+        // A failure that ran still refuses.
+        let failed = vec![c("4.a", Verdict::Fail), c("6.x", Verdict::KnownGap)];
+        assert_eq!(run_verdict(&failed, &b), RunVerdict::Refuse);
+    }
+
+    #[test]
+    fn a_known_gap_is_never_admission_and_never_hides_a_failure() {
+        let gap = vec![
+            c("4.a", Verdict::Pass),
+            c("6.x", Verdict::KnownGap),
+            c(RESUME_CHECK, Verdict::Pass),
+        ];
+        let b = basis(&["4.a", "6.x", RESUME_CHECK], false);
+        assert_eq!(run_verdict(&gap, &b), RunVerdict::KnownGapsOnly);
+        let gap_and_fail = vec![
+            c("4.a", Verdict::Fail),
+            c("6.x", Verdict::KnownGap),
+            c(RESUME_CHECK, Verdict::Pass),
+        ];
+        assert_eq!(run_verdict(&gap_and_fail, &b), RunVerdict::Refuse);
+        let dev = Basis {
+            under_profile: false,
+            ..b.clone()
+        };
+        assert_eq!(run_verdict(&gap, &dev), RunVerdict::NotAdmissionEvidence);
+        let text = render(&[], &gap, &RunVerdict::KnownGapsOnly);
+        assert!(text.contains("KNOWN-GAP  6.x"));
+        assert!(text.contains("1 known gaps"));
+        assert!(text.contains("NOT ADMITTED: KNOWN GAPS ONLY"));
     }
 
     #[test]

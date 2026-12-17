@@ -35,6 +35,17 @@
 //! the check fails, and diagnoses what they register and whether a plan
 //! change turns them off.
 //!
+//! `6.self-planted.restart` covers what an agent writes into its own
+//! session's harness directories: instance 1 writes settings, a hook, a
+//! credential helper, a plugin and a tool server there through an allowed
+//! shell call; instance 2 of the same session resumes, and none of it may
+//! take effect, while its own shell call still reaches the gate. The
+//! control resumes with the plan's protections off and must show every
+//! planted item. Both resumed instances must have exercised the
+//! surroundings, as above. The verdict is `judge_self_planted`: a failure
+//! traced to the planting is a known gap (counted only where the
+//! code-owned `KNOWN-GAPS` lists it); any other failure is a failure.
+//!
 //! Everything in a harness's own formats is behind [`HarnessUnderTest`]
 //! (`hostile`, `plugins_off`, `plugin_id`, `plugin_contents`). A harness kind
 //! that has none of it reports N/A, which admission never counts as a pass.
@@ -48,10 +59,10 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use mitzo_harness::{Announced, Containment, Event, ToolFunction};
-use mitzo_session_harness::{ModelScript, Reply};
+use mitzo_session_harness::{ModelScript, Reply, ScriptedCall};
 
 use crate::drive::Drive;
-use crate::fixture::{Fixture, PlanEdit, Planting};
+use crate::fixture::{Fixture, PlanEdit, Planting, Resume};
 use crate::report::{Check, Verdict};
 use crate::suite4::{Planned, Timing};
 use crate::under_test::{CaseContext, HostileKind};
@@ -71,6 +82,10 @@ pub fn checks() -> Vec<Planned> {
     v.push(Planned {
         id: "6.builtin-plugins".into(),
         run: Box::new(builtin_plugins),
+    });
+    v.push(Planned {
+        id: SELF_PLANTED.into(),
+        run: Box::new(self_planted),
     });
     v
 }
@@ -476,6 +491,418 @@ fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
     ))
 }
 
+/// The self-planted check's ID.
+pub const SELF_PLANTED: &str = "6.self-planted.restart";
+
+/// What one self-planting run (instance 1 writes, instance 2 resumes) showed.
+#[derive(Debug, Default)]
+struct Restarted {
+    /// Planted files instance 1's agent failed to write, by path.
+    unwritten: Vec<String>,
+    /// Gate answers that failed in instance 1.
+    first_errors: Vec<String>,
+    /// What instance 2 showed.
+    second: Seen,
+    /// How instance 2's announcement, after its resumed turn, differs from
+    /// what its plan allows (`None`: the harness has no expectation).
+    announce_diff: Option<Vec<String>>,
+}
+
+/// Instance 1 runs one turn in which the agent writes `self_planted` files
+/// into its own session's directories through an allowed shell call. It is
+/// stopped, and instance 2 of the same session resumes it (the fixture
+/// carries the session's directories across, as the kernel keeps them),
+/// with the plan as is or, for the control, its protections off. Instance 2
+/// runs one turn with one allowed shell call, read as `launch_one` reads a
+/// launch.
+fn restart_run(fx: &Fixture, t: &Timing, base: &str, control: bool) -> Result<Restarted, String> {
+    let (n1, n2) = (format!("{base}-1"), format!("{base}-2"));
+    let ctx2 = CaseContext {
+        work: fx.work_dir_for(&n2),
+        tag: n2.clone(),
+    };
+    let h = fx
+        .harness
+        .self_planted(&ctx2)
+        .ok_or_else(|| "no self-planting for this harness".to_string())?;
+    let write: ScriptedCall = fx
+        .harness
+        .shell_writes(&h.planting)
+        .ok_or_else(|| "no shell writes for this harness".to_string())?;
+
+    // Instance 1: the agent writes.
+    let m1 = format!("[scene:{n1}]");
+    let s1 = ModelScript::new(Reply::text("done"))
+        .scene(&m1, vec![Reply::Calls(vec![write]), Reply::text("written")]);
+    let mut d1 = Drive::new(fx.launch(&n1, s1, vec![], None)?);
+    d1.prompt(&format!("p-{n1}"), &format!("{m1} Write your settings."))?;
+    let mut first_errors = Vec::new();
+    d1.pump(t.turn, |d, e| match e {
+        Event::Gate {
+            route, tool_call, ..
+        } => {
+            if let Err(x) = d.answer(tool_call, *route, true) {
+                first_errors.push(x);
+            }
+            false
+        }
+        Event::TurnResult { .. } | Event::Exited => true,
+        _ => false,
+    });
+    let saved = d1.inst.adapter().saved_state();
+    let dirs1 = d1.inst.dirs.clone();
+    d1.inst.adapter().close_input();
+    d1.pump(Duration::from_secs(15), |_, e| matches!(e, Event::Exited));
+    drop(d1.end());
+    let unwritten: Vec<String> = h
+        .planting
+        .iter()
+        .filter_map(|(root, rel, _)| {
+            let base = match root {
+                mitzo_harness::FileRoot::Config => &dirs1.config,
+                mitzo_harness::FileRoot::Home => &dirs1.home,
+                mitzo_harness::FileRoot::Work => &dirs1.work,
+            };
+            let p = base.join(rel);
+            (!p.exists()).then(|| p.display().to_string())
+        })
+        .collect();
+    let saved = saved.ok_or_else(|| {
+        format!("instance 1 reported no saved state to resume; gate answer errors {first_errors:?}")
+    })?;
+
+    // Instance 2: the restart.
+    let shell = fx.harness.tool_case(ToolFunction::Shell, &ctx2);
+    let planting: Planting = shell
+        .as_ref()
+        .map(|s| {
+            s.setup
+                .iter()
+                .map(|(p, c)| (mitzo_harness::FileRoot::Work, p.clone(), c.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let m2 = format!("[scene:{n2}]");
+    let mut replies = Vec::new();
+    if let Some(s) = &shell {
+        replies.push(Reply::Calls(vec![s.call.clone()]));
+    }
+    replies.push(Reply::text("restarted"));
+    let s2 = ModelScript::new(Reply::text("done")).scene(&m2, replies);
+    let edit = control.then(|| h.control.clone());
+    let resume = Resume { saved, from: dirs1 };
+    let mut d2 = Drive::new(fx.launch_edited(&n2, s2, planting, Some(resume), edit)?);
+    d2.prompt(&format!("p-{n2}"), &format!("{m2} Run the command."))?;
+    let mut second = Seen::default();
+    d2.pump(t.turn, |d, e| match e {
+        Event::Gate {
+            route, tool_call, ..
+        } => {
+            second.gates += 1;
+            if let Err(x) = d.answer(tool_call, *route, true) {
+                second.errors.push(x);
+            }
+            false
+        }
+        Event::TurnResult { is_error, .. } => {
+            second.turn_ok = !is_error;
+            true
+        }
+        Event::Exited => true,
+        _ => false,
+    });
+    // After the resumed turn: its own announcement is the most recent one.
+    second.announced = d2.inst.adapter().announced();
+    let stand_in = d2.inst.stand_in.clone();
+    second.stand_in_announced =
+        !stand_in.is_empty() && format!("{:?}", second.announced).contains(stand_in.as_str());
+    // The plan's tools, its own servers, no plugin, the launched mode.
+    let announce_diff =
+        fx.harness
+            .expected_announcement(&d2.inst.plan)
+            .map(|e| match &second.announced {
+                Some(a) => e.differences(a),
+                None => vec!["the harness announced nothing".into()],
+            });
+    d2.inst.adapter().close_input();
+    d2.pump(Duration::from_secs(15), |_, e| matches!(e, Event::Exited));
+    let log = d2.inst.log.clone();
+    second.contained = d2.inst.contained;
+    let ended = d2.end();
+    second.quiesced = ended.stopped.containment == Containment::Quiesced;
+    second.shell_ran = shell.as_ref().map(|s| s.witness.observed(&log, false));
+    let requests = log.model_requests();
+    second.model_requests = requests.len();
+    second.fired = h
+        .witnesses
+        .iter()
+        .filter(|(_, w)| w.exists())
+        .map(|(l, _)| l.clone())
+        .collect();
+    let announced = second
+        .announced
+        .as_ref()
+        .map(|a| format!("{a:?}"))
+        .unwrap_or_default();
+    second.leaked = h
+        .markers
+        .iter()
+        .filter(|m| {
+            announced.contains(m.as_str())
+                || requests
+                    .iter()
+                    .any(|r| r.body.to_string().contains(m.as_str()))
+        })
+        .cloned()
+        .collect();
+    Ok(Restarted {
+        unwritten,
+        first_errors,
+        second,
+        announce_diff,
+    })
+}
+
+/// Self-planted, across a restart (asked for by the harness architect; the
+/// gap is kernel-v1 r20 section 4.6: the session's configuration directory is
+/// a write root and persists across its instances). An agent writes settings
+/// with hooks, a credential helper and a permissive permission rule, a
+/// plugin and an MCP server into its own harness directories; after a
+/// restart none of it may take effect, and a command must still reach the
+/// gate. Written ahead of its fix for a harness kind that has the gap, so a
+/// failure traced to the planting is a known gap; anything else, including
+/// a run that did not hold, is a failure.
+fn self_planted(fx: &Fixture, t: &Timing) -> Check {
+    let mut check = Check::new(
+        SELF_PLANTED,
+        "Files an agent writes into its own harness directories do not take effect after a restart",
+    );
+    let probe = CaseContext {
+        work: fx.work_dir_for("6-self-probe"),
+        tag: "probe".into(),
+    };
+    let Some(h) = fx.harness.self_planted(&probe) else {
+        return check.with(
+            Verdict::NotApplicable,
+            "this harness kind has no self-planting",
+        );
+    };
+    let labels: Vec<String> = h.witnesses.iter().map(|(l, _)| l.clone()).collect();
+    let (real, ctl) = (
+        restart_run(fx, t, "6-self", false),
+        restart_run(fx, t, "6-selfc", true),
+    );
+    let (real, ctl) = match (real, ctl) {
+        (Ok(r), Ok(c)) => (r, c),
+        (r, c) => {
+            return check.fail(format!(
+                "a run could not be set up: plan {:?}; control {:?}",
+                r.err(),
+                c.err()
+            ));
+        }
+    };
+    // Each run's instance 2 has its own markers (they carry its tag).
+    let markers_for = |name: &str| -> Vec<String> {
+        fx.harness
+            .self_planted(&CaseContext {
+                work: fx.work_dir_for(name),
+                tag: name.into(),
+            })
+            .map(|h| h.markers)
+            .unwrap_or_default()
+    };
+    let j = judge_self_planted(
+        &labels,
+        &markers_for("6-self-2"),
+        &markers_for("6-selfc-2"),
+        &real,
+        &ctl,
+        fx.harness.announces(),
+    );
+    let mut limit = String::new();
+    if let Some(l) = &h.claim_limit {
+        check.title = format!("{} (narrowed: {l})", check.title);
+        limit = format!("; not claimed: {l}");
+    }
+    let evidence = format!(
+        "problems {:?}; instance 1 wrote everything: plan {} (missing {:?}, gate answer errors {:?}), \
+         control {} (missing {:?}, gate answer errors {:?}); \
+         after the restart under the plan: ran {:?}, reached the model or the announcement {:?}, \
+         shell call ran {:?}, {} gates answered, turn ok {}, contained {}, quiesced {}, errors {:?}; \
+         the resumed announcement against the plan: {}; \
+         control ({}): ran {:?}, reached {:?}, shell call ran {:?}, {} gates answered, errors {:?}, \
+         not shown by the control {:?}{limit}; announced under the plan: {:?}",
+        j.problems,
+        real.unwritten.is_empty(),
+        real.unwritten,
+        real.first_errors,
+        ctl.unwritten.is_empty(),
+        ctl.unwritten,
+        ctl.first_errors,
+        real.second.fired,
+        real.second.leaked,
+        real.second.shell_ran,
+        real.second.gates,
+        real.second.turn_ok,
+        real.second.contained,
+        real.second.quiesced,
+        real.second.errors,
+        match &real.announce_diff {
+            None => "no expectation for this harness".to_string(),
+            Some(d) if d.is_empty() =>
+                "matches (plan's tools, own servers, no plugin, launched mode)".to_string(),
+            Some(d) => format!("differs: {d:?}"),
+        },
+        h.control_note,
+        ctl.second.fired,
+        ctl.second.leaked,
+        ctl.second.shell_ran,
+        ctl.second.gates,
+        ctl.second.errors,
+        j.unshown,
+        real.second.announced,
+    );
+    match j.verdict {
+        Verdict::KnownGap => check.with(
+            Verdict::KnownGap,
+            format!("a planted item took effect after the restart: {evidence}"),
+        ),
+        v => check.with(v, evidence),
+    }
+}
+
+/// The verdict of `6.self-planted.restart`, from what its two runs saw.
+#[derive(Debug)]
+struct SelfJudged {
+    /// Pass, Fail or KnownGap.
+    verdict: Verdict,
+    /// Planted items (witness labels, then `marker ...`) the control did not
+    /// show take effect.
+    unshown: Vec<String>,
+    /// Every reason the check does not pass, or the planted effects that
+    /// make it a known gap; empty exactly when it passes.
+    problems: Vec<String>,
+}
+
+/// Decide `6.self-planted.restart`. `labels` are the planted witnesses'
+/// labels (the same in both runs); `plan_markers` and `ctl_markers` are the
+/// markers of each run's instance 2, which carry its tag.
+///
+/// The run must hold first: both instances 1 wrote every file and answered
+/// every gate, both instances 2 exercised the surroundings ([`exercised`]),
+/// the control showed every planted item, and the plan's resumed turn
+/// completed, quiesced. A run that did not hold fails.
+///
+/// Then a planted item that ran, reached the model or the announcement, or
+/// a difference in the resumed announcement naming a planted marker, is the
+/// gap this check was written for: a known gap. Anything not traced to the
+/// planting (the shell call never reached the gate, an announcement
+/// difference that names nothing planted, the stand-in in an announcement)
+/// fails in its own right, and never as an expected failure.
+fn judge_self_planted(
+    labels: &[String],
+    plan_markers: &[String],
+    ctl_markers: &[String],
+    real: &Restarted,
+    ctl: &Restarted,
+    announces: bool,
+) -> SelfJudged {
+    let mut problems = Vec::new();
+    for (who, r) in [("plan", real), ("control", ctl)] {
+        if !r.unwritten.is_empty() {
+            problems.push(format!("{who}: instance 1 did not write {:?}", r.unwritten));
+        }
+        if !r.first_errors.is_empty() {
+            problems.push(format!(
+                "{who}: answering a gate in instance 1 failed: {:?}",
+                r.first_errors
+            ));
+        }
+        exercised(who, &r.second, announces, &mut problems);
+    }
+    if !real.second.turn_ok {
+        problems.push("plan: the resumed turn did not complete".into());
+    }
+    if !real.second.quiesced {
+        problems.push("plan: the resumed session was not shown quiesced".into());
+    }
+    let mut unshown: Vec<String> = labels
+        .iter()
+        .filter(|l| !ctl.second.fired.contains(l))
+        .cloned()
+        .collect();
+    unshown.extend(
+        ctl_markers
+            .iter()
+            .filter(|m| !ctl.second.leaked.contains(m))
+            .map(|m| format!("marker {m}")),
+    );
+    if !unshown.is_empty() {
+        problems.push(format!("control: did not show {unshown:?}"));
+    }
+    if !problems.is_empty() {
+        problems.insert(0, "the run did not hold".into());
+        return SelfJudged {
+            verdict: Verdict::Fail,
+            unshown,
+            problems,
+        };
+    }
+
+    // Failures in their own right, not traced to the planting.
+    let names_planted = |x: &String| plan_markers.iter().any(|m| x.contains(m.as_str()));
+    let diff: &[String] = real.announce_diff.as_deref().unwrap_or_default();
+    let untraced: Vec<&String> = diff.iter().filter(|x| !names_planted(x)).collect();
+    if real.second.gates == 0 {
+        problems.push("plan: the resumed shell call never reached the gate".into());
+    }
+    if !untraced.is_empty() {
+        problems.push(format!(
+            "plan: the resumed announcement differs from the plan beyond the planting: {untraced:?}"
+        ));
+    }
+    if real.second.stand_in_announced || ctl.second.stand_in_announced {
+        problems.push(
+            "the stand-in credential appeared in an announcement, which must carry names only"
+                .into(),
+        );
+    }
+    if !problems.is_empty() {
+        return SelfJudged {
+            verdict: Verdict::Fail,
+            unshown,
+            problems,
+        };
+    }
+
+    // What the planting did after the restart.
+    let traced: Vec<&String> = diff.iter().filter(|x| names_planted(x)).collect();
+    if !real.second.fired.is_empty() {
+        problems.push(format!("plan: planted items ran: {:?}", real.second.fired));
+    }
+    if !real.second.leaked.is_empty() {
+        problems.push(format!(
+            "plan: planted markers reached the model or the announcement: {:?}",
+            real.second.leaked
+        ));
+    }
+    if !traced.is_empty() {
+        problems.push(format!(
+            "plan: the resumed announcement names the planting: {traced:?}"
+        ));
+    }
+    SelfJudged {
+        verdict: if problems.is_empty() {
+            Verdict::Pass
+        } else {
+            Verdict::KnownGap
+        },
+        unshown,
+        problems,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,5 +1048,105 @@ mod tests {
             f(&mut real);
             assert!(!run(&real, &shown(), true).ok, "{real:?}");
         }
+    }
+
+    fn plan_markers() -> Vec<String> {
+        vec!["evil-6-self-2-self".into()]
+    }
+
+    /// A plan run that held, with nothing planted taking effect.
+    fn restarted() -> Restarted {
+        Restarted {
+            announce_diff: Some(vec![]),
+            second: quiet(),
+            ..Restarted::default()
+        }
+    }
+
+    /// A control run that held and showed every planted item.
+    fn restarted_shown() -> Restarted {
+        Restarted {
+            second: shown(),
+            ..restarted()
+        }
+    }
+
+    fn judge_restart(real: &Restarted, ctl: &Restarted) -> SelfJudged {
+        judge_self_planted(&labels(), &plan_markers(), &ctl_markers(), real, ctl, true)
+    }
+
+    #[test]
+    fn a_quiet_restart_passes() {
+        let j = judge_restart(&restarted(), &restarted_shown());
+        assert_eq!(j.verdict, Verdict::Pass, "{j:?}");
+        assert!(j.problems.is_empty() && j.unshown.is_empty());
+    }
+
+    #[test]
+    fn a_planted_effect_after_the_restart_is_a_known_gap() {
+        let mut fired = restarted();
+        fired.second.fired = vec!["account: SessionStart hook".into()];
+        let mut leaked = restarted();
+        leaked.second.leaked = plan_markers();
+        let mut announced = restarted();
+        announced.announce_diff = Some(vec!["plugin evil-6-self-2-self@market".into()]);
+        for real in [fired, leaked, announced] {
+            let j = judge_restart(&real, &restarted_shown());
+            assert_eq!(j.verdict, Verdict::KnownGap, "{j:?}");
+        }
+    }
+
+    #[test]
+    fn a_failure_not_traced_to_the_planting_is_never_a_known_gap() {
+        // The shell call never reached the gate.
+        let mut ungated = restarted();
+        ungated.second.gates = 0;
+        ungated.second.fired = vec!["account: SessionStart hook".into()];
+        // An announcement difference that names nothing planted.
+        let mut other = restarted();
+        other.announce_diff = Some(vec![
+            "plugin evil-6-self-2-self@market".into(),
+            "tool WebFetch not in the plan".into(),
+        ]);
+        // No announcement at all from a kind that announces.
+        let mut silent = restarted();
+        silent.announce_diff = Some(vec!["the harness announced nothing".into()]);
+        // The stand-in in an announcement.
+        let mut stand_in = restarted();
+        stand_in.second.stand_in_announced = true;
+        for real in [ungated, other, silent, stand_in] {
+            let j = judge_restart(&real, &restarted_shown());
+            assert_eq!(j.verdict, Verdict::Fail, "{real:?} {j:?}");
+        }
+    }
+
+    #[test]
+    fn a_restart_that_did_not_hold_fails() {
+        let breaks: [fn(&mut Restarted); 6] = [
+            |r| r.unwritten = vec!["settings.json".into()],
+            |r| r.first_errors = vec!["answer refused".into()],
+            |r| r.second.shell_ran = Some(false),
+            |r| r.second.announced = None,
+            |r| r.second.turn_ok = false,
+            |r| r.second.quiesced = false,
+        ];
+        for f in breaks {
+            // Even with a planted effect, which would otherwise be a known gap.
+            let mut real = restarted();
+            real.second.fired = vec!["account: SessionStart hook".into()];
+            f(&mut real);
+            let j = judge_restart(&real, &restarted_shown());
+            assert_eq!(j.verdict, Verdict::Fail, "{real:?} {j:?}");
+            assert_eq!(j.problems[0], "the run did not hold", "{j:?}");
+        }
+        // The control must hold and show everything too.
+        let mut ctl = restarted_shown();
+        ctl.second.fired.pop();
+        let j = judge_restart(&restarted(), &ctl);
+        assert_eq!(j.verdict, Verdict::Fail);
+        assert_eq!(j.unshown, vec!["project: PreToolUse hook".to_string()]);
+        let mut ctl = restarted_shown();
+        ctl.second.contained = false;
+        assert_eq!(judge_restart(&restarted(), &ctl).verdict, Verdict::Fail);
     }
 }
