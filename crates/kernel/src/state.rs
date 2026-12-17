@@ -18,6 +18,7 @@ use crate::record::{
     Record, RefusalScope, Scope, Step, UnavailableReason, UpstreamReason,
 };
 use crate::reserve::{Ledger, ReserveConfig};
+use crate::serve::Served;
 
 /// A session's state (section 3.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,9 +123,24 @@ pub struct Session {
     pub pause_accum: u64,
     /// Row 23: since when an operation has been awaiting approval.
     pub pause_since: Option<u64>,
+    /// Revision 21 (section 3.5, "The owner's grants"): the owner's recorded
+    /// grants, by name, three-valued for each power. A name with no owner
+    /// grant recorded is absent.
+    pub served: BTreeMap<ProviderName, Served>,
 }
 
 impl Session {
+    /// The write roots policy compares edits with (sections 3.11 and 4): the
+    /// grant's, and the current launch's own working directory, which the
+    /// session's sandbox lets it write in every mode. Nothing wider.
+    pub fn write_roots_in_force(&self) -> BTreeSet<String> {
+        let mut roots = self.write_roots.clone();
+        if let Some(work) = self.launch.work_dir() {
+            roots.insert(work.to_owned());
+        }
+        roots
+    }
+
     /// Section 3.10: an abandoned session carried into a new generation.
     /// Only what the carried list holds is known; it is never opened again.
     fn carried(
@@ -169,6 +185,7 @@ impl Session {
             backend: String::new(),
             manifest: Digest([0; 32]),
             instructions: Digest([0; 32]),
+            served: BTreeMap::new(),
         }
     }
 
@@ -211,6 +228,11 @@ pub struct State {
     /// Section 3.10: the lowest session ID a rotation's carried records
     /// say is unused.
     pub session_floor: u64,
+    /// Revision 21 (section 3.5): revision 20's configured session list has
+    /// been converted (`serve.list_converted`).
+    pub serve_list_converted: bool,
+    /// This generation began with a rotation (`store.rotated`).
+    pub rotated: bool,
     /// Rows B2 and B3: the refusals recorded, by session, scope and reason.
     pub refusals: BTreeSet<(SessionId, RefusalScope, RefusalKind)>,
     /// The reserve's allowances.
@@ -231,10 +253,16 @@ pub struct State {
     pub instance_violations: BTreeSet<(SessionId, InstanceNo)>,
     /// Providers whose violation is recorded, by epoch (section 3.7).
     pub provider_violations: BTreeSet<(ProviderName, Epoch)>,
+    /// Revision 21 (section 3.5): the live all-sessions grants, at most one
+    /// for each name.
+    pub grant_all: BTreeMap<ProviderName, crate::serve::GrantAll>,
     /// Section 3.5, rule 3: the session each operation opened, with the
     /// digest of its configuration and the first open's receipt, which a
     /// repeat of that open is answered with.
     pub children: BTreeMap<OpId, Child>,
+    /// The position of the newest step applied: the cursor a current-state
+    /// read is as of (section 3.12, revision 21).
+    pub head: Option<Position>,
 }
 
 /// A session opened for an operation (section 3.5, rule 3).
@@ -409,6 +437,8 @@ impl State {
             day_written: 0,
             refusals: BTreeSet::new(),
             session_floor: 1,
+            serve_list_converted: false,
+            rotated: false,
             ledger: Ledger::default(),
             ops: BTreeMap::new(),
             turns: BTreeMap::new(),
@@ -418,7 +448,9 @@ impl State {
             next_approval: 1,
             instance_violations: BTreeSet::new(),
             provider_violations: BTreeSet::new(),
+            grant_all: BTreeMap::new(),
             children: BTreeMap::new(),
+            head: None,
         }
     }
 
@@ -448,6 +480,27 @@ impl State {
             .count() as u64
     }
 
+    /// Revision 21 (section 3.5, "What a name may do in a session"): where
+    /// `name`'s `power` in `session` comes from, or none. A session that does
+    /// not exist gives nothing, so an answer built on this does not tell
+    /// whether it exists.
+    pub fn power(
+        &self,
+        session: SessionId,
+        name: &ProviderName,
+        power: crate::serve::Power,
+    ) -> Option<crate::serve::Source> {
+        let s = self.sessions.get(&session)?;
+        crate::serve::source(
+            &s.opener,
+            s.served.get(name),
+            self.grant_all.get(name),
+            !s.state.is_final(),
+            name,
+            power,
+        )
+    }
+
     /// The next session ID.
     pub fn next_session(&self) -> SessionId {
         let after = self.sessions.keys().next_back().map_or(1, |s| s.0 + 1);
@@ -470,6 +523,7 @@ impl State {
 
     /// Apply a durable step.
     pub fn apply_step(&mut self, cfg: &ReserveConfig, position: Position, step: &Step) {
+        self.head = self.head.max(Some(position));
         for r in &step.records {
             self.apply(cfg, position, step.epoch, step.at, r);
         }
@@ -580,6 +634,7 @@ impl State {
                 opener,
                 config,
                 launched,
+                serves,
                 ..
             } => {
                 if let Some(s) = self.sessions.get_mut(session) {
@@ -641,6 +696,19 @@ impl State {
                             backend: backend.clone(),
                             manifest: *manifest,
                             instructions: *instructions,
+                            // Revision 21: `serves` on the owner's open.
+                            served: serves
+                                .iter()
+                                .map(|e| {
+                                    (
+                                        e.name.clone(),
+                                        Served {
+                                            deliver: Some(e.deliver),
+                                            restart: Some(e.restart),
+                                        },
+                                    )
+                                })
+                                .collect(),
                         },
                     );
                 }
@@ -711,6 +779,46 @@ impl State {
                 if let Some(s) = self.sessions.get_mut(session) {
                     s.mode = *mode;
                     s.policy = *policy;
+                }
+            }
+            // Revision 21 (section 3.5): the all-sessions grant. A start
+            // replaces any live one for the name (its end is in the same
+            // step, first).
+            GrantAllStarted {
+                name,
+                deliver,
+                restart,
+                expires_at,
+            } => {
+                self.grant_all.insert(
+                    name.clone(),
+                    crate::serve::GrantAll {
+                        deliver: *deliver,
+                        restart: *restart,
+                        expires_at: *expires_at,
+                    },
+                );
+            }
+            GrantAllEnded { name, .. } => {
+                self.grant_all.remove(name);
+            }
+            // Revision 21 (section 3.5): `session.serve` sets both of the
+            // name's grants as given. It moves neither the session revision
+            // nor the policy revision.
+            SessionServed {
+                session,
+                name,
+                deliver,
+                restart,
+            } => {
+                if let Some(s) = self.sessions.get_mut(session) {
+                    s.served.insert(
+                        name.clone(),
+                        Served {
+                            deliver: Some(*deliver),
+                            restart: Some(*restart),
+                        },
+                    );
                 }
             }
             OverridesChanged {
@@ -1088,7 +1196,12 @@ impl State {
             }
             BudgetCap { value, .. } => self.daily_cap = *value,
             // Section 3.10: the new generation starts from its carried list.
-            StoreRotated { .. } => {}
+            StoreRotated { .. } => self.rotated = true,
+            ServeListConverted {} => self.serve_list_converted = true,
+            // Section 4.3: a record of what was handed to a launch's relay;
+            // it changes no state the rows read. The reserve's ledger
+            // charges it above.
+            CredentialIssued { .. } => {}
             CarriedEpoch {
                 epoch,
                 next_session,

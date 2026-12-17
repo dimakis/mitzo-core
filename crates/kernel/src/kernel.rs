@@ -6,6 +6,7 @@
 //! a port. A failed commit acts on nothing.
 
 mod flow;
+mod reads;
 mod relay;
 mod rotation;
 
@@ -26,8 +27,8 @@ use crate::op::{
     ConnectionId, OpId, OpKind, OpState, ReportKind, TurnEndReason, TurnState, UnknownReason,
 };
 use crate::ports::{
-    Account, Backend, ContainOutcome, Manifest, RandomSource, SelfTestReport, StepObserver,
-    Transport,
+    Account, AccountState, Backend, ContainOutcome, CredentialProfile, Custodian, IssueError,
+    IssueRequest, Manifest, RandomSource, SelfTestReport, StepObserver, Transport,
 };
 use crate::record::{
     Admitted, Digest, LaunchParams, Opener, Receipt, Record, Step, StopCause, UnavailableReason,
@@ -48,13 +49,26 @@ pub struct Config {
     /// Admitted launch manifests, by harness kind (sections 2 and 4.6;
     /// revision 20, "What an open names").
     pub manifests: BTreeMap<String, Manifest>,
-    /// Enrolled model accounts, by label (revision 20). Interim, see r21
-    /// question: the note names the custodian's read of accounts and leaves
-    /// its interface open; the kernel reads this view of it.
-    pub accounts: BTreeMap<String, Account>,
-    /// Sessions configuration names for each service (decision D2; section
-    /// 3.12). A service's one restart is allowed only for these.
+    /// Labels of the owner's enrolled credentials that the kernel asks the
+    /// custodian about at each start (revision 21, section 4.3 and R6). The
+    /// kernel's view of each comes from `account.status`, refreshed at each
+    /// start and by [`Kernel::account_changed`]; the launch's
+    /// `credential.issue` is the authority.
+    pub accounts: BTreeSet<String>,
+    /// The configured service names (section 3.5, "What a name may do in a
+    /// session"). Revision 21: configuration no longer names sessions for a
+    /// service. Each name's set is revision 20's configured list, read only
+    /// to be converted once, at a start, into `session.served` records with
+    /// `deliver` and `restart` (section 3.5, "The installation's
+    /// configuration no longer names sessions"); it grants nothing itself,
+    /// and is empty once the operator has dropped it.
     pub services: BTreeMap<ProviderName, BTreeSet<SessionId>>,
+    /// Section 3.8 (revision 21): the number of names one session's grants
+    /// may hold; over it, the open or `session.serve` is refused `limit`.
+    pub max_served_names: usize,
+    /// Section 3.8 (revision 21): the longest an all-sessions grant may last,
+    /// in milliseconds from the time it is decided; longer is `limit`.
+    pub max_grant_all_ms: u64,
     /// Section 2, "Turn ID": how many draws an input's identifier may take
     /// before the command is refused `identifier_unavailable`.
     pub max_id_draws: u32,
@@ -98,6 +112,8 @@ pub struct Ports {
     pub transport: Box<dyn Transport + Send>,
     /// Draws input identifiers (section 2, "Turn ID").
     pub random: Box<dyn RandomSource + Send>,
+    /// The enrolment interface (revision 21, section 4.3).
+    pub custodian: Box<dyn Custodian + Send>,
 }
 
 impl fmt::Debug for Ports {
@@ -198,6 +214,10 @@ pub struct Kernel<S: Storage> {
     observer: Box<dyn StepObserver + Send>,
     transport: Box<dyn Transport + Send>,
     random: Box<dyn RandomSource + Send>,
+    custodian: Box<dyn Custodian + Send>,
+    /// Section 4.3 (R6): the kernel's view of the custodian's
+    /// `account.status`, by label. The open's account checks read it.
+    accounts: BTreeMap<String, Account>,
     /// The clock of the newest step, for records written as an action
     /// leaves the gate (`steer.written`).
     last_now: u64,
@@ -266,6 +286,7 @@ impl<S: Storage + Clone> Kernel<S> {
             observer,
             transport,
             random,
+            custodian,
         } = ports;
         // Section 3.10: every charge includes a step's framing for this owner.
         cfg.reserve.step_framing = Step::framing(&cfg.owner);
@@ -291,6 +312,12 @@ impl<S: Storage + Clone> Kernel<S> {
             }
             state.apply_step(&cfg.reserve, *pos, step);
         }
+        // Step R0: only a log every step of which passed is replayed to the
+        // observer, so an untrusted start delivers nothing.
+        let mut observer = observer;
+        for (pos, step) in &replayed.steps {
+            observer.replayed(*pos, step);
+        }
         let start = start_diagnostics(&replayed);
         let mut kernel = Self {
             epoch: Epoch(state.max_epoch.0 + 1),
@@ -301,6 +328,8 @@ impl<S: Storage + Clone> Kernel<S> {
             observer,
             transport,
             random,
+            custodian,
+            accounts: BTreeMap::new(),
             command_id: None,
             last_now: now,
             failed: None,
@@ -323,6 +352,20 @@ impl<S: Storage + Clone> Kernel<S> {
         for d in start {
             kernel.diagnose(d);
         }
+        // R6: the view of the custodian is refreshed at each kernel start,
+        // for every configured label and every label a live session runs
+        // under or has pending (an account enrolled while the kernel ran
+        // is not in the configuration).
+        let mut labels: BTreeSet<String> = kernel.cfg.accounts.clone();
+        for s in kernel.state.sessions.values() {
+            if !s.state.is_final() {
+                labels.insert(s.account.clone());
+                labels.extend(s.pending.account.clone());
+            }
+        }
+        for label in labels {
+            kernel.account_changed(&label);
+        }
         // Section 3.10: a start that cannot pay for its own recovery pass
         // ends every session's processes, records nothing and admits nothing.
         let needed = kernel.cfg.reserve.start(kernel.state.live_sessions());
@@ -339,7 +382,12 @@ impl<S: Storage + Clone> Kernel<S> {
         }
         let recovered = kernel
             .recover_sessions(now)
-            .and_then(|report| kernel.resume_counts(now).map(|()| report));
+            .and_then(|report| kernel.resume_counts(now).map(|()| report))
+            // Revision 21 (section 3.5): an all-sessions grant whose expiry
+            // passed while the kernel was down is recorded ended before any
+            // command is admitted.
+            .and_then(|report| kernel.expire_grants_all(now).map(|()| report))
+            .and_then(|report| kernel.convert_configured_serves(now).map(|()| report));
         let self_test = match recovered {
             Ok(report) => report,
             Err(Refusal::StorageFailed) => {
@@ -651,6 +699,11 @@ impl<S: Storage> Kernel<S> {
         if !crate::record::command_id_valid(&env.id.0) || !env.command.validate() {
             return Err(Refusal::Invalid);
         }
+        // Revision 21 (section 3.5): a name in `serves`, or the name of a
+        // `session.serve`, that is not a configured name is `invalid`.
+        if !self.names_configured(&env.command) {
+            return Err(Refusal::Invalid);
+        }
         // Step 3 (rule `ROLE-send`).
         if env.owner != self.cfg.owner {
             return Err(Refusal::Forbidden);
@@ -684,6 +737,12 @@ impl<S: Storage> Kernel<S> {
         if let Some(sid) = env.command.session_id() {
             let s = self.state.sessions.get(&sid).ok_or(Refusal::Invalid)?;
             if env.command.expected().is_some_and(|e| e != s.revision) {
+                return Err(Refusal::Stale);
+            }
+            // Revision 21: a submit or a steer may name the policy revision
+            // it was decided under; a mode or override change since makes it
+            // stale, though the session revision did not move.
+            if env.command.expected_policy().is_some_and(|p| p != s.policy) {
                 return Err(Refusal::Stale);
             }
             // A cancel names the turn's ID, not a revision (section 2): it
@@ -729,10 +788,30 @@ impl<S: Storage> Kernel<S> {
             subject,
         };
         let plan = match &env.command {
-            Command::SessionOpen { config, opened_for } => {
-                return self.open_session(caller, config, *opened_for, admitted, now);
+            Command::SessionOpen {
+                config,
+                opened_for,
+                serves,
+            } => {
+                return self.open_session(caller, config, *opened_for, serves, admitted, now);
             }
             Command::Rotate {} => return self.rotate_store(&env.id, now),
+            Command::GrantAll {
+                name,
+                deliver,
+                restart,
+                expires_at,
+            } => {
+                let grant = crate::serve::GrantAll {
+                    deliver: *deliver,
+                    restart: *restart,
+                    expires_at: *expires_at,
+                };
+                return self.grant_all(name, grant, admitted(Admitted::Applied), now);
+            }
+            Command::RevokeAll { name } => {
+                return self.revoke_all(name, admitted(Admitted::Applied), now);
+            }
             Command::SubmitTurn { .. }
             | Command::SteerTurn { .. }
             | Command::CancelTurn { .. }
@@ -801,13 +880,16 @@ impl<S: Storage> Kernel<S> {
                 },
             ) => Err(Refusal::Invalid),
             (Caller::Owner, _) => Ok(()),
+            // Revision 21: `serves` is the owner's grant; a provider changes
+            // no grant (the role table: a provider cannot change a grant).
             (
                 Caller::Provider(_),
                 Command::SessionOpen {
                     opened_for: Some(_),
+                    serves,
                     ..
                 },
-            ) => Ok(()),
+            ) if serves.is_empty() => Ok(()),
             // Row T9 and rule `ROLE-send`: a service steers as itself, and
             // never names an operation; a provider may.
             (
@@ -833,8 +915,9 @@ impl<S: Storage> Kernel<S> {
             // role authority, decided here at step 3, before duplicates, the
             // revision or the session's existence are looked at: a session it
             // may not reach is `forbidden` whether or not it exists, and
-            // nothing else about it is told (section 3.6, step 3; interim,
-            // see r21 question, in `provider_may_reach`).
+            // nothing else about it is told (section 3.6, step 3; revision 21,
+            // section 3.5, "Where such input may go": only where the name
+            // holds `deliver`, in `provider_may_reach`).
             (
                 Caller::Service(name) | Caller::Provider(name),
                 Command::SubmitTurn {
@@ -846,7 +929,8 @@ impl<S: Storage> Kernel<S> {
             ) => self.reach(name, *session),
             // Decision D2: the one restart a service may send sets a fresh
             // start and a seed, nothing else, names the session revision, and
-            // is for a session configuration names for that service.
+            // is for a session where the service holds `restart`, which only
+            // the owner's grant gives (revision 21, section 3.5).
             (
                 Caller::Service(name),
                 Command::Restart {
@@ -858,10 +942,9 @@ impl<S: Storage> Kernel<S> {
                     account: None,
                 },
             ) if self
-                .cfg
-                .services
-                .get(name)
-                .is_some_and(|sessions| sessions.contains(session)) =>
+                .state
+                .power(*session, name, crate::serve::Power::Restart)
+                .is_some() =>
             {
                 Ok(())
             }
@@ -881,6 +964,207 @@ impl<S: Storage> Kernel<S> {
         }
     }
 
+    /// Step 2 (revision 21, section 3.5): every name a command grants to is
+    /// a configured name. A name acts in one namespace, as `service:x` and
+    /// as `provider:x` alike, so a configured service or provider is one.
+    fn names_configured(&self, cmd: &Command) -> bool {
+        let configured =
+            |n: &ProviderName| self.cfg.services.contains_key(n) || self.cfg.providers.contains(n);
+        match cmd {
+            Command::SessionOpen { serves, .. } => serves.iter().all(|e| configured(&e.name)),
+            Command::Serve { name, .. }
+            | Command::GrantAll { name, .. }
+            | Command::RevokeAll { name } => configured(name),
+            _ => true,
+        }
+    }
+
+    /// Revision 21 (section 3.5, "A time-boxed grant across all sessions"):
+    /// `service.grant_all`, decided after duplicate and mismatch handling
+    /// (steps 4 and 5), so an identical retry of an admitted grant gets its
+    /// original receipt even after its expiry. Step 7: an expiry at or
+    /// before the time the command is decided is `invalid`. Step 9: one
+    /// further ahead than the configured maximum is `limit`; and the start,
+    /// its receipt and its one end must be paid for now (`capacity`). A live
+    /// grant for the name is replaced in the same step, ended `replaced`
+    /// with the end it already paid for.
+    fn grant_all(
+        &mut self,
+        name: &ProviderName,
+        grant: crate::serve::GrantAll,
+        receipt: Record,
+        now: u64,
+    ) -> Result<Answer, Refusal> {
+        if grant.expires_at <= now {
+            return Err(Refusal::Invalid);
+        }
+        if grant.expires_at - now > self.cfg.max_grant_all_ms {
+            return Err(Refusal::Limit);
+        }
+        let mut records = vec![receipt];
+        if self.state.grant_all.contains_key(name) {
+            records.push(Record::GrantAllEnded {
+                name: name.clone(),
+                cause: crate::record::GrantAllEndCause::Replaced,
+            });
+        }
+        records.push(Record::GrantAllStarted {
+            name: name.clone(),
+            deliver: grant.deliver,
+            restart: grant.restart,
+            expires_at: grant.expires_at,
+        });
+        let answer = receipt_of(&records);
+        self.commit(records, now)?;
+        Ok(Answer::Admitted(answer))
+    }
+
+    /// Revision 21 (section 3.5): `service.revoke_all` ends a name's live
+    /// all-sessions grant (`revoked`); its receipt is paid now, the end by
+    /// the grant. With no live grant it is `no_effect`. Nothing in flight is
+    /// cancelled: only later commands lose the power.
+    fn revoke_all(
+        &mut self,
+        name: &ProviderName,
+        receipt: Record,
+        now: u64,
+    ) -> Result<Answer, Refusal> {
+        if !self.state.grant_all.contains_key(name) {
+            return Ok(Answer::NoEffect);
+        }
+        let records = vec![
+            receipt,
+            Record::GrantAllEnded {
+                name: name.clone(),
+                cause: crate::record::GrantAllEndCause::Revoked,
+            },
+        ];
+        let answer = receipt_of(&records);
+        self.commit(records, now)?;
+        Ok(Answer::Admitted(answer))
+    }
+
+    /// Revision 21 (section 3.5; rule `CLOCK-first`, section 3.9): every
+    /// all-sessions grant whose expiry is due by `now` is recorded ended
+    /// `expired`, in expiry order, before any step for a session and before
+    /// any installation command is judged. Each end was paid for when its
+    /// grant was admitted.
+    pub(super) fn expire_grants_all(&mut self, now: u64) -> Result<(), Refusal> {
+        let mut due: Vec<(u64, ProviderName)> = self
+            .state
+            .grant_all
+            .iter()
+            .filter(|(_, g)| g.expires_at <= now)
+            .map(|(n, g)| (g.expires_at, n.clone()))
+            .collect();
+        due.sort();
+        for (_, name) in due {
+            self.commit(
+                vec![Record::GrantAllEnded {
+                    name,
+                    cause: crate::record::GrantAllEndCause::Expired,
+                }],
+                now,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Revision 21 (section 3.5, "The installation's configuration no
+    /// longer names sessions"): revision 20's configured list is converted
+    /// **once**, at the first start that finds it, into `session.served`
+    /// records with `deliver` and `restart`, for each listed session that
+    /// exists, is neither closed nor abandoned, and has no owner grant
+    /// recorded for that name, so the list never overrides the owner. The
+    /// conversion carries no read. Then `serve.list_converted` is recorded,
+    /// and no later start converts anything: a session opened afterwards
+    /// under an ID the list names gets nothing from it. A generation that
+    /// began with a rotation converts nothing either: a rotation needs every
+    /// session closed, so none of its sessions predates revision 21.
+    ///
+    /// A conversion that would take a session past the configured number
+    /// of names (section 3.8), or that the free space cannot hold, is not
+    /// written and is reported; the session is left without the grant. A
+    /// list still configured after its conversion is reported at each start,
+    /// so the operator drops it.
+    fn convert_configured_serves(&mut self, now: u64) -> Result<(), Refusal> {
+        let listed = self.cfg.services.values().any(|s| !s.is_empty());
+        if !listed {
+            return Ok(());
+        }
+        if self.state.serve_list_converted || self.state.rotated {
+            self.diagnose(Diagnostic {
+                stage: "serve_conversion",
+                code: "list_not_read",
+                session: None,
+                detail: "the configured session list was converted at an earlier start, \
+                         or this generation began with a rotation; drop it"
+                    .to_owned(),
+            });
+            return Ok(());
+        }
+        let pending: Vec<(ProviderName, SessionId)> = self
+            .cfg
+            .services
+            .iter()
+            .flat_map(|(name, sessions)| sessions.iter().map(move |s| (name.clone(), *s)))
+            .filter(|(name, sid)| {
+                self.state
+                    .sessions
+                    .get(sid)
+                    .is_some_and(|s| !s.state.is_final() && !s.served.contains_key(name))
+            })
+            .collect();
+        for (name, session) in pending {
+            // Section 3.8: the names one session's grants may hold.
+            let full = self
+                .state
+                .sessions
+                .get(&session)
+                .is_some_and(|s| s.served.len() >= self.cfg.max_served_names);
+            if full {
+                self.diagnose(Diagnostic {
+                    stage: "serve_conversion",
+                    code: "not_converted",
+                    session: Some(session),
+                    detail: format!("{name}: {:?}", Refusal::Limit),
+                });
+                continue;
+            }
+            let served = Record::SessionServed {
+                session,
+                name: name.clone(),
+                deliver: true,
+                restart: true,
+            };
+            match self.commit(vec![served], now) {
+                Ok(_) => {}
+                Err(Refusal::StorageFailed) => return Err(Refusal::StorageFailed),
+                Err(other) => self.diagnose(Diagnostic {
+                    stage: "serve_conversion",
+                    code: "not_converted",
+                    session: Some(session),
+                    detail: format!("{name}: {other:?}"),
+                }),
+            }
+        }
+        match self.commit(vec![Record::ServeListConverted {}], now) {
+            Ok(_) => Ok(()),
+            Err(Refusal::StorageFailed) => Err(Refusal::StorageFailed),
+            // Not recorded: the next start converts again, and finds the
+            // sessions converted now already granted.
+            Err(other) => {
+                self.diagnose(Diagnostic {
+                    stage: "serve_conversion",
+                    code: "marker_not_recorded",
+                    session: None,
+                    detail: format!("{other:?}"),
+                });
+                Ok(())
+            }
+        }
+    }
+
     /// Row S1, with revision 20's open: a harness kind, an account and a
     /// model, and a budget that is always a number. A provider's open for an
     /// operation it serves is section 3.5's rules 3 and 5 (`OPEN-*`).
@@ -889,6 +1173,7 @@ impl<S: Storage> Kernel<S> {
         caller: &Caller,
         config: &crate::record::SessionConfig,
         opened_for: Option<OpId>,
+        serves: &[crate::serve::ServeEntry],
         admitted: impl Fn(Admitted) -> Record,
         now: u64,
     ) -> Result<Answer, Refusal> {
@@ -938,7 +1223,7 @@ impl<S: Storage> Kernel<S> {
         let Some(manifest) = self.cfg.manifests.get(&config.harness).cloned() else {
             return Err(Refusal::HarnessNotAdmitted);
         };
-        self.check_account(&manifest, &config.account, &config.model)?;
+        self.check_account(&manifest, &config.account, &config.model, now)?;
         // Step 8, rule 5 (`OPEN-grant`): the opening operation's session must
         // still hold its grant.
         let opener = match opener {
@@ -948,8 +1233,13 @@ impl<S: Storage> Kernel<S> {
             }
             None => Opener::Owner,
         };
-        // Step 9: budget, reservation, capacity, in that order. Row S1: the
-        // session's budget and the daily cap have room (section 4.3).
+        // Step 9: the limits, budget, reservation, capacity, in that order.
+        // Section 3.8 (revision 21): the names one session's grants may hold.
+        if serves.len() > self.cfg.max_served_names {
+            return Err(Refusal::Limit);
+        }
+        // Row S1: the session's budget and the daily cap have room (section
+        // 4.3).
         if config.budget == 0 || !self.cap_has_room(now) {
             return Err(Refusal::Budget);
         }
@@ -967,6 +1257,7 @@ impl<S: Storage> Kernel<S> {
             opener: Some(opener.clone()),
             config: Some(Box::new(config.clone())),
             launched: None,
+            serves: serves.to_vec(),
         };
         let probe = vec![
             admitted(Admitted::Opened { session }),
@@ -1001,7 +1292,7 @@ impl<S: Storage> Kernel<S> {
             self.backend.unreserve(&launch);
             return Err(r);
         }
-        self.backend.launch(session, instance, &launch);
+        self.launch(session, instance, &launch, now)?;
         Ok(Answer::Admitted(receipt))
     }
 
@@ -1091,17 +1382,25 @@ impl<S: Storage> Kernel<S> {
 
     /// Revision 20, "What an open names": the account must be enrolled and
     /// unexpired, of a kind the manifest allows, and the model on that
-    /// kind's list.
+    /// kind's list. Revision 21 (R6): checked against the kernel's view of
+    /// the custodian's `account.status`; the launch's issue is the
+    /// authority. A `refused` account passes: no code names it, and the
+    /// relay's upstream refusal reports it (row B3).
     fn check_account(
         &self,
         manifest: &Manifest,
         account: &str,
         model: &str,
+        now: u64,
     ) -> Result<(), Refusal> {
-        let Some(a) = self.cfg.accounts.get(account) else {
+        let Some(a) = self
+            .accounts
+            .get(account)
+            .filter(|a| a.state != AccountState::NotEnrolled)
+        else {
             return Err(Refusal::AccountMissing);
         };
-        if a.expired {
+        if a.expired_at(now) {
             return Err(Refusal::AccountExpired);
         }
         let Some(models) = manifest.accounts().get(&a.kind) else {
@@ -1156,6 +1455,35 @@ impl<S: Storage> Kernel<S> {
                         session: sid,
                         mode: *mode,
                         policy,
+                    }],
+                    Then::Nothing,
+                ),
+            },
+            // Revision 21 (section 3.5, "The owner's grants"): decided by the
+            // session's state alone, recorded in every state but final, and
+            // paid from free space like a change of mode. Only a command that
+            // sets exactly the values already recorded is `no_effect`; setting
+            // false where the power was unset is a change.
+            Command::Serve {
+                name,
+                deliver,
+                restart,
+                ..
+            } => match &s.state {
+                St::Closed | St::Abandoned => Plan::Refuse(Refusal::Closed),
+                _ if s.served.get(name).is_some_and(|g| g.is(*deliver, *restart)) => Plan::NoEffect,
+                // Section 3.8: a name new to the session's grants must fit.
+                _ if !s.served.contains_key(name)
+                    && s.served.len() >= self.cfg.max_served_names =>
+                {
+                    Plan::Refuse(Refusal::Limit)
+                }
+                _ => with(
+                    vec![Record::SessionServed {
+                        session: sid,
+                        name: name.clone(),
+                        deliver: *deliver,
+                        restart: *restart,
                     }],
                     Then::Nothing,
                 ),
@@ -1274,6 +1602,153 @@ impl<S: Storage> Kernel<S> {
             return Ok(());
         }
         self.stop(session, StopCause::LaunchFailed, now)
+    }
+
+    /// R6 and section 4.3: refresh the kernel's view of one label from the
+    /// custodian's `account.status`. Called at each kernel start for every
+    /// configured label and every label a session that is neither closed
+    /// nor abandoned runs under or has pending, and by the host when the
+    /// owner enrols or removes an account at the Mac. Writes nothing.
+    ///
+    /// A custodian that cannot be asked leaves the label's earlier entry,
+    /// if any, and is reported as a diagnostic: it is never taken for "not
+    /// enrolled". A label with no entry is refused `account_missing` at the
+    /// open, and the diagnostic says why.
+    pub fn account_changed(&mut self, label: &str) {
+        match self.custodian.status(label) {
+            Ok(status) => {
+                self.accounts.insert(label.to_owned(), status);
+            }
+            Err(e) => self.diagnose(Diagnostic {
+                stage: "account_status",
+                code: "custodian_unavailable",
+                session: None,
+                detail: bounded(&format!("{label}: {}", e.0)),
+            }),
+        }
+    }
+
+    /// The kernel's view of the custodian, by label (section 4.3; the
+    /// accounts read of section 3.12 is built from it). Never a secret.
+    pub fn accounts(&self) -> &BTreeMap<String, Account> {
+        &self.accounts
+    }
+
+    /// Rows S1 and S8, after `session.opening` is durable (revision 21,
+    /// section 4.3, "The launch is the authority, not the view"): ask the
+    /// custodian for one block for each profile the relay serves, make
+    /// `relay.credential_issued` durable for each, and only then hand the
+    /// blocks to the backend for the relay's enrolment frame.
+    ///
+    /// - An issue that fails, or a block that does not fit the launch, fails
+    ///   the launch at row S3 with the stop cause `credential_unavailable`,
+    ///   and nothing reaches the relay: the backend's `launch` is not
+    ///   called.
+    /// - If the record cannot be written the block is not passed, and the
+    ///   kernel goes fail-stop (section 3.10) through the one write path.
+    pub(in crate::kernel) fn launch(
+        &mut self,
+        session: SessionId,
+        instance: InstanceNo,
+        params: &LaunchParams,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let Some(s) = self.current(session, instance) else {
+            return Ok(());
+        };
+        let label = s.account.clone();
+        let model = s.model.clone();
+        let write_roots = s.write_roots.clone();
+        let manifest = self.cfg.manifests.get(&s.harness).cloned();
+        let view_kind = self.accounts.get(&label).map(|a| a.kind.clone());
+        // Version 1 relays serve one profile, the model account. The
+        // network profiles (section 4.7) add `github` with its scope.
+        let requests = [IssueRequest {
+            label: label.clone(),
+            profile: CredentialProfile::Model,
+            session,
+            instance,
+            scope: BTreeSet::new(),
+        }];
+        let mut blocks = Vec::with_capacity(requests.len());
+        for request in &requests {
+            let issued = self.custodian.issue(request);
+            let failure = match &issued {
+                Err(IssueError::Refused(reason)) => {
+                    Some(("refused", format!("custodian refused: {reason:?}")))
+                }
+                Err(IssueError::Unavailable(why)) => Some(("unavailable", bounded(why))),
+                // The custodian checks this itself; a block that does not
+                // fit is not passed on, whoever is wrong.
+                Ok(b) if b.profile != request.profile => {
+                    Some(("block_mismatch", "block for another profile".to_owned()))
+                }
+                // A model block must be of the kind step 7 accepted from
+                // the view, and the session's model on the manifest's list
+                // for that kind: the pairing step 7 would otherwise refuse.
+                Ok(b)
+                    if request.profile == CredentialProfile::Model
+                        && (view_kind.as_deref() != Some(b.kind.as_str())
+                            || !manifest
+                                .as_ref()
+                                .and_then(|m| m.accounts().get(&b.kind))
+                                .is_some_and(|models| models.contains(&model))) =>
+                {
+                    Some(("block_mismatch", "kind or model not as admitted".to_owned()))
+                }
+                Ok(b) if b.expiry.is_some_and(|e| e <= now) => {
+                    Some(("block_expired", "issued an expired block".to_owned()))
+                }
+                Ok(_) => None,
+            };
+            if let Some((code, detail)) = failure {
+                self.diagnose(Diagnostic {
+                    stage: "credential_issue",
+                    code,
+                    session: Some(session),
+                    detail,
+                });
+                // Row S3: the launch fails; nothing reached the relay.
+                return self.stop(session, StopCause::CredentialUnavailable, now);
+            }
+            if let Ok(b) = issued {
+                blocks.push(b);
+            }
+        }
+        let records = blocks
+            .iter()
+            .map(|b| Record::CredentialIssued {
+                session,
+                instance,
+                label: label.clone(),
+                credential_kind: b.kind.clone(),
+                profile: b.profile,
+                expiry: b.expiry,
+                reenrolment: false,
+            })
+            .collect();
+        // Durable before the block is passed: a failed write is fail-stop
+        // (the one write path), and the blocks are dropped here unpassed.
+        match self.commit(records, now) {
+            Ok(_) => {
+                self.backend
+                    .launch(session, instance, params, &blocks, &write_roots);
+                Ok(())
+            }
+            Err(Refusal::StorageFailed) => Err(Refusal::StorageFailed),
+            // The launch's allowance pays for these records, so only a block
+            // whose record is over its bound lands here: it is not passed,
+            // and the launch fails as for an issue that failed.
+            Err(other) => {
+                self.diagnose(Diagnostic {
+                    stage: "credential_issue",
+                    code: "not_recorded",
+                    session: Some(session),
+                    detail: format!("{other:?}"),
+                });
+                self.stop(session, StopCause::CredentialUnavailable, now)
+            }
+        }
     }
 
     /// Rows S5 and S6: containment returned.

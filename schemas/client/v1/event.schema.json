@@ -47,6 +47,7 @@
         "session.overrides_changed",
         "grant.revoked",
         "session.cleaned_up",
+        "session.served",
         "turn.waiting",
         "turn.started",
         "turn.cancelling",
@@ -76,6 +77,7 @@
         "budget.day",
         "budget.cap",
         "budget.session",
+        "relay.credential_issued",
         "session.recovery_released",
         "turn.content",
         "kernel.started",
@@ -83,7 +85,9 @@
         "storage.threshold",
         "store.rotated",
         "adapter.protocol_violation",
-        "provider.protocol_violation"
+        "provider.protocol_violation",
+        "service.grant_all_started",
+        "service.grant_all_ended"
       ]
     },
     "data": {
@@ -596,6 +600,54 @@
             "additionalProperties": false,
             "properties": {},
             "required": []
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "session.served"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "session.served"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "$ref": "common.schema.json#/$defs/name",
+                "description": "The configured service or provider name whose grants in this session the owner set (section 3.5, session.serve)."
+              },
+              "deliver": {
+                "type": "boolean",
+                "description": "The owner's per-session deliver grant for the name, as set."
+              },
+              "restart": {
+                "type": "boolean",
+                "description": "The owner's per-session restart grant for the name, as set."
+              }
+            },
+            "required": [
+              "deliver",
+              "name",
+              "restart"
+            ]
           }
         },
         "required": [
@@ -2175,6 +2227,65 @@
       "if": {
         "properties": {
           "type": {
+            "const": "relay.credential_issued"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "relay.credential_issued"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "A credential the custodian issued for one profile of the session's relay (section 4.3). Never the value or a digest of it; not content.",
+            "properties": {
+              "label": {
+                "$ref": "command.schema.json#/$defs/label",
+                "description": "The enrolled account, by its label."
+              },
+              "kind": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "The credential's kind, such as anthropic-api-key or github-app-token (section 4.3)."
+              },
+              "profile": {
+                "$ref": "common.schema.json#/$defs/credential_profile"
+              },
+              "expiry": {
+                "$ref": "common.schema.json#/$defs/millis",
+                "description": "When the credential expires. Absent when it does not expire."
+              },
+              "reenrolment": {
+                "type": "boolean",
+                "description": "A re-enrolment: a second issue for the same launch, sent on the re-enrolment frame."
+              }
+            },
+            "required": [
+              "kind",
+              "label",
+              "profile",
+              "reenrolment"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "data",
+          "session",
+          "session_revision"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
             "const": "session.recovery_released"
           }
         },
@@ -2510,6 +2621,101 @@
           "data"
         ]
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "service.grant_all_started"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "service.grant_all_started"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "$ref": "common.schema.json#/$defs/name",
+                "description": "The configured service name the grant is for (section 3.5, service.grant_all)."
+              },
+              "deliver": {
+                "type": "boolean",
+                "description": "Whether the grant gives deliver in every session that is not closed or abandoned."
+              },
+              "restart": {
+                "type": "boolean",
+                "description": "Whether the grant gives restart in every session that is not closed or abandoned."
+              },
+              "expires_at": {
+                "$ref": "common.schema.json#/$defs/millis",
+                "description": "When the grant lapses."
+              }
+            },
+            "required": [
+              "deliver",
+              "expires_at",
+              "name",
+              "restart"
+            ]
+          },
+          "session": false,
+          "session_revision": false
+        },
+        "required": [
+          "type",
+          "data"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "service.grant_all_ended"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "type": {
+            "const": "service.grant_all_ended"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "$ref": "common.schema.json#/$defs/name",
+                "description": "The configured service name whose all-sessions grant ended."
+              },
+              "cause": {
+                "$ref": "common.schema.json#/$defs/grant_all_end_cause"
+              }
+            },
+            "required": [
+              "cause",
+              "name"
+            ]
+          },
+          "session": false,
+          "session_revision": false
+        },
+        "required": [
+          "type",
+          "data"
+        ]
+      }
     }
   ],
   "x-mitzo-event-table": {
@@ -2562,6 +2768,10 @@
       "scope": "session"
     },
     "session.cleaned_up": {
+      "group": "session",
+      "scope": "session"
+    },
+    "session.served": {
       "group": "session",
       "scope": "session"
     },
@@ -2681,6 +2891,10 @@
       "group": "budget",
       "scope": "session"
     },
+    "relay.credential_issued": {
+      "group": "budget",
+      "scope": "session"
+    },
     "session.recovery_released": {
       "group": "recovery",
       "scope": "session"
@@ -2710,6 +2924,14 @@
       "scope": "session"
     },
     "provider.protocol_violation": {
+      "group": "installation",
+      "scope": "installation"
+    },
+    "service.grant_all_started": {
+      "group": "installation",
+      "scope": "installation"
+    },
+    "service.grant_all_ended": {
       "group": "installation",
       "scope": "installation"
     }

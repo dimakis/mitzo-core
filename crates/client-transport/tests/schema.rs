@@ -6,14 +6,16 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use mitzo_client_events::Name;
 use mitzo_client_transport::ids::{ApprovalId, Digest, OpId, SessionId, TurnId};
 use mitzo_client_transport::wire::{
-    CallerRefusalCode, Command, CommandRefusalCode, Mode, ReadRefusalCode, SessionConfig, StartKind,
+    CallerRefusalCode, Command, CommandRefusalCode, Mode, ReadRefusalCode, ServeEntry,
+    SessionConfig, StartKind,
 };
 use mitzo_kernel::admission::{Command as K, Refusal};
 use mitzo_kernel::ids::{InstanceNo, SessionId as KSession, SessionRevision, ToolName};
 use mitzo_kernel::op::{ApprovalId as KApproval, OpId as KOp};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn schema(name: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -66,6 +68,17 @@ fn kernel_commands() -> Vec<K> {
         K::SessionOpen {
             config,
             opened_for: Some(op),
+            serves: vec![mitzo_kernel::serve::ServeEntry {
+                name: mitzo_kernel::ids::ProviderName::new("x"),
+                deliver: true,
+                restart: false,
+            }],
+        },
+        K::Serve {
+            session: s,
+            name: mitzo_kernel::ids::ProviderName::new("x"),
+            deliver: true,
+            restart: false,
         },
         K::SetMode {
             session: s,
@@ -114,6 +127,7 @@ fn kernel_commands() -> Vec<K> {
             start: Some(mitzo_kernel::record::StartKind::Fresh),
             seed: Some("s".into()),
             operation: Some(op),
+            expect_policy: Some(mitzo_kernel::ids::PolicyRevision(3)),
         },
         K::SteerTurn {
             session: s,
@@ -121,6 +135,7 @@ fn kernel_commands() -> Vec<K> {
             instance: InstanceNo(1),
             text: "t".into(),
             operation: Some(op),
+            expect_policy: Some(mitzo_kernel::ids::PolicyRevision(3)),
         },
         K::CancelTurn { session: s, turn },
         K::Approve {
@@ -148,6 +163,7 @@ fn kernel_commands() -> Vec<K> {
 fn on_the_wire(c: &K) -> bool {
     match c {
         K::SessionOpen { .. }
+        | K::Serve { .. }
         | K::SetMode { .. }
         | K::SetOverrides { .. }
         | K::Close { .. }
@@ -167,20 +183,35 @@ fn on_the_wire(c: &K) -> bool {
         // r20 names no command for a rotation, and the kernel marks it a
         // question for r21, so the client wire does not carry it yet.
         K::Rotate {} => false,
+        // Kernel note r21's all-sessions grant (section 3.5): kernel-only
+        // until the client schema adds `service.grant_all` and
+        // `service.revoke_all`.
+        K::GrantAll { .. } | K::RevokeAll { .. } => false,
     }
 }
 
 #[test]
 fn kernel_only_commands_are_not_on_the_wire() {
-    let k = serde_json::to_value(K::Rotate {}).unwrap();
-    let method = k["method"].as_str().unwrap();
-    assert!(!on_the_wire(&K::Rotate {}));
-    assert!(!Command::METHODS.contains(&method));
-    let cmd = schema("command.schema.json");
-    assert!(
-        defs(&cmd).get(method).is_none(),
-        "{method} is in the schema now: move it to on_the_wire's true arm"
-    );
+    let grant_all = K::GrantAll {
+        name: mitzo_kernel::ids::ProviderName::new("x"),
+        deliver: true,
+        restart: false,
+        expires_at: 1,
+    };
+    let revoke_all = K::RevokeAll {
+        name: mitzo_kernel::ids::ProviderName::new("x"),
+    };
+    for c in [K::Rotate {}, grant_all, revoke_all] {
+        let k = serde_json::to_value(&c).unwrap();
+        let method = k["method"].as_str().unwrap();
+        assert!(!on_the_wire(&c));
+        assert!(!Command::METHODS.contains(&method));
+        let cmd = schema("command.schema.json");
+        assert!(
+            defs(&cmd).get(method).is_none(),
+            "{method} is in the schema now: move it to on_the_wire's true arm"
+        );
+    }
 }
 
 /// The same commands in this crate's wire types.
@@ -205,6 +236,17 @@ fn wire_commands() -> Vec<Command> {
                 write_roots: Some(vec!["/w".into()]),
             },
             opened_for: Some(op),
+            serves: vec![ServeEntry {
+                name: Name::new("x").unwrap(),
+                deliver: true,
+                restart: false,
+            }],
+        },
+        Command::Serve {
+            session: s,
+            name: Name::new("x").unwrap(),
+            deliver: true,
+            restart: false,
         },
         Command::SetMode {
             session: s,
@@ -253,6 +295,7 @@ fn wire_commands() -> Vec<Command> {
             start: Some(StartKind::Fresh),
             seed: Some("s".into()),
             operation: Some(op),
+            expect_policy: Some(3),
         },
         Command::SteerTurn {
             session: s,
@@ -260,6 +303,7 @@ fn wire_commands() -> Vec<Command> {
             instance: 1,
             text: "t".into(),
             operation: Some(op),
+            expect_policy: Some(3),
         },
         Command::CancelTurn { session: s, turn },
         Command::Approve {
@@ -544,5 +588,222 @@ fn the_schema_samples_decode_as_the_schema_says() {
             Ok(r) => r.check().is_err(),
         };
         assert!(refused, "refused sample accepted ({}): {params}", s["why"]);
+    }
+}
+
+/// The current-state reads (`state-methods.schema.json`, revision 21
+/// section 3.12): the methods, every view's members and every closed list
+/// agree with the wire's types.
+#[test]
+fn state_methods_and_views_agree() {
+    use mitzo_client_events::{Cursor, Name, Position};
+    use mitzo_client_transport::state::{
+        AccountStateName, AccountView, AccountsListResult, CapabilitiesView, GrantAllView,
+        InstallationStateResult, InstallationView, ManifestView, ManifestsListResult, PendingStart,
+        PendingView, PowerSource, PowerView, SessionStateName, SessionStateResult, SessionView,
+        SessionsListResult, TurnStateName, TurnView, method,
+    };
+    let s = schema("state-methods.schema.json");
+    let d = defs(&s);
+    let defined: BTreeSet<String> = d.keys().cloned().collect();
+    for m in method::ALL {
+        assert!(defined.contains(&format!("{m}.result")), "{m} result");
+    }
+    for m in ["session.state", "sessions.list"] {
+        assert!(defined.contains(&format!("{m}.params")), "{m} params");
+    }
+
+    let name = Name::new("seat").unwrap();
+    let view = SessionView {
+        session: SessionId(3),
+        state: SessionStateName::Unavailable,
+        unavailable_reason: Some(serde_json::from_value(json!("not_quiesced")).unwrap()),
+        session_revision: 4,
+        instance: 2,
+        turn: Some(TurnView {
+            turn: TurnId(3),
+            state: TurnStateName::Running,
+        }),
+        steer_pending: true,
+        policy_revision: 5,
+        mode: Mode::Agent,
+        budget: 100,
+        spent: 7,
+        powers: vec![PowerView {
+            name: name.clone(),
+            deliver: Some(PowerSource::GrantAll),
+            restart: Some(PowerSource::Owner),
+        }],
+        pending: PendingView {
+            start: Some(PendingStart {
+                kind: StartKind::Fresh,
+                set_by: "service:seat".parse().unwrap(),
+            }),
+            seed_set_by: Some("owner".parse().unwrap()),
+            seed: Some("s".into()),
+            account: Some("work".into()),
+        },
+        outcome_unknown: true,
+        awaiting_approval: true,
+    };
+    let v = serde_json::to_value(&view).unwrap();
+    let sv = &d["session_view"];
+    assert_eq!(keys(&v), keys(&sv["properties"]), "session_view");
+    assert_eq!(
+        keys(&v["turn"]),
+        keys(&sv["properties"]["turn"]["properties"])
+    );
+    assert_eq!(
+        keys(&v["powers"][0]),
+        keys(&sv["properties"]["powers"]["items"]["properties"])
+    );
+    let pending = &sv["properties"]["pending"]["properties"];
+    assert_eq!(keys(&v["pending"]), keys(pending));
+    assert_eq!(
+        keys(&v["pending"]["start"]),
+        keys(&pending["start"]["properties"])
+    );
+
+    let inst = InstallationView {
+        generation: 1,
+        epoch: 2,
+        self_test_passed: true,
+        daily_cap: Some(9),
+        day_count: 3,
+        reserve_free: 4,
+        grants_all: vec![GrantAllView {
+            name: name.clone(),
+            deliver: true,
+            restart: false,
+            expires_at: 5,
+        }],
+    };
+    let v = serde_json::to_value(&inst).unwrap();
+    let iv = &d["installation_view"];
+    assert_eq!(keys(&v), keys(&iv["properties"]), "installation_view");
+    assert_eq!(
+        keys(&v["grants_all"][0]),
+        keys(&iv["properties"]["grants_all"]["items"]["properties"])
+    );
+
+    let account = AccountView {
+        label: "work".into(),
+        kind: "anthropic-api-key".into(),
+        state: AccountStateName::Expired,
+        reason: Some(serde_json::from_value(json!("credential_expired")).unwrap()),
+        expiry: Some(6),
+        renews: false,
+    };
+    let v = serde_json::to_value(&account).unwrap();
+    assert_eq!(
+        keys(&v),
+        keys(&d["account_view"]["properties"]),
+        "account_view"
+    );
+
+    let manifest = ManifestView {
+        harness: "claude-code".into(),
+        capabilities: CapabilitiesView {
+            interrupt_stops_tools: true,
+            steering: true,
+            resume_across_accounts: false,
+        },
+        accounts: [(
+            "anthropic-api-key".to_owned(),
+            ["claude-haiku-5-5".to_owned()].into(),
+        )]
+        .into(),
+    };
+    let v = serde_json::to_value(&manifest).unwrap();
+    let mv = &d["manifest_view"]["properties"];
+    assert_eq!(keys(&v), keys(mv), "manifest_view");
+    assert_eq!(
+        keys(&v["capabilities"]),
+        keys(&mv["capabilities"]["properties"])
+    );
+
+    // Closed lists, in schema order.
+    let names = |all: Vec<Value>| -> Vec<String> {
+        all.iter().map(|x| x.as_str().unwrap().to_owned()).collect()
+    };
+    use SessionStateName as S;
+    let states = [
+        S::Opening,
+        S::Open,
+        S::Stopping,
+        S::Quiesced,
+        S::Unavailable,
+        S::Closed,
+        S::Abandoned,
+    ];
+    assert_eq!(
+        names(states.iter().map(|x| json!(x)).collect()),
+        enum_of(&sv["properties"]["state"])
+    );
+    use TurnStateName as T;
+    let turns = [T::Waiting, T::Running, T::Cancelling, T::Ended];
+    assert_eq!(
+        names(turns.iter().map(|x| json!(x)).collect()),
+        enum_of(&sv["properties"]["turn"]["properties"]["state"])
+    );
+    let sources = [
+        PowerSource::Opened,
+        PowerSource::Owner,
+        PowerSource::GrantAll,
+    ];
+    assert_eq!(
+        names(sources.iter().map(|x| json!(x)).collect()),
+        enum_of(&d["power_source"])
+    );
+    use AccountStateName as A;
+    let accounts = [A::Usable, A::Expired, A::Refused, A::NotEnrolled];
+    assert_eq!(
+        names(accounts.iter().map(|x| json!(x)).collect()),
+        enum_of(&d["account_view"]["properties"]["state"])
+    );
+
+    // Each result's members, and a round trip through its typed form.
+    let cursor = Cursor::At(Position::new(4, 0));
+    let results = [
+        (
+            "session.state.result",
+            serde_json::to_value(SessionStateResult {
+                cursor,
+                session: view.clone(),
+            }),
+        ),
+        (
+            "sessions.list.result",
+            serde_json::to_value(SessionsListResult {
+                cursor,
+                sessions: vec![view],
+            }),
+        ),
+        (
+            "installation.state.result",
+            serde_json::to_value(InstallationStateResult {
+                cursor,
+                installation: inst,
+            }),
+        ),
+        (
+            "accounts.list.result",
+            serde_json::to_value(AccountsListResult {
+                cursor,
+                accounts: vec![account],
+            }),
+        ),
+        (
+            "manifests.list.result",
+            serde_json::to_value(ManifestsListResult {
+                cursor,
+                manifests: vec![manifest],
+            }),
+        ),
+    ];
+    for (def, v) in results {
+        let v = v.unwrap();
+        assert_eq!(keys(&v), keys(&d[def]["properties"]), "{def}");
+        assert_eq!(v["cursor"], json!("c1.4.0"), "{def}");
     }
 }

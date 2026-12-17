@@ -109,8 +109,8 @@ pub const CANCEL_CHECK: &str = "4.cancel.stops-running-tool";
 pub struct Basis {
     /// Every instance ran under the generated profile.
     pub under_profile: bool,
-    /// The ID of every check an admission needs: the full plan of suites 4
-    /// and 5, with no filter ([`crate::required_checks`]).
+    /// The ID of every check an admission needs: the full plan of suites 4,
+    /// 5 and 6, with no filter ([`crate::required_checks`]).
     pub required: Vec<String>,
     /// What the harness's descriptor claims.
     pub capabilities: Capabilities,

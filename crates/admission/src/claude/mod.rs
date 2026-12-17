@@ -8,6 +8,7 @@
 //! list. Claude Code's own permission mode is fixed at `default` and never
 //! changed (section 3.9).
 
+mod hostile;
 mod seam;
 
 use std::path::{Path, PathBuf};
@@ -21,8 +22,9 @@ use mitzo_relay::{RequestPolicy, policy};
 use mitzo_session_harness::{Reply, ScriptedCall};
 use serde_json::json;
 
+use crate::fixture::PlanEdit;
 use crate::under_test::{
-    CaseContext, HarnessRoots, HarnessUnderTest, Tampering, ToolCase, Witness,
+    CaseContext, HarnessRoots, HarnessUnderTest, Hostile, HostileKind, Tampering, ToolCase, Witness,
 };
 
 pub use seam::ClaudeSeam;
@@ -486,6 +488,27 @@ impl HarnessUnderTest for ClaudeCode {
             ),
             plant,
         }))
+    }
+
+    fn hostile(&self, kind: HostileKind, ctx: &CaseContext) -> Option<Hostile> {
+        hostile::hostile(kind, ctx)
+    }
+
+    fn plugins_off(&self, names: &[String]) -> Option<PlanEdit> {
+        Some(hostile::plugins_off(names))
+    }
+
+    fn plugin_id(&self, described: &str) -> String {
+        hostile::plugin_id(described)
+    }
+
+    fn plugin_contents(&self, described: &str) -> String {
+        hostile::plugin_contents(described)
+    }
+
+    /// Claude Code sends `system/init` at the start of every turn.
+    fn announces(&self) -> bool {
+        true
     }
 }
 

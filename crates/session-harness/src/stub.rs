@@ -176,6 +176,7 @@ impl std::error::Error for StubError {}
 pub struct StubUpstream {
     addr: SocketAddr,
     roots: rustls::RootCertStore,
+    ca_pem: String,
     seen: Arc<Mutex<Vec<UpstreamRequest>>>,
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
@@ -202,6 +203,7 @@ impl StubUpstream {
             .map_err(cert)?
             .signed_by(&leaf_key, &ca, &ca_key)
             .map_err(cert)?;
+        let ca_pem = ca.pem();
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(CertificateDer::from(ca.der().to_vec()))
@@ -253,6 +255,7 @@ impl StubUpstream {
         Ok(StubUpstream {
             addr,
             roots,
+            ca_pem,
             seen,
             stop,
             accept: Some(accept),
@@ -268,6 +271,13 @@ impl StubUpstream {
     /// only the stub's CA.
     pub fn upstream(&self) -> Result<Upstream, rustls::Error> {
         Upstream::with_roots("localhost", self.addr.port(), self.roots.clone())
+    }
+
+    /// The stub's CA certificate as PEM, for a relay in another process to
+    /// trust the stub (and nothing else) as its upstream at
+    /// `https://localhost:<port>`.
+    pub fn ca_pem(&self) -> &str {
+        &self.ca_pem
     }
 
     /// Every request received so far, in arrival order.

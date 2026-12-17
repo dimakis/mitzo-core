@@ -152,6 +152,11 @@ fn samples() -> Vec<Event> {
             cause: RevokeCause::Expiry,
         }),
         Event::SessionCleanedUp(Empty {}),
+        Event::SessionServed(SessionServed {
+            name: name(),
+            deliver: true,
+            restart: false,
+        }),
         Event::TurnWaiting(TurnWaiting {
             turn: turn(),
             origin: Origin::Owner,
@@ -297,6 +302,13 @@ fn samples() -> Vec<Event> {
             value: 10,
             unit: BudgetUnit::Requests,
         }),
+        Event::RelayCredentialIssued(RelayCredentialIssued {
+            label: "work".into(),
+            kind: "github-app-token".into(),
+            profile: CredentialProfile::Github,
+            expiry: Some(1_796_950_000_000),
+            reenrolment: true,
+        }),
         Event::SessionRecoveryReleased(SessionRecoveryReleased {
             op: op(),
             up_to: Position::new(4, 0),
@@ -322,6 +334,16 @@ fn samples() -> Vec<Event> {
         }),
         Event::AdapterProtocolViolation(AdapterProtocolViolation { instance: 1 }),
         Event::ProviderProtocolViolation(ProviderProtocolViolation { provider: name() }),
+        Event::ServiceGrantAllStarted(ServiceGrantAllStarted {
+            name: name(),
+            deliver: true,
+            restart: false,
+            expires_at: 1_796_950_000_000,
+        }),
+        Event::ServiceGrantAllEnded(ServiceGrantAllEnded {
+            name: name(),
+            cause: GrantAllEndCause::Replaced,
+        }),
     ]
 }
 
@@ -350,7 +372,10 @@ fn types_groups_and_scopes_agree() {
         Event::TYPES,
         "the closed list, in the schema's order"
     );
-    assert_eq!(listed.len(), 50);
+    // Fifty in revision 20; revision 21 adds session.served,
+    // relay.credential_issued, service.grant_all_started and
+    // service.grant_all_ended.
+    assert_eq!(listed.len(), 54);
 
     let table = event["x-mitzo-event-table"].as_object().unwrap();
     assert_eq!(
@@ -653,6 +678,45 @@ fn the_rules_between_members_agree() {
         content: None,
     });
     assert!(empty.check().is_err());
+
+    // relay.credential_issued: label is the command schema's label, and
+    // kind has the same bounds; both are checked.
+    let d = data("relay.credential_issued");
+    assert_eq!(
+        d["properties"]["label"]["$ref"],
+        json!("command.schema.json#/$defs/label")
+    );
+    let command = schema("command.schema.json");
+    let label = &defs(&command)["label"];
+    let kind = &d["properties"]["kind"];
+    for bounds in [label, kind] {
+        assert_eq!(bounds["type"], json!("string"));
+        assert_eq!(bounds["minLength"], json!(1));
+        assert_eq!(bounds["maxLength"], json!(LABEL_MAX));
+    }
+    let issued = |label: &str, kind: &str| {
+        Event::RelayCredentialIssued(RelayCredentialIssued {
+            label: label.into(),
+            kind: kind.into(),
+            profile: CredentialProfile::Model,
+            expiry: None,
+            reenrolment: false,
+        })
+    };
+    let at_max = "é".repeat(LABEL_MAX);
+    let over = "é".repeat(LABEL_MAX + 1);
+    assert!(
+        issued(&at_max, &at_max).check().is_ok(),
+        "counted in characters"
+    );
+    for (label, kind) in [
+        ("", "k"),
+        ("l", ""),
+        (over.as_str(), "k"),
+        ("l", over.as_str()),
+    ] {
+        assert!(issued(label, kind).check().is_err(), "{label:?} {kind:?}");
+    }
 }
 
 // ----- Closed lists of reasons -----
@@ -702,6 +766,7 @@ fn every_closed_list_agrees() {
                 HarnessLost,
                 RelayFailed,
                 Retry,
+                CredentialUnavailable,
             }),
         ),
         (
@@ -714,6 +779,14 @@ fn every_closed_list_agrees() {
             }),
         ),
         ("revoke_cause", closed!(RevokeCause { Owner, Expiry })),
+        (
+            "grant_all_end_cause",
+            closed!(GrantAllEndCause {
+                Expired,
+                Revoked,
+                Replaced,
+            }),
+        ),
         (
             "cancel_cause",
             closed!(CancelCause {
@@ -826,6 +899,10 @@ fn every_closed_list_agrees() {
             }),
         ),
         (
+            "credential_profile",
+            closed!(CredentialProfile { Model, Github }),
+        ),
+        (
             "group",
             closed!(Group {
                 Session,
@@ -924,7 +1001,7 @@ fn identifier_forms_agree() {
                 "up_to" => Some("cursor"),
                 "origin" => Some("origin"),
                 "opened_by" => Some("principal"),
-                "provider" => Some("name"),
+                "provider" | "name" => Some("name"),
                 _ => None,
             };
             if let Some(def) = want {

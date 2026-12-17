@@ -128,6 +128,10 @@ closed_enum!(
         RelayFailed = "relay_failed",
         /// The owner asked for containment to be retried (row S7).
         Retry = "retry",
+        /// The custodian issued no credential for the launch: the account
+        /// was removed or expired after the open's checks (row S3;
+        /// revision 21, section 4.3). Nothing reached the relay.
+        CredentialUnavailable = "credential_unavailable",
     }
 );
 
@@ -152,6 +156,20 @@ closed_enum!(
         Owner = "owner",
         /// It reached its own expiry: a revocation made by the clock.
         Expiry = "expiry",
+    }
+);
+
+closed_enum!(
+    /// Why an all-sessions grant ended (`service.grant_all_ended {cause}`,
+    /// section 3.5, revision 21).
+    GrantAllEndCause {
+        /// It lapsed at its `expires_at`, including when found lapsed at
+        /// recovery.
+        Expired = "expired",
+        /// The owner ended it with `service.revoke_all`.
+        Revoked = "revoked",
+        /// A new all-sessions grant for the same name replaced it, in one step.
+        Replaced = "replaced",
     }
 );
 
@@ -382,6 +400,18 @@ closed_enum!(
         /// The account's usage limit was reached. The only reason that
         /// carries `resets_at`.
         LimitReached = "limit_reached",
+    }
+);
+
+closed_enum!(
+    /// The relay profile a credential was issued for
+    /// (`relay.credential_issued {profile}`, section 4.3, revision 21).
+    CredentialProfile {
+        /// A model account's credential.
+        Model = "model",
+        /// A GitHub App installation token, for the session's network work
+        /// (section 4.7).
+        Github = "github",
     }
 );
 
@@ -679,6 +709,21 @@ pub struct SessionOverridesChanged {
 pub struct GrantRevoked {
     /// The owner, or the grant's own expiry.
     pub cause: RevokeCause,
+}
+
+/// `session.served` (section 3.5, revision 21): the owner's
+/// `session.serve` set both of a name's per-session grants, as given, or
+/// the owner's `serves` on `session.open` gave them (one for each name,
+/// after the opening's step's other events).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionServed {
+    /// The configured service or provider name.
+    pub name: Name,
+    /// Whether the name may deliver (submit and steer) here.
+    pub deliver: bool,
+    /// Whether the name may restart this session.
+    pub restart: bool,
 }
 
 // ----- Turn -----
@@ -1183,6 +1228,43 @@ pub struct BudgetSession {
     pub unit: BudgetUnit,
 }
 
+/// The longest `label` and `kind` of `relay.credential_issued`, in
+/// characters: the command schema's label bound.
+pub const LABEL_MAX: usize = 256;
+
+/// Whether `s` is 1 to [`LABEL_MAX`] characters.
+fn is_label(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= LABEL_MAX
+}
+
+/// `relay.credential_issued` (section 4.3, revision 21): the custodian
+/// issued a credential for one profile of the session's relay. It never
+/// carries the value or a digest of it, and it is not content. `label` and
+/// `kind` are 1 to [`LABEL_MAX`] characters; decoding and [`Event::check`]
+/// refuse others.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayCredentialIssued {
+    /// The enrolled account, by its label.
+    pub label: String,
+    /// The credential's kind, such as `anthropic-api-key` or
+    /// `github-app-token`.
+    pub kind: String,
+    /// The relay profile it was issued for.
+    pub profile: CredentialProfile,
+    /// When it expires, in milliseconds since the Unix epoch; absent when
+    /// it does not expire.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expiry: Option<u64>,
+    /// A re-enrolment: a second issue for the same launch, sent on the
+    /// re-enrolment frame.
+    pub reenrolment: bool,
+}
+
 // ----- Recovery -----
 
 /// `session.recovery_released` (section 5): written with a dispatch, it
@@ -1253,6 +1335,33 @@ pub struct ProviderProtocolViolation {
     pub provider: Name,
 }
 
+/// `service.grant_all_started` (section 3.5, revision 21): the owner's
+/// `service.grant_all` gave a name a power in every session that is not
+/// `closed` or `abandoned`, until `expires_at`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceGrantAllStarted {
+    /// The configured service name.
+    pub name: Name,
+    /// Whether it gives deliver.
+    pub deliver: bool,
+    /// Whether it gives restart.
+    pub restart: bool,
+    /// When it lapses, in milliseconds since the Unix epoch.
+    pub expires_at: u64,
+}
+
+/// `service.grant_all_ended` (section 3.5, revision 21): a name's
+/// all-sessions grant ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceGrantAllEnded {
+    /// The configured service name.
+    pub name: Name,
+    /// Why.
+    pub cause: GrantAllEndCause,
+}
+
 with_content!(
     TurnWaiting,
     TurnStarted,
@@ -1278,6 +1387,7 @@ without_content!(
     SessionModeChanged,
     SessionOverridesChanged,
     GrantRevoked,
+    SessionServed,
     TurnCancelling,
     TurnEnded,
     SteerBecameTurn,
@@ -1293,13 +1403,16 @@ without_content!(
     BudgetDay,
     BudgetCap,
     BudgetSession,
+    RelayCredentialIssued,
     SessionRecoveryReleased,
     KernelStarted,
     KernelSelfTest,
     StorageThreshold,
     StoreRotated,
     AdapterProtocolViolation,
-    ProviderProtocolViolation
+    ProviderProtocolViolation,
+    ServiceGrantAllStarted,
+    ServiceGrantAllEnded
 );
 
 macro_rules! events {
@@ -1371,6 +1484,8 @@ impl Event {
     /// - `op.outcome_unknown`: the reason fits the locality ([`UnknownReason::fits`]);
     /// - `op.reconciled`: `not_applied` only with outcome `failed`;
     /// - `relay.upstream_refused`: `resets_at` only with `limit_reached`;
+    /// - `relay.credential_issued`: `label` and `kind` are 1 to
+    ///   [`LABEL_MAX`] characters;
     /// - `storage.threshold`: `percent` at most 100;
     /// - `turn.content`: `kind` is not empty.
     ///
@@ -1387,6 +1502,9 @@ impl Event {
             Event::RelayUpstreamRefused(d) => (d.resets_at.is_some()
                 && d.reason != UpstreamRefusal::LimitReached)
                 .then_some("resets_at only with reason limit_reached"),
+            Event::RelayCredentialIssued(d) => (!is_label(&d.label))
+                .then_some("label is 1 to 256 characters")
+                .or_else(|| (!is_label(&d.kind)).then_some("kind is 1 to 256 characters")),
             Event::StorageThreshold(d) => (d.percent > 100).then_some("percent is at most 100"),
             Event::TurnContent(d) => matches!(&d.kind, ContentKind::Other(k) if k.is_empty())
                 .then_some("kind is not empty"),
@@ -1429,6 +1547,8 @@ events! {
     GrantRevoked(GrantRevoked) = "grant.revoked", Session, Session;
     /// The backend's clean-up was done (on macOS, the markers were removed).
     SessionCleanedUp(Empty) = "session.cleaned_up", Session, Session;
+    /// The owner set a name's deliver and restart grants in the session.
+    SessionServed(SessionServed) = "session.served", Session, Session;
 
     /// A turn waits for its session to open.
     TurnWaiting(TurnWaiting) = "turn.waiting", Turn, Session;
@@ -1490,6 +1610,8 @@ events! {
     BudgetCap(BudgetCap) = "budget.cap", Budget, Installation;
     /// A session's budget changed.
     BudgetSession(BudgetSession) = "budget.session", Budget, Session;
+    /// A credential was issued for one profile of the session's relay.
+    RelayCredentialIssued(RelayCredentialIssued) = "relay.credential_issued", Budget, Session;
 
     /// A recovery hold was released up to a position.
     SessionRecoveryReleased(SessionRecoveryReleased) = "session.recovery_released", Recovery, Session;
@@ -1509,6 +1631,10 @@ events! {
     AdapterProtocolViolation(AdapterProtocolViolation) = "adapter.protocol_violation", Installation, Session;
     /// A provider broke the protocol.
     ProviderProtocolViolation(ProviderProtocolViolation) = "provider.protocol_violation", Installation, Installation;
+    /// A name was granted a power in every session, for a stated time.
+    ServiceGrantAllStarted(ServiceGrantAllStarted) = "service.grant_all_started", Installation, Installation;
+    /// A name's all-sessions grant ended.
+    ServiceGrantAllEnded(ServiceGrantAllEnded) = "service.grant_all_ended", Installation, Installation;
 }
 
 #[cfg(test)]
@@ -1698,6 +1824,127 @@ mod tests {
         let old =
             json!({"type": "relay.upstream_refused", "data": {"reason": "credential_rejected"}});
         assert!(serde_json::from_value::<Event>(old).is_err());
+    }
+
+    #[test]
+    fn credential_issued_carries_no_secret_and_bounds_its_labels() {
+        let e = Event::RelayCredentialIssued(RelayCredentialIssued {
+            label: "work".into(),
+            kind: "github-app-token".into(),
+            profile: CredentialProfile::Github,
+            expiry: Some(1_796_950_000_000),
+            reenrolment: true,
+        });
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(
+            v,
+            json!({"type": "relay.credential_issued", "data": {"label": "work",
+                "kind": "github-app-token", "profile": "github",
+                "expiry": 1_796_950_000_000_u64, "reenrolment": true}})
+        );
+        assert_eq!(serde_json::from_value::<Event>(v).unwrap(), e);
+        assert_eq!(e.group(), Group::Budget);
+        assert_eq!(e.scope(), Scope::Session);
+        assert!(!e.has_content());
+
+        // No expiry: a credential that does not expire.
+        let v = json!({"type": "relay.credential_issued", "data": {"label": "personal",
+            "kind": "anthropic-api-key", "profile": "model", "reenrolment": false}});
+        assert!(serde_json::from_value::<Event>(v).is_ok());
+
+        let at_max = "a".repeat(LABEL_MAX);
+        let over = "a".repeat(LABEL_MAX + 1);
+        for (label, kind, ok) in [
+            (at_max.as_str(), at_max.as_str(), true),
+            ("", "anthropic-api-key", false),
+            ("work", "", false),
+            (over.as_str(), "anthropic-api-key", false),
+            ("work", over.as_str(), false),
+        ] {
+            let e = Event::RelayCredentialIssued(RelayCredentialIssued {
+                label: label.into(),
+                kind: kind.into(),
+                profile: CredentialProfile::Model,
+                expiry: None,
+                reenrolment: false,
+            });
+            assert_eq!(e.check().is_ok(), ok, "{label:?} {kind:?}");
+            let v = serde_json::to_value(&e).unwrap();
+            assert_eq!(serde_json::from_value::<Event>(v).is_ok(), ok);
+        }
+        let v = json!({"type": "relay.credential_issued", "data": {"label": "work",
+            "kind": "npm-token", "profile": "npm", "reenrolment": false}});
+        assert!(
+            serde_json::from_value::<Event>(v).is_err(),
+            "npm is not a version 1 profile"
+        );
+        let v = json!({"type": "relay.credential_issued", "data": {"label": "work",
+            "kind": "anthropic-api-key", "profile": "model", "reenrolment": false,
+            "value": "x"}});
+        assert!(
+            serde_json::from_value::<Event>(v).is_err(),
+            "never the value"
+        );
+    }
+
+    #[test]
+    fn service_grants_wire_form() {
+        let served = Event::SessionServed(SessionServed {
+            name: Name::new("pipeline").unwrap(),
+            deliver: true,
+            restart: false,
+        });
+        let v = serde_json::to_value(&served).unwrap();
+        assert_eq!(
+            v,
+            json!({"type": "session.served", "data": {"name": "pipeline", "deliver": true, "restart": false}})
+        );
+        assert_eq!(serde_json::from_value::<Event>(v).unwrap(), served);
+        assert_eq!(
+            (served.group(), served.scope()),
+            (Group::Session, Scope::Session)
+        );
+
+        let started = Event::ServiceGrantAllStarted(ServiceGrantAllStarted {
+            name: Name::new("pipeline").unwrap(),
+            deliver: true,
+            restart: true,
+            expires_at: 1_796_950_000_000,
+        });
+        let v = serde_json::to_value(&started).unwrap();
+        assert_eq!(
+            v["data"],
+            json!({"name": "pipeline", "deliver": true, "restart": true, "expires_at": 1_796_950_000_000_u64})
+        );
+        assert_eq!(serde_json::from_value::<Event>(v.clone()).unwrap(), started);
+        assert_eq!(
+            (started.group(), started.scope()),
+            (Group::Installation, Scope::Installation)
+        );
+        let mut no_expiry = v;
+        no_expiry["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("expires_at");
+        assert!(serde_json::from_value::<Event>(no_expiry).is_err());
+
+        for &cause in GrantAllEndCause::ALL {
+            let ended = Event::ServiceGrantAllEnded(ServiceGrantAllEnded {
+                name: Name::new("pipeline").unwrap(),
+                cause,
+            });
+            let v = serde_json::to_value(&ended).unwrap();
+            assert_eq!(v["data"]["cause"], json!(cause.as_str()));
+            assert_eq!(serde_json::from_value::<Event>(v).unwrap(), ended);
+            assert_eq!(ended.scope(), Scope::Installation);
+        }
+        let v = json!({"type": "service.grant_all_ended", "data": {"name": "pipeline", "cause": "owner"}});
+        assert!(serde_json::from_value::<Event>(v).is_err());
+        let v = json!({"type": "session.served", "data": {"name": "Pipeline", "deliver": true, "restart": true}});
+        assert!(
+            serde_json::from_value::<Event>(v).is_err(),
+            "a name's own form"
+        );
     }
 
     #[test]
