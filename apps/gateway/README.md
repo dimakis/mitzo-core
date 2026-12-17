@@ -8,7 +8,7 @@ crate: nothing under `crates/` may depend on it (`tests/dependency_direction.rs`
 
 ## What it keeps
 
-Two PostgreSQL tables:
+Three PostgreSQL tables:
 
 - `gateway.device_logins` (`migrations/0001_device_logins.sql`), **owned**: a
   device's name, the SHA-256 of its login token and the login's expiry.
@@ -17,6 +17,10 @@ Two PostgreSQL tables:
   fold of the kernel's log stored with the cursor it is as of. Dropping it
   loses nothing; the gateway rebuilds it from the log, and also does so
   when the kernel no longer serves the log from its cursor.
+- `gateway.needs_you_dismissed` (`migrations/0003_needs_you_dismissed.sql`),
+  **owned**: which finished items (an approval that expired) the owner
+  dismissed with "Not needed". Its `seq` is the gateway source's cursor in
+  the list.
 
 Sessions, turns, operations, approvals and content live only in the kernel's
 log; the index keeps only what the list shows, without content.
@@ -44,6 +48,8 @@ reads: `GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
 checked, and each item with its kind, group, reason, when it started waiting
 and the commands that resolve it. `after` is the newest kernel event the
 device has seen; the answer waits, briefly, until the index has read past it.
+`POST /api/needs-you/dismiss` `{id}` dismisses a finished item for every
+device ("Not needed"), once.
 Answers are the kernel's own shapes (`{"result": …}`, `{"refused": …}`) or the
 gateway's closed list of codes (`{"gateway": {"code": …}}`).
 

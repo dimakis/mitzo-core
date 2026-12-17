@@ -15,6 +15,7 @@
 //! | `GET /api/accounts` | `accounts.list` |
 //! | `GET /api/manifests` | `manifests.list` |
 //! | `GET /api/needs-you?after=CURSOR` | The Needs-you list (`needs_you` module): `{"needs_you": {sources, items}}`. With `after`, it answers once the kernel source has read past `CURSOR` (or cannot be read), waiting [`NEEDS_YOU_WAIT`] at most |
+//! | `POST /api/needs-you/dismiss` `{id}` | "Not needed": dismisses a finished item for every device, once |
 //!
 //! Every request but sign-in needs a live login. Answers:
 //!
@@ -69,7 +70,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::client_files::{ClientFiles, security_headers};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
 use crate::logins::{Check, DEVICE_MAX, Login, Logins};
-use crate::needs_you::NeedsYou;
+use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
 use crate::passphrase::PassphraseHash;
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -101,6 +102,8 @@ pub struct App {
     pub client: Option<ClientFiles>,
     /// The Needs-you index, kept by [`crate::needs_you::follow`].
     pub needs_you: Arc<NeedsYou>,
+    /// The owner's dismissals of finished Needs-you items.
+    pub dismissals: Arc<DismissStore>,
     throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
@@ -138,6 +141,7 @@ impl App {
             diag,
             client: None,
             needs_you: Arc::new(NeedsYou::new()),
+            dismissals: Arc::new(DismissStore::memory()),
             throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
@@ -166,6 +170,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/accounts", get(accounts_list))
         .route("/api/manifests", get(manifests_list))
         .route("/api/needs-you", get(needs_you))
+        .route("/api/needs-you/dismiss", post(dismiss_needs_you))
         .fallback(client_file)
         .layer(axum::middleware::map_response(with_security_headers))
         .with_state(app)
@@ -840,4 +845,58 @@ async fn needs_you(
         },
     };
     json_response(StatusCode::OK, json!({ "needs_you": &*view }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dismiss {
+    /// The item's ID.
+    id: String,
+}
+
+/// The longest item ID, in characters (the table's bound).
+const ITEM_ID_MAX: usize = 400;
+
+/// "Not needed": the owner dismisses a finished item, for every device.
+/// Only an item that offers it can be dismissed (an approval that expired);
+/// one still waiting on the owner is refused, and resolved instead. Sending
+/// it again changes nothing.
+async fn dismiss_needs_you(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Some(Dismiss { id }) = json_body::<Dismiss>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    if id.is_empty() || id.chars().count() > ITEM_ID_MAX {
+        return refusal(GatewayCode::BadRequest);
+    }
+    match app.needs_you.dismissable(&id) {
+        Dismissable::Already => return json_response(StatusCode::OK, json!({})),
+        Dismissable::Yes => {}
+        // Not listed as of the index's cursor: a finished kind may be
+        // dismissed ahead of the index (it may be rebuilding); nothing else.
+        Dismissable::NotListed if id.starts_with("approval_expired:") => {}
+        Dismissable::NotListed | Dismissable::NotFinished => {
+            return refusal(GatewayCode::BadRequest);
+        }
+    }
+    match app.dismissals.dismiss(&id).await {
+        Ok(seq) => {
+            app.needs_you.dismissed(&id, seq);
+            json_response(StatusCode::OK, json!({}))
+        }
+        Err(e) => {
+            app.report("needs_you_dismiss", "store_unavailable", e.to_string());
+            refusal(GatewayCode::StoreUnavailable)
+        }
+    }
 }

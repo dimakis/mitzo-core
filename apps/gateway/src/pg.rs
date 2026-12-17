@@ -17,6 +17,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0002_needs_you_index",
         include_str!("../migrations/0002_needs_you_index.sql"),
     ),
+    (
+        "0003_needs_you_dismissed",
+        include_str!("../migrations/0003_needs_you_dismissed.sql"),
+    ),
 ];
 
 /// One connection, made on first use and again after it closes.

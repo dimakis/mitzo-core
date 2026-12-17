@@ -22,7 +22,7 @@ use mitzo_gateway::config::{self, Config};
 use mitzo_gateway::http::{App, router};
 use mitzo_gateway::kernel::Kernel;
 use mitzo_gateway::logins::{Logins, PgLogins};
-use mitzo_gateway::needs_you::{self, IndexStore, NeedsYou, PgIndex};
+use mitzo_gateway::needs_you::{self, DismissStore, IndexStore, NeedsYou, PgIndex};
 use mitzo_gateway::passphrase::PassphraseHash;
 use mitzo_gateway::service_feed;
 use mitzo_gateway::stderr_diagnostics;
@@ -110,6 +110,12 @@ async fn serve(cfg: Config) -> Result<(), String> {
         Arc::new(IndexStore::Postgres(PgIndex::new(store.connection()))),
         diag.clone(),
     ));
+    let dismissals = Arc::new(DismissStore::Postgres(store.connection()));
+    tokio::spawn(needs_you::load_dismissals(
+        needs_you.clone(),
+        dismissals.clone(),
+        diag.clone(),
+    ));
     let pump = kernel
         .start_subscription()
         .map_err(|e| format!("start the subscription: {e}"))?;
@@ -133,6 +139,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
         diag,
     );
     app.needs_you = needs_you;
+    app.dismissals = dismissals;
     if let Some(dir) = &cfg.client_dir {
         app.client = Some(ClientFiles::load(dir)?);
     }

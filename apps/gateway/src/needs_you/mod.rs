@@ -14,9 +14,10 @@
 //! A source that cannot be read keeps its last items, as of its cursor, and
 //! says "couldn't check" with its name and why (rule 3).
 //!
-//! The application's other sources (the gateway's store, the services'
-//! store and the orchestrator) join the list as they are built; each comes
-//! with its own cursor. There is no order across sources.
+//! The gateway's own store is the second source: which finished items the
+//! owner dismissed ([`DismissStore`], owned), with its own cursor. The
+//! services' store and the orchestrator join as they are built. There is no
+//! order across sources.
 
 pub mod fold;
 
@@ -28,7 +29,9 @@ mod pg_tests {
     //! The index's table against a real server, like the login store's
     //! (`cargo test -p mitzo-gateway -- --ignored`), under the same lock.
 
-    use super::{Cursor, Fold, IndexStore, PgIndex, Stored};
+    use std::collections::BTreeSet;
+
+    use super::{Cursor, DismissStore, Fold, IndexStore, PgIndex, Stored};
     use crate::logins::pg_tests::{SERIAL, store};
     use mitzo_client_events::Position;
 
@@ -61,8 +64,35 @@ mod pg_tests {
         index.drop_index().await.unwrap();
         assert!(index.load().await.unwrap().is_none());
     }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set MITZO_GATEWAY_TEST_DATABASE"]
+    async fn a_dismissal_is_stored_once_with_its_seq() {
+        let _one = SERIAL.lock().await;
+        let logins = store().await;
+        let d = DismissStore::Postgres(logins.connection());
+        assert_eq!(d.load().await.unwrap(), (BTreeSet::new(), None));
+        let first = d.dismiss("approval_expired:1:g1.1").await.unwrap();
+        assert_eq!(
+            d.dismiss("approval_expired:1:g1.1").await.unwrap(),
+            first,
+            "once"
+        );
+        let second = d.dismiss("approval_expired:2:g1.4").await.unwrap();
+        assert!(second > first);
+        let (items, seq) = d.load().await.unwrap();
+        assert_eq!(
+            items,
+            BTreeSet::from([
+                "approval_expired:1:g1.1".to_owned(),
+                "approval_expired:2:g1.4".to_owned()
+            ])
+        );
+        assert_eq!(seq, Some(second));
+    }
 }
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -97,18 +127,37 @@ pub enum Health {
     CouldntCheck,
 }
 
+/// The kernel source's name.
+pub const KERNEL: &str = "kernel";
+
+/// The gateway's own store, as a source: the items the owner dismissed.
+pub const GATEWAY: &str = "gateway";
+
 /// One source as a device sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceView {
-    /// Its name: `kernel`.
+    /// Its name: `kernel` or `gateway`.
     pub source: String,
-    /// What it has been read up to.
-    pub cursor: Cursor,
+    /// What it has been read up to, in its own form: a kernel cursor, or
+    /// `start` or `d<seq>` for the gateway's dismissals. There is no order
+    /// across sources.
+    pub cursor: String,
     /// Whether it could be checked.
     pub health: Health,
     /// Why not, from the gateway's closed list of codes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+}
+
+impl SourceView {
+    fn new(source: &str, cursor: String, health: Health, code: Option<&str>) -> Self {
+        Self {
+            source: source.to_owned(),
+            cursor,
+            health,
+            code: code.map(str::to_owned),
+        }
+    }
 }
 
 /// The list as a device gets it.
@@ -123,17 +172,32 @@ pub struct View {
 impl View {
     /// The kernel source's cursor.
     pub fn kernel_cursor(&self) -> Cursor {
-        self.sources
-            .iter()
-            .find(|s| s.source == "kernel")
-            .map_or(Cursor::Start, |s| s.cursor)
+        self.source(KERNEL)
+            .and_then(|s| Cursor::try_from(s.cursor.clone()).ok())
+            .unwrap_or(Cursor::Start)
+    }
+
+    /// A source by name.
+    pub fn source(&self, name: &str) -> Option<&SourceView> {
+        self.sources.iter().find(|s| s.source == name)
     }
 }
 
-/// The index's published view.
+/// What the view is made of: each source's last reading.
+#[derive(Debug)]
+struct Parts {
+    kernel: SourceView,
+    /// The kernel rows, before dismissals.
+    items: Vec<Item>,
+    gateway: SourceView,
+    dismissed: BTreeSet<String>,
+}
+
+/// The published view: the kernel rows less what the owner dismissed.
 #[derive(Debug)]
 pub struct NeedsYou {
     view: watch::Sender<Arc<View>>,
+    parts: Mutex<Parts>,
 }
 
 impl Default for NeedsYou {
@@ -143,17 +207,29 @@ impl Default for NeedsYou {
 }
 
 impl NeedsYou {
-    /// Before its first read: no items, and the kernel not checked yet.
+    /// Before the first reads: no items, and no source checked yet.
     pub fn new() -> Self {
-        let (view, _) = watch::channel(Arc::new(View {
-            sources: vec![kernel_source(
-                Cursor::Start,
+        let parts = Parts {
+            kernel: SourceView::new(
+                KERNEL,
+                Cursor::Start.into(),
                 Health::CouldntCheck,
                 Some(NOT_STARTED),
-            )],
+            ),
             items: Vec::new(),
-        }));
-        Self { view }
+            gateway: SourceView::new(
+                GATEWAY,
+                "start".into(),
+                Health::CouldntCheck,
+                Some(NOT_STARTED),
+            ),
+            dismissed: BTreeSet::new(),
+        };
+        let (view, _) = watch::channel(Arc::new(compose(&parts)));
+        Self {
+            view,
+            parts: Mutex::new(parts),
+        }
     }
 
     /// The current view.
@@ -172,10 +248,8 @@ impl NeedsYou {
         let mut rx = self.watch();
         let ready = |v: &Arc<View>| {
             v.kernel_cursor() >= at
-                || v.sources.iter().any(|s| {
-                    s.source == "kernel"
-                        && s.health == Health::CouldntCheck
-                        && s.code.as_deref() != Some(NOT_STARTED)
+                || v.source(KERNEL).is_some_and(|s| {
+                    s.health == Health::CouldntCheck && s.code.as_deref() != Some(NOT_STARTED)
                 })
         };
         match tokio::time::timeout(wait, rx.wait_for(ready)).await {
@@ -184,11 +258,10 @@ impl NeedsYou {
         }
     }
 
-    fn publish(&self, cursor: Cursor, fold: &Fold, health: Health, code: Option<&str>) {
-        let view = View {
-            sources: vec![kernel_source(cursor, health, code)],
-            items: fold.items(),
-        };
+    fn update(&self, f: impl FnOnce(&mut Parts)) {
+        let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
+        f(&mut parts);
+        let view = compose(&parts);
         self.view.send_if_modified(|old| {
             if **old == view {
                 false
@@ -198,14 +271,86 @@ impl NeedsYou {
             }
         });
     }
+
+    fn publish(&self, cursor: Cursor, fold: &Fold, health: Health, code: Option<&str>) {
+        let items = fold.items();
+        self.update(|p| {
+            p.kernel = SourceView::new(KERNEL, cursor.into(), health, code);
+            p.items = items;
+        });
+    }
+
+    /// The gateway's dismissals as stored, up to `seq`.
+    pub fn dismissals_loaded(&self, dismissed: BTreeSet<String>, seq: Option<i64>) {
+        self.update(|p| {
+            p.dismissed = dismissed;
+            p.gateway = SourceView::new(GATEWAY, dismissal_cursor(seq), Health::Ok, None);
+        });
+    }
+
+    /// The gateway's dismissals could not be read: the last are kept.
+    pub fn dismissals_unreadable(&self, code: &str) {
+        self.update(|p| {
+            p.gateway.health = Health::CouldntCheck;
+            p.gateway.code = Some(code.to_owned());
+        });
+    }
+
+    /// One more dismissal, stored as `seq`.
+    pub fn dismissed(&self, item: &str, seq: i64) {
+        self.update(|p| {
+            p.dismissed.insert(item.to_owned());
+            p.gateway.cursor = dismissal_cursor(Some(seq));
+        });
+    }
+
+    /// Whether `item` is listed now and offers "Not needed": the only items
+    /// the owner may dismiss. A dismissed item no longer listed is `Gone`.
+    pub fn dismissable(&self, item: &str) -> Dismissable {
+        let parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
+        if parts.dismissed.contains(item) {
+            return Dismissable::Already;
+        }
+        match parts.items.iter().find(|i| i.id == item) {
+            None => Dismissable::NotListed,
+            Some(i)
+                if i.resolve.iter().any(
+                    |r| matches!(r, Resolve::Application { action } if action == "not_needed"),
+                ) =>
+            {
+                Dismissable::Yes
+            }
+            Some(_) => Dismissable::NotFinished,
+        }
+    }
 }
 
-fn kernel_source(cursor: Cursor, health: Health, code: Option<&str>) -> SourceView {
-    SourceView {
-        source: "kernel".into(),
-        cursor,
-        health,
-        code: code.map(str::to_owned),
+/// Whether an item can be dismissed now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dismissable {
+    /// Listed and finished.
+    Yes,
+    /// Dismissed already: dismissing again changes nothing.
+    Already,
+    /// Not in the list as of the kernel source's cursor.
+    NotListed,
+    /// Listed, and still waiting on the owner: it can only be resolved.
+    NotFinished,
+}
+
+fn dismissal_cursor(seq: Option<i64>) -> String {
+    seq.map_or_else(|| "start".to_owned(), |s| format!("d{s}"))
+}
+
+fn compose(p: &Parts) -> View {
+    View {
+        sources: vec![p.kernel.clone(), p.gateway.clone()],
+        items: p
+            .items
+            .iter()
+            .filter(|i| !p.dismissed.contains(&i.id))
+            .cloned()
+            .collect(),
     }
 }
 
@@ -327,6 +472,123 @@ impl PgIndex {
             .await
             .map_err(|e| StoreError(format!("drop: {e}")))?;
         Ok(())
+    }
+}
+
+/// Where the owner's dismissals are kept: owned, in the gateway's store.
+#[derive(Debug)]
+pub enum DismissStore {
+    /// `gateway.needs_you_dismissed` (`migrations/0003_needs_you_dismissed.sql`).
+    Postgres(Arc<Lazy>),
+    /// In memory, for tests; `fail` makes every call fail.
+    Memory {
+        /// The items, in order.
+        items: Mutex<Vec<String>>,
+        /// Whether calls fail.
+        fail: std::sync::atomic::AtomicBool,
+    },
+}
+
+impl DismissStore {
+    /// An in-memory store, empty.
+    pub fn memory() -> Self {
+        Self::Memory {
+            items: Mutex::new(Vec::new()),
+            fail: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn memory_failed(fail: &std::sync::atomic::AtomicBool) -> Result<(), StoreError> {
+        if fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(StoreError("unavailable".into()));
+        }
+        Ok(())
+    }
+
+    /// Every dismissed item, and the newest `seq`.
+    pub async fn load(&self) -> Result<(BTreeSet<String>, Option<i64>), StoreError> {
+        match self {
+            Self::Postgres(conn) => {
+                let c = conn.client().await.map_err(StoreError)?;
+                let rows = c
+                    .query(
+                        "SELECT item, seq FROM gateway.needs_you_dismissed ORDER BY seq",
+                        &[],
+                    )
+                    .await
+                    .map_err(|e| StoreError(format!("load dismissals: {e}")))?;
+                let seq = rows.last().map(|r| r.get::<_, i64>(1));
+                Ok((rows.into_iter().map(|r| r.get(0)).collect(), seq))
+            }
+            Self::Memory { items, fail } => {
+                Self::memory_failed(fail)?;
+                let items = items.lock().unwrap_or_else(PoisonError::into_inner);
+                let seq = i64::try_from(items.len()).ok().filter(|n| *n > 0);
+                Ok((items.iter().cloned().collect(), seq))
+            }
+        }
+    }
+
+    /// Records a dismissal, once; returns its `seq`.
+    pub async fn dismiss(&self, item: &str) -> Result<i64, StoreError> {
+        match self {
+            Self::Postgres(conn) => {
+                let c = conn.client().await.map_err(StoreError)?;
+                let row = c
+                    .query_one(
+                        "WITH added AS (INSERT INTO gateway.needs_you_dismissed (item) VALUES ($1) \
+                         ON CONFLICT (item) DO NOTHING RETURNING seq) \
+                         SELECT seq FROM added UNION ALL \
+                         SELECT seq FROM gateway.needs_you_dismissed WHERE item = $1 LIMIT 1",
+                        &[&item],
+                    )
+                    .await
+                    .map_err(|e| StoreError(format!("dismiss: {e}")))?;
+                Ok(row.get(0))
+            }
+            Self::Memory { items, fail } => {
+                Self::memory_failed(fail)?;
+                let mut items = items.lock().unwrap_or_else(PoisonError::into_inner);
+                let at = match items.iter().position(|i| i == item) {
+                    Some(at) => at,
+                    None => {
+                        items.push(item.to_owned());
+                        items.len() - 1
+                    }
+                };
+                Ok(i64::try_from(at + 1).unwrap_or(i64::MAX))
+            }
+        }
+    }
+}
+
+/// How long the loader waits before reading the dismissals again.
+const DISMISSALS_RETRY: Duration = Duration::from_secs(5);
+
+/// Loads the owner's dismissals into the view, reading again until it can.
+/// Until then the gateway source says it could not be checked, and nothing
+/// is hidden: a failure shows more, never less.
+pub async fn load_dismissals(index: Arc<NeedsYou>, store: Arc<DismissStore>, diag: DiagnosticSink) {
+    let mut reported = false;
+    loop {
+        match store.load().await {
+            Ok((items, seq)) => {
+                index.dismissals_loaded(items, seq);
+                return;
+            }
+            Err(e) => {
+                if !reported {
+                    diag(Diagnostic {
+                        stage: "needs_you_dismissals",
+                        code: "store_unavailable",
+                        detail: e.to_string(),
+                    });
+                    reported = true;
+                }
+                index.dismissals_unreadable("store_unavailable");
+                tokio::time::sleep(DISMISSALS_RETRY).await;
+            }
+        }
     }
 }
 

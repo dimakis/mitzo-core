@@ -5,12 +5,15 @@
 //! the same list.
 
 use mitzo_client_events::event::{
-    DispatchTarget, EffectClass, OpAwaitingApproval, OpDispatching, OpKind, OpProposed, TurnStarted,
+    DenyReason, DispatchTarget, EffectClass, OpAwaitingApproval, OpDenied, OpDispatching, OpKind,
+    OpProposed, TurnStarted,
 };
 use mitzo_client_events::{ApprovalId, Cursor, OperationId, Origin, Position, TurnId};
 
 use super::*;
-use crate::needs_you::{self, Health, IndexStore, NeedsYou, Stored, View};
+use crate::needs_you::{
+    self, DismissStore, GATEWAY, Health, IndexStore, KERNEL, NeedsYou, Stored, View,
+};
 
 fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
     let mut r = Request::get(path);
@@ -126,10 +129,10 @@ async fn the_list_follows_the_kernel_as_of_its_cursor() {
     let (s, b) = rig.needs_you(&cookie, Some(at)).await;
     assert_eq!(s, StatusCode::OK);
     let v = view(&b);
-    assert_eq!(v.sources.len(), 1);
+    assert_eq!(v.sources.len(), 2, "the kernel and the gateway");
     assert_eq!(v.sources[0].source, "kernel");
     assert_eq!(v.sources[0].health, Health::Ok);
-    assert_eq!(v.sources[0].cursor, Cursor::At(at));
+    assert_eq!(v.kernel_cursor(), Cursor::At(at));
     assert_eq!(v.items.len(), 1);
     assert_eq!(v.items[0].id, "approval_waiting:7:g1.1");
     assert_eq!(
@@ -186,7 +189,7 @@ async fn a_source_that_cannot_be_read_says_so_and_keeps_its_last_items() {
     assert_eq!(v.sources[0].source, "kernel");
     assert_eq!(v.sources[0].health, Health::CouldntCheck);
     assert!(v.sources[0].code.is_some());
-    assert_eq!(v.sources[0].cursor, Cursor::At(at), "as of its own cursor");
+    assert_eq!(v.kernel_cursor(), Cursor::At(at), "as of its own cursor");
     assert_eq!(v.items.len(), 1, "the last items stay");
 }
 
@@ -252,4 +255,145 @@ async fn an_index_stored_ahead_of_the_log_is_rebuilt() {
             .any(|d| d.code == "index_rebuilt"),
         "the rebuild is reported"
     );
+}
+
+// ----- "Not needed": the owner's dismissals, the gateway's own source -----
+
+impl Rig {
+    /// The approval of [`Rig::approval_waiting`] expires.
+    fn expire(&self) -> Position {
+        self.step(vec![Event::OpDenied(OpDenied {
+            op: op(),
+            reason: DenyReason::Expired,
+            rule: None,
+        })])
+    }
+
+    async fn dismiss(&self, cookie: &str, id: &str) -> (StatusCode, Value) {
+        let (s, _, b) = self
+            .call(post(
+                "/api/needs-you/dismiss",
+                Some(cookie),
+                json!({ "id": id }),
+            ))
+            .await;
+        (s, b)
+    }
+
+    /// The index and the dismissals, as the gateway starts them.
+    async fn start_needs_you(&self) -> tokio::task::JoinHandle<()> {
+        needs_you::load_dismissals(
+            self.app.needs_you.clone(),
+            self.app.dismissals.clone(),
+            Arc::new(|_| {}),
+        )
+        .await;
+        self.follow(self.app.needs_you.clone(), Arc::new(IndexStore::memory()))
+    }
+}
+
+const EXPIRED: &str = "approval_expired:7:g1.1";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn not_needed_dismisses_an_expired_approval_for_every_device_once() {
+    let rig = Rig::new();
+    let phone = rig.sign_in().await;
+    let laptop = rig.sign_in().await;
+    let _f = rig.start_needs_you().await;
+    let at = rig.approval_waiting();
+    caught_up(&rig.app.needs_you, at).await;
+    // Still waiting on the owner: it is resolved, not dismissed.
+    let (s, b) = rig.dismiss(&phone, "approval_waiting:7:g1.1").await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(gateway_code(&b), "bad_request");
+
+    let at = rig.expire();
+    let (_, b) = rig.needs_you(&phone, Some(at)).await;
+    let v = view(&b);
+    assert_eq!(v.items.len(), 1);
+    assert_eq!(v.items[0].id, EXPIRED);
+    assert_eq!(v.source(GATEWAY).unwrap().cursor, "start");
+    assert_eq!(v.source(GATEWAY).unwrap().health, Health::Ok);
+
+    let (s, _) = rig.dismiss(&phone, EXPIRED).await;
+    assert_eq!(s, StatusCode::OK);
+    for cookie in [&phone, &laptop] {
+        let (_, b) = rig.needs_you(cookie, Some(at)).await;
+        let v = view(&b);
+        assert!(v.items.is_empty(), "gone for every device");
+        assert_eq!(v.source(GATEWAY).unwrap().cursor, "d1");
+        assert_eq!(
+            v.kernel_cursor(),
+            Cursor::At(at),
+            "each source as of its own cursor"
+        );
+    }
+    // Again: nothing changes.
+    let (s, _) = rig.dismiss(&laptop, EXPIRED).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, b) = rig.needs_you(&laptop, Some(at)).await;
+    assert_eq!(view(&b).source(GATEWAY).unwrap().cursor, "d1");
+    // A request without a login dismisses nothing.
+    let (s, _, _) = rig
+        .call(post(
+            "/api/needs-you/dismiss",
+            None,
+            json!({ "id": EXPIRED }),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dismissal_outlasts_a_gateway_restart() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    let _f = rig.start_needs_you().await;
+    rig.approval_waiting();
+    let at = rig.expire();
+    caught_up(&rig.app.needs_you, at).await;
+    assert_eq!(rig.dismiss(&cookie, EXPIRED).await.0, StatusCode::OK);
+    // A new gateway over the same stores.
+    let index = Arc::new(NeedsYou::new());
+    needs_you::load_dismissals(index.clone(), rig.app.dismissals.clone(), Arc::new(|_| {})).await;
+    let _g = rig.follow(index.clone(), Arc::new(IndexStore::memory()));
+    let v = caught_up(&index, at).await;
+    assert!(v.items.is_empty());
+    assert_eq!(v.source(KERNEL).unwrap().health, Health::Ok);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dismissals_that_cannot_be_stored_or_read_say_so_and_hide_nothing() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    let _f = rig.follow(rig.app.needs_you.clone(), Arc::new(IndexStore::memory()));
+    rig.approval_waiting();
+    let at = rig.expire();
+    caught_up(&rig.app.needs_you, at).await;
+    let DismissStore::Memory { fail, .. } = &*rig.app.dismissals else {
+        unreachable!("the rig's store is in memory")
+    };
+    fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Not read yet: the gateway source says so.
+    let loader = tokio::spawn(needs_you::load_dismissals(
+        rig.app.needs_you.clone(),
+        rig.app.dismissals.clone(),
+        Arc::new(|_| {}),
+    ));
+    let mut rx = rig.app.needs_you.watch();
+    tokio::time::timeout(
+        WAIT,
+        rx.wait_for(|v| v.source(GATEWAY).unwrap().code.as_deref() == Some("store_unavailable")),
+    )
+    .await
+    .expect("the loader reports")
+    .unwrap();
+    let (s, b) = rig.dismiss(&cookie, EXPIRED).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(gateway_code(&b), "store_unavailable");
+    let (_, b) = rig.needs_you(&cookie, Some(at)).await;
+    let v = view(&b);
+    assert_eq!(v.items.len(), 1, "nothing hidden");
+    assert_eq!(v.source(GATEWAY).unwrap().health, Health::CouldntCheck);
+    loader.abort();
 }
