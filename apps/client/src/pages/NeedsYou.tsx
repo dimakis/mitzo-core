@@ -179,7 +179,8 @@ export function NeedsYou() {
   // Times are as of this render; nothing ticks (FE-12).
   const now = Date.now();
   return (
-    <div className="session-list-page workspace-page">
+    // The chat list's frame: full height inside the safe area, with its gutter.
+    <div className="session-list-page workspace-page conversation-library">
       <header className="session-list-header">
         <div className="session-list-header-title">
           <MitzoBrand />
