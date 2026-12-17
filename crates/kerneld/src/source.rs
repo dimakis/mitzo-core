@@ -63,6 +63,20 @@ impl EventStore {
         st.events.extend(events.iter().cloned());
     }
 
+    /// The cursor a current-state read computed at step `seq` names: the
+    /// newest event the store holds at or before that step, or `start` if
+    /// there is none. A client that subscribes after it is given every event
+    /// of every later step and none it has already been answered with.
+    /// Call once the publisher has passed `seq`, which
+    /// [`KernelHandle::drive`](crate::daemon::KernelHandle::drive) ensures;
+    /// a later step's events, if already appended, are after the cursor.
+    pub fn cursor_at(&self, seq: u64) -> Cursor {
+        let st = lock(&self.st);
+        let n = st.events.partition_point(|e| e.position.seq <= seq);
+        n.checked_sub(1)
+            .map_or(Cursor::Start, |i| Cursor::At(st.events[i].position))
+    }
+
     /// How many events it holds.
     pub fn len(&self) -> usize {
         lock(&self.st).events.len()
