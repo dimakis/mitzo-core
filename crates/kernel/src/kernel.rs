@@ -5,17 +5,34 @@
 //! step's records, [`commit`](Kernel::commit) them, and only then act through
 //! a port. A failed commit acts on nothing.
 
-use std::collections::BTreeSet;
+mod flow;
+mod reads;
+mod relay;
+mod rotation;
+
+pub use relay::{Clock, RelayLink};
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 
 use mitzo_journal::{FailStop, Funding, Storage};
 
 use crate::admission::{Answer, Caller, Command, CommandEnvelope, Refusal};
-use crate::ids::{Epoch, Generation, InstanceNo, OwnerId, Position, SessionId};
+use crate::gate::Gate;
+use crate::ids::{
+    Epoch, Generation, InstanceNo, OwnerId, Position, ProviderName, SessionId, ToolName, TurnId,
+};
 use crate::log::{CommitError, DataDirLock, KernelLog, OpenError};
-use crate::ports::{Backend, ContainOutcome, SelfTestReport, StepObserver};
+use crate::op::{
+    ConnectionId, OpId, OpKind, OpState, ReportKind, TurnEndReason, TurnState, UnknownReason,
+};
+use crate::ports::{
+    Account, AccountState, Backend, ContainOutcome, CredentialProfile, Custodian, IssueError,
+    IssueRequest, Manifest, RandomSource, SelfTestReport, StepObserver, Transport,
+};
 use crate::record::{
-    Admitted, Digest, Opener, Receipt, Record, Step, StopCause, UnavailableReason, Unit,
+    Admitted, Digest, LaunchParams, Opener, Receipt, Record, Step, StopCause, UnavailableReason,
+    Unit,
 };
 use crate::reserve::{Ledger, Payer, ReserveConfig};
 use crate::state::{Session, SessionState, State};
@@ -29,10 +46,80 @@ pub struct Config {
     pub capacity: u64,
     /// The reserve formula's constants.
     pub reserve: ReserveConfig,
-    /// Launch manifests that passed admission (section 4.6).
-    pub admitted_manifests: BTreeSet<Digest>,
+    /// Admitted launch manifests, by harness kind (sections 2 and 4.6;
+    /// revision 20, "What an open names").
+    pub manifests: BTreeMap<String, Manifest>,
+    /// Labels of the owner's enrolled credentials that the kernel asks the
+    /// custodian about at each start (revision 21, section 4.3 and R6). The
+    /// kernel's view of each comes from `account.status`, refreshed at each
+    /// start and by [`Kernel::account_changed`]; the launch's
+    /// `credential.issue` is the authority.
+    pub accounts: BTreeSet<String>,
+    /// The configured service names (section 3.5, "What a name may do in a
+    /// session"). Revision 21: configuration no longer names sessions for a
+    /// service. Each name's set is revision 20's configured list, read only
+    /// to be converted once, at a start, into `session.served` records with
+    /// `deliver` and `restart` (section 3.5, "The installation's
+    /// configuration no longer names sessions"); it grants nothing itself,
+    /// and is empty once the operator has dropped it.
+    pub services: BTreeMap<ProviderName, BTreeSet<SessionId>>,
+    /// Section 3.8 (revision 21): the number of names one session's grants
+    /// may hold; over it, the open or `session.serve` is refused `limit`.
+    pub max_served_names: usize,
+    /// Section 3.8 (revision 21): the longest an all-sessions grant may last,
+    /// in milliseconds from the time it is decided; longer is `limit`.
+    pub max_grant_all_ms: u64,
+    /// Section 2, "Turn ID": how many draws an input's identifier may take
+    /// before the command is refused `identifier_unavailable`.
+    pub max_id_draws: u32,
     /// Row S3: how long a launch may take, in milliseconds.
     pub launch_deadline_ms: u64,
+    /// The fixed set of providers (section 1).
+    pub providers: BTreeSet<ProviderName>,
+    /// Rows 12 and 13: how long a provider has, in milliseconds.
+    pub provider_deadline_ms: u64,
+    /// Row 23: how long a native tool may run, in milliseconds.
+    pub native_deadline_ms: u64,
+    /// Rows T5 and T6: how long a cancel may take, in milliseconds.
+    pub cancel_deadline_ms: u64,
+    /// Row 9: approval expiry, a policy value (section 3.8).
+    pub approval_expiry_ms: u64,
+    /// Section 3.8: operations in flight for one session.
+    pub max_in_flight: usize,
+    /// Section 3.8: pending approvals for one session.
+    pub max_pending_approvals: usize,
+    /// Section 3.8: steers in one turn (row T9).
+    pub max_steers_per_turn: usize,
+    /// Section 3.8: how long a turn begun by row T10 may take to be reported
+    /// started for its steer (row T10a), in milliseconds.
+    pub steer_deadline_ms: u64,
+    /// Section 4.3 (rows B1 and R1): a count is written each time it
+    /// reaches a multiple of this many requests, and resumes this many past
+    /// its last written value after a start. At least 1.
+    pub budget_interval: u64,
+    /// Section 4.3: the installation's time zone, as minutes east of UTC.
+    /// The accounting day is a calendar day there.
+    pub utc_offset_minutes: i32,
+}
+
+/// The ports a kernel is started with.
+pub struct Ports {
+    /// Runs and contains sessions.
+    pub backend: Box<dyn Backend + Send>,
+    /// Told of every durable step.
+    pub observer: Box<dyn StepObserver + Send>,
+    /// Carries actions out of the send gates.
+    pub transport: Box<dyn Transport + Send>,
+    /// Draws input identifiers (section 2, "Turn ID").
+    pub random: Box<dyn RandomSource + Send>,
+    /// The enrolment interface (revision 21, section 4.3).
+    pub custodian: Box<dyn Custodian + Send>,
+}
+
+impl fmt::Debug for Ports {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ports").finish_non_exhaustive()
+    }
 }
 
 /// What a start found and did.
@@ -87,7 +174,13 @@ impl std::error::Error for StartError {}
 enum Plan {
     NoEffect,
     Refuse(Refusal),
-    Write { records: Vec<Record>, then: Then },
+    Write {
+        records: Vec<Record>,
+        then: Then,
+    },
+    /// Close, restart or revoke of an open session: the turn and operation
+    /// rows decide (rows T4, S4, 24 and 29).
+    Control,
 }
 
 /// The external action that follows a command's step.
@@ -117,10 +210,54 @@ pub struct Kernel<S: Storage> {
     log: KernelLog<S>,
     state: State,
     epoch: Epoch,
-    backend: Box<dyn Backend>,
-    observer: Box<dyn StepObserver>,
+    backend: Box<dyn Backend + Send>,
+    observer: Box<dyn StepObserver + Send>,
+    transport: Box<dyn Transport + Send>,
+    random: Box<dyn RandomSource + Send>,
+    custodian: Box<dyn Custodian + Send>,
+    /// Section 4.3 (R6): the kernel's view of the custodian's
+    /// `account.status`, by label. The open's account checks read it.
+    accounts: BTreeMap<String, Account>,
+    /// The clock of the newest step, for records written as an action
+    /// leaves the gate (`steer.written`).
+    last_now: u64,
+    /// The command whose step is being written, for rule `EV-command-id`.
+    command_id: Option<crate::ids::CommandId>,
     failed: Option<String>,
-    diagnostics: Vec<Diagnostic>,
+    /// The newest diagnostics, at most [`DIAGNOSTICS_BOUND`].
+    diagnostics: VecDeque<Diagnostic>,
+    /// How many diagnostics there have been, by stage and code, including
+    /// those no longer kept.
+    diagnostic_counts: BTreeMap<(&'static str, &'static str), u64>,
+    /// Tool calls the kernel answered without creating an operation (a row
+    /// 1a deny, or the allow for a Mitzo tool's hook or permission request),
+    /// by session and instance: their error echo is expected (row 20a's
+    /// reasoning). Bounded by [`ANSWERED_BOUND`] for each instance.
+    answered: BTreeMap<(SessionId, InstanceNo), Answered>,
+    /// The send gates, by session. Not durable (section 3.9).
+    gates: BTreeMap<SessionId, Gate>,
+    /// Reports waiting for an operation's answer (row 1b), by operation.
+    waiters: HashMap<OpId, Vec<ReportKind>>,
+    /// Reports answered allow for each native operation: answered deny if
+    /// row 29 takes the allow back.
+    allowed: HashMap<OpId, Vec<ReportKind>>,
+    /// Reports seen for each operation (row 1b: one of each kind).
+    seen: HashMap<OpId, BTreeSet<ReportKind>>,
+    /// K operations whose in-band call is still open (row 12).
+    inband_open: BTreeSet<OpId>,
+    /// Row T10: steers the adapter reported queued.
+    steer_queued: BTreeSet<TurnId>,
+    /// Row T10a: the input each session's instance reported started last.
+    last_started: BTreeMap<SessionId, TurnId>,
+    /// Row T10a: inputs reported started.
+    started_inputs: BTreeMap<TurnId, SessionId>,
+    /// Providers connected now, with their current connection.
+    connected: BTreeMap<ProviderName, ConnectionId>,
+    /// The connection each invoke left on (row 13).
+    sent_on: BTreeMap<OpId, ConnectionId>,
+    /// Section 4.3: the budget counts, kept in memory and written every
+    /// `budget_interval` requests.
+    budget: relay::Counts,
     _lock: DataDirLock,
 }
 
@@ -141,20 +278,23 @@ impl<S: Storage + Clone> Kernel<S> {
         lock: DataDirLock,
         latch: FailStop,
         mut cfg: Config,
-        mut backend: Box<dyn Backend>,
-        observer: Box<dyn StepObserver>,
+        ports: Ports,
         now: u64,
     ) -> Result<(Self, StartReport), StartError> {
+        let Ports {
+            mut backend,
+            observer,
+            transport,
+            random,
+            custodian,
+        } = ports;
         // Section 3.10: every charge includes a step's framing for this owner.
         cfg.reserve.step_framing = Step::framing(&cfg.owner);
         // Step R0: the lock is held (the caller took it); read the log.
         let (log, replayed) = match KernelLog::open(storage, latch, cfg.capacity) {
             Ok(x) => x,
-            // Interim, see r20 question: the note says only that nothing is
-            // admitted. Nothing can manage the earlier sessions either, so
-            // their processes are ended, as for every other failed start.
             Err(OpenError::Untrusted(why)) => {
-                backend.kill_all();
+                untrusted_exit(backend.as_mut());
                 return Err(StartError::Untrusted(why));
             }
             Err(OpenError::Storage(why)) => {
@@ -165,13 +305,20 @@ impl<S: Storage + Clone> Kernel<S> {
         let mut state = State::new(cfg.owner.clone());
         for (pos, step) in &replayed.steps {
             if step.owner != cfg.owner {
-                backend.kill_all();
+                untrusted_exit(backend.as_mut());
                 return Err(StartError::Untrusted(format!(
                     "step {pos} names another owner"
                 )));
             }
             state.apply_step(&cfg.reserve, *pos, step);
         }
+        // Step R0: only a log every step of which passed is replayed to the
+        // observer, so an untrusted start delivers nothing.
+        let mut observer = observer;
+        for (pos, step) in &replayed.steps {
+            observer.replayed(*pos, step);
+        }
+        let start = start_diagnostics(&replayed);
         let mut kernel = Self {
             epoch: Epoch(state.max_epoch.0 + 1),
             cfg,
@@ -179,10 +326,46 @@ impl<S: Storage + Clone> Kernel<S> {
             state,
             backend,
             observer,
+            transport,
+            random,
+            custodian,
+            accounts: BTreeMap::new(),
+            command_id: None,
+            last_now: now,
             failed: None,
-            diagnostics: start_diagnostics(&replayed),
+            diagnostics: VecDeque::new(),
+            diagnostic_counts: BTreeMap::new(),
+            answered: BTreeMap::new(),
+            gates: BTreeMap::new(),
+            waiters: HashMap::new(),
+            allowed: HashMap::new(),
+            seen: HashMap::new(),
+            inband_open: BTreeSet::new(),
+            connected: BTreeMap::new(),
+            steer_queued: BTreeSet::new(),
+            last_started: BTreeMap::new(),
+            started_inputs: BTreeMap::new(),
+            sent_on: BTreeMap::new(),
+            budget: relay::Counts::default(),
             _lock: lock,
         };
+        for d in start {
+            kernel.diagnose(d);
+        }
+        // R6: the view of the custodian is refreshed at each kernel start,
+        // for every configured label and every label a live session runs
+        // under or has pending (an account enrolled while the kernel ran
+        // is not in the configuration).
+        let mut labels: BTreeSet<String> = kernel.cfg.accounts.clone();
+        for s in kernel.state.sessions.values() {
+            if !s.state.is_final() {
+                labels.insert(s.account.clone());
+                labels.extend(s.pending.account.clone());
+            }
+        }
+        for label in labels {
+            kernel.account_changed(&label);
+        }
         // Section 3.10: a start that cannot pay for its own recovery pass
         // ends every session's processes, records nothing and admits nothing.
         let needed = kernel.cfg.reserve.start(kernel.state.live_sessions());
@@ -197,7 +380,15 @@ impl<S: Storage + Clone> Kernel<S> {
         if let Err(e) = kernel.commit(vec![Record::KernelStarted { epoch }], now) {
             return Err(StartError::StorageFailed(format!("epoch write: {e:?}")));
         }
-        let self_test = match kernel.recover_sessions(now) {
+        let recovered = kernel
+            .recover_sessions(now)
+            .and_then(|report| kernel.resume_counts(now).map(|()| report))
+            // Revision 21 (section 3.5): an all-sessions grant whose expiry
+            // passed while the kernel was down is recorded ended before any
+            // command is admitted.
+            .and_then(|report| kernel.expire_grants_all(now).map(|()| report))
+            .and_then(|report| kernel.convert_configured_serves(now).map(|()| report));
+        let self_test = match recovered {
             Ok(report) => report,
             Err(Refusal::StorageFailed) => {
                 return Err(StartError::StorageFailed(
@@ -248,13 +439,44 @@ impl<S: Storage> Kernel<S> {
             .held(&self.cfg.reserve, self.state.live_sessions())
     }
 
+    /// Row T10a: how many inputs are remembered as reported started. Bounded
+    /// by the sessions' running turns and pending steers.
+    pub fn started_inputs(&self) -> usize {
+        self.started_inputs.len()
+    }
+
     /// What was counted rather than recorded, in order.
-    pub fn diagnostics(&self) -> &[Diagnostic] {
+    /// The newest diagnostics, at most [`DIAGNOSTICS_BOUND`] of them.
+    pub fn diagnostics(&self) -> &VecDeque<Diagnostic> {
         &self.diagnostics
     }
 
+    /// How many diagnostics there have been, by stage and code.
+    pub fn diagnostic_counts(&self) -> &BTreeMap<(&'static str, &'static str), u64> {
+        &self.diagnostic_counts
+    }
+
+    /// Count a diagnostic and keep it, dropping the oldest past the bound, so
+    /// a misbehaving session cannot grow the kernel's memory without limit.
     fn diagnose(&mut self, d: Diagnostic) {
-        self.diagnostics.push(d);
+        *self.diagnostic_counts.entry((d.stage, d.code)).or_default() += 1;
+        if self.diagnostics.len() >= DIAGNOSTICS_BOUND {
+            self.diagnostics.pop_front();
+        }
+        self.diagnostics.push_back(d);
+    }
+
+    /// How many in-memory entries the kernel holds for operations: reports
+    /// seen and waiting, allows answered, open in-band calls, connections
+    /// invokes left on, and actions that left a gate. Operations that reached
+    /// a terminal state hold none.
+    pub fn tracked_operations(&self) -> usize {
+        self.seen.len()
+            + self.waiters.len()
+            + self.allowed.len()
+            + self.inband_open.len()
+            + self.sent_on.len()
+            + self.gates.values().map(|g| g.tracked()).sum::<usize>()
     }
 
     /// Why the kernel is fail-stopped, if it is. The driver exits with a
@@ -289,12 +511,23 @@ impl<S: Storage> Kernel<S> {
                     let outcome = if report.passed {
                         self.backend.recover(id, s.instance, &s.launch)
                     } else {
-                        ContainOutcome::Unavailable(String::new())
+                        ContainOutcome::Unavailable("self-test failed".into())
                     };
+                    if let ContainOutcome::Unavailable(why)
+                    | ContainOutcome::MembershipUnknown(why) = &outcome
+                    {
+                        self.diagnose(Diagnostic {
+                            stage: "recovery",
+                            code: "not_quiesced",
+                            session: Some(id),
+                            detail: bounded(why),
+                        });
+                    }
                     let record = match (report.passed, outcome) {
                         (false, _) => Record::SessionUnavailable {
                             session: id,
                             reason: UnavailableReason::SelfTest,
+                            marker_dir: s.launch.marker_dir.clone(),
                         },
                         // R1/R5a: shown quiesced.
                         (true, ContainOutcome::Quiesced) => Record::SessionQuiesced {
@@ -305,13 +538,20 @@ impl<S: Storage> Kernel<S> {
                         // been checked: a reboot is not taken as evidence.
                         (true, ContainOutcome::Rebooted) => Record::SessionUnavailable {
                             session: id,
-                            reason: UnavailableReason::Containment(
-                                "restart evidence is not yet trusted (row S10 reserved)".into(),
-                            ),
+                            reason: UnavailableReason::NotQuiesced,
+                            marker_dir: s.launch.marker_dir.clone(),
                         },
-                        (true, ContainOutcome::Unavailable(why)) => Record::SessionUnavailable {
+                        (true, ContainOutcome::MembershipUnknown(_)) => {
+                            Record::SessionUnavailable {
+                                session: id,
+                                reason: UnavailableReason::MembershipUnknown,
+                                marker_dir: s.launch.marker_dir.clone(),
+                            }
+                        }
+                        (true, ContainOutcome::Unavailable(_)) => Record::SessionUnavailable {
                             session: id,
-                            reason: UnavailableReason::Containment(bounded(&why)),
+                            reason: UnavailableReason::NotQuiesced,
+                            marker_dir: s.launch.marker_dir.clone(),
                         },
                     };
                     let quiesced = matches!(record, Record::SessionQuiesced { .. });
@@ -322,19 +562,114 @@ impl<S: Storage> Kernel<S> {
                         // Recorded quiesced: its reservation, bound again by
                         // the self-test, leaves the quarantine (section 3.5).
                         self.backend.release(&s.launch);
-                        self.after_quiesced(id, now)?;
+                        self.retry_cleanup(id, now)?;
                     }
                 }
                 // R1: a launch recorded quiesced whose clean-up is not
-                // recorded; R5a: a requested close.
-                SessionState::Quiesced => self.after_quiesced(id, now)?,
+                // recorded. Its requested close waits for step R5a, after
+                // steps R2 to R5.
+                SessionState::Quiesced => self.retry_cleanup(id, now)?,
                 // R1: a closed session's launch whose clean-up failed before
                 // the close is still owed its removal.
                 SessionState::Closed => self.retry_cleanup(id, now)?,
                 SessionState::Abandoned => {}
             }
         }
+        self.recover_operations(now)?;
+        // R5a: a quiesced session closes if a close had been requested.
+        let closing: Vec<SessionId> = self
+            .state
+            .sessions
+            .values()
+            .filter(|s| s.state == SessionState::Quiesced && s.close_requested)
+            .map(|s| s.id)
+            .collect();
+        for id in closing {
+            self.commit(vec![Record::SessionClosed { session: id }], now)?;
+        }
         Ok(report)
+    }
+
+    /// Steps R2 to R5, applied once after R1: nothing was sent for a
+    /// proposal or a pending approval; a dispatched operation may have been;
+    /// every open turn ends.
+    fn recover_operations(&mut self, now: u64) -> Result<(), Refusal> {
+        let sessions: BTreeSet<SessionId> = self
+            .state
+            .ops
+            .values()
+            .filter(|o| !o.state.is_terminal())
+            .map(|o| o.session)
+            .chain(
+                self.state
+                    .turns
+                    .values()
+                    .filter(|t| !matches!(t.state, TurnState::Ended { .. }))
+                    .map(|t| t.session),
+            )
+            .chain(
+                self.state
+                    .steers
+                    .values()
+                    .filter(|st| st.state.pending())
+                    .map(|st| st.session),
+            )
+            .collect();
+        for sid in sessions {
+            let mut records = Vec::new();
+            for o in self.state.session_ops(sid) {
+                match o.state {
+                    // R2.
+                    OpState::Proposed | OpState::AwaitingApproval => {
+                        records.push(Record::OpDenied {
+                            op: o.id,
+                            session: sid,
+                            reason: crate::op::DenyReason::KernelRestart,
+                            rule: None,
+                        })
+                    }
+                    // R3 and R4: never denied and never sent again.
+                    OpState::Dispatching => records.push(Record::OpOutcomeUnknown {
+                        op: o.id,
+                        session: sid,
+                        reason: UnknownReason::KernelRestart,
+                        local: o.kind == OpKind::N,
+                    }),
+                    _ => {}
+                }
+            }
+            // R5: a steer recorded and not recorded as written or as not
+            // delivered gets `steer.delivery_unknown`, and is never sent
+            // again; one written with no outcome is discarded.
+            for st in self.state.steers.values().filter(|st| st.session == sid) {
+                match st.state {
+                    crate::op::SteerState::Accepted => records.push(Record::SteerDeliveryUnknown {
+                        session: sid,
+                        steer: st.id,
+                    }),
+                    crate::op::SteerState::Written => records.push(Record::SteerDiscarded {
+                        session: sid,
+                        steer: st.id,
+                        cause: crate::op::DiscardCause::KernelRestart,
+                    }),
+                    _ => {}
+                }
+            }
+            // R5.
+            for t in self.state.turns.values().filter(|t| t.session == sid) {
+                if !matches!(t.state, TurnState::Ended { .. }) {
+                    records.push(Record::TurnEnded {
+                        session: sid,
+                        turn: t.id,
+                        reason: TurnEndReason::KernelRestart,
+                    });
+                }
+            }
+            if !records.is_empty() {
+                self.commit(records, now)?;
+            }
+        }
+        Ok(())
     }
 
     // ---- Section 3.6 ----------------------------------------------------
@@ -348,18 +683,47 @@ impl<S: Storage> Kernel<S> {
         if self.failed.is_some() {
             return Err(Refusal::StorageFailed);
         }
+        // Rule `CLOCK-first` (revision 20): every due deadline and expiry is
+        // applied before the command is judged.
+        self.clock(now)?;
+        let answer = self.admit(caller, raw, now);
+        self.command_id = None;
+        answer
+    }
+
+    fn admit(&mut self, caller: &Caller, raw: &[u8], now: u64) -> Result<Answer, Refusal> {
         // Step 2.
         let env: CommandEnvelope = serde_json::from_slice(raw).map_err(|_| Refusal::Invalid)?;
-        // Step 3. Version 1 gives a provider no method that is built yet: a
-        // provider opens a session only for an approved operation (section
-        // 3.5, rule 4), which needs the operation rows.
-        if env.owner != self.cfg.owner || *caller != Caller::Owner {
-            return Err(Refusal::Unauthorized);
+        // A command ID is bounded and of printable ASCII other than `"` and
+        // `\`, so its encoded size is its length (section 3.10).
+        if !crate::record::command_id_valid(&env.id.0) || !env.command.validate() {
+            return Err(Refusal::Invalid);
         }
+        // Revision 21 (section 3.5): a name in `serves`, or the name of a
+        // `session.serve`, that is not a configured name is `invalid`.
+        if !self.names_configured(&env.command) {
+            return Err(Refusal::Invalid);
+        }
+        // Step 3 (rule `ROLE-send`).
+        if env.owner != self.cfg.owner {
+            return Err(Refusal::Forbidden);
+        }
+        self.authorise(caller, &env.command)?;
         // Steps 4 and 5.
         let scope = env.command.scope();
         let digest = Digest::of(&env.command.canonical());
-        if let Some((d, receipt)) = self.state.dedup.get(&(scope, env.id.clone())) {
+        // Keyed by the authenticated caller: another caller's command with
+        // the same ID is a separate command, and never learns of this one.
+        let caller_id = match caller {
+            Caller::Service(name) => crate::record::CallerId::Service(name.clone()),
+            Caller::Provider(name) => crate::record::CallerId::Provider(name.clone()),
+            Caller::Owner | Caller::Unauthenticated => crate::record::CallerId::Owner,
+        };
+        if let Some((d, receipt)) =
+            self.state
+                .dedup
+                .get(&(caller_id.clone(), scope, env.id.clone()))
+        {
             return if *d == digest {
                 Ok(Answer::Duplicate(receipt.clone()))
             } else {
@@ -370,16 +734,49 @@ impl<S: Storage> Kernel<S> {
         if env.generation != self.log.generation() {
             return Err(Refusal::Stale);
         }
-        if let Some((sid, expect)) = env.command.session() {
+        if let Some(sid) = env.command.session_id() {
             let s = self.state.sessions.get(&sid).ok_or(Refusal::Invalid)?;
-            if s.revision != expect {
+            if env.command.expected().is_some_and(|e| e != s.revision) {
+                return Err(Refusal::Stale);
+            }
+            // Revision 21: a submit or a steer may name the policy revision
+            // it was decided under; a mode or override change since makes it
+            // stale, though the session revision did not move.
+            if env.command.expected_policy().is_some_and(|p| p != s.policy) {
+                return Err(Refusal::Stale);
+            }
+            // A cancel names the turn's ID, not a revision (section 2): it
+            // is stale only if another turn is now the session's turn.
+            if let Some(t) = env.command.turn()
+                && s.turn.is_some_and(|cur| cur != t)
+            {
+                return Err(Refusal::Stale);
+            }
+            // Revision 20: a restart that only stops may name the instance it
+            // ends, and is stale once that is not the newest.
+            if env.command.instance().is_some_and(|i| i != s.instance) {
                 return Err(Refusal::Stale);
             }
         }
-        // Steps 7 and 8, and the command table.
+        // Section 3.11 (`POL-override`): an override list that names a tool
+        // the manifest's table does not let an override name does not fit a
+        // grant. It reads the session's manifest, so it is decided only after
+        // the caller's authority and the session's revision (steps 3 to 6),
+        // and tells nothing about a session to a caller that may not name it
+        // (CEN-61413530DDD7). Interim, see r21 question: the note gives no
+        // code of its own for it; it is `invalid`.
+        if !self.overrides_fit(&env.command) {
+            return Err(Refusal::Invalid);
+        }
+        // Rule `EV-command-id`: from here every step this command writes
+        // carries its ID.
+        self.command_id = Some(env.id.clone());
+        // Steps 7 to 10, and the command table.
         let at = self.log.next_position();
         let method = env.command.method();
+        let subject = env.command.subject();
         let admitted = |admitted: Admitted| Record::CommandAdmitted {
+            caller: caller_id.clone(),
             scope,
             method,
             digest,
@@ -388,15 +785,56 @@ impl<S: Storage> Kernel<S> {
                 at,
                 admitted,
             },
+            subject,
         };
         let plan = match &env.command {
-            Command::SessionOpen { config } => {
-                return self.open_session(config, admitted, now);
+            Command::SessionOpen {
+                config,
+                opened_for,
+                serves,
+            } => {
+                return self.open_session(caller, config, *opened_for, serves, admitted, now);
+            }
+            Command::Rotate {} => return self.rotate_store(&env.id, now),
+            Command::GrantAll {
+                name,
+                deliver,
+                restart,
+                expires_at,
+            } => {
+                let grant = crate::serve::GrantAll {
+                    deliver: *deliver,
+                    restart: *restart,
+                    expires_at: *expires_at,
+                };
+                return self.grant_all(name, grant, admitted(Admitted::Applied), now);
+            }
+            Command::RevokeAll { name } => {
+                return self.revoke_all(name, admitted(Admitted::Applied), now);
+            }
+            Command::SubmitTurn { .. }
+            | Command::SteerTurn { .. }
+            | Command::CancelTurn { .. }
+            | Command::Approve { .. }
+            | Command::Reject { .. }
+            | Command::Acknowledge { .. } => {
+                return self.turn_or_op_command(
+                    caller,
+                    &env.command,
+                    admitted(Admitted::Applied),
+                    now,
+                );
+            }
+            Command::Restart { .. } => {
+                return self.restart(caller, &env.command, admitted(Admitted::Applied), now);
             }
             other => self.plan(other, admitted(Admitted::Applied)),
         };
         match plan {
             Plan::NoEffect => Ok(Answer::NoEffect),
+            Plan::Control => {
+                self.control(&env.command, admitted(Admitted::Applied), Vec::new(), now)
+            }
             Plan::Refuse(r) => Err(r),
             // Steps 9 and 10: commit decides capacity from each record's payer.
             Plan::Write { records, then } => {
@@ -415,74 +853,563 @@ impl<S: Storage> Kernel<S> {
         }
     }
 
-    /// Row S1.
+    /// Step 3: the role table of section 3.5 (rule `ROLE-send`). What a
+    /// command's state decides is left to step 7.
+    fn authorise(&self, caller: &Caller, cmd: &Command) -> Result<(), Refusal> {
+        match (caller, cmd) {
+            // The owner's submit never names an operation: that field is a
+            // provider's (rule `ORIGIN`). It does not fit the schema for this
+            // caller.
+            (
+                Caller::Owner,
+                Command::SubmitTurn {
+                    operation: Some(_), ..
+                }
+                | Command::SteerTurn {
+                    operation: Some(_), ..
+                },
+            ) => Err(Refusal::Invalid),
+            // Section 3.5, rule 4: the owner's open never carries
+            // `opened_for` (`invalid`); a provider opens a session only for
+            // an operation it serves (rules 3 and 4).
+            (
+                Caller::Owner,
+                Command::SessionOpen {
+                    opened_for: Some(_),
+                    ..
+                },
+            ) => Err(Refusal::Invalid),
+            (Caller::Owner, _) => Ok(()),
+            // Revision 21: `serves` is the owner's grant; a provider changes
+            // no grant (the role table: a provider cannot change a grant).
+            (
+                Caller::Provider(_),
+                Command::SessionOpen {
+                    opened_for: Some(_),
+                    serves,
+                    ..
+                },
+            ) if serves.is_empty() => Ok(()),
+            // Row T9 and rule `ROLE-send`: a service steers as itself, and
+            // never names an operation; a provider may.
+            (
+                Caller::Service(_),
+                Command::SteerTurn {
+                    operation: Some(_), ..
+                },
+            ) => Err(Refusal::Invalid),
+            // Its reach is decided here too, as for a submit (below).
+            (
+                Caller::Service(name) | Caller::Provider(name),
+                Command::SteerTurn { session, .. },
+            ) => self.reach(name, *session),
+            // A service or a provider: a submit that names no start kind and
+            // no seed. A service never names an operation.
+            (
+                Caller::Service(_),
+                Command::SubmitTurn {
+                    operation: Some(_), ..
+                },
+            ) => Err(Refusal::Invalid),
+            // Which sessions a service's or a provider's input may go to is
+            // role authority, decided here at step 3, before duplicates, the
+            // revision or the session's existence are looked at: a session it
+            // may not reach is `forbidden` whether or not it exists, and
+            // nothing else about it is told (section 3.6, step 3; revision 21,
+            // section 3.5, "Where such input may go": only where the name
+            // holds `deliver`, in `provider_may_reach`).
+            (
+                Caller::Service(name) | Caller::Provider(name),
+                Command::SubmitTurn {
+                    session,
+                    start: None,
+                    seed: None,
+                    ..
+                },
+            ) => self.reach(name, *session),
+            // Decision D2: the one restart a service may send sets a fresh
+            // start and a seed, nothing else, names the session revision, and
+            // is for a session where the service holds `restart`, which only
+            // the owner's grant gives (revision 21, section 3.5).
+            (
+                Caller::Service(name),
+                Command::Restart {
+                    session,
+                    expect: Some(_),
+                    instance: None,
+                    start: Some(crate::record::StartKind::Fresh),
+                    seed: Some(_),
+                    account: None,
+                },
+            ) if self
+                .state
+                .power(*session, name, crate::serve::Power::Restart)
+                .is_some() =>
+            {
+                Ok(())
+            }
+            // Everything else from a service or a provider, including a
+            // provider's `session.open` with no `opened_for` (rule
+            // `OPEN-provider-only-for`).
+            _ => Err(Refusal::Forbidden),
+        }
+    }
+
+    /// Step 3: whether `name` may put input into `session`.
+    fn reach(&self, name: &ProviderName, session: SessionId) -> Result<(), Refusal> {
+        if self.provider_may_reach(name, session) {
+            Ok(())
+        } else {
+            Err(Refusal::Forbidden)
+        }
+    }
+
+    /// Step 2 (revision 21, section 3.5): every name a command grants to is
+    /// a configured name. A name acts in one namespace, as `service:x` and
+    /// as `provider:x` alike, so a configured service or provider is one.
+    fn names_configured(&self, cmd: &Command) -> bool {
+        let configured =
+            |n: &ProviderName| self.cfg.services.contains_key(n) || self.cfg.providers.contains(n);
+        match cmd {
+            Command::SessionOpen { serves, .. } => serves.iter().all(|e| configured(&e.name)),
+            Command::Serve { name, .. }
+            | Command::GrantAll { name, .. }
+            | Command::RevokeAll { name } => configured(name),
+            _ => true,
+        }
+    }
+
+    /// Revision 21 (section 3.5, "A time-boxed grant across all sessions"):
+    /// `service.grant_all`, decided after duplicate and mismatch handling
+    /// (steps 4 and 5), so an identical retry of an admitted grant gets its
+    /// original receipt even after its expiry. Step 7: an expiry at or
+    /// before the time the command is decided is `invalid`. Step 9: one
+    /// further ahead than the configured maximum is `limit`; and the start,
+    /// its receipt and its one end must be paid for now (`capacity`). A live
+    /// grant for the name is replaced in the same step, ended `replaced`
+    /// with the end it already paid for.
+    fn grant_all(
+        &mut self,
+        name: &ProviderName,
+        grant: crate::serve::GrantAll,
+        receipt: Record,
+        now: u64,
+    ) -> Result<Answer, Refusal> {
+        if grant.expires_at <= now {
+            return Err(Refusal::Invalid);
+        }
+        if grant.expires_at - now > self.cfg.max_grant_all_ms {
+            return Err(Refusal::Limit);
+        }
+        let mut records = vec![receipt];
+        if self.state.grant_all.contains_key(name) {
+            records.push(Record::GrantAllEnded {
+                name: name.clone(),
+                cause: crate::record::GrantAllEndCause::Replaced,
+            });
+        }
+        records.push(Record::GrantAllStarted {
+            name: name.clone(),
+            deliver: grant.deliver,
+            restart: grant.restart,
+            expires_at: grant.expires_at,
+        });
+        let answer = receipt_of(&records);
+        self.commit(records, now)?;
+        Ok(Answer::Admitted(answer))
+    }
+
+    /// Revision 21 (section 3.5): `service.revoke_all` ends a name's live
+    /// all-sessions grant (`revoked`); its receipt is paid now, the end by
+    /// the grant. With no live grant it is `no_effect`. Nothing in flight is
+    /// cancelled: only later commands lose the power.
+    fn revoke_all(
+        &mut self,
+        name: &ProviderName,
+        receipt: Record,
+        now: u64,
+    ) -> Result<Answer, Refusal> {
+        if !self.state.grant_all.contains_key(name) {
+            return Ok(Answer::NoEffect);
+        }
+        let records = vec![
+            receipt,
+            Record::GrantAllEnded {
+                name: name.clone(),
+                cause: crate::record::GrantAllEndCause::Revoked,
+            },
+        ];
+        let answer = receipt_of(&records);
+        self.commit(records, now)?;
+        Ok(Answer::Admitted(answer))
+    }
+
+    /// Revision 21 (section 3.5; rule `CLOCK-first`, section 3.9): every
+    /// all-sessions grant whose expiry is due by `now` is recorded ended
+    /// `expired`, in expiry order, before any step for a session and before
+    /// any installation command is judged. Each end was paid for when its
+    /// grant was admitted.
+    pub(super) fn expire_grants_all(&mut self, now: u64) -> Result<(), Refusal> {
+        let mut due: Vec<(u64, ProviderName)> = self
+            .state
+            .grant_all
+            .iter()
+            .filter(|(_, g)| g.expires_at <= now)
+            .map(|(n, g)| (g.expires_at, n.clone()))
+            .collect();
+        due.sort();
+        for (_, name) in due {
+            self.commit(
+                vec![Record::GrantAllEnded {
+                    name,
+                    cause: crate::record::GrantAllEndCause::Expired,
+                }],
+                now,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Revision 21 (section 3.5, "The installation's configuration no
+    /// longer names sessions"): revision 20's configured list is converted
+    /// **once**, at the first start that finds it, into `session.served`
+    /// records with `deliver` and `restart`, for each listed session that
+    /// exists, is neither closed nor abandoned, and has no owner grant
+    /// recorded for that name, so the list never overrides the owner. The
+    /// conversion carries no read. Then `serve.list_converted` is recorded,
+    /// and no later start converts anything: a session opened afterwards
+    /// under an ID the list names gets nothing from it. A generation that
+    /// began with a rotation converts nothing either: a rotation needs every
+    /// session closed, so none of its sessions predates revision 21.
+    ///
+    /// A conversion that would take a session past the configured number
+    /// of names (section 3.8), or that the free space cannot hold, is not
+    /// written and is reported; the session is left without the grant. A
+    /// list still configured after its conversion is reported at each start,
+    /// so the operator drops it.
+    fn convert_configured_serves(&mut self, now: u64) -> Result<(), Refusal> {
+        let listed = self.cfg.services.values().any(|s| !s.is_empty());
+        if !listed {
+            return Ok(());
+        }
+        if self.state.serve_list_converted || self.state.rotated {
+            self.diagnose(Diagnostic {
+                stage: "serve_conversion",
+                code: "list_not_read",
+                session: None,
+                detail: "the configured session list was converted at an earlier start, \
+                         or this generation began with a rotation; drop it"
+                    .to_owned(),
+            });
+            return Ok(());
+        }
+        let pending: Vec<(ProviderName, SessionId)> = self
+            .cfg
+            .services
+            .iter()
+            .flat_map(|(name, sessions)| sessions.iter().map(move |s| (name.clone(), *s)))
+            .filter(|(name, sid)| {
+                self.state
+                    .sessions
+                    .get(sid)
+                    .is_some_and(|s| !s.state.is_final() && !s.served.contains_key(name))
+            })
+            .collect();
+        for (name, session) in pending {
+            // Section 3.8: the names one session's grants may hold.
+            let full = self
+                .state
+                .sessions
+                .get(&session)
+                .is_some_and(|s| s.served.len() >= self.cfg.max_served_names);
+            if full {
+                self.diagnose(Diagnostic {
+                    stage: "serve_conversion",
+                    code: "not_converted",
+                    session: Some(session),
+                    detail: format!("{name}: {:?}", Refusal::Limit),
+                });
+                continue;
+            }
+            let served = Record::SessionServed {
+                session,
+                name: name.clone(),
+                deliver: true,
+                restart: true,
+            };
+            match self.commit(vec![served], now) {
+                Ok(_) => {}
+                Err(Refusal::StorageFailed) => return Err(Refusal::StorageFailed),
+                Err(other) => self.diagnose(Diagnostic {
+                    stage: "serve_conversion",
+                    code: "not_converted",
+                    session: Some(session),
+                    detail: format!("{name}: {other:?}"),
+                }),
+            }
+        }
+        match self.commit(vec![Record::ServeListConverted {}], now) {
+            Ok(_) => Ok(()),
+            Err(Refusal::StorageFailed) => Err(Refusal::StorageFailed),
+            // Not recorded: the next start converts again, and finds the
+            // sessions converted now already granted.
+            Err(other) => {
+                self.diagnose(Diagnostic {
+                    stage: "serve_conversion",
+                    code: "marker_not_recorded",
+                    session: None,
+                    detail: format!("{other:?}"),
+                });
+                Ok(())
+            }
+        }
+    }
+
+    /// Row S1, with revision 20's open: a harness kind, an account and a
+    /// model, and a budget that is always a number. A provider's open for an
+    /// operation it serves is section 3.5's rules 3 and 5 (`OPEN-*`).
     fn open_session(
         &mut self,
+        caller: &Caller,
         config: &crate::record::SessionConfig,
+        opened_for: Option<OpId>,
+        serves: &[crate::serve::ServeEntry],
         admitted: impl Fn(Admitted) -> Record,
         now: u64,
     ) -> Result<Answer, Refusal> {
-        // Row S1's guard.
+        // Rule 3 (`OPEN-one-child`): a repeat of an open that already opened
+        // its child, with the same configuration, is answered with the first
+        // open's receipt, whatever its command ID, and nothing is written.
+        // Interim, see r21 question: this is answered before step 7's state
+        // codes, as a duplicate is (steps 4 and 5).
+        if let Some(op) = opened_for
+            && let Some(child) = self.state.children.get(&op)
+        {
+            // Only the provider the operation was dispatched to opened it, so
+            // only that provider's repeat is the same open.
+            let same_provider = matches!(
+                (caller, self.state.sessions.get(&child.session).map(|c| &c.opener)),
+                (Caller::Provider(name), Some(Opener::Provider { name: by, .. })) if name == by
+            );
+            return if same_provider && child.config == config.digest() {
+                Ok(Answer::Duplicate(child.receipt.clone()))
+            } else {
+                Err(Refusal::NotApproved)
+            };
+        }
+        // The provider's authority for this open comes first, as a service's
+        // or a provider's reach does at step 3 (CEN-C65A3205285A): an open
+        // that does not match an operation it serves is `not_approved` (the
+        // code table's code, rule 3) before any other state is told. Interim,
+        // see r21 question: the note decides `not_approved` at step 7 and
+        // does not order it among step 7's codes.
+        let opener = match (caller, opened_for) {
+            (Caller::Provider(name), Some(op)) => {
+                self.check_opened_for(name, op, config)?;
+                Some((
+                    op,
+                    Opener::Provider {
+                        name: name.clone(),
+                        operation: op,
+                    },
+                ))
+            }
+            _ => None,
+        };
+        // Step 7, in the code table's order (rule `CMD-codes`).
         if self.state.self_test != Some((self.epoch, true)) {
             return Err(Refusal::SelfTest);
         }
-        if !self.cfg.admitted_manifests.contains(&config.manifest) {
-            return Err(Refusal::Manifest);
+        let Some(manifest) = self.cfg.manifests.get(&config.harness).cloned() else {
+            return Err(Refusal::HarnessNotAdmitted);
+        };
+        self.check_account(&manifest, &config.account, &config.model, now)?;
+        // Step 8, rule 5 (`OPEN-grant`): the opening operation's session must
+        // still hold its grant.
+        let opener = match opener {
+            Some((op, opener)) => {
+                self.check_parent_grant(op, now)?;
+                opener
+            }
+            None => Opener::Owner,
+        };
+        // Step 9: the limits, budget, reservation, capacity, in that order.
+        // Section 3.8 (revision 21): the names one session's grants may hold.
+        if serves.len() > self.cfg.max_served_names {
+            return Err(Refusal::Limit);
+        }
+        // Row S1: the session's budget and the daily cap have room (section
+        // 4.3).
+        if config.budget == 0 || !self.cap_has_room(now) {
+            return Err(Refusal::Budget);
         }
         let session = self.state.next_session();
         let instance = InstanceNo(1);
-        // Step 9 before the reservation, so a refusal binds nothing. The
-        // launch parameters are not known yet; they are bounded by the record
-        // bound, which the check adds.
+        let backend = self.backend.kind().to_owned();
+        let opening = |launch: LaunchParams| Record::SessionOpening {
+            session,
+            instance,
+            backend: backend.clone(),
+            manifest: manifest.digest(),
+            launch_digest: launch.digest(),
+            launch,
+            instructions: config.instructions,
+            opener: Some(opener.clone()),
+            config: Some(Box::new(config.clone())),
+            launched: None,
+            serves: serves.to_vec(),
+        };
         let probe = vec![
             admitted(Admitted::Opened { session }),
-            Record::SessionOpening {
-                session,
-                instance,
-                backend: self.backend.kind().to_owned(),
-                manifest: config.manifest,
-                launch: Default::default(),
-                instructions: config.instructions,
-                opener: Some(Opener::Owner),
-                config: Some(Box::new(config.clone())),
-            },
+            opening(Default::default()),
         ];
         // A record over its bound (a long command ID, a large overrides
-        // list) is refused before anything is reserved.
+        // list) does not fit the schema, and is refused before anything is
+        // reserved.
         if probe
             .iter()
             .any(|r| r.encoded_len() > self.cfg.reserve.record_bound)
         {
             return Err(Refusal::Invalid);
         }
-        if !self.fits(&probe, self.cfg.reserve.record_bound) {
-            return Err(Refusal::Capacity);
-        }
         let quarantined = self.state.quarantined();
         let launch = self
             .backend
             .reserve(session, instance, &quarantined)
             .map_err(|_| Refusal::Reservation)?;
+        // The launch parameters are bounded by the record bound, which the
+        // check adds. A refused open gives its reservation back.
+        if !self.fits(&probe, self.cfg.reserve.record_bound) {
+            self.backend.unreserve(&launch);
+            return Err(Refusal::Capacity);
+        }
         let records = vec![
             admitted(Admitted::Opened { session }),
-            Record::SessionOpening {
-                session,
-                instance,
-                backend: self.backend.kind().to_owned(),
-                manifest: config.manifest,
-                launch: launch.clone(),
-                instructions: config.instructions,
-                opener: Some(Opener::Owner),
-                config: Some(Box::new(config.clone())),
-            },
+            opening(launch.clone()),
         ];
         let receipt = receipt_of(&records);
         if let Err(r) = self.commit(records, now) {
             self.backend.unreserve(&launch);
             return Err(r);
         }
-        self.backend.launch(session, instance, &launch);
+        self.launch(session, instance, &launch, now)?;
         Ok(Answer::Admitted(receipt))
+    }
+
+    /// Section 3.5, rule 3: a provider's open names an operation of a tool
+    /// marked "opens a session" (`OPEN-always-asks`), that the owner
+    /// approved, that was dispatched to this provider and is still in flight,
+    /// whose arguments are this open's configuration (`OPEN-config`), and
+    /// that has opened no session yet (`OPEN-one-child`); anything else is
+    /// `not_approved`. Rule 5 is [`check_parent_grant`](Self::check_parent_grant).
+    fn check_opened_for(
+        &self,
+        provider: &ProviderName,
+        op: OpId,
+        config: &crate::record::SessionConfig,
+    ) -> Result<(), Refusal> {
+        let o = self.state.ops.get(&op).ok_or(Refusal::NotApproved)?;
+        let opens = self
+            .tool_spec(o.session, &o.tool)
+            .is_some_and(|t| t.opens_session());
+        let matches = opens
+            && o.approved
+            && o.state == OpState::Dispatching
+            && o.provider.as_ref() == Some(provider)
+            && crate::record::SessionConfig::digest_of_args(&o.args) == Some(config.digest())
+            && !self.state.children.contains_key(&op);
+        if !matches {
+            return Err(Refusal::NotApproved);
+        }
+        Ok(())
+    }
+
+    /// Section 3.5, rule 5 (`OPEN-grant`, step 8): the session of the
+    /// operation an open is for must still hold its grant.
+    fn check_parent_grant(&self, op: OpId, now: u64) -> Result<(), Refusal> {
+        let parent = self
+            .state
+            .ops
+            .get(&op)
+            .and_then(|o| self.state.sessions.get(&o.session))
+            .ok_or(Refusal::NotApproved)?;
+        if parent.revoked || parent.grant_expiry.is_some_and(|e| now >= e) {
+            return Err(Refusal::Revoked);
+        }
+        Ok(())
+    }
+
+    /// The admitted manifest a session was launched under: the one for its
+    /// harness kind whose digest its `session.opening` recorded. A session
+    /// whose manifest is no longer admitted has none, and so no tools and no
+    /// capabilities.
+    pub(crate) fn manifest_of(&self, sid: SessionId) -> Option<&Manifest> {
+        let s = self.state.sessions.get(&sid)?;
+        self.cfg
+            .manifests
+            .get(&s.harness)
+            .filter(|m| m.digest() == s.manifest)
+    }
+
+    /// A tool's entry in a session's manifest (row 1a: none is
+    /// `unknown_tool`).
+    pub(crate) fn tool_spec(
+        &self,
+        sid: SessionId,
+        tool: &ToolName,
+    ) -> Option<crate::policy::ToolSpec> {
+        self.manifest_of(sid)?.tools().get(tool).cloned()
+    }
+
+    /// Step 2 for a grant's overrides (section 3.11, `POL-override`): named
+    /// Mitzo tools of the manifest's table, never native and never marked
+    /// "always asks". An open's manifest is the one its harness kind
+    /// selects; when there is none, step 7 refuses it.
+    fn overrides_fit(&self, cmd: &Command) -> bool {
+        match cmd {
+            Command::SessionOpen { config, .. } => self
+                .cfg
+                .manifests
+                .get(&config.harness)
+                .is_none_or(|m| crate::policy::overrides_valid(m.tools(), &config.overrides)),
+            Command::SetOverrides { session, tools, .. } => match self.manifest_of(*session) {
+                Some(m) => crate::policy::overrides_valid(m.tools(), tools),
+                None => tools.is_empty(),
+            },
+            _ => true,
+        }
+    }
+
+    /// Revision 20, "What an open names": the account must be enrolled and
+    /// unexpired, of a kind the manifest allows, and the model on that
+    /// kind's list. Revision 21 (R6): checked against the kernel's view of
+    /// the custodian's `account.status`; the launch's issue is the
+    /// authority. A `refused` account passes: no code names it, and the
+    /// relay's upstream refusal reports it (row B3).
+    fn check_account(
+        &self,
+        manifest: &Manifest,
+        account: &str,
+        model: &str,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let Some(a) = self
+            .accounts
+            .get(account)
+            .filter(|a| a.state != AccountState::NotEnrolled)
+        else {
+            return Err(Refusal::AccountMissing);
+        };
+        if a.expired_at(now) {
+            return Err(Refusal::AccountExpired);
+        }
+        let Some(models) = manifest.accounts().get(&a.kind) else {
+            return Err(Refusal::AccountKindNotAllowed);
+        };
+        if !models.contains(model) {
+            return Err(Refusal::ModelNotAllowed);
+        }
+        Ok(())
     }
 
     /// The command table of section 3.5, for every command but open.
@@ -506,7 +1433,7 @@ impl<S: Storage> Kernel<S> {
                 )
             };
         }
-        let Some((sid, _)) = cmd.session() else {
+        let Some(sid) = cmd.session_id() else {
             return Plan::Refuse(Refusal::Invalid);
         };
         let Some(s) = self.state.sessions.get(&sid) else {
@@ -528,6 +1455,35 @@ impl<S: Storage> Kernel<S> {
                         session: sid,
                         mode: *mode,
                         policy,
+                    }],
+                    Then::Nothing,
+                ),
+            },
+            // Revision 21 (section 3.5, "The owner's grants"): decided by the
+            // session's state alone, recorded in every state but final, and
+            // paid from free space like a change of mode. Only a command that
+            // sets exactly the values already recorded is `no_effect`; setting
+            // false where the power was unset is a change.
+            Command::Serve {
+                name,
+                deliver,
+                restart,
+                ..
+            } => match &s.state {
+                St::Closed | St::Abandoned => Plan::Refuse(Refusal::Closed),
+                _ if s.served.get(name).is_some_and(|g| g.is(*deliver, *restart)) => Plan::NoEffect,
+                // Section 3.8: a name new to the session's grants must fit.
+                _ if !s.served.contains_key(name)
+                    && s.served.len() >= self.cfg.max_served_names =>
+                {
+                    Plan::Refuse(Refusal::Limit)
+                }
+                _ => with(
+                    vec![Record::SessionServed {
+                        session: sid,
+                        name: name.clone(),
+                        deliver: *deliver,
+                        restart: *restart,
                     }],
                     Then::Nothing,
                 ),
@@ -562,13 +1518,9 @@ impl<S: Storage> Kernel<S> {
             Command::Close { .. } => match &s.state {
                 St::Closed | St::Abandoned => Plan::NoEffect,
                 _ if s.close_requested => Plan::NoEffect,
-                St::Opening | St::Open => with(
-                    vec![
-                        Record::CloseRequested { session: sid },
-                        stop(StopCause::Close),
-                    ],
-                    Then::Stop(sid, s.instance),
-                ),
+                // Row S3, with row T7 for a waiting turn (row S8).
+                St::Opening => Plan::Control,
+                St::Open => Plan::Control,
                 St::Stopping | St::Unavailable(_) => {
                     with(vec![Record::CloseRequested { session: sid }], Then::Nothing)
                 }
@@ -582,34 +1534,15 @@ impl<S: Storage> Kernel<S> {
                     expired: false,
                     policy,
                 };
-                // Closed or abandoned and not yet revoked: recorded, as the
-                // command table says. Its allowance is gone, so the step is
-                // paid from free space (Ledger::payer) and can be refused
-                // `capacity` at the bound.
                 match &s.state {
-                    _ if s.revoked => Plan::NoEffect,
-                    St::Opening | St::Open => with(
-                        vec![revoked, stop(StopCause::Revoked)],
-                        Then::Stop(sid, s.instance),
-                    ),
+                    // Revision 20 (kernel core Q14): the grant ended with the
+                    // session, so a revocation of a closed or abandoned
+                    // session has no effect and writes nothing.
+                    _ if s.revoked || s.state.is_final() => Plan::NoEffect,
+                    St::Opening | St::Open => Plan::Control,
                     _ => with(vec![revoked], Then::Nothing),
                 }
             }
-            // Restart: as a close without the close.
-            Command::Restart { .. } => match &s.state {
-                St::Opening => Plan::Refuse(Refusal::Busy),
-                St::Open if s.restart_requested => Plan::NoEffect,
-                St::Open => with(
-                    vec![
-                        Record::RestartRequested { session: sid },
-                        stop(StopCause::Restart),
-                    ],
-                    Then::Stop(sid, s.instance),
-                ),
-                St::Stopping | St::Quiesced => Plan::NoEffect,
-                St::Unavailable(_) => Plan::Refuse(Refusal::Unavailable),
-                St::Closed | St::Abandoned => Plan::Refuse(Refusal::Closed),
-            },
             // Row S7.
             Command::RetryContainment { .. } => match &s.state {
                 // Section 3.8: containment retries per session are limited,
@@ -625,15 +1558,16 @@ impl<S: Storage> Kernel<S> {
             // Row S11.
             Command::Abandon { .. } => match &s.state {
                 St::Unavailable(_) => with(
-                    vec![Record::SessionAbandoned { session: sid }],
+                    vec![Record::SessionAbandoned {
+                        session: sid,
+                        marker_dir: s.launch.marker_dir.clone(),
+                    }],
                     Then::Nothing,
                 ),
                 St::Closed | St::Abandoned => Plan::NoEffect,
                 _ => Plan::Refuse(Refusal::NotUnavailable),
             },
-            Command::SessionOpen { .. } | Command::SetDailyCap { .. } => {
-                Plan::Refuse(Refusal::Invalid)
-            }
+            _ => Plan::Refuse(Refusal::Invalid),
         }
     }
 
@@ -646,31 +1580,6 @@ impl<S: Storage> Kernel<S> {
 
     // ---- Backend reports: rows S2, S3, S5, S6, S9 -----------------------
 
-    /// Row S2: the launch was released and the instance answered
-    /// `initialize` within the deadline.
-    pub fn launch_ready(
-        &mut self,
-        session: SessionId,
-        instance: InstanceNo,
-        now: u64,
-    ) -> Result<(), Refusal> {
-        self.live()?;
-        let Some(s) = self.current(session, instance) else {
-            self.diagnose(Diagnostic {
-                stage: "backend_report",
-                code: "stale_instance",
-                session: Some(session),
-                detail: format!("instance {instance}"),
-            });
-            return Ok(());
-        };
-        if s.state != SessionState::Opening {
-            return Ok(());
-        }
-        self.commit(vec![Record::SessionOpen { session, instance }], now)?;
-        Ok(())
-    }
-
     /// Row S3: a launch step failed.
     pub fn launch_failed(
         &mut self,
@@ -679,6 +1588,7 @@ impl<S: Storage> Kernel<S> {
         now: u64,
     ) -> Result<(), Refusal> {
         self.live()?;
+        self.clock(now)?;
         let Some(s) = self.current(session, instance) else {
             self.diagnose(Diagnostic {
                 stage: "backend_report",
@@ -694,6 +1604,153 @@ impl<S: Storage> Kernel<S> {
         self.stop(session, StopCause::LaunchFailed, now)
     }
 
+    /// R6 and section 4.3: refresh the kernel's view of one label from the
+    /// custodian's `account.status`. Called at each kernel start for every
+    /// configured label and every label a session that is neither closed
+    /// nor abandoned runs under or has pending, and by the host when the
+    /// owner enrols or removes an account at the Mac. Writes nothing.
+    ///
+    /// A custodian that cannot be asked leaves the label's earlier entry,
+    /// if any, and is reported as a diagnostic: it is never taken for "not
+    /// enrolled". A label with no entry is refused `account_missing` at the
+    /// open, and the diagnostic says why.
+    pub fn account_changed(&mut self, label: &str) {
+        match self.custodian.status(label) {
+            Ok(status) => {
+                self.accounts.insert(label.to_owned(), status);
+            }
+            Err(e) => self.diagnose(Diagnostic {
+                stage: "account_status",
+                code: "custodian_unavailable",
+                session: None,
+                detail: bounded(&format!("{label}: {}", e.0)),
+            }),
+        }
+    }
+
+    /// The kernel's view of the custodian, by label (section 4.3; the
+    /// accounts read of section 3.12 is built from it). Never a secret.
+    pub fn accounts(&self) -> &BTreeMap<String, Account> {
+        &self.accounts
+    }
+
+    /// Rows S1 and S8, after `session.opening` is durable (revision 21,
+    /// section 4.3, "The launch is the authority, not the view"): ask the
+    /// custodian for one block for each profile the relay serves, make
+    /// `relay.credential_issued` durable for each, and only then hand the
+    /// blocks to the backend for the relay's enrolment frame.
+    ///
+    /// - An issue that fails, or a block that does not fit the launch, fails
+    ///   the launch at row S3 with the stop cause `credential_unavailable`,
+    ///   and nothing reaches the relay: the backend's `launch` is not
+    ///   called.
+    /// - If the record cannot be written the block is not passed, and the
+    ///   kernel goes fail-stop (section 3.10) through the one write path.
+    pub(in crate::kernel) fn launch(
+        &mut self,
+        session: SessionId,
+        instance: InstanceNo,
+        params: &LaunchParams,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let Some(s) = self.current(session, instance) else {
+            return Ok(());
+        };
+        let label = s.account.clone();
+        let model = s.model.clone();
+        let write_roots = s.write_roots.clone();
+        let manifest = self.cfg.manifests.get(&s.harness).cloned();
+        let view_kind = self.accounts.get(&label).map(|a| a.kind.clone());
+        // Version 1 relays serve one profile, the model account. The
+        // network profiles (section 4.7) add `github` with its scope.
+        let requests = [IssueRequest {
+            label: label.clone(),
+            profile: CredentialProfile::Model,
+            session,
+            instance,
+            scope: BTreeSet::new(),
+        }];
+        let mut blocks = Vec::with_capacity(requests.len());
+        for request in &requests {
+            let issued = self.custodian.issue(request);
+            let failure = match &issued {
+                Err(IssueError::Refused(reason)) => {
+                    Some(("refused", format!("custodian refused: {reason:?}")))
+                }
+                Err(IssueError::Unavailable(why)) => Some(("unavailable", bounded(why))),
+                // The custodian checks this itself; a block that does not
+                // fit is not passed on, whoever is wrong.
+                Ok(b) if b.profile != request.profile => {
+                    Some(("block_mismatch", "block for another profile".to_owned()))
+                }
+                // A model block must be of the kind step 7 accepted from
+                // the view, and the session's model on the manifest's list
+                // for that kind: the pairing step 7 would otherwise refuse.
+                Ok(b)
+                    if request.profile == CredentialProfile::Model
+                        && (view_kind.as_deref() != Some(b.kind.as_str())
+                            || !manifest
+                                .as_ref()
+                                .and_then(|m| m.accounts().get(&b.kind))
+                                .is_some_and(|models| models.contains(&model))) =>
+                {
+                    Some(("block_mismatch", "kind or model not as admitted".to_owned()))
+                }
+                Ok(b) if b.expiry.is_some_and(|e| e <= now) => {
+                    Some(("block_expired", "issued an expired block".to_owned()))
+                }
+                Ok(_) => None,
+            };
+            if let Some((code, detail)) = failure {
+                self.diagnose(Diagnostic {
+                    stage: "credential_issue",
+                    code,
+                    session: Some(session),
+                    detail,
+                });
+                // Row S3: the launch fails; nothing reached the relay.
+                return self.stop(session, StopCause::CredentialUnavailable, now);
+            }
+            if let Ok(b) = issued {
+                blocks.push(b);
+            }
+        }
+        let records = blocks
+            .iter()
+            .map(|b| Record::CredentialIssued {
+                session,
+                instance,
+                label: label.clone(),
+                credential_kind: b.kind.clone(),
+                profile: b.profile,
+                expiry: b.expiry,
+                reenrolment: false,
+            })
+            .collect();
+        // Durable before the block is passed: a failed write is fail-stop
+        // (the one write path), and the blocks are dropped here unpassed.
+        match self.commit(records, now) {
+            Ok(_) => {
+                self.backend
+                    .launch(session, instance, params, &blocks, &write_roots);
+                Ok(())
+            }
+            Err(Refusal::StorageFailed) => Err(Refusal::StorageFailed),
+            // The launch's allowance pays for these records, so only a block
+            // whose record is over its bound lands here: it is not passed,
+            // and the launch fails as for an issue that failed.
+            Err(other) => {
+                self.diagnose(Diagnostic {
+                    stage: "credential_issue",
+                    code: "not_recorded",
+                    session: Some(session),
+                    detail: format!("{other:?}"),
+                });
+                self.stop(session, StopCause::CredentialUnavailable, now)
+            }
+        }
+    }
+
     /// Rows S5 and S6: containment returned.
     pub fn containment_returned(
         &mut self,
@@ -703,6 +1760,7 @@ impl<S: Storage> Kernel<S> {
         now: u64,
     ) -> Result<(), Refusal> {
         self.live()?;
+        self.clock(now)?;
         let Some(s) = self.current(session, instance).cloned() else {
             self.diagnose(Diagnostic {
                 stage: "backend_report",
@@ -730,79 +1788,59 @@ impl<S: Storage> Kernel<S> {
                 self.backend.release(&launch);
                 self.after_quiesced(session, now)
             }
-            ContainOutcome::Rebooted => {
-                self.unavailable(session, "restart evidence outside recovery".to_owned(), now)
+            ContainOutcome::Rebooted => self.unavailable(
+                session,
+                UnavailableReason::NotQuiesced,
+                "restart evidence outside recovery",
+                now,
+            ),
+            ContainOutcome::Unavailable(why) => {
+                self.unavailable(session, UnavailableReason::NotQuiesced, &why, now)
             }
-            ContainOutcome::Unavailable(why) => self.unavailable(session, bounded(&why), now),
+            ContainOutcome::MembershipUnknown(why) => {
+                self.unavailable(session, UnavailableReason::MembershipUnknown, &why, now)
+            }
         }
     }
 
-    /// Deadlines and the grant's own expiry, by the kernel's clock.
+    /// Apply every deadline and expiry that is due by `now` (rule
+    /// `CLOCK-first`). Every input applies this first; a driver also calls
+    /// it on a timer.
     pub fn tick(&mut self, now: u64) -> Result<(), Refusal> {
         self.live()?;
-        let due: Vec<(SessionId, bool, bool)> = self
-            .state
-            .sessions
-            .values()
-            .filter(|s| !s.state.is_final())
-            .map(|s| {
-                let expired = !s.revoked && s.grant_expiry.is_some_and(|e| e <= now);
-                let late = s.state == SessionState::Opening
-                    && now >= s.opening_at.saturating_add(self.cfg.launch_deadline_ms);
-                (s.id, expired, late)
-            })
-            .filter(|(_, e, l)| *e || *l)
-            .collect();
-        for (sid, expired, late) in due {
-            if expired {
-                // A grant's own expiry is a revocation made by the clock.
-                let Some(s) = self.state.sessions.get(&sid) else {
-                    continue;
-                };
-                let instance = s.instance;
-                let revoked = Record::GrantRevoked {
-                    session: sid,
-                    expired: true,
-                    policy: crate::ids::PolicyRevision(s.policy.0 + 1),
-                };
-                if matches!(s.state, SessionState::Opening | SessionState::Open) {
-                    self.commit(
-                        vec![
-                            revoked,
-                            Record::SessionStopping {
-                                session: sid,
-                                cause: StopCause::GrantExpired,
-                            },
-                        ],
-                        now,
-                    )?;
-                    self.backend.stop(sid, instance);
-                } else {
-                    self.commit(vec![revoked], now)?;
-                }
-            } else if late {
-                // Row S3: the launch deadline passed.
-                self.stop(sid, StopCause::LaunchDeadline, now)?;
-            }
-        }
-        Ok(())
+        self.clock(now)
     }
 
     fn stop(&mut self, session: SessionId, cause: StopCause, now: u64) -> Result<(), Refusal> {
-        let Some(instance) = self.state.sessions.get(&session).map(|s| s.instance) else {
-            return Ok(());
-        };
-        self.commit(vec![Record::SessionStopping { session, cause }], now)?;
-        self.backend.stop(session, instance);
-        Ok(())
+        self.stop_session(session, cause, Vec::new(), now)
     }
 
-    fn unavailable(&mut self, session: SessionId, why: String, now: u64) -> Result<(), Refusal> {
+    fn unavailable(
+        &mut self,
+        session: SessionId,
+        reason: UnavailableReason,
+        why: &str,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        // Section 3.12 (revision 20): the reason is from the closed list;
+        // the backend's own text is a diagnostic, never recorded.
+        self.diagnose(Diagnostic {
+            stage: "containment",
+            code: "unavailable",
+            session: Some(session),
+            detail: bounded(why),
+        });
         // Row S6: the clean-up is not done and the reservation stays.
+        let marker_dir = self
+            .state
+            .sessions
+            .get(&session)
+            .and_then(|s| s.launch.marker_dir.clone());
         self.commit(
             vec![Record::SessionUnavailable {
                 session,
-                reason: UnavailableReason::Containment(why),
+                reason,
+                marker_dir,
             }],
             now,
         )?;
@@ -874,21 +1912,28 @@ impl<S: Storage> Kernel<S> {
         if self.failed.is_some() {
             return Err(Refusal::StorageFailed);
         }
-        let bound = self.cfg.reserve.record_bound;
-        if records.iter().any(|r| r.encoded_len() > bound) {
+        // Section 3.10: every record has a maximum size.
+        if records
+            .iter()
+            .any(|r| r.encoded_len() > r.bound(&self.cfg.reserve))
+        {
             return Err(Refusal::Invalid);
         }
         let funding = self.funding(&records);
+        self.last_now = self.last_now.max(now);
         let step = Step {
             owner: self.cfg.owner.clone(),
             epoch: self.epoch,
             at: now,
+            command: self.command_id.clone(),
             records,
         };
         match self.log.commit(&step, funding) {
             Ok(pos) => {
                 self.state.apply_step(&self.cfg.reserve, pos, &step);
                 self.observer.durable(pos, &step);
+                self.forget_finished(&step);
+                self.prune_launches();
                 Ok(pos)
             }
             Err(CommitError::Capacity) => Err(Refusal::Capacity),
@@ -940,6 +1985,7 @@ impl<S: Storage> Kernel<S> {
             owner: self.cfg.owner.clone(),
             epoch: self.epoch,
             at: 0,
+            command: self.command_id.clone(),
             records: records.to_vec(),
         };
         let len = step.encode().len() as u64 + slack;
@@ -952,6 +1998,10 @@ impl<S: Storage> Kernel<S> {
     /// nothing. The driver then exits.
     fn fail_stop(&mut self, why: String) {
         self.failed = Some(why);
+        // Point 2: every gate closes and every queued action is dropped.
+        for g in self.gates.values_mut() {
+            g.drop_all();
+        }
         self.backend.kill_all();
         let sessions: Vec<SessionId> = self
             .state
@@ -961,6 +2011,47 @@ impl<S: Storage> Kernel<S> {
             .map(|s| s.id)
             .collect();
         self.observer.storage_failed(&sessions);
+    }
+}
+
+/// Step R0 (revision 20), when the log cannot be trusted: write nothing,
+/// not even an epoch. Run the start-up self-test, which needs no log; if it
+/// passes, end the processes of every marker pair under the marker root, by
+/// membership, and leave the markers. If it fails, end nothing: a membership
+/// check that has not been shown to work is never used to kill.
+fn untrusted_exit(backend: &mut dyn Backend) {
+    if backend.self_test(&[]).passed {
+        backend.kill_all();
+    }
+}
+
+/// The most diagnostics kept in memory.
+pub const DIAGNOSTICS_BOUND: usize = 1024;
+
+/// The most tool calls remembered as answered without an operation, for one
+/// harness instance. Past it the oldest is forgotten, and an echo of it is
+/// then judged as a result that no allow explains.
+pub const ANSWERED_BOUND: usize = 1024;
+
+/// Tool calls answered without an operation, for one instance, oldest first.
+#[derive(Debug, Default)]
+struct Answered {
+    order: VecDeque<String>,
+    /// For each call: `true` if it was allowed (a Mitzo tool's pre-allow),
+    /// `false` if row 1a denied it.
+    calls: HashMap<String, bool>,
+}
+
+impl Answered {
+    fn insert(&mut self, call: &str, allowed: bool) {
+        if self.calls.insert(call.to_owned(), allowed).is_none() {
+            self.order.push_back(call.to_owned());
+            if self.order.len() > ANSWERED_BOUND
+                && let Some(old) = self.order.pop_front()
+            {
+                self.calls.remove(&old);
+            }
+        }
     }
 }
 
