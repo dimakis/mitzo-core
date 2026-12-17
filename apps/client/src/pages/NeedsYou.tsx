@@ -65,6 +65,62 @@ function CommandButton({ item, r }: { item: NeedsYouItem; r: Extract<Resolve, { 
   );
 }
 
+/**
+ * "Ask again" (one standard turn asking the agent to repeat the request, once
+ * for each operation) and "Not needed" (the item is dismissed for every
+ * device). An approval that has expired cannot be approved: the kernel has no
+ * such command in version 1.
+ */
+function ApplicationButton({ item, action }: { item: NeedsYouItem; action: string }) {
+  const askAgain = useChat((s) => s.askAgain);
+  const dismiss = useNeedsYou((s) => s.dismiss);
+  const op = typeof item.detail.op === 'string' ? item.detail.op : undefined;
+  const tool = typeof item.detail.tool === 'string' ? item.detail.tool : 'the tool';
+  const askKey = item.session && op ? actionKey.ask(item.session, op) : '';
+  const asked = useChat((s) => s.askedAgain[askKey] === true);
+  const asking = useChat((s) => s.actions[askKey]?.state === 'sending');
+  const dismissing = useNeedsYou((s) => s.dismissing[item.id] === 'sending');
+  if (action === 'ask_again') {
+    if (!item.session || !op) return null;
+    return asked ? (
+      <p className="needs-you-outside">Asked the agent again.</p>
+    ) : (
+      <button
+        type="button"
+        className="needs-you-action"
+        disabled={asking}
+        onClick={() => void askAgain(item.session as string, op, tool)}
+      >
+        {resolveLabel({ by: 'application', action })}
+      </button>
+    );
+  }
+  if (action === 'not_needed') {
+    return (
+      <button
+        type="button"
+        className="needs-you-action"
+        disabled={dismissing}
+        onClick={() => void dismiss(item.id)}
+      >
+        {resolveLabel({ by: 'application', action })}
+      </button>
+    );
+  }
+  return <p className="needs-you-outside">{resolveLabel({ by: 'application', action })}</p>;
+}
+
+function DismissOutcome({ id }: { id: string }) {
+  const state = useNeedsYou((s) => s.dismissing[id]);
+  if (!state || state === 'sending') return null;
+  const { text, next } = describeRefusal(state);
+  return (
+    <p className="chat-status-message chat-status-message--error" role="alert">
+      Not dismissed: {text} {next}
+    </p>
+  );
+}
+
 const Item = memo(function Item({ item, now }: { item: NeedsYouItem; now: number }) {
   const session = useChat((s) => (item.session ? s.sessions[item.session] : undefined));
   const where = item.session ? (session ? chatName(session) : `Chat ${item.session}`) : 'Mitzo';
@@ -90,9 +146,25 @@ const Item = memo(function Item({ item, now }: { item: NeedsYouItem; now: number
             <p key={i} className="needs-you-outside">
               {resolveLabel(r)}
             </p>
-          ) : null,
+          ) : (
+            <ApplicationButton key={i} item={item} action={r.action} />
+          ),
         )}
       </div>
+      {item.kind === 'approval_expired' && item.session && typeof item.detail.op === 'string' && (
+        <>
+          {/* A late answer to this approval, and "Ask again", report here. */}
+          <ActionOutcome
+            actionKey={actionKey.op(item.session, item.detail.op)}
+            className="chat-status-message"
+          />
+          <ActionOutcome
+            actionKey={actionKey.ask(item.session, item.detail.op)}
+            className="chat-status-message"
+          />
+        </>
+      )}
+      <DismissOutcome id={item.id} />
       <ActionOutcome actionKey={itemKey(item)} className="chat-status-message" />
     </li>
   );

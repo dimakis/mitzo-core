@@ -85,6 +85,11 @@ export interface Gateway {
    * answers once its index has read past that kernel cursor.
    */
   needsYou(after?: string): Promise<Result<NeedsYouView>>;
+  /**
+   * Dismisses a finished item ("Not needed"; `POST /api/needs-you/dismiss`).
+   * The gateway keeps it out of every device's list. Safe to send again.
+   */
+  dismissNeedsYou(id: string): Promise<Result<null>>;
 }
 
 /** One source of the Needs-you list, as of its own cursor. */
@@ -225,6 +230,10 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
       return isNeedsYouView(v)
         ? { ok: true, value: v }
         : { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+    },
+    async dismissNeedsYou(id) {
+      const r = await post('/api/needs-you/dismiss', { id });
+      return r.ok ? { ok: true, value: null } : r;
     },
   };
 }

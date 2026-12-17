@@ -52,6 +52,10 @@ export const actionKey = {
   compose: (session: string) => `compose:${session}`,
   cancel: (session: string) => `cancel:${session}`,
   op: (session: string, op: string) => `op:${session}:${op}`,
+  /** A mode change from an approval card. */
+  mode: (session: string) => `mode:${session}`,
+  /** "Ask again" for an approval that expired. */
+  ask: (session: string, op: string) => `ask:${session}:${op}`,
   steer: (session: string, steer: string) => `steer:${session}:${steer}`,
   /** A Needs-you item's action, one key per item (an approval uses `op` instead). */
   needs: (item: string) => `needs:${item}`,
@@ -62,6 +66,8 @@ export interface ChatState extends Chats {
   actions: Record<string, Action>;
   /** The steers (by `actionKey.steer`) the owner has sent again, which offer it no more. */
   resentSteers: Record<string, true>;
+  /** The expired approvals (by `actionKey.ask`) the owner has asked again about. */
+  askedAgain: Record<string, true>;
   /** Follows the kernel's events from the current cursor. Returns a function that stops. */
   follow(): () => void;
   /**
@@ -85,6 +91,16 @@ export interface ChatState extends Chats {
    * new envelope; the same outcome, refusal and retry rules as every action.
    */
   command(key: string, command: CommandEnvelope['command']): Promise<boolean>;
+  /**
+   * Changes the chat's mode (docs/app.md section 4.3, "Switch this chat to
+   * Auto"). The kernel then revalidates any waiting approval under it.
+   */
+  setMode(session: string, mode: 'ask' | 'agent' | 'auto'): Promise<boolean>;
+  /**
+   * Submits one standard turn asking the agent to repeat a request whose
+   * approval expired (section 4.3). Offered once for each operation.
+   */
+  askAgain(session: string, op: string, tool: string): Promise<boolean>;
   /** Forgets an action's outcome once it has been seen. */
   dismiss(key: string): void;
 }
@@ -124,6 +140,14 @@ function answerOf(v: unknown): string | undefined {
   return typeof v === 'object' && v !== null && typeof (v as { answer?: unknown }).answer === 'string'
     ? (v as { answer: string }).answer
     : undefined;
+}
+
+/** The standard turn "Ask again" submits (docs/app.md section 4.3). */
+export function askAgainPrompt(tool: string): string {
+  return (
+    `Your request to use ${tool} was denied because its approval expired before I answered. ` +
+    'If it is still needed, ask for it again.'
+  );
 }
 
 export function createChatStore(deps: ChatDeps = {}) {
@@ -285,6 +309,7 @@ export function createChatStore(deps: ChatDeps = {}) {
       stream: { state: 'idle' },
       actions: {},
       resentSteers: {},
+      askedAgain: {},
 
       follow() {
         stopFollowing?.();
@@ -390,6 +415,34 @@ export function createChatStore(deps: ChatDeps = {}) {
 
       async command(key, command) {
         return run(key, command);
+      },
+
+      async setMode(session, mode) {
+        const key = actionKey.mode(session);
+        const v = get().sessions[session]?.view;
+        if (!v) {
+          setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
+          return false;
+        }
+        return run(key, { method: 'session.set_mode', session, expect: v.session_revision, mode });
+      },
+
+      async askAgain(session, op, tool) {
+        const key = actionKey.ask(session, op);
+        if (get().askedAgain[key]) return false;
+        const v = get().sessions[session]?.view;
+        if (!v) {
+          setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
+          return false;
+        }
+        const ok = await run(key, {
+          method: 'turn.submit',
+          session,
+          expect: v.session_revision,
+          prompt: askAgainPrompt(tool),
+        });
+        if (ok) set((st) => ({ askedAgain: { ...st.askedAgain, [key]: true } }));
+        return ok;
       },
 
       dismiss(key) {

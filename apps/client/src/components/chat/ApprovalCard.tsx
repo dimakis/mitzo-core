@@ -4,7 +4,7 @@
 // the event that answers it, from this device or another (docs/app.md 4.3).
 
 import { useChat, actionKey } from '../../data/chat/store';
-import type { TranscriptItem } from '../../data/chat/model';
+import type { Mode, TranscriptItem } from '../../data/chat/model';
 import { asText } from './Transcript';
 import { ActionOutcome } from './ActionOutcome';
 
@@ -15,20 +15,34 @@ function expiry(at: number): string {
   return `Expires ${new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
 }
 
+/** The harnesses' shell tools: a native call of one of these runs a shell command. */
+const SHELL_TOOLS = new Set(['Bash', 'shell', 'exec_command', 'local_shell']);
+
+/** Whether the card offers "Switch this chat to Auto" (docs/app.md section 4.3). */
+export function offersAuto(op: OpRow, mode: Mode): boolean {
+  return mode === 'agent' && op.native && SHELL_TOOLS.has(op.tool);
+}
+
 export function ApprovalCard({
   session,
   op,
   count,
+  mode,
 }: {
   session: string;
   op: OpRow;
   /** How many approvals are waiting in this session. */
   count: number;
+  /** The chat's mode. */
+  mode: Mode;
 }) {
   const key = actionKey.op(session, op.op);
+  const modeKey = actionKey.mode(session);
   const action = useChat((s) => s.actions[key]);
   const approve = useChat((s) => s.approve);
   const reject = useChat((s) => s.reject);
+  const setMode = useChat((s) => s.setMode);
+  const switching = useChat((s) => s.actions[modeKey]?.state === 'sending');
   const sending = action?.state === 'sending';
   const args = op.arguments === undefined ? undefined : asText(op.arguments);
   return (
@@ -75,6 +89,20 @@ export function ApprovalCard({
         >
           Reject
         </button>
+        {offersAuto(op, mode) && (
+          <>
+            {/* A mode change: the kernel then revalidates this approval under Auto. */}
+            <button
+              type="button"
+              className="perm-banner-btn"
+              disabled={sending || switching}
+              onClick={() => void setMode(session, 'auto')}
+            >
+              Switch this chat to Auto
+            </button>
+            <ActionOutcome actionKey={modeKey} className="perm-banner-response" />
+          </>
+        )}
       </div>
     </section>
   );

@@ -46,7 +46,12 @@ export function Chat() {
         <>
           <Transcript session={session} items={chat.items} />
           {approvals[0] && (
-            <ApprovalCard session={session} op={approvals[0]} count={approvals.length} />
+            <ApprovalCard
+              session={session}
+              op={approvals[0]}
+              count={approvals.length}
+              mode={chat.view.mode}
+            />
           )}
           <Composer session={session} />
         </>

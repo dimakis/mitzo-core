@@ -184,7 +184,7 @@ function opTone(item: Item<'op'>): 'pending' | 'done' | 'error' | 'interrupted' 
   }
 }
 
-function OpRow({ item }: { item: Item<'op'> }) {
+function OpRow({ session, item }: { session: string; item: Item<'op'> }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const tone = opTone(item);
@@ -233,6 +233,38 @@ function OpRow({ item }: { item: Item<'op'> }) {
           )}
         </div>
       )}
+      {/* The card shows its own outcome; once it has left, a late answer's shows here. */}
+      {!item.approval && (
+        <ActionOutcome actionKey={actionKey.op(session, item.op)} className="chat-command-meta" />
+      )}
+      {item.status === 'denied' && item.reason === 'expired' && (
+        <AskAgain session={session} op={item.op} tool={item.tool} />
+      )}
+    </div>
+  );
+}
+
+/**
+ * An approval that expired, not answered (docs/app.md section 4.3): "Ask
+ * again" submits one standard turn asking the agent to repeat the request.
+ * Approving after expiry is not offered: the kernel has no such command.
+ */
+export function AskAgain({ session, op, tool }: { session: string; op: string; tool: string }) {
+  const key = actionKey.ask(session, op);
+  const askAgain = useChat((s) => s.askAgain);
+  const asked = useChat((s) => s.askedAgain[key] === true);
+  const sending = useChat((s) => s.actions[key]?.state === 'sending');
+  return (
+    <div className="chat-command-meta" role="status" data-tone={asked ? undefined : 'warning'}>
+      <span>
+        Expired, not answered.{asked && ' Asked the agent again.'}
+      </span>
+      {!asked && (
+        <button type="button" disabled={sending} onClick={() => void askAgain(session, op, tool)}>
+          Ask again
+        </button>
+      )}
+      <ActionOutcome actionKey={key} className="chat-command-meta" />
     </div>
   );
 }
@@ -261,7 +293,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     case 'content':
       return <ContentRow item={item} />;
     case 'op':
-      return <OpRow item={item} />;
+      return <OpRow session={session} item={item} />;
     case 'turn_end':
       return item.reason === 'completed' ? null : (
         <StatusLine text={`${turnEndText(item.reason)}.`} error={item.reason !== 'cancelled'} />
