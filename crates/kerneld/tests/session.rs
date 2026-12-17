@@ -327,6 +327,7 @@ mod mac {
                 start: None,
                 seed: None,
                 operation: None,
+                expect_policy: None,
             },
         )? {
             CommandResult::Admitted { .. } => Ok(()),

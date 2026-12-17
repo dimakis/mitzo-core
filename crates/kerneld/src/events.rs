@@ -1229,7 +1229,7 @@ fn credential_profile(p: CredentialProfile) -> ce::CredentialProfile {
     }
 }
 
-fn unavailable_reason(r: &krec::UnavailableReason) -> ce::UnavailableReason {
+pub(crate) fn unavailable_reason(r: &krec::UnavailableReason) -> ce::UnavailableReason {
     use krec::UnavailableReason as K;
     match r {
         K::NotQuiesced => ce::UnavailableReason::NotQuiesced,
@@ -1248,7 +1248,7 @@ fn recorded_marker_dir(d: Option<&str>) -> Result<String, MapFailure> {
     })
 }
 
-fn upstream_reason(r: krec::UpstreamReason) -> ce::UpstreamRefusal {
+pub(crate) fn upstream_reason(r: krec::UpstreamReason) -> ce::UpstreamRefusal {
     use krec::UpstreamReason as K;
     match r {
         K::CredentialRefused => ce::UpstreamRefusal::CredentialRefused,

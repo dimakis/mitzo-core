@@ -1,0 +1,446 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/client/v1/state-methods.schema.json",
+  "title": "Mitzo kernel client current-state reads, version 1",
+  "description": "Params and results of session.state, sessions.list, installation.state, accounts.list and manifests.list (kernel note revision 21, section 3.12). Each answer is computed from the kernel's state at one step of the log, and its cursor is the newest event the log holds at or before that step: subscribe after it to miss nothing. A read writes nothing and has no receipt. The read rules are the events': the owner reads everything; a service reads only a session its provider side opened, without content, and is refused forbidden for any other, whether or not it exists; a provider reads nothing; installation.state, accounts.list and manifests.list are the owner's only. A refusal is event-methods.schema.json's refusal, with code invalid, forbidden, unknown_session (to the owner only) or read_failed. The JSON-RPC 2.0 envelope is the transport's.",
+  "$defs": {
+    "no_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {},
+      "description": "installation.state, accounts.list and manifests.list take no params."
+    },
+    "session.state.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "session.state.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
+        },
+        "session": {
+          "$ref": "#/$defs/session_view"
+        }
+      },
+      "required": [
+        "cursor",
+        "session"
+      ]
+    },
+    "sessions.list.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "live_only": {
+          "type": "boolean",
+          "description": "Leave out sessions that are closed or abandoned. Absent is false."
+        }
+      }
+    },
+    "sessions.list.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/session_view"
+          },
+          "description": "Every session the caller reads, in session order."
+        }
+      },
+      "required": [
+        "cursor",
+        "sessions"
+      ]
+    },
+    "installation.state.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
+        },
+        "installation": {
+          "$ref": "#/$defs/installation_view"
+        }
+      },
+      "required": [
+        "cursor",
+        "installation"
+      ]
+    },
+    "accounts.list.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/account_view"
+          },
+          "description": "Each enrolled credential, in label order."
+        }
+      },
+      "required": [
+        "accounts",
+        "cursor"
+      ]
+    },
+    "manifests.list.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "common.schema.json#/$defs/cursor_or_start"
+        },
+        "manifests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/manifest_view"
+          },
+          "description": "Each admitted launch manifest, in harness order."
+        }
+      },
+      "required": [
+        "cursor",
+        "manifests"
+      ]
+    },
+    "setter": {
+      "type": "string",
+      "pattern": "^(owner|service:[a-z0-9][a-z0-9_-]{0,62})$",
+      "description": "Who set a pending launch choice."
+    },
+    "power_source": {
+      "enum": [
+        "opened",
+        "owner",
+        "grant_all"
+      ],
+      "description": "Where a name's power in a session comes from (section 3.5): its provider side opened the session, the owner's grant for this session, or a live all-sessions grant."
+    },
+    "session_view": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "state": {
+          "enum": [
+            "opening",
+            "open",
+            "stopping",
+            "quiesced",
+            "unavailable",
+            "closed",
+            "abandoned"
+          ]
+        },
+        "unavailable_reason": {
+          "$ref": "common.schema.json#/$defs/unavailable_reason",
+          "description": "Present exactly when state is unavailable."
+        },
+        "session_revision": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "The session revision a later command names as expect."
+        },
+        "instance": {
+          "$ref": "common.schema.json#/$defs/u32",
+          "description": "The newest harness instance."
+        },
+        "turn": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "turn": {
+              "$ref": "common.schema.json#/$defs/turn_id"
+            },
+            "state": {
+              "enum": [
+                "waiting",
+                "running",
+                "cancelling",
+                "ended"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "turn"
+          ],
+          "description": "The current turn, if there is one."
+        },
+        "steer_pending": {
+          "type": "boolean"
+        },
+        "policy_revision": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "What a submit or a steer may name as expect_policy."
+        },
+        "mode": {
+          "$ref": "common.schema.json#/$defs/mode"
+        },
+        "budget": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "The session's budget, in requests."
+        },
+        "spent": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "What it has spent, in requests."
+        },
+        "powers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "$ref": "common.schema.json#/$defs/name"
+              },
+              "deliver": {
+                "$ref": "#/$defs/power_source"
+              },
+              "restart": {
+                "$ref": "#/$defs/power_source"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "description": "A power is absent when the name does not hold it. A name is listed only if it holds one."
+          },
+          "description": "Which names hold deliver and restart in the session, in name order. No power here gives read."
+        },
+        "pending": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "start": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "$ref": "common.schema.json#/$defs/start_kind"
+                },
+                "set_by": {
+                  "$ref": "#/$defs/setter"
+                }
+              },
+              "required": [
+                "kind",
+                "set_by"
+              ]
+            },
+            "seed_set_by": {
+              "$ref": "#/$defs/setter",
+              "description": "Who set the pending seed, if there is one."
+            },
+            "seed": {
+              "type": "string",
+              "description": "Content: the pending seed's text, in the owner's read only."
+            },
+            "account": {
+              "type": "string",
+              "description": "The account label for the next launch, if one is pending."
+            }
+          },
+          "description": "The pending launch configuration (rule START-kind)."
+        },
+        "outcome_unknown": {
+          "type": "boolean",
+          "description": "Whether any operation is outcome_unknown."
+        },
+        "awaiting_approval": {
+          "type": "boolean",
+          "description": "Whether any operation is awaiting_approval."
+        }
+      },
+      "required": [
+        "awaiting_approval",
+        "budget",
+        "instance",
+        "mode",
+        "outcome_unknown",
+        "pending",
+        "policy_revision",
+        "powers",
+        "session",
+        "session_revision",
+        "spent",
+        "state",
+        "steer_pending"
+      ]
+    },
+    "installation_view": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "The store generation."
+        },
+        "epoch": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "The kernel's epoch."
+        },
+        "self_test_passed": {
+          "type": "boolean",
+          "description": "Whether the self-test passed in this epoch."
+        },
+        "daily_cap": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "The daily cap on model requests, if one is set."
+        },
+        "day_count": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "The accounting day's count."
+        },
+        "reserve_free": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "The storage reserve's free space, in bytes."
+        },
+        "grants_all": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "$ref": "common.schema.json#/$defs/name"
+              },
+              "deliver": {
+                "type": "boolean"
+              },
+              "restart": {
+                "type": "boolean"
+              },
+              "expires_at": {
+                "$ref": "common.schema.json#/$defs/millis"
+              }
+            },
+            "required": [
+              "deliver",
+              "expires_at",
+              "name",
+              "restart"
+            ]
+          },
+          "description": "Each live all-sessions grant, in name order. One whose expiry has passed is listed until the step that ends it; the next event is then service.grant_all_ended."
+        }
+      },
+      "required": [
+        "day_count",
+        "epoch",
+        "generation",
+        "grants_all",
+        "reserve_free",
+        "self_test_passed"
+      ]
+    },
+    "account_view": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "description": "The credential kind."
+        },
+        "state": {
+          "enum": [
+            "usable",
+            "expired",
+            "refused",
+            "not_enrolled"
+          ]
+        },
+        "reason": {
+          "$ref": "common.schema.json#/$defs/upstream_refusal",
+          "description": "Row B3's reason, when expired or refused."
+        },
+        "expiry": {
+          "$ref": "common.schema.json#/$defs/millis",
+          "description": "Its expiry, if it has one."
+        },
+        "renews": {
+          "type": "boolean",
+          "description": "Whether it renews itself: never, in version 1."
+        }
+      },
+      "required": [
+        "kind",
+        "label",
+        "renews",
+        "state"
+      ],
+      "description": "The kernel's view of an enrolled credential. Never the secret."
+    },
+    "manifest_view": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "harness": {
+          "type": "string",
+          "description": "The harness kind it is selected by."
+        },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "interrupt_stops_tools": {
+              "type": "boolean"
+            },
+            "steering": {
+              "type": "boolean"
+            },
+            "resume_across_accounts": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "interrupt_stops_tools",
+            "resume_across_accounts",
+            "steering"
+          ]
+        },
+        "accounts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "description": "The credential kinds it may be opened with, each with its models."
+        }
+      },
+      "required": [
+        "accounts",
+        "capabilities",
+        "harness"
+      ]
+    }
+  }
+}
