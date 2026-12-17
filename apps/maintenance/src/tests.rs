@@ -859,6 +859,20 @@ mod transport {
     }
 
     impl Service for Kernel {
+        fn state(
+            &self,
+            _caller: &CallerName,
+            _request: mitzo_client_transport::state::StateRequest,
+        ) -> Result<
+            mitzo_client_transport::state::StateResult,
+            mitzo_client_transport::wire::ReadRefusal,
+        > {
+            // The maintenance client does not use the current-state reads.
+            Err(mitzo_client_transport::wire::ReadRefusal::bare(
+                mitzo_client_transport::wire::ReadRefusalCode::Forbidden,
+            ))
+        }
+
         fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
             match caller {
                 CallerName::Service(n) if n.as_str() == "maintenance" && credential == SECRET => {
@@ -1006,6 +1020,7 @@ mod transport {
                 start: None,
                 seed: None,
                 operation: None,
+                expect_policy: None,
             }
         );
         k.submit(&id, SessionId(7), 4, "read the request")

@@ -248,7 +248,8 @@
         "prompt": "hi",
         "start": "fresh",
         "seed": "s",
-        "operation": "g1.2"
+        "operation": "g1.2",
+        "expect_policy": 2
       }
     },
     {
@@ -260,7 +261,8 @@
         "session": "1",
         "turn": "$TURN",
         "instance": 1,
-        "text": "t"
+        "text": "t",
+        "expect_policy": 2
       }
     },
     {
@@ -435,6 +437,22 @@
           "prompt": "hi",
           "start": "resume",
           "seed": "s"
+        }
+      }
+    },
+    {
+      "why": "a present expect_policy is never null",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "turn.steer",
+          "session": "1",
+          "turn": "$TURN",
+          "instance": 1,
+          "text": "t",
+          "expect_policy": null
         }
       }
     },
