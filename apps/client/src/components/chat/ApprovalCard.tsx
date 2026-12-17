@@ -10,9 +10,17 @@ import { ActionOutcome } from './ActionOutcome';
 
 type OpRow = Extract<TranscriptItem, { kind: 'op' }>;
 
-function expiry(at: number): string {
+/**
+ * When the kernel will deny it. Approvals wait a day by policy, so the day is
+ * shown whenever it is not today: "Expires 14:05" would read as already past.
+ */
+export function expiry(at: number, now: Date = new Date()): string {
   if (!at) return '';
-  return `Expires ${new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
+  const when = new Date(at);
+  const time = when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  if (when.toDateString() === now.toDateString()) return `Expires ${time}`;
+  const day = when.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  return `Expires ${day}, ${time}`;
 }
 
 /** The harnesses' shell tools: a native call of one of these runs a shell command. */

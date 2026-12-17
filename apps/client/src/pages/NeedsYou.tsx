@@ -10,7 +10,7 @@ import { MitzoBrand } from '../components/shell';
 import { TabBar } from '../components/TabBar';
 import { relativeTime } from '../data/chat/describe';
 import { chatName } from '../data/chat/model';
-import { actionKey, useChat } from '../data/chat/store';
+import { actionKey, useChat, wasAskedAgain } from '../data/chat/store';
 import type { NeedsYouItem, Resolve } from '../data/gateway';
 import { itemSentence, kindTitle, resolveLabel, sourceText } from '../data/needs-you/describe';
 import { useNeedsYou } from '../data/needs-you/store';
@@ -77,8 +77,19 @@ function ApplicationButton({ item, action }: { item: NeedsYouItem; action: strin
   const op = typeof item.detail.op === 'string' ? item.detail.op : undefined;
   const tool = typeof item.detail.tool === 'string' ? item.detail.tool : 'the tool';
   const askKey = item.session && op ? actionKey.ask(item.session, op) : '';
-  const asked = useChat((s) => s.askedAgain[askKey] === true);
-  const asking = useChat((s) => s.actions[askKey]?.state === 'sending');
+  // Asked here, or found in the chat's log (another device, or before a reload).
+  const asked = useChat((s) => {
+    const chat = item.session ? s.sessions[item.session] : undefined;
+    return (
+      s.askedAgain[askKey] === true ||
+      (chat !== undefined && op !== undefined && wasAskedAgain(chat, op, tool))
+    );
+  });
+  // While an answer is lost, only "Send again" (the same command) is offered.
+  const asking = useChat((s) => {
+    const state = s.actions[askKey]?.state;
+    return state === 'sending' || state === 'uncertain';
+  });
   const dismissing = useNeedsYou((s) => s.dismissing[item.id] === 'sending');
   if (action === 'ask_again') {
     if (!item.session || !op) return null;
