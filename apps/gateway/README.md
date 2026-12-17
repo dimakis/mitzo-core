@@ -26,7 +26,11 @@ log; the gateway copies none of it.
 ## Interface
 
 See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`,
-`GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`.
+`GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`,
+and `POST /api/work/{operation}`, the owner's reads and edits of work items
+passed through to the work-item service (the `work_items` module: a closed
+list of operations, the body and the service's answer unchanged, nothing
+kept).
 Answers are the kernel's own shapes (`{"result": …}`, `{"refused": …}`) or the
 gateway's closed list of codes (`{"gateway": {"code": …}}`).
 
@@ -46,7 +50,13 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
    `tls` is required unless `listen` is a loopback address. `client_dir`
    names the built client (`apps/client/dist`), which the gateway serves from
    its own origin with a strict content security policy.
-5. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
+5. **Work items** (optional). `"work_items": {"url":
+   "http://127.0.0.1:PORT/PATH", "credential_file": "FILE"}` names the
+   work-item service on this machine and the gateway's credential at it,
+   sent as `X-Internal-Token`. Without it the Work tab says the service
+   cannot be reached. How to run it against the stub, and what the real
+   service still lacks, is in `apps/client/README.md` ("The Work tab").
+6. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
    daemon. Restarting it stops no turn; devices reconnect from their cursors.
 
 ## Reaching it from the phone

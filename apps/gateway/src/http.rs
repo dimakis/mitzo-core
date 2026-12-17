@@ -8,6 +8,7 @@
 //! | `GET /api/me` | This device's login and the kernel connection's status |
 //! | `POST /api/command` | A command envelope, forwarded unchanged; the kernel's answer |
 //! | `GET /api/events?after=CURSOR` | The kernel's events after `CURSOR` (`start`, `head` or a cursor), as server-sent events |
+//! | `POST /api/work/{operation}` | Passed through to the work-item service (see [`work_items`]) |
 //!
 //! Every request but sign-in needs a live login. Answers:
 //!
@@ -46,6 +47,7 @@ use crate::client_files::{ClientFiles, security_headers};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
 use crate::logins::{Check, DEVICE_MAX, Login, Logins};
 use crate::passphrase::PassphraseHash;
+use crate::work_items::{self, WorkItems};
 use crate::{Diagnostic, DiagnosticSink};
 
 /// The login cookie's name.
@@ -74,6 +76,8 @@ pub struct App {
     pub diag: DiagnosticSink,
     /// The built client, when the gateway serves it.
     pub client: Option<ClientFiles>,
+    /// The work-item service, when one is configured.
+    pub work_items: Option<WorkItems>,
     throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
@@ -110,12 +114,13 @@ impl App {
             recheck: Duration::from_secs(30),
             diag,
             client: None,
+            work_items: None,
             throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
     }
 
-    fn report(&self, stage: &'static str, code: &'static str, detail: String) {
+    pub(crate) fn report(&self, stage: &'static str, code: &'static str, detail: String) {
         (self.diag)(Diagnostic {
             stage,
             code,
@@ -132,6 +137,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me", get(me))
         .route("/api/command", post(command))
         .route("/api/events", get(events))
+        .route("/api/work/{*op}", post(work_items::forward))
         .fallback(client_file)
         .layer(axum::middleware::map_response(with_security_headers))
         .with_state(app)
@@ -163,7 +169,8 @@ fn status_for(code: GatewayCode) -> StatusCode {
         | GatewayCode::KernelCredentialRefused
         | GatewayCode::KernelWrongRole
         | GatewayCode::KernelProtocol
-        | GatewayCode::OutcomeUnknown => StatusCode::SERVICE_UNAVAILABLE,
+        | GatewayCode::OutcomeUnknown
+        | GatewayCode::WorkItemsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 
@@ -201,7 +208,7 @@ fn cookie_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// The request's live login, or the refusal to send.
-async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
+pub(crate) async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
     let Some(token) = cookie_token(headers) else {
         return Err(refusal(GatewayCode::NotSignedIn));
     };
@@ -223,7 +230,7 @@ async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
 /// The request's own host is its `Host` header, or, over HTTP/2 (which a
 /// phone's browser uses with TLS), its `:authority`, which arrives in the URI
 /// with no `Host` header.
-fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
+pub(crate) fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return Ok(());
     };
@@ -242,7 +249,10 @@ fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
     }
 }
 
-fn json_body<T: for<'de> Deserialize<'de>>(headers: &HeaderMap, body: &Bytes) -> Option<T> {
+pub(crate) fn json_body<T: for<'de> Deserialize<'de>>(
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Option<T> {
     let is_json = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

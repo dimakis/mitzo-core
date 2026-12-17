@@ -28,6 +28,12 @@
 //!   `{"socket": "/abs/feed.sock", "services": [{"name": "maintenance",
 //!   "credential_file": "/path", "sessions": ["7"]}]}`. Each credential file
 //!   must be readable by its owner only.
+//! - `work_items` (optional) is the work-item service the owner's Work tab reads
+//!   and edits through (see `work_items`):
+//!   `{"url": "http://127.0.0.1:3100/PATH", "credential_file": "/path"}`. The
+//!   service is on this machine, so `url` is plain HTTP on a loopback address;
+//!   the credential file must be readable by its owner only. Without it, the
+//!   Work tab says the service cannot be reached.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -38,6 +44,7 @@ use serde::Deserialize;
 
 use crate::passphrase::PassphraseHash;
 use crate::service_feed::{FeedConfig, FeedService};
+use crate::work_items::WorkItems;
 
 /// The longest a login may last, in hours (30 days).
 pub const MAX_LOGIN_HOURS: u32 = 720;
@@ -67,6 +74,15 @@ struct FileConfig {
     client_dir: Option<PathBuf>,
     #[serde(default)]
     service_feed: Option<FileFeed>,
+    #[serde(default)]
+    work_items: Option<FileWorkItems>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileWorkItems {
+    url: String,
+    credential_file: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +148,8 @@ pub struct Config {
     pub client_dir: Option<PathBuf>,
     /// The service state feed, if any.
     pub service_feed: Option<FeedConfig>,
+    /// The work-item service, if any.
+    pub work_items: Option<WorkItems>,
 }
 
 /// Reads and checks `path`.
@@ -160,6 +178,10 @@ pub fn load(path: &Path) -> Result<Config, String> {
         login_hours: f.login_hours,
         client_dir: f.client_dir,
         service_feed: f.service_feed.map(feed).transpose()?,
+        work_items: f
+            .work_items
+            .map(|w| WorkItems::new(&w.url, &read_secret(&w.credential_file)?))
+            .transpose()?,
     })
 }
 

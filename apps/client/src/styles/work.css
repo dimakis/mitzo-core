@@ -1,0 +1,339 @@
+/* The Work screens' rules, loaded only with them (FE-09). The first part is
+   carried unchanged, or narrowed, from today's work-item workspace stylesheet: only the
+   rules the tree, search and item page use. Categories, pins, sorting,
+   priorities, chat entries, lifecycle controls and the desktop shell's rules
+   are not carried (FE-07, FE-19). The second part is this client's own. */
+
+/* --- From today's work-item workspace stylesheet --- */
+
+.work-item-workspace {
+  container-type: inline-size;
+}
+.work-outcomes,
+.work-item-workspace {
+  min-width: 0;
+  color: var(--color-text);
+  font-family: var(--font-ui);
+}
+.work-outcomes button,
+.work-item-workspace button {
+  min-height: var(--control-height);
+  font: inherit;
+  cursor: pointer;
+}
+.work-outcomes button {
+  color: inherit;
+}
+.work-outcomes button:focus-visible,
+.work-item-workspace button:focus-visible,
+.work-search:focus-within {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.work-tree-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+.work-search {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  flex-basis: 100%;
+}
+.work-search input {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-height);
+  font: inherit;
+  color: var(--color-text);
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+.work-tree-label,
+.work-node-meta {
+  font-size: var(--text-xs);
+  color: var(--color-muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.work-tree-label {
+  justify-content: space-between;
+  margin-block: var(--space-3);
+}
+.work-tree {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.work-tree .work-tree {
+  margin-left: var(--space-4);
+  border-left: 1px solid var(--color-border);
+}
+.work-tree-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+.work-disclosure {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-height);
+  background: transparent;
+  border: 0;
+}
+.work-node-copy {
+  min-width: 0;
+  flex: 1;
+}
+.work-node-title {
+  display: block;
+  text-align: left;
+  color: inherit;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.work-node-meta > span:first-child {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  padding-inline: var(--space-1);
+}
+.work-node-status {
+  font-size: var(--text-xs);
+  color: var(--color-muted);
+  padding-inline: var(--space-2);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.work-item-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-3);
+  padding: var(--page-gutter);
+}
+.work-item-title {
+  min-width: 0;
+}
+.work-item-title > a {
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+.work-item-heading h1 {
+  font-size: var(--text-lg);
+  line-height: 1.3;
+  font-weight: 500;
+  margin: 0 0 var(--space-2);
+  overflow-wrap: anywhere;
+}
+.work-dashboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+  padding: var(--page-gutter);
+}
+.work-dashboard > * {
+  min-width: 0;
+}
+.work-workspace-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+.work-workspace-content h2 {
+  font-size: var(--text-base);
+  line-height: 1.4;
+  font-weight: 600;
+  margin: 0 0 var(--space-3);
+}
+.work-workspace-content p {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.work-brief {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-3);
+}
+.work-brief h2 {
+  font-size: var(--text-sm);
+  margin-top: var(--space-5);
+}
+.work-brief p,
+.work-brief dd,
+.work-brief li {
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+.work-brief ul {
+  padding-left: var(--space-4);
+}
+.work-brief dl {
+  font-size: var(--text-xs);
+}
+.work-brief dt {
+  color: var(--color-muted);
+  margin-top: var(--space-3);
+}
+.work-brief dd {
+  margin: 0;
+}
+
+/* Wide screens: the details beside the work while both keep reading room. */
+@container (min-width: 48rem) {
+  .work-dashboard {
+    grid-template-columns: minmax(0, 1fr) minmax(14rem, 18rem);
+  }
+  .work-brief {
+    border-top: 0;
+    border-left: 1px solid var(--color-border);
+    padding: 0 0 0 var(--space-4);
+  }
+}
+
+/* --- This client's own --- */
+
+.work-page {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: var(--page-gutter);
+  padding-top: max(var(--page-gutter), env(safe-area-inset-top));
+  padding-bottom: max(var(--page-gutter), env(safe-area-inset-bottom));
+}
+.work-tabs {
+  display: flex;
+  gap: var(--space-1);
+  margin-bottom: var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+.work-tabs a {
+  padding: var(--space-2) var(--space-3);
+  min-height: var(--control-height);
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+  font-size: var(--text-sm);
+}
+.work-tabs a[aria-current='page'] {
+  color: var(--color-accent);
+  box-shadow: inset 0 -2px var(--color-accent);
+}
+.work-quiet {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+  padding-block: var(--space-2);
+}
+.work-notice {
+  margin: var(--space-3) var(--page-gutter);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.work-notice > * + * {
+  margin-top: var(--space-2);
+}
+.work-conflict {
+  border-color: var(--color-warning);
+}
+.work-detail {
+  color: var(--color-muted);
+}
+.work-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.work-item-actions {
+  padding-inline: var(--page-gutter);
+}
+.work-actions button:not(.btn-primary) {
+  border: 1px solid var(--color-border);
+}
+.work-actions button[aria-pressed='true'] {
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+}
+.work-more {
+  margin-top: var(--space-2);
+  border: 1px solid var(--color-border);
+}
+.work-form {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-3) var(--page-gutter);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+}
+.work-form label {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+.work-form textarea,
+.work-form select {
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 16px;
+}
+.work-list {
+  list-style: none;
+  display: grid;
+  gap: var(--space-3);
+}
+.work-link {
+  padding: 0;
+  color: var(--color-accent);
+  text-align: left;
+}
+.work-prose {
+  white-space: pre-wrap;
+}
+.work-reader {
+  margin-top: var(--space-2);
+}
+.work-artifact-text {
+  max-height: 60vh;
+  overflow: auto;
+  padding: var(--space-3);
+  background: var(--color-code-bg);
+  border-radius: var(--radius-control);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.work-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-height);
+  height: var(--control-height);
+  color: inherit;
+}
+.work-flip {
+  display: inline-flex;
+  transform: scaleX(-1);
+}

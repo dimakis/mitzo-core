@@ -112,6 +112,9 @@ pub enum GatewayCode {
     /// The connection closed before the kernel answered: the command may or
     /// may not have been admitted. Send it again with the same command ID.
     OutcomeUnknown,
+    /// The work-item service is not configured, cannot be reached, or
+    /// answered something that is not JSON. Nothing was written.
+    WorkItemsUnavailable,
 }
 
 impl GatewayCode {
@@ -129,6 +132,7 @@ impl GatewayCode {
         Self::KernelWrongRole,
         Self::KernelProtocol,
         Self::OutcomeUnknown,
+        Self::WorkItemsUnavailable,
     ];
 }
 
@@ -600,5 +604,6 @@ pub fn code_str(code: GatewayCode) -> &'static str {
         GatewayCode::KernelWrongRole => "kernel_wrong_role",
         GatewayCode::KernelProtocol => "kernel_protocol",
         GatewayCode::OutcomeUnknown => "outcome_unknown",
+        GatewayCode::WorkItemsUnavailable => "work_items_unavailable",
     }
 }

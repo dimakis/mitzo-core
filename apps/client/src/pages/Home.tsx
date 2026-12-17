@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { MitzoBrand } from '../components/shell';
 import { describeRefusal } from '../data/refusals';
 import { useSession } from '../data/store';
@@ -46,6 +47,7 @@ export function Home() {
     <main className="home-page">
       <header>
         <MitzoBrand />
+        <Link to="/work">Work</Link>
         <button type="button" onClick={() => void signOut()}>
           Sign out
         </button>
