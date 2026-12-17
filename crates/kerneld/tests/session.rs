@@ -470,9 +470,10 @@ mod mac {
         }
         // The model was reached only through the session's relay, with the
         // enrolled credential: the harness's own key (the stand-in) never
-        // went upstream.
+        // went upstream. `mitzo-fake-claude` answers without a model, so
+        // only Claude Code itself (`MITZO_CLAUDE_BIN`) must reach one.
         let upstream = stub.requests();
-        if upstream.is_empty() {
+        if upstream.is_empty() && std::env::var_os("MITZO_CLAUDE_BIN").is_some() {
             return Err("the turn reached no upstream".into());
         }
         if let Some(r) = upstream.iter().find(|r| {
