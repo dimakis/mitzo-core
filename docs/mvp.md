@@ -94,7 +94,7 @@ network but the model relay, and it is marked a prototype.
 | # | Must be true | Status | Owner |
 |---|---|---|---|
 | 5.1 | The Work tab: tree, search, an item's page, edits with expected revisions (slice 3) | in flight, against a stub | Slice 3's worker |
-| 5.2 | The Work tab reads and writes the real work-item service, inside today's app | How the gateway reaches that service, with which credential, is not designed | **none** |
+| 5.2 | The Work tab reads and writes the real work-item service, inside today's app, through the gateway with a credential of its own. This is a gateway route, the owner's own; it needs neither tool providers nor the service lifted out (slice 29), and it is not slice 16 | How the gateway reaches that service, with which credential, is not designed | **none** |
 | 5.3 | Agents read and update work items (slice 16) **(proposed out, to MVP 2)** | Needs Mitzo tools dispatched to a provider. `mitzo-kerneld` refuses them: "this build has no provider connections for Mitzo tools" (`crates/kerneld/src/session.rs`). The services process does not exist | **none** |
 
 ### 2.6 Pipelines
@@ -113,8 +113,9 @@ route to the real service (5.2). Lines 5.3 and 6.1 have no owner either;
 decision 1 proposes moving them out.
 
 The owner's own steps: the bypass merges of #52, #76 and #85 (all under
-`.github/`), one `scripts/smoke.sh` run, the shadow run, and enrolling his
-personal account.
+`.github/`); his code-owner approval of the suite 5 row behind line 2.4,
+since the suites are code-owned once #52 lands; one `scripts/smoke.sh`
+run; the shadow run; and enrolling his personal account.
 
 ## 3. MVP 2: switching for daily coding
 
@@ -159,15 +160,25 @@ required for the switch.
 
 ### 3.2 The critical path
 
-```
-G1 agents' GitHub App ──► N3 real-App token experiment ─┐
-N2 kernel note: writes, renewal, suite 3 ───────────────┼─► N4 network port live in sessions ─┐
-N1 land #47 (git reads) ─┬─► N5 gh reads ─┐             │                                    │
-                         └─► N10 npm ─────┤             │                                    ├─► N8 suite 3 ─► N9 network prototype
-N2 ──► N6 kernel + Judge write rows ──────┴─► N7 push and PR grammar ────────────────────────┘
-P1 services process ─┐
-P2 provider connections in kerneld ─┴─► 15 services as a provider ─► seats, inbox, work-item tools, outside reads
-```
+What each step waits for, taken from the slice tables of section 3.3
+("after" covers both the Build and the Integrates-after columns):
+
+| Step | Waits for |
+|---|---|
+| N1 git reads (#47) | Nothing |
+| N2 kernel note: writes, renewal, npm rules, suite 3 | The owner's acceptance, and his approval of its reviewed copy into `docs/kernel.md` |
+| G1 the App | The owner |
+| N3 real-App token experiment | G1 |
+| N4 network port in sessions | N1, N3, N2's renewal interface, P2 |
+| N5 `gh` reads | N1 |
+| N10 npm | N1, N2's npm rules |
+| N6a Judge write rows | N2 accepted; the owner's approval (`judge/`) |
+| N6b kernel write rows | N6a |
+| N7 push and pull-request grammar | N6b, N5 |
+| N8 suite 3 | N4, N5, N7, N10; the owner's approval (code-owned suites) |
+| N9 network prototype | N8, MVP 1's manifest, decision 4 |
+| 15 services as a provider | P1, P2 |
+| Seats, inbox, work-item tools, outside reads | 15 |
 
 Four things set the date, and each is serial inside itself:
 
@@ -185,8 +196,8 @@ Four things set the date, and each is serial inside itself:
    code owner, so code-owner review cannot be satisfied and he merges
    protected paths with an administrator bypass. With agents pushing as the
    App, his approving review is real. Workflow files are the exception
-   (slice G1). Today's app can adopt the App before the kernel can (slice
-   G2).
+   (slice G1). Today's app can adopt the App before the kernel can, with a
+   key of its own (slice G2).
 3. **The network admission suite (suite 3).** Its read rows are listed in
    the kernel note. Its write rows wait for the relay's rows for held
    effects (hold, raise the operation, dispatch, reconcile), token renewal
@@ -200,22 +211,33 @@ Four things set the date, and each is serial inside itself:
    not exist. Seats, the inbox, questions, work-item tools, knowledge reads
    and every outside service wait for it.
 
-The chain with the most serial steps is N2, N6, N7, N8 and N9: a kernel
-design revision, then its rows in the Judge and the kernel, then the push
-grammar, then the suite. No slice is estimated, so this is the order to
-start in, not a date. Start N2 first.
+The chain with the most serial steps is N2, N6a, N6b, N7, N8 and N9: a
+kernel design revision, then its rows in the Judge and the kernel, then the
+push grammar, then the suite. Three of those steps also wait for the owner's
+approval of a protected path: N2's copy into `docs/kernel.md`, N6a under
+`judge/`, and N8 in the code-owned suites. No slice is estimated, so this is
+the order to start in, not a date. Start N2 first.
 
 ### 3.3 Slices
 
 Each fits one working session and ends with tests that pass in CI with no
-model call, as in section 9, except where a row says otherwise: G1 and G2
-are settings checked against GitHub, N3 runs against real GitHub, and N9
-and the MVP 2 acceptance run on the owner's Mac against a real model.
+model call, as in section 9, except these: G1 and G2 are settings checked
+against GitHub; N2 is a design revision the owner accepts, and may take
+more than one session; N3 runs against real GitHub; P4 is checked by an
+install on the phone; and N9, C3 and the MVP 2 acceptance run on the
+owner's Mac against a real model.
 
 **Build** says what a slice can be written against now (a stub, or what is
 merged). **Integrates after** says what must land before its acceptance
-can pass for real. Slices with nothing in the second column can land now.
-Slice numbers of section 9 are kept where a slice is already there.
+can pass for real. A slice can land now only when its Build column says
+"Now" or "Done" and its Integrates-after column says "Nothing". Slice
+numbers of section 9 are kept where a slice is already there.
+
+**Protected paths.** A slice that changes `judge/`, `docs/kernel.md`,
+`schemas/`, `.github/` or the admission suites (code-owned once #52 lands)
+goes in its own pull request and waits for the owner's approval, as
+`AGENTS.md` requires. Those are N2's copy into `docs/kernel.md`, N6a, N8,
+and the suite 5 row of MVP 1 line 2.4.
 
 **Files shared by several slices.** `crates/kerneld/src/main.rs` (its
 configuration) and `crates/kerneld/src/session.rs` (launch and providers)
@@ -227,22 +249,23 @@ updated from `main` before it is reviewed.
 
 | # | Slice | Build | Integrates after | Acceptance tests |
 |---|---|---|---|---|
-| G1 | **The App.** The owner creates a GitHub App on his account and installs it on the repositories agents work in. Permissions: contents and pull requests write; checks, actions and metadata read; no administration, no secrets, no workflows. Its key is enrolled with the kernel's custodian and never leaves it. A change to `.github/workflows` cannot be pushed by this App; those pull requests stay on the owner's own path, or need a separate identity installed only where needed (decision 5) | **Owner's step** | Nothing | The installation exists with exactly those permissions. A token minted from it cannot change a ruleset, a branch protection or a secret, cannot push a workflow file, and cannot merge a pull request whose required review is missing (checked against GitHub once, by hand, and recorded). |
-| G2 | **Today's agents as the App**, in today's app's repository and on its host: pushes, pull requests and review replies made as the App | A request to today's app's seat | G1; then the owner checks this repository's rulesets and branch protection: owner code-owner review required, and neither the App nor any agent credential on a bypass list | A protected-path pull request that changes no workflow file, opened by an agent, merges after the owner's approving review with no bypass. The agent's credential is refused an administrator merge. The merge gate's checks are unchanged. |
+| G1 | **The App.** The owner creates a GitHub App on his account and installs it on the repositories agents work in. Permissions: contents and pull requests write; checks, actions and metadata read; no administration, no secrets, no workflows. The App has two private keys, each revocable on its own, and neither is ever in a session: one held by today's app's server-side credential store for G2, revoked when today's app retires; one enrolled with the kernel's custodian at N4, never leaving it. Each holder mints short-lived installation tokens. A change to `.github/workflows` cannot be pushed by this App; those pull requests stay on the owner's own path, or need a separate identity installed only where needed (decision 5) | **Owner's step** | Nothing | The installation exists with exactly those permissions. A token minted from it cannot change a ruleset, a branch protection or a secret, cannot push a workflow file, and cannot merge a pull request whose required review is missing (checked against GitHub once, by hand, and recorded). |
+| G2 | **Today's agents as the App.** Today's app (its repository, `dimakis/mitzo`, and its host) mints installation tokens from its own key in its server-side credential store and gives agents only those tokens; pushes, pull requests and review replies are made as the App. It covers the repositories the App is installed on, this one and `dimakis/mitzo` first | A request to today's app's seat, for the minting path | G1; then the owner checks each covered repository's rulesets and branch protection: owner code-owner review required, and neither the App nor any agent credential on a bypass list | The key is in no session, environment or log an agent can read, and a token lasts at most an hour. A protected-path pull request on this repository that changes no workflow file, opened by an agent, merges after the owner's approving review with no bypass. The agent's credential is refused an administrator merge. The merge gate's checks are unchanged. |
 
 **Track N: the network relay and suite 3**
 
 | # | Slice | Build | Integrates after | Acceptance tests |
 |---|---|---|---|---|
 | N1 | **Land #47**: `git` reads through the relay | Done | Nothing | #47's tests: the real `git` client clones, fetches and lists a granted repository through a stub upstream; a repository outside the grant, another authority, a mismatched name and a push are refused; no secret in the log. |
-| N2 | **Kernel design revision: network writes.** The relay's rows for a held effect; token renewal by the re-enrolment frame; the held-client rule against the harness's shell timeout; the class of each write; the npm profile's rules; and suite 3's rows in full, each tracing to an invariant of section 4.7 | Now; a design document with an independent review | The owner's acceptance | Every write the push and pull-request grammars allow has a row, a class and an approval route. An approval is bound to the operation's canonical target, its relevant headers, its bounded body digest and length, and the grant's revision, and dispatch checks them again. Every suite 3 row cites a section. The owner has accepted it. |
+| N2 | **Kernel design revision: network writes.** The relay's rows for a held effect; token renewal by the re-enrolment frame; the held-client rule against the harness's shell timeout; the class of each write; the npm profile's rules; and suite 3's rows in full, each tracing to an invariant of section 4.7 | Now; a design document with an independent review | The owner's acceptance, and his approval of its reviewed copy into `docs/kernel.md` | Every write the push and pull-request grammars allow has a row, a class and an approval route. An approval is bound to the operation's canonical target, its relevant headers, its bounded body digest and length, and the grant's revision, and dispatch checks them again. Every suite 3 row cites a section. The owner has accepted it. |
 | N3 | **Experiment E1 with the real App** | After G1 | Nothing | Recorded, each against GitHub: how long minting takes; whether the repository limit holds for REST, GraphQL and `git`; whether the token reads public repositories outside the installation; revocation; renewal before the hour. The kernel note's open questions for E1 each have an answer or a stated gap. |
 | N4 | **The network port in a session**: enrolment frame v2; the custodian mints a session's token at open and renews it; the launcher sets the proxy and the certificate variables (`GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`) | After N1, against a stub custodian | N3; N2's accepted renewal interface; P2 (shared files) | A contained session clones a granted repository through a stub. A token is replaced before its expiry with a fetch in flight, and the fetch completes; a renewal that would widen the repositories or permissions is refused. The token is in no argument, environment, file or log the session can read. A session whose manifest names no network profile has no proxy port. Both ports are quarantined, and after a kernel restart a new relay is never given an old session's port. |
 | N5 | **The `gh` read grammar**: REST, GraphQL by document digest, listed redirect hosts | After N1 | Nothing | Captured `gh` 2.104 commands for viewing pull requests, checks and run logs pass through a stub. An unlisted GraphQL document is refused. The `CONNECT` target, the TLS name and the HTTP host must agree. A redirect is followed as a GET, without the token, at most three hops, to listed hosts only. |
 | N10 | **The npm profile**: the captured npm 11.21 grammar for `npm ci` and `npm audit`, registry and archive hosts, install scripts off with an empty exception list | After N1 | N2's npm rules | A project's `.npmrc`, lockfile or package configuration that names another registry, a git dependency or an unlisted host is refused, and nothing reaches it. A direct connection that bypasses the proxy fails. `npm audit`'s compressed request passes. A package with an install script installs without running it. |
-| N6 | **The write rows in the Judge and the kernel** | After N2 is accepted | Nothing | Judge scenarios for each new row pass on the reference model, and each planted bug is caught. A held push is raised as one operation of its session, approved, and dispatched once. A kill at each step reconciles with no write repeated, and a write whose upstream answer is unknown is never sent again. A grant or mode change while a write is held, a session stopped, and a client that disconnects or times out before the approval each cancel the write. |
-| N7 | **The push and pull-request grammar**: `git` receive-pack with a cap per push; `gh` create a pull request, comment, reply to a review | After N6 and N5 | Nothing | A push to a granted repository is held, asked, and forwarded once. A push of several refs where one is refused reports each ref in `git`'s own report. A body that changes after approval is refused. Merge, ruleset and secret routes are refused whatever the approval says. A credential that can carry administrator rights is refused at enrolment. |
-| N8 | **Suite 3** in `crates/admission`, under the profile, on macOS, with the pinned `gh`, `git` and `npm` | After N4, N5, N7 and N10 | Nothing | Every row of N2's suite 3 passes for Claude Code, including the negative histories of N4, N6, N7 and N10. A narrowed run is reported partial and not admitted. |
+| N6a | **The write rows in the Judge**: scenarios and the reference model, under `judge/`, in a pull request of their own | After N2 is accepted | The owner's approval (`judge/`) | Judge scenarios for each new row pass on the reference model, each citing its row, and each planted bug is caught. |
+| N6b | **The write rows in the kernel** | After N6a | Nothing | The Judge passes the kernel on every new row. A held push is raised as one operation of its session, approved, and dispatched once. A kill at each step reconciles with no write repeated, and a write whose upstream answer is unknown is never sent again. A grant or mode change while a write is held, a session stopped, and a client that disconnects or times out before the approval each cancel the write. |
+| N7 | **The push and pull-request grammar**: `git` receive-pack with a cap per push; `gh` create a pull request, comment, reply to a review | After N6b and N5 | Nothing | A push to a granted repository is held, asked, and forwarded once. A push of several refs where one is refused reports each ref in `git`'s own report. A body that changes after approval is refused. Merge, ruleset and secret routes are refused whatever the approval says. A credential that can carry administrator rights is refused at enrolment. |
+| N8 | **Suite 3** in `crates/admission`, under the profile, on macOS, with the pinned `gh`, `git` and `npm` | After N4, N5, N7 and N10 | The owner's approval (code-owned suites) | Every row of N2's suite 3 passes for Claude Code, including the negative histories of N4, N6b, N7 and N10. A narrowed run is reported partial and not admitted. |
 | N9 | **A network prototype admitted** (decision 4), and the first real pull request | After N8 and MVP 1's manifest | Decision 4 | Every suite, 3 included, passes for the exact network-enabled manifest. On the owner's Mac, a chat clones a repository, installs its dependencies, runs its tests, commits, pushes a branch and opens a pull request authored by the App, with every write asked. |
 
 **Track P: tool providers and seats**
@@ -253,7 +276,7 @@ updated from `main` before it is reviewed.
 | P2 | **Provider connections in `mitzo-kerneld`**: `providers` in `kerneld.json` (as #98 does for services), the `provider:<name>` caller, dispatch of Mitzo tool calls with the provider deadline | Now | #98 (shared files) | Against a stub provider through the real daemon: a tool call is dispatched once, by operation ID. With the provider down, the call is denied as the kernel specifies and the turn goes on. After a daemon restart, no call is dispatched twice. A tool not in the table cannot be called. |
 | 15 | Services as a provider | After P1 and P2 | Nothing | Section 9. |
 | 29 | Work items: the service on its own, lifted out of today's app | Now | Nothing | Section 9. |
-| 16 | Work-item tools, and their route to the real service (MVP 1 line 5.2) | After 15 | 29 | Section 9. |
+| 16 | Work-item tools for agents. The Work tab's own route to the service is MVP 1 line 5.2, not this slice | After 15 | MVP 1 line 5.2's route to the service | Section 9. |
 | 17 | Knowledge | After 15 | Nothing | Section 9. |
 | 18 | The session inbox | After 15 | Nothing | Section 9. |
 | 19 | Messages between agents | After 18 | Nothing | Section 9. |
@@ -283,7 +306,7 @@ updated from `main` before it is reviewed.
 
 Tracks G, P, A and C run in parallel with N. Within N: N1, N2 and (after
 G1) N3 start at once; N5 and N10 follow N1 and run beside each other and
-N2; N4 follows N1 and integrates after N3, N2 and P2; N6, N7, N8 and N9 are
+N2; N4 follows N1 and integrates after N3, N2 and P2; N6a, N6b, N7, N8 and N9 are
 serial.
 
 ## 4. Decisions for the owner
