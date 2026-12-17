@@ -1,8 +1,11 @@
 # The application: a new Mitzo on the kernel
 
 **Status: design. Nothing here is built.** It contains no implementation.
-The owner decided the questions of section 12 on 2026-12-11, and changed
-decision 1 on 2026-12-14; the design below follows his decisions. Section 13 lists what is still open.
+The owner decided the questions of section 12 on 2026-12-11, changed
+decision 1 on 2026-12-14, and asked the same day for the onboarding path
+of section 4.12 and the pluggable knowledge store of section 3.10. Section
+12.2 records his decisions from the seat that sequences this work. The
+design below follows his decisions. Section 13 lists what is still open.
 
 ## 1. What this is
 
@@ -24,10 +27,11 @@ mechanism in preference to adding one. Section 7 is therefore as much a part
 of the design as section 4.
 
 **Sources.** Revision 20 of the kernel design note, accepted, at commit
-2e4f6ef0. The note is kept in the owner's private workspace. As the owner
-decided, it is cited here as text, by revision, commit and section number,
-until its public copy (pull request 58, `docs/kernel.md`) exists; this
-document will then cite that copy (section 13). Where this document
+2e4f6ef0. The note is kept in the owner's private workspace, and its
+public copy is `docs/kernel.md` (pull request 58). A citation here by
+revision 20 and section number is to that copy. Revision 21 has no public
+copy yet, so it is cited as text, by revision and commit (sections 3.10
+and 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
 existing application: a capability audit, a survival map of its server, and
@@ -467,7 +471,8 @@ service is cut over to it (section 9, slices 28 to 30).
 ### 3.7 Knowledge
 
 - **A session's standing instructions are compiled when an instance is
-  launched**, from the latest verified publication, the seat's charter if it
+  launched**, from the latest verified publication for the session's
+  audience (section 3.10), the seat's charter if it
   has one, and the chat's profile. The kernel records their digest in the
   launch record, and the chat's information sheet shows the publication's
   revision.
@@ -480,7 +485,9 @@ service is cut over to it (section 9, slices 28 to 30).
   owner chooses whether to open without it. It is never silently empty.
 
 Saving drafts and capturing notes into the knowledge store are writes, are
-not in the prototype, and are named in section 8's order.
+not in the prototype, and are named in section 8's order. Where knowledge
+is kept, and how it is searched and consolidated, is a backend behind one
+interface (section 3.10).
 
 ### 3.8 Signing in is not authority
 
@@ -515,21 +522,29 @@ section 12).
 - **`apps/gateway`** is a crate of this repository's Rust workspace. It
   reuses the kernel's client library, the one the version 1 integration
   builds for the kernel's transport, rather than a second client of its
-  own. That settles the gateway's language. Today the workspace takes
-  its members from `crates/` only, and the agent instructions say every
-  crate lives in `crates/<name>/` and is named `mitzo-<name>`. So the
-  skeleton (slice 1) changes both, in the same pull request: the
-  workspace's members add `apps/gateway`, and the crate rule says that
-  kernel crates live in `crates/` and application crates in `apps/`. The
-  gateway's crate keeps the naming rule: `mitzo-gateway`.
+  own. That settles the gateway's language. The workspace's members are
+  `crates/*` and each application crate by name, and the agent
+  instructions say that kernel crates live in `crates/` and application
+  crates in `apps/`. The gateway's crate keeps the naming rule:
+  `mitzo-gateway`.
+- **`apps/maintenance`** is a crate of the workspace too: the client that
+  runs a scheduled job's model step as one turn in a long-lived session
+  (section 3.10). It is a third process beside the gateway and the
+  services process, run by the job that needs it.
 - **`apps/client`** is the web client of section 4.10, built for the
-  phone first.
+  phone first. It is a port of today's app's frontend (React and Zustand),
+  keeping its design language: its theme tokens, chat header, message list
+  and composer. What changes is its data layer, which is rebuilt on the
+  kernel's events and the gateway's commands (section 3.3). The port
+  follows the rules of the frontend audit, so that the workarounds of
+  section 7.1 do not come with it.
 - **The kernel never depends on `apps/`.** No crate outside `apps/` may
-  name one inside it, and a check fails the build if one does.
+  name one inside it, and `apps/gateway/tests/dependency_direction.rs`
+  fails the build if one does.
 - **A pull request that changes only `apps/` skips the macOS containment
   jobs**, so the application does not spend the kernel's scarce macOS
-  runners. That is a change to CI under `.github/`, a protected path, so
-  it is made in a pull request of its own with the owner's approval.
+  runners. CI decides that with `.github/scripts/ci-scope.sh` (pull
+  request 72, with the owner's approval, since `.github/` is protected).
 
 | Option | For | Against |
 |---|---|---|
@@ -539,6 +554,238 @@ section 12).
 
 Code from today's app that survives (section 7.2) is copied in deliberately,
 one module at a time, with its tests.
+
+### 3.10 The knowledge store is pluggable
+
+The owner asked that the knowledge store be pluggable: an interface with
+backends behind it, where a folder of Markdown files is the default
+backend and not an assumption. Section 3.7 is the read path, the verified
+publication compiled into a session's instructions. This section is the
+store that publication is built from, and the writes, searches and
+upkeep that act on it.
+
+**Two layers.** The owner named four things the store does: write,
+search, consolidate and provenance. Those are the store's interface, as
+agents and the owner use it. Underneath, a backend implements a fixed set
+of operations, and everything the store does, those four and the rest of
+this design, is made of them. Nothing in the application reaches past
+the backend's operations.
+
+| Backend operation | What it does | What it never does |
+|---|---|---|
+| **Write** | Saves an entry, or a new revision of one, as a draft, with its provenance and its audience; or a draft of an entry's label record (below). A write carries a request ID and, for a revision, the revision it expects; a repeated write returns the same revision, and a stale one is refused as a conflict. | Accept anything. |
+| **Accept** | Makes a draft revision accepted knowledge. Only the owner's command makes this call, and only through the gateway (rule 5); the services process never does. The Markdown backend carries it out as a reviewed merge, so acceptance there is the same act as today. For a label draft it also writes the owner's accept to the backend's accept record (below). | Accept a revision that is no longer the latest draft of its entry. |
+| **Read** | Returns one entry at one revision, if the caller's audience allows it. | Return an entry above the caller's audience. |
+| **List** | Returns every accepted entry at or below the caller's audience, at one revision of the store, with a cursor to page. This is what builds the verified publication of section 3.7, one for each audience (below), and the publication's builder is the only caller that lists. | Skip an entry silently. A page it cannot read is an error. |
+| **Search** | Returns entries that match a query, each with its revision, an excerpt and a summary of its provenance, filtered by the caller's audience. The answer names the backend and the revision of the store it read. | Return an empty answer for a store it could not read. That is an error with a reason (rule 3). |
+| **Provenance** | Returns, for one entry and revision, its sources, the period it applies to, when it was last verified, who changed it and why, and its audience. | Invent a date or a source. What is unknown is returned as unknown. |
+| **Export and import** | Moves every entry with all its revisions, provenance and audience to another backend, with counts and hashes equal before and after. | Drop a revision or an audience. |
+
+**Consolidation is not a backend operation.** It needs judgement, which a
+backend does not have. It is done above the backend, by a job: its
+deterministic code reads the entries it needs, puts them in one request
+to a model, and turns the model's answer into drafts that cite the
+entries they would change: merge two entries, retire a stale one, promote
+a repeated note into curated guidance. Its output is drafts for the owner
+to accept, never accepted changes.
+
+In version 1 the model step is one agent turn on an inexpensive model, in
+a long-lived session, run by `apps/maintenance` (section 3.9). The owner
+chose that on 2026-12-14 (section 12.2), as option E2(b) of revision 21 of
+the kernel design note. The owner accepted revision 21 that day, and it
+landed in his private workspace at commit 9c485aec, where it supersedes
+revision 20. The public copy, `docs/kernel.md`, is still revision 20
+until a copy of revision 21 is reviewed, so this point cites revision 21
+as text. How it runs:
+
+- **The owner opens one session for the work**, in Agent mode, with the
+  exchange directory as a write root, and grants the job's service
+  `deliver` there and nothing else.
+- **`apps/maintenance` delivers the turn itself**, as `service:<name>`,
+  not through the session inbox of section 5.2. It leaves the request in
+  the exchange directory, delivers a short turn naming it, waits for the
+  turn to end from the session state the gateway forwards to the service,
+  and reads the JSON reply the model wrote there with its own Write tool.
+  It never opens, cancels, restarts or approves anything. A request is
+  named by the digest of its text and a resend carries the same command
+  ID, so one attempt never makes two turns.
+- **The model never calls the backend.** It sees only what the job put in
+  its request. Audience is enforced where the job reads: the job reads at
+  its own audience, which for the owner's store is the owner's. The
+  session's roots must not include the store's files, so that the rule
+  that the new application never reads those files outside the backend
+  holds.
+- **The reply is a proposal, not a write.** The job's deterministic code
+  validates it and writes the drafts. Today that job is the existing
+  memory maintenance of the owner's Markdown store: its leases,
+  validation, attribution and draft commits are unchanged, and the owner
+  accepts a draft by the reviewed merge that is the Markdown backend's
+  Accept. A job on another backend writes its drafts with Write, where
+  the draft-only rule and the drafts' audience labels apply.
+
+- **Every entry carries an audience label**, and the backend enforces it
+  on every read, list and search. A backend that cannot enforce audiences
+  may hold only entries whose audience is public, and the application
+  refuses to write any other entry to it.
+- **A caller's audience comes from a trusted record, never from the
+  call.** The kernel gives every tool call the calling session's ID. A
+  session's audience is set by the owner, for the session or for its seat,
+  through the gateway's channel, as a seat edit is (section 3.4), and kept
+  in the services' store. The tool provider looks it up by that session
+  ID. A tool argument can narrow the audience and never widen it. A
+  session with no audience set reads only public entries. The owner's own
+  reads go through the gateway with his audience.
+- **Revisions are required of every backend.** Write, accept, read,
+  provenance and export all work by revision, so a backend without
+  revision history cannot pass the conformance suite.
+- **A backend declares what else it can do**, from a closed list:
+  full-text search, semantic search and audience enforcement. The client
+  disables what a backend lacks and says why, as it does for a harness's
+  capabilities (section 4.9).
+- **Agents reach the store through the services process**, as tools: write
+  a draft, read, search, read provenance. Reads, search and provenance are
+  read-only and allowed in every mode; a write asks or not by the
+  session's mode like any other tool. Acceptance is the owner's only.
+  Neither application store keeps the entries: at most a derived search
+  index or a cache, under the rules of section 3.5.
+- **Today's app keeps reading the same store while both run.** The
+  knowledge publication is shared with it (section 1), and its tools read
+  and write the Markdown files directly today. So while both run, today's
+  app is one more writer of the default backend, as another person editing
+  the files would be: its commits are revisions like any other, and the
+  backend reads them through Git, not from a cache that it could miss. The
+  new application never reads those files outside the backend. Changing
+  to another backend waits until today's app has retired, because it would
+  cut today's app off from the shared knowledge; the configuration
+  refuses it until the owner has recorded that today's app is retired.
+- **Writes made outside the application follow the same two rules.**
+  - *Accepted means on the accepted branch, whoever merged it.* In the
+    Markdown backend an entry is accepted exactly when it is on the
+    repository's accepted branch. The application's own way to put it
+    there is the owner's accept command through the gateway; a reviewed
+    merge made by a person or by today's app counts the same, because the
+    branch is the record. Anything elsewhere, such as a commit on another
+    branch, is a draft.
+  - *An entry with no valid audience label is the owner's only.* It is
+    never public. Today's files carry no labels, so the existing store is
+    readable by the owner alone until its entries are labelled, and
+    labelling them is part of moving the knowledge store to the new
+    application (section 8.4).
+- **The existing entries are labelled before the switch, and again while
+  today's app runs.** Without labels, the rule above makes every existing
+  entry the owner's only, and agents would lose all the knowledge they
+  read today. So before the switch, a labelling pass gives every existing
+  entry a default audience:
+  - *work*, the audience the owner gives to his work sessions and seats,
+    above public and below the owner's only, for every entry,
+  - *except* an entry in a part of the store that its own governance
+    declares private, such as a career or a health area, which is
+    labelled the owner's only.
+
+  **An entry's label is its own record.** Each entry has one label
+  record, kept apart from the entry's file and with its own revisions.
+  Write saves a label draft as it saves an entry's: with the label
+  revision it expects and a request ID, so a repeated write returns the
+  same draft and a stale one is refused as a conflict. Accept accepts the
+  latest label draft of an entry, as it does an entry's. A label draft
+  names the entry, not one of the entry's revisions, so a change to the
+  entry's text does not make it stale.
+
+  The pass writes each label that way, as a draft, and records its
+  provenance: that the labelling pass set it, by which of the two rules,
+  and when. Its request ID is made from the entry and the rule, so
+  running it again repeats a waiting draft instead of adding one. Nothing
+  it writes is accepted until the owner has reviewed it; he can change any
+  default before he accepts (rule 5). Until the pass has run and its
+  labels are accepted, an unlabelled entry stays the owner's only. The
+  pass is a migration step of the application, not a backend operation.
+
+  **A label counts only when the owner accepted it through the gateway.**
+  A label decides who may read an entry, so the rule that anything on the
+  accepted branch is accepted, whoever merged it, does not apply to
+  labels. Accept, for a label, writes the owner's accept (the entry, the
+  audience and the label revision) to the backend's accept record, which
+  only Accept writes, and only from the owner's command through the
+  gateway (rule 5); in the Markdown backend that record is outside the
+  repository, so no merge reaches it. The audience the backend enforces
+  on every read, list and search is the label the owner last accepted
+  there. A label that reached the accepted branch any
+  other way, by today's app, one of its agents or a person, changes
+  nothing. A label is **unconfirmed** when the entry's label record on the
+  branch has changed since the label revision named in the owner's last
+  accept for that entry. While it is unconfirmed, the entry is the
+  owner's only and he is shown the label. Once he has decided, by either
+  way below, the record he decided is no longer newer than his accept, so
+  the entry has his accepted audience again. So no write outside the
+  owner's command can widen an entry's audience.
+
+  **The owner decides a label by accepting one; nothing is rejected.**
+  Every decision is an accept, so the backend needs no reject:
+
+  - *To take a label shown to him*, a waiting draft or an unconfirmed
+    label from the branch, he accepts it. For an unconfirmed label, his
+    one command has the gateway write it as a label draft and accept that
+    draft, both under his command's request ID, so a repeat has one
+    effect.
+  - *To decline it*, he chooses the audience he wants instead, the
+    owner's only included, and that one is written as a draft and
+    accepted the same way. A declined draft stays as it was and has no
+    effect. A declined branch label is replaced: his draft is a new
+    revision of the same label record, written on top of the branch's, and
+    his accept names it, so the record is no longer newer than his accept
+    and his chosen audience takes effect.
+  - *The pass and a decided entry.* The pass drafts only for an entry with
+    neither an accepted label nor a waiting draft. Declining is an accept,
+    so a declined entry has an accepted label and the pass leaves it
+    alone; it never has to propose again under a request ID it already
+    used. A draft he leaves undecided stays waiting, and the pass adds
+    nothing beside it.
+
+  **Today's app writes no labels, so the pass is not run only once.**
+  While today's app runs it keeps writing the Markdown files (the bullet
+  above on today's app), and two things follow:
+
+  - *A label survives today's app's writes.* Today's app writes entries'
+    files and never a label record. A revision it makes to a labelled
+    entry, on the accepted branch or elsewhere, leaves the entry's label
+    as it was. If it, or anyone, changes a label record, the rule above
+    applies.
+  - *A new entry of today's app gets a label by the same pass.* Until the
+    owner has recorded that today's app is retired, the pass runs again on
+    each new accepted revision of the store, and drafts a label, by the
+    same two rules, for every entry that has neither an accepted label nor
+    a waiting label draft. Such an entry is the owner's only until he
+    accepts its label. An entry the new application writes carries its
+    audience from its first write.
+- **A publication is built for an audience, and holds nothing above it.**
+  The publication of section 3.7 reaches every session it is compiled
+  into and is served by a read-only tool in every mode, so it cannot hold
+  an entry that some of those sessions may not read. Its builder lists
+  with one audience and keeps only the entries at or below it. There is
+  one publication for each audience that sessions are given, and a
+  session receives the one for its own audience; a session with no
+  audience set receives the public one. An entry for the owner only, or
+  with no valid label, is in no publication.
+- **The application's configuration names one backend at a time.**
+- **One conformance suite** (slice 32) runs every backend operation, the
+  revision, audience and request-ID rules, and an export and import,
+  against every backend in CI. A backend that does not pass it is not
+  offered.
+
+| Backend | For | Against |
+|---|---|---|
+| **Markdown files in a Git repository (the default)** | Readable and editable by a person; history and review are Git's; acceptance is a reviewed merge; the knowledge store the owner keeps today is already in this form | Search is a full-text index rebuilt from the files; no semantic search without an added index |
+| A single-file database with full-text search | Fast search on one machine; no server | History and review have to be built; not readable as files |
+| A vector store | Semantic search over a large store | An embedding model to run and pay for; provenance and audience have to be carried beside the vectors |
+| An outside memory service | Someone else runs it | Audience enforcement and provenance are only as good as the service's; credentials to keep |
+
+**Prior art.** The owner's own management workspace already separates
+curated knowledge from a memory layer whose backend is pluggable, with
+Markdown files as the default and a full-text database, other agents'
+memory systems and a vector store as the alternatives, and the curated
+documents always kept as Markdown. This section takes that shape: the
+interface is the contract, and the folder of files is one backend that
+honours it.
 
 ## 4. Surfaces
 
@@ -947,6 +1194,15 @@ reported it, and where the proposal changes, this section changes with it.
   sets, changes or removes here. A spent budget or a refused credential is
   an item in Needs you with its reason, not a "model error".
 
+**Parity needs more than version 1 of the kernel carries.** The owner
+decided on 2026-12-14 (section 12.2) that the switch of section 8.4
+includes today's other engines: a hosted sandbox backend, and agent loops
+that call other providers' interfaces directly, OpenAI's especially. It
+also includes every kind of account. None of this changes the kernel's
+version 1 scope or its release gate. An adapter for Google's Gemini
+interactive interface comes later. These add rows that must be covered
+before the switch.
+
 Enrolling a credential is the owner-facing side of the enrolment interface
 that the orchestration proposal specifies once for pipelines and sessions
 alike.
@@ -971,6 +1227,45 @@ exists only on the web.
 | Needs you is incomplete | One list from four sources, each of which says when it could not be read; questions are a tool, not prose (4.2, 4.3) | The kernel's table of what needs the owner |
 | A worker's status is hidden, and "waiting for you" looks busy | The seat card counts workers by the kernel's state; nothing is folded (4.6) | Session, turn and usage events |
 | The chat list is overloaded, with untitled rows | Grouped by who a chat answers to; a name is computed, never missing (4.4) | Each open records what it was opened for |
+
+### 4.12 Zero to hero: a new person's first hour
+
+The owner asked for an onboarding path for new people: from a first
+install, through accounts and credentials and a first chat, to seats,
+rooms and work items, with each step's empty and failure states designed.
+Version 1 of the kernel has one fixed owner per installation, so a new
+person is the owner of a new installation. Nobody joins someone else's.
+
+**Three rules for every step.**
+
+- **Progress is derived, not stored.** Each step is done when the state it
+  needs exists: an enrolled account, an open session, a seat. The
+  checklist reads that state from the kernel, the work items and the
+  application's stores. There is no onboarding table and no "completed"
+  flag to drift from the truth (rule 1). A step that becomes false again,
+  such as an account that expires, shows as not done again.
+- **Every empty screen says what goes there and offers the one action that
+  fills it.** An empty screen is never blank and never an error.
+- **Every failure names the piece that failed and the next safe action**,
+  in words, with the detail under "Details". A failure in one step does
+  not hide the steps that do not depend on it.
+
+| Step | What the person does | When it is empty | When it fails | Done when |
+|---|---|---|---|---|
+| **0. Install** | Runs one installer on a Mac. It installs the kernel, the gateway, services and PostgreSQL as supervised services, and creates an empty knowledge store in the default backend (section 3.10), whose first publication is verified and empty. A readiness page on the machine lists each piece with its health. | — | Each piece is its own row, with its own reason: an unsupported system; PostgreSQL not starting, with its log; the keychain refusing a credential, naming which; the disk below the kernel's bound. A harness whose manifest is not admitted is shown as not admitted, with the suite that failed, and the other harness can still be used. | Every row is healthy, or a harness is explicitly not admitted |
+| **1. The phone** | Signs the phone in with a code shown on the machine (section 3.8). The readiness page now opens on the phone. | — | The code has expired: show a new one. The phone cannot reach the gateway: says so, and that it is the network and not a login. | A signed-in device |
+| **2. Accounts and credentials** | Enrols at least one model account: an API key at the machine, or a personal account signed in from the phone (section 4.9). Optionally connects outside services, each of which says what it enables: the read-only credential for the pull-request watch, and the agents' own principal for the network relay. | The Chats tab says that a chat needs a model account, with the button that adds one. The picker shows every kind, with the planned ones disabled and marked as planned. | The provider refuses the key, with its reason. A sign-in was abandoned or expired: start again. An account kind that no admitted manifest accepts is enrolled but shown as not usable, and why. | An enrolled account that an admitted manifest accepts |
+| **3. A first chat** | Opens a chat: harness, account, model and mode, with Ask offered first, and an optional working copy. Sends a first message, and meets a first approval card, which says once what an approval is. | The chat list says what a chat is and offers "New chat". | The kernel refuses the open, with its reason. A turn ends with a spent budget or a refused credential, each an item in Needs you with its reason (section 4.2). | A session that has completed a turn |
+| **4. Seats** | Makes a first seat from a charter template, and lets it open a first worker through its approval card (section 4.6). | The seats view says what a seat is (a lasting role with a charter and an address), with "New seat". | A seat without a charter cannot be made, and says so. A worker's open is refused, with the kernel's reason, on the card. | A seat with a session, and a worker it opened |
+| **5. Rooms** | Makes a first room, adds two members, mentions one, and meets the room's stop and turn budget (section 5.4 and the rooms design). | A room with no members says to add one; a room with members and no messages says to mention one, and that a message with no mention costs nothing. | A member's session cannot be opened, with the reason. The room is held by its budget or its stop, and says which, with the tap that continues. | A room in which an agent has posted |
+| **6. Work items** | Makes a first work item in the Work tab and links a chat to it. | The Work tab says what a work item is, with "New item". | The work-item service cannot be reached: the tab says it is unavailable and why, and never shows an empty list in its place (rule 3). | A work item with a linked chat |
+
+**The hero's test** is the cycle of the rooms design: a plan, a review by
+another engine, the owner's Go, an implementation, a code review and a
+pull request, in one room. The last step of the checklist links to it.
+
+The steps are shown in this order, and each can be skipped and returned
+to. Steps 4 to 6 need step 3, and nothing else.
 
 ## 5. What is a feature of the application, and what is not
 
@@ -1313,7 +1608,8 @@ non-blocking thing; credentials for outside services kept on the server side
 of a relay; "delivered is not applied"; "nothing is re-run automatically"; a
 message between agents grants no authority; the device's outbox; and the
 discipline that the client reaches the server through one package and
-nowhere else.
+nowhere else. And the frontend itself: the client is a port of today's,
+with its design language kept and its data layer rebuilt (section 3.9).
 
 ## 8. The prototype, the order of flows, and the switch
 
@@ -1397,12 +1693,16 @@ application when it has the same functions as today's app.** The list
 below is that criterion: every row is covered, or he has said in so many
 words that it is dropped.
 
-Two things must work before the switch whatever else does:
+Three things must work before the switch whatever else does:
 
 - **Work items**, cleaned up and migrated, with nothing left behind in
   today's app (sections 3.5 and 3.6; slices 28 to 30).
 - **Seats and their ledgers** (sections 4.6 and 5.3; slices 21 to 23 and
   31).
+- **The knowledge store's existing entries, labelled** by the
+  labelling pass of section 3.10, with the owner's review of its labels
+  accepted. Without it, every existing entry is the owner's only and no
+  agent reads any of today's knowledge.
 
 The custody of model credentials must also have left today's app by then
 (section 10).
@@ -1416,7 +1716,8 @@ The custody of model credentials must also have left today's app by then
 | Approving and rejecting tool calls | Approvals | Section 4.3; slice 8 |
 | An agent's question to the owner | Questions | Section 4.3; slice 20 |
 | A chat on Codex | The same chat, with controls by the harness's capabilities | Section 4.9; the harness proposal; the kernel's admission of that manifest |
-| Chats on today's other engines: a hosted sandbox backend, and direct loops on other providers' interfaces | Not in version 1 of the kernel | **The owner's call: drop, or wait** |
+| Chats on today's other engines: a hosted sandbox backend, and direct loops on other providers' interfaces, OpenAI's especially | Not in version 1 of the kernel | **Required for the switch, still to slice**: not a build-or-drop question (the owner, 2026-12-14; section 4.9) |
+| Every kind of model account, for every engine above | Accounts and models | Section 4.9. Beyond version 1's four kinds, **required for the switch, still to slice**: not a build-or-drop question |
 | Several model accounts, the picker, usage | Accounts and models | Section 4.9; slices 13 and 24 |
 | Images and files attached to a message | Not designed | **To slice** |
 | Context in use, and compaction | The chat's header; the seat card | Sections 4.5 and 4.6; slice 9 |
@@ -1444,13 +1745,14 @@ The custody of model credentials must also have left today's app by then
 | The existing items themselves | Cleaned up and migrated | Slices 28 to 30 |
 | **Knowledge** | | |
 | Published knowledge in a session's instructions, and read by agents | Knowledge | Section 3.7; slice 17 |
-| Saving drafts to the knowledge store; capturing notes from a chat | Not designed | **To slice** |
+| Saving drafts to the knowledge store; capturing notes from a chat; searching it; its upkeep | The knowledge store's interface, with the Markdown backend as the default | Section 3.10; slice 32. The existing entries' audience labels, by the labelling pass of section 3.10, with its two cases while today's app runs (labels that survive its writes, and its new entries labelled by the pass run again): **to slice**, before the switch |
 | **Outside services** | | |
 | Connections: credentials kept on the server side, and requests made through them | Tool providers, with anything that writes outside marked as always asking | **To slice**, one provider at a time |
 | Documents, calendar and mail reads; web search and page fetches; the home dashboard; the tool library | The same | **To slice** |
 | **The owner's own surfaces** | | |
 | What needs me, the inbox, notifications on the phone | Needs you | Section 4.2; slices 7 and 14 |
 | Sign-in, devices, biometric unlock | Sign-in | Section 3.8; slice 2 |
+| A new person's first install and first hour | Zero to hero | Section 4.12; slice 33 |
 | Background jobs and their results | Pipelines | Section 4.8; slice 4 |
 | A terminal on the owner's machine | Not designed | **To slice** |
 | Viewing files and changes; previews of generated pages | Not designed; anything of a session's goes through the session (section 4.5) | **To slice** |
@@ -1569,6 +1871,8 @@ switches to the new application (section 8.4), beyond the slices above.
 | 29 | **Work items: the service on its own.** Lifted out of today's app into its own process, still on its existing single-file store, with its interface unchanged. Nothing moves to PostgreSQL here. | Today's app and the new application both use it through the same interface and see the same items, from that one store. Every change still names the revision it expects, and a conflict is still refused. With today's app stopped, the new application's Work tab and tools still work. |
 | 30 | **Work items: the migration and the cut-over.** The items move from the service's single-file store to its PostgreSQL database, and the service is cut over to it | Every item, revision, update and artifact is in the new store, with counts equal and every artifact's hash equal. An edit made in the old store during the move is either moved or refused, never lost. After the cut-over the old store is read-only, and can be put back. |
 | 31 | **A seat's ledgers** | A seat shows its five ledgers. What needs the owner, workers and merge queue are computed, and no agent writes a row of them. Decisions and incidents are updates on the seat's own work item, each with a revision. Every seat has such an item: an existing seat's is the one today's app keeps for it, and a new seat gets one when it is made. Today's decisions and incidents entries are converted into updates on that item, in their order and with their dates and authors, with counts equal before and after; today's ledgers are then read-only. |
+| 32 | **The knowledge store's interface**, with the Markdown backend as the default, and its tools for agents and the owner | One conformance suite runs write, accept, read, list, search, provenance, export and import against every backend, and the Markdown backend passes it. A repeated write with the same request ID returns the same revision; a write naming a stale revision is refused as a conflict. Accept is refused from the services process and accepted only from an owner's command through the gateway, and only for the latest draft. Nothing a write or a consolidation turn does changes an accepted entry. List returns every accepted entry at or below its audience exactly once across its pages, and the publication built for an audience equals the accepted entries at or below that audience. An owner-only entry, and an unlabelled one, appear in no publication, and a session given the public audience finds neither in its instructions or through the read-only tool. Read, list and search never return an entry above the caller's audience; a tool call that names a wider audience than its session's gets the session's, and a session with none gets public entries only. A backend that cannot enforce audiences refuses any entry that is not public. A store that cannot be read is an error with its reason, never an empty answer. Provenance returns unknown where it does not know. An export from one backend imported into another has equal counts and hashes, with every revision, provenance and audience. Nothing in the new application reads the Markdown backend's files outside the backend. A commit that today's app makes to those files appears as a new revision on the next read, list or search. An entry merged to the accepted branch outside the application is listed as accepted; one committed to any other branch is a draft. An entry with a missing or invalid audience label is returned to the owner only, never to a session, whatever audience the session has. A label record changed on the accepted branch by a merge, not by the owner's accept, widens nothing: the entry is the owner's only until he accepts a label, and a narrower label merged that way also leaves it the owner's only. A revision of an entry's file keeps its label. Running the labelling pass twice leaves one waiting draft per unlabelled entry, and none for an entry with an accepted label or a waiting draft. The owner's one command taking an unconfirmed label from the branch writes and accepts one label draft, and a repeat of that command has one effect. Declining a draft by accepting another audience leaves the declined draft without effect, and the pass drafts nothing more for that entry. Declining a label merged onto the branch by accepting another audience makes that audience take effect at once, the entry is no longer shown as unconfirmed, and a later change to the record on the branch makes it unconfirmed again. No operation rejects a label. A change of backend is refused until the owner has recorded that today's app is retired. |
+| 33 | **Zero to hero** | On a clean machine, the checklist walks every step of section 4.12, from install to a room in which an agent has posted and a work item with a linked chat. With the work-item service unreachable, the Work tab says it is unavailable and why, never an empty list, and the steps before it stay usable. Each step's done state is computed from the state it needs, and an expired account makes step 2 not done again. Every empty screen in section 4.12 shows its text and its one action. Every failure in section 4.12 is produced from a fixture and shows its own reason and next action, and a failure in one step leaves the steps that do not depend on it usable. The installer's first knowledge publication is verified and empty, so a first chat opens with no warning about it. |
 
 The rows of section 8.4 marked "to slice", and rooms, are not sliced here.
 
@@ -1686,6 +1990,23 @@ What B(a) is not, so that it is chosen knowingly:
 A service can read a session's budget only for the sessions it serves. The
 inbox does not need to read it.
 
+### 12.2 Decisions recorded from the seat that sequences this work
+
+The seat that sequences this work keeps a ledger of the owner's
+decisions, each with his words and where he said them. These six concern
+this document, and are recorded here so that this document is their
+durable home. Each is stated as the ledger records it; the last column
+says where this document follows it.
+
+| Decision | Date | What the owner decided | Where this document follows it |
+|---|---|---|---|
+| A new application on the kernel | 2026-12-10 | The application on the kernel is a whole new application, with no compatibility with today's sessions, history or wire messages. The work items and the knowledge store carry over. Today's app runs until the new one covers his daily flows. | Section 1; section 8.4 |
+| Today's app retires at parity | 2026-12-11 | Today's app is retired only at feature parity, not when the kernel carries a second harness. This amends decision 10. | Decision 10; section 8.4 |
+| A production database | 2026-12-11 | The application's stores do not rely on a single-file database alone: a production database is in the plan. | Section 3.5; slices 1 and 27 |
+| Work items and ledgers before the switch | 2026-12-11 | Before the switch, the work items and the seats with their ledgers work in the new application, and the work items are cleaned up and migrated. | Sections 3.6, 5.3 and 8.4; slices 28 to 31 |
+| The application in this repository, in Rust | 2026-12-14 | The gateway, in Rust, and the client live in this repository, under `apps/`. The kernel never depends on `apps/`, and pull requests that change only `apps/` skip the macOS containment jobs. The client is a port of today's frontend with a new data layer, following the frontend audit's rules. The rooms design waits for the public copy of the kernel design note. | Decision 1; sections 3.9 and 7.2 |
+| Engines and accounts at parity | 2026-12-14 | Parity includes the hosted sandbox backend and agent loops on other providers' interfaces, OpenAI's especially, with every kind of account; an adapter for Google's Gemini interactive interface comes later. The knowledge store's upkeep is an agent turn on an inexpensive model in version 1, with a further option in version 2. That is option E2(b) of revision 21 of the kernel design note, which the owner accepted that day on condition of a clean final review, and which then landed in his private workspace at commit 9c485aec. | Sections 3.10, 4.9 and 8.4 |
+
 ## 13. Not decided here, and not verified
 
 - **Nothing in this document has been run.** It was written from the kernel
@@ -1700,13 +2021,13 @@ inbox does not need to read it.
   a restart that names another account, the approval expiry and the
   prototype. It did not read the rest of revision 20, the note's
   experiments, or its network section in full.
-- **The kernel's client schemas are proposed and not merged** (pull request
-  35, with the crate that types them in pull request 32), and the Judge's
-  reference model is being built one section of the table at a time. The
-  command and event names here are the note's. What section 3.3 says about
-  filters, cursors and the read of current state is what the event
-  interface's builder reported while this was written. Slice 5, and the
-  wave it starts, cannot be finished until the schemas land.
+- **The kernel's client schemas are merged** (`schemas/client/v1`, pull
+  requests 35 and 65, with later additions), and the Judge's reference
+  model is being built one section of the table at a time. The command
+  and event names here are the note's. What section 3.3 says about
+  filters, cursors and the read of current state was checked against the
+  event interface's builder while this was written, not against the
+  merged schemas line by line; where they differ, the schemas govern.
 - **The line on wakes in section 5.2 is agreed with the orchestration
   proposal's author**, and that proposal's pull request states the same
   test. The two things the documents had left to the owner are decided:
@@ -1717,11 +2038,10 @@ inbox does not need to read it.
   1. *How a public document may refer to the kernel design note.* Decided
      by the owner on 2026-12-11: a public document cites the note as text,
      by revision and commit, and by section where it needs one, until the
-     public copy of the note exists. That copy is proposed in this
-     repository's pull request 58, as `docs/kernel.md`, pinned to the
-     accepted revision. Until it lands, this document cites the note that
-     way and quotes none of it; once it lands, this document cites that
-     copy.
+     public copy of the note exists. That copy has landed (pull request
+     58, `docs/kernel.md`, pinned to accepted revision 20), so this
+     document cites it for revision 20, and cites revision 21 as text
+     until a reviewed copy of it replaces `docs/kernel.md`.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -1738,20 +2058,42 @@ inbox does not need to read it.
   the three studies and from the tools today's app gives its agents, not
   from today's screens or its code. Rows may be missing. It is the owner's
   and the seat's to correct, and it is the criterion for the switch.
-- **Two rows of that checklist need the owner's word**: whether today's
-  other engines are dropped or waited for; and, for each row marked "to
-  slice", whether it is built or dropped.
+- **The rows of that checklist marked "to slice" need the owner's word**:
+  for each, whether it is built or dropped. Two of them, today's other
+  engines and every kind of account, are not that question: the owner
+  decided on 2026-12-14 that the switch needs them (section 12.2). They are
+  still to slice, and must be built.
+- **The knowledge store's interface is designed and not specified**
+  (section 3.10). The backend's operations, the audience rule and the
+  conformance suite are stated; the shape of an entry, of a query and of
+  a provenance record are left to slice 32. Whether a semantic index is
+  added to the Markdown backend, or is a backend of its own, is not
+  decided. The prior art is in the owner's private workspace and was
+  described here, not copied.
+- **The onboarding path is designed from the owner's request, not from
+  watching anyone use it** (section 4.12). Nobody has installed the new
+  application, and the installer it assumes does not exist yet. How long
+  each step takes is not measured.
+- **Revision 21 of the kernel design note has landed; its public copy has
+  not.** It merged in the owner's private workspace at commit 9c485aec and
+  supersedes revision 20. The decision on the knowledge store's upkeep
+  (section 12.2) is one of its options. This document was written against
+  revision 20 and cites revision 21 only there; `docs/kernel.md` is still
+  the copy of revision 20. Where revision 21 changed a rule this document
+  relies on, the note governs, and this document is corrected when a
+  reviewed copy of revision 21 replaces `docs/kernel.md`.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.
-- **Where the code lives is decided; three things about it are not**
+- **Where the code lives is decided; two things about it are not**
   (section 3.9). Where the services process sits under `apps/`, and its
-  language, are not named; the decision names the gateway and the client.
-  The CI change that lets application-only pull requests skip the macOS
-  containment jobs is under `.github/`, so it waits for its own pull
-  request and the owner's approval. And how a scripted kernel built on the
-  Judge's reference model lives under `apps/` without the candidate
-  building its judge is not worked out (section 9, wave 1).
+  language, are not named; the decision names the gateway and the client,
+  and `apps/maintenance`, the third process, is the maintenance client of
+  section 3.10, not the services process. And how a scripted kernel built
+  on the Judge's reference model lives under `apps/` without the candidate
+  building its judge is not worked out (section 9, wave 1). The CI change
+  that lets application-only pull requests skip the macOS containment
+  jobs has landed (pull request 72).
 - **The database's details are not chosen**: its version, how it is backed
   up, and when it moves off the owner's machine. Section 3.5 names
   PostgreSQL and the roles, and nothing has been measured.
