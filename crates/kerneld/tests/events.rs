@@ -63,6 +63,7 @@ fn manifests(steering: bool) -> BTreeMap<String, Manifest> {
                 resume_across_accounts: false,
             },
             tools(),
+            60_000,
         ),
     )])
 }

@@ -1351,6 +1351,16 @@ impl<S: Storage> Kernel<S> {
             .filter(|m| m.digest() == s.manifest)
     }
 
+    /// How long an approval of a session lasts (row 9): the configured
+    /// policy value, capped at the hold its manifest's admission showed to
+    /// work (sections 3.8 and 4.6). An operation reaches an approval only
+    /// through its manifest's tool table, so a session with no admitted
+    /// manifest has none to time; if one did, it would expire at once.
+    pub(crate) fn approval_expiry_ms(&self, sid: SessionId) -> u64 {
+        self.manifest_of(sid)
+            .map_or(0, |m| self.cfg.approval_expiry_ms.min(m.approval_hold_ms()))
+    }
+
     /// A tool's entry in a session's manifest (row 1a: none is
     /// `unknown_tool`).
     pub(crate) fn tool_spec(

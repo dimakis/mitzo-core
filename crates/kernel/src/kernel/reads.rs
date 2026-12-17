@@ -169,6 +169,8 @@ impl<S: Storage> Kernel<S> {
                 harness: harness.clone(),
                 capabilities: m.capabilities(),
                 accounts: m.accounts().clone(),
+                approval_expiry_ms: self.cfg.approval_expiry_ms.min(m.approval_hold_ms()),
+                prototype: m.is_prototype(),
             })
             .collect();
         Ok(AsOf {
