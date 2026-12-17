@@ -118,6 +118,24 @@ fn decoded(frames: &[String]) -> Vec<(String, String)> {
 
 // ---- Row S8 -------------------------------------------------------------------
 
+/// Section 4: every launch hands the backend the grant's write roots, the
+/// first and the one a reopen (row S8) makes, so containment and policy
+/// agree on what the session may write.
+#[test]
+fn every_launch_hands_the_backend_the_grants_write_roots() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    let grant = rig.session(s).write_roots.clone();
+    assert!(!grant.is_empty(), "the open names write roots");
+    quiesce(&mut rig, s);
+    receipt(submit(&mut rig, s, json!({"prompt": "again"})));
+    let roots = rig.backend.launch_roots();
+    assert_eq!(
+        roots,
+        vec![(s, InstanceNo(1), grant.clone()), (s, InstanceNo(2), grant)]
+    );
+}
+
 #[test]
 fn row_s8_a_submit_reopens_a_quiesced_session_with_resume_and_the_turn_waits() {
     let mut rig = Rig::new();

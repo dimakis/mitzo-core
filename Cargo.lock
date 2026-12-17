@@ -705,14 +705,47 @@ dependencies = [
 name = "mitzo-kerneld"
 version = "0.0.0"
 dependencies = [
+ "mitzo-admission",
+ "mitzo-claude-driver",
  "mitzo-client-events",
  "mitzo-client-transport",
+ "mitzo-containment",
+ "mitzo-harness",
  "mitzo-journal",
  "mitzo-kernel",
+ "mitzo-launcher",
+ "mitzo-relay",
+ "mitzo-session-harness",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "subtle",
+ "tempfile",
+]
+
+[[package]]
+name = "mitzo-launcher"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "mitzo-containment",
+ "mitzo-kernel",
+ "mitzo-relay",
+ "mitzo-session-harness",
+ "tempfile",
+]
+
+[[package]]
+name = "mitzo-maintenance"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "mitzo-client-events",
+ "mitzo-client-transport",
+ "ring",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

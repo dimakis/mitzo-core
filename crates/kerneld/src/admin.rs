@@ -17,7 +17,7 @@ use mitzo_kernel::log::{DataDirLock, LockError};
 use mitzo_kernel::ports::NullObserver;
 use mitzo_kernel::{Config, Kernel, Ports, StartError};
 
-use crate::daemon::{EffectsFactory, JOURNAL};
+use crate::daemon::{EffectsFactory, JOURNAL, KernelHandle};
 
 /// Why a rotation was not done.
 #[derive(Debug)]
@@ -78,7 +78,7 @@ pub fn rotate(
         LockError::Held => RotateError::Running,
         LockError::Io(e) => RotateError::Lock(e),
     })?;
-    let effects = effects();
+    let effects = effects(KernelHandle::detached());
     let owner = cfg.owner.clone();
     let (mut kernel, _report) = Kernel::start(
         FileStorage::new(data_dir.join(JOURNAL)),

@@ -14,11 +14,12 @@ use mitzo_client_transport::wire::{
 };
 use mitzo_kernel::admission::{Answer, Caller, Command as K, CommandEnvelope, Refusal};
 use mitzo_kernel::ids::{
-    CommandId, Generation, InstanceNo, OwnerId, ProviderName, SessionId, SessionRevision, ToolName,
-    TurnId,
+    CommandId, Generation, InstanceNo, OwnerId, PolicyRevision, ProviderName, SessionId,
+    SessionRevision, ToolName, TurnId,
 };
 use mitzo_kernel::op::{ApprovalId, OpId};
 use mitzo_kernel::record::{self as krec, Digest, SessionConfig};
+use mitzo_kernel::serve::ServeEntry;
 
 /// The kernel's caller for an authenticated wire caller.
 pub fn caller(c: &CallerName) -> Caller {
@@ -64,10 +65,21 @@ pub fn command(c: wire::Command) -> K {
     use wire::Command as C;
     let rev = SessionRevision;
     match c {
-        // The wire's open carries no `serves` grants yet (revision 21,
-        // section 3.5), so none are given.
-        C::SessionOpen { config, opened_for } => K::SessionOpen {
-            serves: Vec::new(),
+        // Revision 21 (section 3.5): the owner's grants on the open, passed
+        // as given; the kernel checks the role, the names and the limit.
+        C::SessionOpen {
+            config,
+            opened_for,
+            serves,
+        } => K::SessionOpen {
+            serves: serves
+                .into_iter()
+                .map(|e| ServeEntry {
+                    name: ProviderName::new(e.name.as_str()),
+                    deliver: e.deliver,
+                    restart: e.restart,
+                })
+                .collect(),
             config: SessionConfig {
                 harness: config.harness,
                 account: config.account,
@@ -80,6 +92,17 @@ pub fn command(c: wire::Command) -> K {
                 write_roots: config.write_roots.unwrap_or_default().into_iter().collect(),
             },
             opened_for: opened_for.map(op),
+        },
+        C::Serve {
+            session: s,
+            name,
+            deliver,
+            restart,
+        } => K::Serve {
+            session: session(s),
+            name: ProviderName::new(name.as_str()),
+            deliver,
+            restart,
         },
         C::SetMode {
             session: s,
@@ -147,6 +170,7 @@ pub fn command(c: wire::Command) -> K {
             start: st,
             seed,
             operation,
+            expect_policy,
         } => K::SubmitTurn {
             session: session(s),
             expect: rev(expect),
@@ -154,6 +178,8 @@ pub fn command(c: wire::Command) -> K {
             start: st.map(start),
             seed,
             operation: operation.map(op),
+            // Revision 21 (section 3.6, step 6).
+            expect_policy: expect_policy.map(PolicyRevision),
         },
         C::SteerTurn {
             session: s,
@@ -161,12 +187,14 @@ pub fn command(c: wire::Command) -> K {
             instance,
             text,
             operation,
+            expect_policy,
         } => K::SteerTurn {
             session: session(s),
             turn: TurnId(turn.0),
             instance: InstanceNo(u64::from(instance)),
             text,
             operation: operation.map(op),
+            expect_policy: expect_policy.map(PolicyRevision),
         },
         C::CancelTurn { session: s, turn } => K::CancelTurn {
             session: session(s),
