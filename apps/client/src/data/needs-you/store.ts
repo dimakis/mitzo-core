@@ -8,7 +8,13 @@
 
 import { create } from 'zustand';
 import { useChat } from '../chat/store';
-import { createGateway, type Gateway, type NeedsYouView, type Refusal } from '../gateway';
+import {
+  createGateway,
+  type Gateway,
+  type NeedsYouView,
+  type Refusal,
+  type Result,
+} from '../gateway';
 import { useSession } from '../store';
 
 export interface NeedsYouState {
@@ -35,6 +41,27 @@ export function createNeedsYouStore(deps: NeedsYouDeps = {}) {
     /** Moves on when following stops: a read from before then is not applied. */
     let generation = 0;
 
+    function apply(r: Result<NeedsYouView>, after: string) {
+      if (r.ok) {
+        set({ view: r.value, failure: null });
+        return;
+      }
+      const refusal = r.refusal;
+      if (
+        refusal.source === 'gateway' &&
+        (refusal.code === 'not_signed_in' || refusal.code === 'login_expired')
+      ) {
+        useSession.getState().loginEnded(refusal);
+      }
+      console.warn('[mitzo] needs-you read failed', {
+        stage: 'needs_you_read',
+        source: refusal.source,
+        code: refusal.code,
+        after,
+      });
+      set({ failure: refusal });
+    }
+
     async function read(after: string) {
       if (inflight) {
         pending = after;
@@ -44,25 +71,9 @@ export function createNeedsYouStore(deps: NeedsYouDeps = {}) {
       const mine = generation;
       try {
         const r = await gateway.needsYou(after);
-        if (mine !== generation) return;
-        if (r.ok) {
-          set({ view: r.value, failure: null });
-        } else {
-          const refusal = r.refusal;
-          if (
-            refusal.source === 'gateway' &&
-            (refusal.code === 'not_signed_in' || refusal.code === 'login_expired')
-          ) {
-            useSession.getState().loginEnded(refusal);
-          }
-          console.warn('[mitzo] needs-you read failed', {
-            stage: 'needs_you_read',
-            source: refusal.source,
-            code: refusal.code,
-            after,
-          });
-          set({ failure: refusal });
-        }
+        // A read from before following stopped is not applied. The read
+        // queued behind it (a new follow's) is still made, below.
+        if (mine === generation) apply(r, after);
       } finally {
         inflight = false;
       }
