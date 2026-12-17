@@ -66,6 +66,18 @@ impl FakeService {
 }
 
 impl Service for FakeService {
+    fn state(
+        &self,
+        _caller: &CallerName,
+        _request: mitzo_client_transport::state::StateRequest,
+    ) -> Result<mitzo_client_transport::state::StateResult, mitzo_client_transport::wire::ReadRefusal>
+    {
+        // The gateway does not use the current-state reads yet.
+        Err(mitzo_client_transport::wire::ReadRefusal::bare(
+            mitzo_client_transport::wire::ReadRefusalCode::Forbidden,
+        ))
+    }
+
     fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
         let key = match (caller, credential) {
             (CallerName::Owner, OWNER_SECRET) => CredentialKey(1),

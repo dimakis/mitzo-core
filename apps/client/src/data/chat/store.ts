@@ -186,6 +186,11 @@ export function createChatStore(deps: ChatDeps = {}) {
         const answer = answerOf(r.value);
         if (answer === 'admitted' || answer === 'duplicate') {
           setAction(key, null);
+          // A steer sent again is offered no more, however its command got
+          // through (the first attempt, or "Send again" after a lost answer).
+          if (key.startsWith('steer:')) {
+            set((st) => ({ resentSteers: { ...st.resentSteers, [key]: true } }));
+          }
           return true;
         }
         if (answer === 'no_effect') {
@@ -359,9 +364,7 @@ export function createChatStore(deps: ChatDeps = {}) {
         const i = s?.steerRows[steer];
         const row = i === undefined ? undefined : s?.items[i];
         if (row?.kind !== 'steer' || row.text === undefined) return false;
-        const ok = await sendMessage(key, session, row.text);
-        if (ok) set((st) => ({ resentSteers: { ...st.resentSteers, [key]: true } }));
-        return ok;
+        return sendMessage(key, session, row.text);
       },
 
       async retry(key) {

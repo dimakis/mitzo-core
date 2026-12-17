@@ -88,7 +88,12 @@ function SteerRow({ session, item }: { session: string; item: Item<'steer'> }) {
   const key = actionKey.steer(session, item.steer);
   const resendSteer = useChat((s) => s.resendSteer);
   const resent = useChat((s) => s.resentSteers[key] === true);
-  const sending = useChat((s) => s.actions[key]?.state === 'sending');
+  // While its command is out, or uncertain (when the outcome line offers the
+  // same-ID "Send again"), the row offers no second button.
+  const pending = useChat((s) => {
+    const a = s.actions[key]?.state;
+    return a === 'sending' || a === 'uncertain';
+  });
   const ownerDecides =
     steerNeedsOwner(item.status) && item.origin === 'owner' && item.text !== undefined;
   return (
@@ -102,10 +107,9 @@ function SteerRow({ session, item }: { session: string; item: Item<'steer'> }) {
           Steer: {steerSentence(item.status, item.cause)}
           {resent && ' Sent again as a new message.'}
         </span>
-        {ownerDecides && !resent && (
+        {ownerDecides && !resent && !pending && (
           <button
             type="button"
-            disabled={sending}
             onClick={() => void resendSteer(session, item.steer)}
           >
             Send again

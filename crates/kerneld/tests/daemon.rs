@@ -823,6 +823,171 @@ fn the_view_follows_enrolments_made_while_the_daemon_runs() {
     });
 }
 
+// ---- The current-state reads (revision 21, section 3.12) ---------------------
+
+fn opened_session(
+    run: &Run,
+    c: &Client,
+    generation: u64,
+) -> mitzo_client_transport::ids::SessionId {
+    let opened = c.command(&open_cmd("open-1", generation)).unwrap();
+    let CommandResult::Admitted { receipt } = opened else {
+        panic!("{opened:?}")
+    };
+    let Admitted::Opened { session } = receipt.admitted else {
+        panic!("{receipt:?}")
+    };
+    let sid = SessionId(session.0);
+    run.daemon
+        .kernel()
+        .drive(Box::new(move |k, now| {
+            k.harness(sid, InstanceNo(1), HarnessEvent::Ready, now)
+                .expect("ready");
+        }))
+        .unwrap();
+    session
+}
+
+/// A session read over the wire shows the session and names, as its
+/// cursor, the newest event the log holds: subscribing after it misses
+/// nothing and repeats nothing.
+#[test]
+fn a_session_read_names_the_newest_event_as_its_cursor() {
+    use mitzo_client_transport::state::{
+        SessionStateName, SessionStateResult, SessionsListResult, method,
+    };
+    let (dir, secret) = data_dir();
+    let run = start(dir.path(), |_| {});
+    let (c, generation) = run.owner(&secret);
+    let session = opened_session(&run, &c, generation);
+
+    let r: SessionStateResult = c
+        .state(
+            method::SESSION_STATE,
+            &serde_json::json!({"session": session}),
+        )
+        .unwrap();
+    assert_eq!(r.session.session, session);
+    assert_eq!(r.session.state, SessionStateName::Open);
+    assert_eq!(r.session.mode, Mode::Agent);
+    assert_eq!(r.session.budget, 100);
+    let all = read_all(&c, After::Start);
+    assert_eq!(r.cursor, Cursor::At(all.last().unwrap().position));
+    // After the cursor: nothing yet.
+    assert!(read_all(&c, r.cursor.into()).is_empty());
+
+    let l: SessionsListResult = c
+        .state(method::SESSIONS_LIST, &serde_json::json!({}))
+        .unwrap();
+    assert_eq!(l.sessions, vec![r.session.clone()]);
+    assert_eq!(l.cursor, r.cursor);
+
+    // An unknown session is unknown to the owner.
+    match c.state::<serde_json::Value>(method::SESSION_STATE, &serde_json::json!({"session": "99"}))
+    {
+        Err(ClientError::Read(e)) => assert_eq!(e.code, ReadRefusalCode::UnknownSession),
+        other => panic!("{other:?}"),
+    }
+
+    // The submit fence on the policy revision reaches the kernel from the
+    // wire: a mode change moves the policy revision, not the session
+    // revision, and a submit naming the old one is stale.
+    let policy = r.session.policy_revision;
+    let changed = c
+        .command(&CommandParams {
+            command: Command::SetMode {
+                session,
+                expect: r.session.session_revision,
+                mode: Mode::Ask,
+            },
+            ..open_cmd("mode-1", generation)
+        })
+        .unwrap();
+    assert!(
+        matches!(changed, CommandResult::Admitted { .. }),
+        "{changed:?}"
+    );
+    let now: SessionStateResult = c
+        .state(
+            method::SESSION_STATE,
+            &serde_json::json!({"session": session}),
+        )
+        .unwrap();
+    assert_ne!(now.session.policy_revision, policy);
+    assert_eq!(now.session.session_revision, r.session.session_revision);
+    let submit = |id: &str, expect_policy: u64| {
+        c.command(&CommandParams {
+            command: Command::SubmitTurn {
+                session,
+                expect: now.session.session_revision,
+                prompt: "go".into(),
+                start: None,
+                seed: None,
+                operation: None,
+                expect_policy: Some(expect_policy),
+            },
+            ..open_cmd(id, generation)
+        })
+    };
+    match submit("submit-old", policy) {
+        Err(ClientError::Command(e)) => assert_eq!(e.code.code(), "stale"),
+        other => panic!("{other:?}"),
+    }
+    let ok = submit("submit-now", now.session.policy_revision).unwrap();
+    assert!(matches!(ok, CommandResult::Admitted { .. }), "{ok:?}");
+}
+
+/// Reads race a stream of commands. Each answer is the state at one step,
+/// and its cursor is consistent with it: the newest `budget.cap` event at
+/// or before the cursor carries the cap the answer shows.
+#[test]
+fn a_read_cursor_agrees_with_its_answer_under_concurrent_steps() {
+    use mitzo_client_transport::state::{InstallationStateResult, method};
+    let (dir, secret) = data_dir();
+    let run = start(dir.path(), |_| {});
+    let (c, generation) = run.owner(&secret);
+    let (writer, _) = run.owner(&secret);
+    let caps = std::thread::spawn(move || {
+        for n in 0..60u64 {
+            let r = writer
+                .command(&CommandParams {
+                    command: Command::SetDailyCap { value: Some(n + 1) },
+                    ..open_cmd(&format!("cap-{n}"), generation)
+                })
+                .unwrap();
+            assert!(matches!(r, CommandResult::Admitted { .. }), "{r:?}");
+        }
+    });
+    let mut seen = 0;
+    for _ in 0..60 {
+        let r: InstallationStateResult = c
+            .state(method::INSTALLATION_STATE, &serde_json::json!({}))
+            .unwrap();
+        let events = read_all(&c, After::Start);
+        let upto: Vec<&LoggedEvent> = events
+            .iter()
+            .filter(|e| Cursor::At(e.position) <= r.cursor)
+            .collect();
+        let last_cap = upto.iter().rev().find_map(|e| {
+            let v = serde_json::to_value(e).unwrap();
+            (v["type"] == "budget.cap").then(|| v["data"]["value"].as_u64())
+        });
+        assert_eq!(
+            last_cap.flatten(),
+            r.installation.daily_cap,
+            "cursor {} against the answer",
+            r.cursor
+        );
+        seen = seen.max(r.installation.daily_cap.unwrap_or(0));
+    }
+    caps.join().unwrap();
+    let r: InstallationStateResult = c
+        .state(method::INSTALLATION_STATE, &serde_json::json!({}))
+        .unwrap();
+    assert_eq!(r.installation.daily_cap, Some(60));
+    assert!(seen <= 60);
+}
+
 /// Revision 21, decision E1(a), from the wire: the owner's `serves` on
 /// `session.open` and `session.serve` decide where a service's input may go.
 /// A service with `deliver` on a session submits there; on a session where
@@ -890,6 +1055,7 @@ fn a_services_submit_goes_only_where_the_owner_granted_deliver() {
                 start: None,
                 seed: None,
                 operation: None,
+                expect_policy: None,
             },
             ..open_cmd(id, generation)
         })

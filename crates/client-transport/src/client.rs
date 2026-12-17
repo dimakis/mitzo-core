@@ -225,6 +225,18 @@ impl Client {
         serde_json::from_value(value).map_err(|e| ClientError::Protocol(e.to_string()))
     }
 
+    /// A current-state read (`session.state`, `sessions.list`,
+    /// `installation.state`, `accounts.list` or `manifests.list`; see
+    /// [`crate::state`]). Its refusal is a read refusal. `T` is the method's
+    /// result type, such as [`crate::state::SessionStateResult`].
+    pub fn state<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &impl Serialize,
+    ) -> Result<T, ClientError> {
+        self.call(Kind::Read, method, params)
+    }
+
     /// `caller.authenticate`.
     pub fn authenticate(
         &self,
