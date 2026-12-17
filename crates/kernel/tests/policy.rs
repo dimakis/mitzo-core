@@ -147,6 +147,58 @@ fn row_2_records_the_rule_that_denied() {
     assert_eq!(rule.as_deref(), Some("POL-N-edit-outside"));
 }
 
+/// An Agent-mode session whose backend named `work_dir` (followed by the
+/// session) as its working directory, with the provider connected and a
+/// running turn.
+fn ready_with_work_dir(work_dir: Option<&str>) -> (Rig, SessionId) {
+    let mut rig = Rig::new();
+    rig.backend
+        .script(|s| s.work_dir = work_dir.map(str::to_owned));
+    rig.open_mode = Mode::Agent;
+    let s = rig.open_ready();
+    rig.connect();
+    rig.turn(s, "go");
+    (rig, s)
+}
+
+/// Sections 3.11 and 4: the session's own working directory is a write
+/// root in every mode, beside the grant's, and nothing wider is.
+#[test]
+fn the_sessions_own_work_dir_is_a_write_root_and_nothing_wider() {
+    let (mut rig, s) = ready_with_work_dir(Some("/sessions"));
+    let work = format!("/sessions/{s}");
+    let edit = |rig: &mut Rig, call: &str, path: String| {
+        hook(rig, s, call, "Edit", json!({ "file_path": path }));
+        said(rig, rig.op(s, call))
+    };
+    assert_eq!(
+        edit(&mut rig, "in", format!("{work}/reply.json")),
+        Said::Allow
+    );
+    assert_eq!(
+        edit(&mut rig, "beside", format!("{work}-other/x")),
+        Said::Deny
+    );
+    assert_eq!(edit(&mut rig, "above", "/sessions/x".into()), Said::Deny);
+    assert_eq!(edit(&mut rig, "climb", format!("{work}/../x")), Said::Deny);
+    // The grant's own write roots still apply.
+    assert_eq!(
+        edit(&mut rig, "grant", format!("{WORKSPACE}/src/main.rs")),
+        Said::Allow
+    );
+
+    // A backend that names no working directory widens nothing.
+    let (mut rig, s) = ready_with_work_dir(None);
+    hook(
+        &mut rig,
+        s,
+        "none",
+        "Edit",
+        json!({"file_path": format!("/sessions/{s}/reply.json")}),
+    );
+    assert_eq!(said(&rig, rig.op(s, "none")), Said::Deny);
+}
+
 #[test]
 fn an_edit_path_that_climbs_out_of_the_write_roots_is_outside() {
     let (mut rig, s, _) = ready(Mode::Auto);
@@ -392,6 +444,71 @@ fn hold_case_d_a_mitzo_result_recorded_and_never_delivered() {
     let next = call(&mut rig, s, "n_shell");
     assert_eq!(said(&rig, next), Said::Ask);
     assert_eq!(shown(&rig, next), vec![post]);
+}
+
+// ---- Revision 21, R24: a failure recorded `not_applied` ------------------
+
+/// A Mitzo operation's failure, with or without the provider's no-apply
+/// record.
+fn failure(op: OpId, not_applied: bool) -> ProviderMsg {
+    ProviderMsg::Result {
+        op,
+        ok: false,
+        content: "failed".into(),
+        not_applied,
+    }
+}
+
+#[test]
+fn r24_a_not_applied_failure_in_a_cancelled_turn_is_not_at_risk_after_recovery() {
+    // The history section 5 names: a `not_applied` failure in a turn that
+    // was cancelled, then a recovery from the log, with no ask raised for
+    // the hold. The same history without the flag asks (case (b)).
+    for not_applied in [false, true] {
+        let (mut rig, s, t) = ready(Mode::Auto);
+        let post = call(&mut rig, s, "k_effectful");
+        rig.provider_msg(failure(post, not_applied))
+            .expect("result");
+        assert_eq!(rig.op_state(post), OpState::Failed);
+        receipt(rig.cancel(s, t));
+        rig.turn_result(s, t, true);
+        let mut rig = rig.restart().expect("restarts");
+        assert_eq!(rig.kernel.state().ops[&post].not_applied, not_applied);
+        rig.turn(s, "resume");
+        let i = rig.instance(s);
+        rig.ready(s, i);
+        let next = call(&mut rig, s, "n_shell");
+        if not_applied {
+            assert_eq!(said(&rig, next), Said::Allow);
+        } else {
+            assert_eq!(said(&rig, next), Said::Ask);
+            assert_eq!(shown(&rig, next), vec![post]);
+        }
+    }
+}
+
+#[test]
+fn r24_an_unknown_outcome_reconciled_not_applied_is_not_at_risk() {
+    // The other history: an operation that became `outcome_unknown`, then
+    // was reconciled `failed` with `not_applied` by row 18. Without the
+    // flag the reconciled failure is still at risk (case (d)).
+    for not_applied in [false, true] {
+        let (mut rig, s, _) = ready(Mode::Auto);
+        let post = call(&mut rig, s, "k_effectful");
+        rig.at(rig.now + PROVIDER_DEADLINE);
+        assert!(matches!(rig.op_state(post), OpState::OutcomeUnknown { .. }));
+        rig.provider_msg(failure(post, not_applied))
+            .expect("result");
+        assert_eq!(rig.op_state(post), OpState::Failed);
+        assert!(rig.kernel.state().ops[&post].reconciled);
+        let next = call(&mut rig, s, "n_shell");
+        if not_applied {
+            assert_eq!(said(&rig, next), Said::Allow);
+        } else {
+            assert_eq!(said(&rig, next), Said::Ask);
+            assert_eq!(shown(&rig, next), vec![post]);
+        }
+    }
 }
 
 #[test]

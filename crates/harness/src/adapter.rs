@@ -127,8 +127,47 @@ impl std::fmt::Display for SendError {
 
 impl std::error::Error for SendError {}
 
+/// What an instance reported it loaded when it started (for Claude Code, its
+/// `system/init` message). Evidence for the hostile-surroundings suite: a
+/// harness that loads something its launch plan did not name has picked it
+/// up from its surroundings. Names are the harness's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Announced {
+    /// Tools offered to the model.
+    pub tools: Vec<String>,
+    /// Tool servers (MCP), with their status.
+    pub servers: Vec<(String, String)>,
+    /// Plugins, each as the harness described it (JSON text).
+    pub plugins: Vec<String>,
+    /// Slash commands, skills and agents the harness made available.
+    pub commands: Vec<String>,
+    /// The name of where the harness says its model credential came from
+    /// (for example `ANTHROPIC_API_KEY`). Never a credential or any other
+    /// value.
+    pub credential_source: String,
+}
+
 /// One live harness instance, as neutral commands and events.
 pub trait HarnessAdapter: std::fmt::Debug {
+    /// What the instance reported it loaded, once it has. `None` for a
+    /// harness that reports nothing of the kind.
+    ///
+    /// - It is the harness's **most recent** announcement, replaced each
+    ///   time the harness announces. Claude Code sends `system/init` at the
+    ///   start of every turn, so the value can change between turns; a
+    ///   check that nothing was ever loaded reads it after each turn.
+    /// - It is **evidence only**. No kernel row reads it and no adapter
+    ///   behaviour depends on it. A later conformance check (a tool, server
+    ///   or plugin the manifest does not list) reads this same value; no
+    ///   event carries the same data.
+    /// - [`Announced::credential_source`] is a **name** (which variable or
+    ///   store the harness says its key came from), never a value: an
+    ///   adapter never puts the stand-in, or any value from the
+    ///   environment, in it. Suite 6 checks that the stand-in appears
+    ///   nowhere in the announcement.
+    fn announced(&self) -> Option<Announced> {
+        None
+    }
     /// Write one command.
     fn send(&mut self, command: Command) -> Result<(), SendError>;
     /// The next event, waiting at most `limit`.

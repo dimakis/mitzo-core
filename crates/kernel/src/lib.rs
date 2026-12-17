@@ -30,15 +30,22 @@
 //!   with named-tool overrides.
 //! - [`Kernel`]: start-up (steps R0 to R5a), the admission pipeline, the
 //!   session rows, the operation rows 1 to 30, the turn rows T1 to T10a,
-//!   section 5's recovery hold (row 3a) and opening a session from inside
-//!   another (section 3.5, rules `OPEN-*`).
+//!   section 5's recovery hold (row 3a), opening a session from inside
+//!   another (section 3.5, rules `OPEN-*`), the budget rows B1 to B5 over
+//!   the relay's control channel, and log rotation with its closed carried
+//!   list (section 3.10, rules `ROT-*`).
+//! - [`serve`]: what a configured name may do in a session (revision 21,
+//!   rule `SERVE`): read, deliver and restart, and where each comes from.
 //!
 //! # What is not built yet
 //!
-//! The budget rows (B1 to B5's relay half) and the client-event mapping
-//! follow in later slices. Row S10 is reserved by the note and is not built.
+//! The client-event mapping, and playback of an earlier log generation
+//! after a rotation (section 3.10), follow in later slices. Row S10 is
+//! reserved by the note and is not built, so an abandoned session's markers
+//! carried by a rotation stay owed until it is.
 
 pub mod admission;
+pub mod budget;
 pub mod fake;
 pub mod gate;
 pub mod ids;
@@ -47,13 +54,15 @@ pub mod log;
 pub mod op;
 pub mod policy;
 pub mod ports;
+pub mod read;
 pub mod record;
 pub mod reserve;
+pub mod serve;
 pub mod state;
 
 pub use admission::{Answer, Caller, Command, CommandEnvelope, Refusal};
 pub use kernel::{
-    ANSWERED_BOUND, Config, DIAGNOSTICS_BOUND, Diagnostic, Kernel, Ports, REASON_BOUND, StartError,
-    StartReport,
+    ANSWERED_BOUND, Clock, Config, DIAGNOSTICS_BOUND, Diagnostic, Kernel, Ports, REASON_BOUND,
+    RelayLink, StartError, StartReport,
 };
 pub use record::{Record, Scope, Step};

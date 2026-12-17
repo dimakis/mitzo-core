@@ -15,6 +15,10 @@ the layout and the protected-path rule.
 - **The judge is not yours to pick.** The Judge check uses the revision named by
   `judge/JUDGING_REVISION` on the default branch. Do not try to change which
   judge your pull request runs against.
+- **The public copy of the kernel contract is protected too.**
+  `docs/kernel.md` is code-owned: a change to it needs the owner's approval,
+  like a change to a protected path, and it changes only by a reviewed copy of
+  a later accepted revision of the kernel design note.
 - **Main stays clean.** Every change goes through a pull request from a branch.
   No force-pushes to shared branches, no admin merges, no bypassing a required
   check.
@@ -23,7 +27,11 @@ the layout and the protected-path rule.
   before pushing. macOS-only code is `cfg`-gated so Linux CI still builds it.
 - **Public repository.** No local file paths, conversation or account
   identifiers, private work-item IDs, personal email addresses, credentials, or
-  text from private design notes. `.github/scripts/check-public-safety.py` runs in
+  text from private design notes. The one exception is
+  [docs/kernel.md](docs/kernel.md), the reviewed public copy of the accepted
+  kernel design note (the owner's decision D10, recorded in that file): it
+  changes only by a reviewed copy of a later accepted revision, never by an
+  edit made here. `.github/scripts/check-public-safety.py` runs in
   CI and should run before you push. A false positive (for example a UUID test
   fixture) is better generated at run time; otherwise it needs an entry with a
   reason in `.github/public-safety-allowlist.tsv`, which is a protected path.
@@ -37,9 +45,16 @@ the layout and the protected-path rule.
 
 ## Crates
 
-Each crate lives in `crates/<name>/`, inherits `[workspace.package]` and
+Each kernel crate lives in `crates/<name>/`, inherits `[workspace.package]` and
 `[lints] workspace = true`, and is named `mitzo-<name>`. The workspace picks up
-new crates automatically (`members = ["crates/*"]`).
+new kernel crates automatically (`members = ["crates/*", …]`).
+
+The application built on the kernel lives in `apps/`: `apps/gateway` and
+`apps/maintenance` (Rust crates, each listed in `members` by name, and each
+excluded from the macOS job) and `apps/client` (the web client, not a
+crate). An application crate may depend on kernel crates; no kernel crate may
+depend on anything in `apps/`, in any kind of dependency.
+`apps/gateway/tests/dependency_direction.rs` enforces this.
 
 ## Merging
 

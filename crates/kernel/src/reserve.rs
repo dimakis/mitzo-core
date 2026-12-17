@@ -53,6 +53,10 @@ pub struct ReserveConfig {
     pub upstream_reasons: u64,
     /// Further kernel starts the reserve always keeps room for.
     pub further_starts: u64,
+    /// Profiles a launch's relay serves, each issued one credential block
+    /// recorded as `relay.credential_issued` (section 4.3). Version 1
+    /// launches serve one, `model`.
+    pub relay_profiles: u64,
     /// Configured providers: one violation record each per start.
     pub providers: u64,
     /// Records of one recovery pass, for one live session (steps R1 to R5a).
@@ -72,8 +76,9 @@ impl Default for ReserveConfig {
             query_answers: 3,
             containment_retries: 3,
             budget_reasons: 4,
-            upstream_reasons: 2,
+            upstream_reasons: 4,
             further_starts: 2,
+            relay_profiles: 1,
             providers: 1,
             recovery_pass: 4,
             step_framing: 0,
@@ -89,10 +94,13 @@ impl ReserveConfig {
 
     /// A launch (rows S1 and S8): opening and open; stopping; quiesced or
     /// unavailable; marker removal; the containment journal's five records;
-    /// one violation record for the instance; one budget refusal and one
-    /// upstream refusal per reason for relay requests outside a turn.
+    /// from revision 21, one `relay.credential_issued` for each profile the
+    /// relay serves (section 4.3); one violation record for the instance;
+    /// one budget refusal and one upstream refusal per reason for relay
+    /// requests outside a turn.
     pub fn launch(&self) -> u64 {
-        (2 + 1 + 1 + 1 + 5 + 1 + self.budget_reasons + self.upstream_reasons) * self.record()
+        (2 + 1 + 1 + 1 + 5 + self.relay_profiles + 1 + self.budget_reasons + self.upstream_reasons)
+            * self.record()
     }
 
     /// A session (row S1): its close (receipt, request and close) or its
@@ -174,6 +182,9 @@ pub enum Payer {
     Turn(TurnId),
     /// A steer's allowance.
     Steer(TurnId),
+    /// Revision 21: an all-sessions grant's allowance, for its one end. The
+    /// grant is the one the record names.
+    GrantAll,
 }
 
 /// The allowances still held.
@@ -187,6 +198,9 @@ pub struct Ledger {
     ops: BTreeMap<OpId, u64>,
     turns: BTreeMap<TurnId, u64>,
     steers: BTreeMap<TurnId, u64>,
+    /// Revision 21 (section 3.10's reserve table): a live all-sessions
+    /// grant's room for its one end, whatever the cause.
+    grant_all: BTreeMap<crate::ids::ProviderName, u64>,
     /// Bytes charged beyond an allowance. A correct kernel keeps this zero.
     overdrawn: u64,
 }
@@ -200,7 +214,8 @@ impl Ledger {
             + self.kept.values().sum::<u64>()
             + self.ops.values().sum::<u64>()
             + self.turns.values().sum::<u64>()
-            + self.steers.values().sum::<u64>();
+            + self.steers.values().sum::<u64>()
+            + self.grant_all.values().sum::<u64>();
         allowances + cfg.further_starts * cfg.start(live)
     }
 
@@ -305,15 +320,55 @@ impl Ledger {
                 session, instance, ..
             } => Payer::Launch(*session, *instance),
             SessionClosed { session }
-            | SessionAbandoned { session }
+            | SessionAbandoned { session, .. }
             | CloseRequested { session }
             | GrantRevoked { session, .. } => Payer::Session(*session),
             RestartRequested { .. }
             | ContentSeed { .. }
             | ModeChanged { .. }
+            // Revision 21: paid from free space, like a change of mode; an
+            // all-sessions grant's start is paid when it is admitted, and
+            // pays for its end (section 3.10's reserve table).
+            | SessionServed { .. }
+            | GrantAllStarted { .. }
+            | ServeListConverted {}
             | OverridesChanged { .. }
             | BudgetCap { .. }
             | BudgetSession { .. } => Payer::Admission,
+            // Section 3.10: a budget count, and the day's record with the
+            // first of a day, are paid for when due, from free space (row
+            // B1 refuses `capacity` if they cannot be); a count step R1
+            // resumes is paid for by the start's share.
+            BudgetCount { resumed: true, .. } | BudgetDayCount { .. } => Payer::Start,
+            // Section 3.10: the carried records are written by the rotation
+            // itself, into a new generation that must hold them; no
+            // allowance pays for them.
+            StoreRotated { .. }
+            | CarriedEpoch { .. }
+            | CarriedAbandoned { .. }
+            | CarriedBudget { .. } => Payer::Start,
+            BudgetCount { .. } | BudgetDay { .. } => Payer::Admission,
+            GrantAllEnded { .. } => Payer::GrantAll,
+            // A refusal in a turn is paid for by the turn's allowance, and
+            // outside a turn by the launch's: one for each reason.
+            BudgetRefused { turn: Some(t), .. } | UpstreamRefused { turn: Some(t), .. } => {
+                Payer::Turn(*t)
+            }
+            BudgetRefused {
+                session, instance, ..
+            }
+            | UpstreamRefused {
+                session, instance, ..
+            } => Payer::Launch(*session, *instance),
+            // Section 4.3 (revision 21): the first issue for each profile of
+            // a launch is paid by the launch's allowance; a re-enrolment
+            // from free space.
+            CredentialIssued {
+                reenrolment: true, ..
+            } => Payer::Admission,
+            CredentialIssued {
+                session, instance, ..
+            } => Payer::Launch(*session, *instance),
         }
     }
 
@@ -334,11 +389,22 @@ impl Ledger {
             Record::OpProposed { op, .. } => {
                 self.ops.insert(*op, cfg.operation());
             }
+            // An abandoned session carried into a new generation keeps room
+            // for its one owed record, as it did in the old one.
+            Record::CarriedAbandoned { session, .. } => {
+                self.kept.insert(*session, cfg.abandoned_keeps());
+            }
             Record::TurnStarted { turn, .. } | Record::TurnWaiting { turn, .. } => {
                 self.turns.entry(*turn).or_insert(cfg.turn());
             }
             Record::TurnSteer { steer, .. } => {
                 self.steers.insert(*steer, cfg.steer());
+            }
+            // Its one end, whatever the cause. A replacement's step ends the
+            // old grant (charged to the old allowance) before it starts the
+            // new one.
+            Record::GrantAllStarted { name, .. } => {
+                self.grant_all.insert(name.clone(), cfg.record());
             }
             _ => {}
         }
@@ -349,6 +415,11 @@ impl Ledger {
             Payer::Op(o) => Self::charge(&mut self.ops, o, size, &mut self.overdrawn),
             Payer::Turn(t) => Self::charge(&mut self.turns, t, size, &mut self.overdrawn),
             Payer::Steer(t) => Self::charge(&mut self.steers, t, size, &mut self.overdrawn),
+            Payer::GrantAll => {
+                if let Record::GrantAllEnded { name, .. } = record {
+                    Self::charge(&mut self.grant_all, name.clone(), size, &mut self.overdrawn)
+                }
+            }
             Payer::Launch(s, i) => {
                 let left = self.launches.get_mut(&(s, i));
                 match left {
@@ -379,6 +450,9 @@ impl Ledger {
             Record::TurnEnded { turn, .. } => {
                 self.turns.remove(turn);
             }
+            Record::GrantAllEnded { name, .. } => {
+                self.grant_all.remove(name);
+            }
             // A steer's reservation is given back at its outcome.
             Record::SteerTaken { steer, .. }
             | Record::SteerBecameTurn { steer, .. }
@@ -406,7 +480,7 @@ impl Ledger {
                     }
                 }
             }
-            Record::SessionAbandoned { session } => {
+            Record::SessionAbandoned { session, .. } => {
                 self.launches.retain(|(s, _), _| s != session);
                 if let Some(left) = self.sessions.remove(session) {
                     self.kept.insert(*session, left.min(cfg.abandoned_keeps()));
@@ -462,10 +536,12 @@ mod tests {
             backend: "fake".into(),
             manifest: Digest::of(b"m"),
             launch: LaunchParams::default(),
+            launch_digest: LaunchParams::default().digest(),
             instructions: Digest::of(b"i"),
             opener: None,
             config: None,
             launched: None,
+            serves: Vec::new(),
         }
     }
 
@@ -506,6 +582,7 @@ mod tests {
             &cfg,
             &Record::SessionAbandoned {
                 session: SessionId(1),
+                marker_dir: None,
             },
             Some(InstanceNo(1)),
         );
@@ -528,6 +605,7 @@ mod tests {
             &cfg,
             &Record::SessionAbandoned {
                 session: SessionId(1),
+                marker_dir: None,
             },
             Some(InstanceNo(1)),
         );
