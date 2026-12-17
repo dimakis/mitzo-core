@@ -9,6 +9,22 @@ license = "MIT"
 repository = "https://github.com/dimakis/mitzo-core"
 publish = false
 
+# Development builds are sized for many concurrent checkouts on one machine.
+# Measured on macOS for one clippy (all targets) plus test build of the
+# workspace: target/ is about 1.4 GB with these settings and stays there across
+# edits, against 3.7 GB cold and over 6 GB after a few edit cycles without them.
+# Build times are unchanged: these crates are small, so incremental compilation
+# saves little, while its session data and the unpacked macOS debug objects
+# made up most of target/. Line tables keep file and line numbers in panics and
+# backtraces; dependencies carry no debug information. `cargo test` uses the
+# test profile, which inherits these settings.
+[profile.dev]
+incremental = false
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
