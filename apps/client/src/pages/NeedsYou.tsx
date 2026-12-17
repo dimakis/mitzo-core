@@ -237,7 +237,10 @@ export function NeedsYou() {
       <div className="session-list-scroll">
         {failure && (
           <p className="chat-status-message chat-status-message--error" role="alert">
-            Couldn’t check the gateway: {describeRefusal(failure).text} Showing the last list.
+            Couldn’t check the gateway: {describeRefusal(failure).text}{' '}
+            {view
+              ? 'Showing the last list.'
+              : 'There is no list to show yet; it is read again when the connection moves on.'}
           </p>
         )}
         {view?.sources.map((s) => {
