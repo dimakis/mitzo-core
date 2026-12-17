@@ -1,0 +1,513 @@
+// The chats as the kernel's events describe them. A pure fold: `applyEvent`
+// takes the state and one event and returns the next state, sharing every
+// part the event did not touch. So a screen that selects one session, or one
+// transcript row, re-renders only when that part changed (FE-03, FE-05).
+//
+// The session view is typed as `session_view` in the kernel's current-state
+// reads (`sessions.list`, `session.state`). Until the gateway serves those
+// reads, the view is folded from the log here; the fields mean the same.
+
+import type { KernelEvent } from '../events';
+
+export type Mode = 'ask' | 'agent' | 'auto';
+
+export type SessionState =
+  | 'opening'
+  | 'open'
+  | 'stopping'
+  | 'quiesced'
+  | 'unavailable'
+  | 'closed'
+  | 'abandoned';
+
+export type TurnState = 'waiting' | 'running' | 'cancelling' | 'ended';
+
+/** The members of the kernel's `session_view` that the chat screens use. */
+export interface SessionView {
+  session: string;
+  state: SessionState;
+  unavailable_reason?: string;
+  /** What the next command names as `expect`. */
+  session_revision: number;
+  /** The newest harness instance. */
+  instance: number;
+  /** The current turn, if there is one. */
+  turn?: { turn: string; state: TurnState };
+  steer_pending: boolean;
+  mode: Mode;
+  awaiting_approval: boolean;
+  outcome_unknown: boolean;
+}
+
+/** What became of a steer, from the kernel's record (docs/app.md section 4.5). */
+export type SteerStatus =
+  | 'accepted'
+  | 'written'
+  | 'taken'
+  | 'became_turn'
+  | 'not_delivered'
+  | 'discarded'
+  | 'delivery_unknown';
+
+export type OpStatus =
+  | 'proposed'
+  | 'awaiting_approval'
+  | 'dispatching'
+  | 'completed'
+  | 'failed'
+  | 'denied'
+  | 'cancelled'
+  | 'interrupted'
+  | 'outcome_unknown'
+  | 'unknown_acknowledged'
+  | 'reconciled';
+
+/** One row of a transcript. `key` is the cursor of the event that made it. */
+export type TranscriptItem =
+  | {
+      kind: 'input';
+      key: string;
+      turn: string;
+      origin: string;
+      /** Absent when the reader may not read content. */
+      text?: string;
+      at: number;
+      started: boolean;
+    }
+  | {
+      kind: 'steer';
+      key: string;
+      steer: string;
+      turn: string;
+      origin: string;
+      text?: string;
+      at: number;
+      status: SteerStatus;
+      cause?: string;
+    }
+  | {
+      kind: 'content';
+      key: string;
+      turn: string;
+      /** Open set: assistant, tool_use, tool_result, usage, compaction, or newer. */
+      contentKind: string;
+      body?: unknown;
+      op?: string;
+      at: number;
+    }
+  | {
+      kind: 'op';
+      key: string;
+      op: string;
+      turn: string;
+      tool: string;
+      native: boolean;
+      effectful: boolean;
+      arguments?: unknown;
+      status: OpStatus;
+      /** Set while the operation waits for the owner. */
+      approval?: { id: string; expiresAt: number };
+      /** The result's content, when the reader may read it. */
+      result?: unknown;
+      /** Why it was denied, cancelled or is unknown. */
+      reason?: string;
+      at: number;
+    }
+  | { kind: 'turn_end'; key: string; turn: string; reason: string; at: number }
+  | {
+      kind: 'notice';
+      key: string;
+      /** The event type, for example `session.stopping`. */
+      type: string;
+      detail?: string;
+      at: number;
+    }
+  | { kind: 'unknown'; key: string; type: string; at: number };
+
+export interface ChatSession {
+  view: SessionView;
+  openedBy: string;
+  openedAt: number;
+  /** When the session's latest event was written. */
+  lastAt: number;
+  /** When the owner last wrote to it, for the list's order. */
+  lastOwnerInputAt: number;
+  /** The first line of its first input, the fallback name (section 4.4). */
+  firstLine?: string;
+  items: TranscriptItem[];
+  /** Index in `items` of each operation's row. */
+  opRows: Record<string, number>;
+  /** Index in `items` of each steer's row. */
+  steerRows: Record<string, number>;
+  /** Index in `items` of each turn's input row. */
+  inputRows: Record<string, number>;
+}
+
+export interface Chats {
+  sessions: Record<string, ChatSession>;
+  /** The cursor of the last event folded in. */
+  cursor: string;
+}
+
+export const EMPTY_CHATS: Chats = { sessions: {}, cursor: 'start' };
+
+type Data = Record<string, unknown>;
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+const num = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined);
+
+function dataOf(e: KernelEvent): { data: Data; at: number } {
+  const raw = (typeof e.raw === 'object' && e.raw !== null ? e.raw : {}) as Data;
+  const data = (typeof raw.data === 'object' && raw.data !== null ? raw.data : {}) as Data;
+  return { data, at: num(raw.at) ?? 0 };
+}
+
+function contentOf(data: Data): Data | undefined {
+  return typeof data.content === 'object' && data.content !== null
+    ? (data.content as Data)
+    : undefined;
+}
+
+function firstLineOf(text: string | undefined): string | undefined {
+  const line = text
+    ?.split('\n')
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+  if (!line) return undefined;
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
+
+const MODES = new Set<string>(['ask', 'agent', 'auto']);
+
+function newSession(id: string, data: Data, at: number, revision: number): ChatSession {
+  const mode = str(data.mode);
+  return {
+    view: {
+      session: id,
+      state: 'opening',
+      session_revision: revision,
+      instance: num(data.instance) ?? 0,
+      steer_pending: false,
+      mode: mode && MODES.has(mode) ? (mode as Mode) : 'ask',
+      awaiting_approval: false,
+      outcome_unknown: false,
+    },
+    openedBy: str(data.opened_by) ?? 'owner',
+    openedAt: at,
+    lastAt: at,
+    lastOwnerInputAt: at,
+    items: [],
+    opRows: {},
+    steerRows: {},
+    inputRows: {},
+  };
+}
+
+type RowMap = 'opRows' | 'steerRows' | 'inputRows';
+
+/** A copy of `s` that may be changed; its arrays and maps are copied on write. */
+class Draft {
+  readonly s: ChatSession;
+  private itemsCopied = false;
+  constructor(prev: ChatSession) {
+    this.s = { ...prev, view: { ...prev.view } };
+  }
+  private items(): TranscriptItem[] {
+    if (!this.itemsCopied) {
+      this.s.items = [...this.s.items];
+      this.itemsCopied = true;
+    }
+    return this.s.items;
+  }
+  push(item: TranscriptItem, index?: { map: RowMap; id: string }) {
+    const items = this.items();
+    items.push(item);
+    if (index) this.index(index.map, index.id, items.length - 1);
+  }
+  index(map: RowMap, id: string, i: number) {
+    this.s[map] = { ...this.s[map], [id]: i };
+  }
+  /** Replaces the row at `i` with `update(row)`, if there is one of `kind`. */
+  update<K extends TranscriptItem['kind']>(
+    i: number | undefined,
+    kind: K,
+    update: (row: Extract<TranscriptItem, { kind: K }>) => Extract<TranscriptItem, { kind: K }>,
+  ): boolean {
+    if (i === undefined) return false;
+    const row = this.s.items[i];
+    if (!row || row.kind !== kind) return false;
+    this.items()[i] = update(row as Extract<TranscriptItem, { kind: K }>);
+    return true;
+  }
+}
+
+/** Whether any operation of the session is in `status`. */
+function anyOp(s: ChatSession, status: OpStatus): boolean {
+  return Object.values(s.opRows).some((i) => {
+    const row = s.items[i];
+    return row?.kind === 'op' && row.status === status;
+  });
+}
+
+const STEER_OUTCOMES: Record<string, SteerStatus> = {
+  'steer.written': 'written',
+  'steer.taken': 'taken',
+  'steer.became_turn': 'became_turn',
+  'steer.not_delivered': 'not_delivered',
+  'steer.discarded': 'discarded',
+  'steer.delivery_unknown': 'delivery_unknown',
+};
+
+const OP_OUTCOMES: Record<string, OpStatus> = {
+  'op.dispatching': 'dispatching',
+  'op.completed': 'completed',
+  'op.failed': 'failed',
+  'op.denied': 'denied',
+  'op.cancelled': 'cancelled',
+  'op.interrupted': 'interrupted',
+  'op.outcome_unknown': 'outcome_unknown',
+  'op.unknown_acknowledged': 'unknown_acknowledged',
+  'op.reconciled': 'reconciled',
+};
+
+/** Session events that change the session's state and are shown as a line. */
+const SESSION_STATES: Record<string, SessionState> = {
+  'session.stopping': 'stopping',
+  'session.quiesced': 'quiesced',
+  'session.unavailable': 'unavailable',
+  'session.closed': 'closed',
+  'session.abandoned': 'abandoned',
+};
+
+/** Session events shown as a line in the transcript, with no state of their own here. */
+const SESSION_NOTICES = new Set([
+  'session.close_requested',
+  'session.restart_requested',
+  'session.overrides_changed',
+  'grant.revoked',
+  'budget.refused',
+  'relay.upstream_refused',
+  'adapter.protocol_violation',
+]);
+
+function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
+  const s = d.s;
+  const v = s.view;
+  const turn = str(data.turn);
+  switch (e.type) {
+    case 'session.open':
+      v.state = 'open';
+      v.instance = num(data.instance) ?? v.instance;
+      delete v.unavailable_reason;
+      return;
+    case 'session.mode_changed': {
+      const mode = str(data.mode);
+      if (mode && MODES.has(mode)) v.mode = mode as Mode;
+      d.push({ kind: 'notice', key: e.cursor, type: e.type, detail: mode, at });
+      return;
+    }
+    case 'turn.waiting':
+    case 'turn.started': {
+      if (!turn) return;
+      v.turn = { turn, state: e.type === 'turn.started' ? 'running' : 'waiting' };
+      const started = e.type === 'turn.started';
+      const row = s.inputRows[turn];
+      if (row !== undefined) {
+        // A turn made from a steer points at the steer's row, which shows it.
+        d.update(row, 'input', (r) => ({ ...r, started: r.started || started }));
+        return;
+      }
+      const fromSteer = str(data.from_steer);
+      if (fromSteer && s.steerRows[fromSteer] !== undefined) {
+        d.index('inputRows', turn, s.steerRows[fromSteer]);
+        return;
+      }
+      const text = str(contentOf(data)?.prompt);
+      const origin = str(data.origin) ?? 'owner';
+      if (origin === 'owner') s.lastOwnerInputAt = at;
+      if (s.firstLine === undefined) s.firstLine = firstLineOf(text);
+      d.push(
+        { kind: 'input', key: e.cursor, turn, origin, ...(text !== undefined ? { text } : {}), at, started },
+        { map: 'inputRows', id: turn },
+      );
+      return;
+    }
+    case 'turn.cancelling':
+      if (turn && v.turn?.turn === turn) v.turn = { turn, state: 'cancelling' };
+      return;
+    case 'turn.ended':
+      if (!turn) return;
+      if (v.turn?.turn === turn) v.turn = { turn, state: 'ended' };
+      d.push({ kind: 'turn_end', key: e.cursor, turn, reason: str(data.reason) ?? 'completed', at });
+      return;
+    case 'turn.steer': {
+      const steer = str(data.steer);
+      if (!steer || !turn) return;
+      v.steer_pending = true;
+      const text = str(contentOf(data)?.text);
+      const origin = str(data.origin) ?? 'owner';
+      if (origin === 'owner') s.lastOwnerInputAt = at;
+      d.push(
+        {
+          kind: 'steer',
+          key: e.cursor,
+          steer,
+          turn,
+          origin,
+          ...(text !== undefined ? { text } : {}),
+          at,
+          status: 'accepted',
+        },
+        { map: 'steerRows', id: steer },
+      );
+      return;
+    }
+    case 'turn.content': {
+      if (!turn) return;
+      const op = str(data.op);
+      const body = contentOf(data)?.body;
+      d.push({
+        kind: 'content',
+        key: e.cursor,
+        turn,
+        contentKind: str(data.kind) ?? '(none)',
+        ...(body !== undefined ? { body } : {}),
+        ...(op ? { op } : {}),
+        at,
+      });
+      return;
+    }
+    case 'op.proposed': {
+      const op = str(data.op);
+      if (!op || !turn) return;
+      const args = contentOf(data);
+      d.push(
+        {
+          kind: 'op',
+          key: e.cursor,
+          op,
+          turn,
+          tool: str(data.tool) ?? '(unnamed tool)',
+          native: data.kind === 'native',
+          effectful: data.class === 'effectful',
+          ...(args && 'arguments' in args ? { arguments: args.arguments } : {}),
+          status: 'proposed',
+          at,
+        },
+        { map: 'opRows', id: op },
+      );
+      return;
+    }
+    case 'op.awaiting_approval': {
+      const op = str(data.op);
+      const approval = str(data.approval);
+      if (!op || !approval) return;
+      d.update(s.opRows[op], 'op', (r) => ({
+        ...r,
+        status: 'awaiting_approval',
+        approval: { id: approval, expiresAt: num(data.expires_at) ?? 0 },
+      }));
+      v.awaiting_approval = true;
+      return;
+    }
+  }
+  if (Object.hasOwn(STEER_OUTCOMES, e.type)) {
+    const steer = str(data.steer);
+    if (!steer) return;
+    const status = STEER_OUTCOMES[e.type];
+    // Pending from acceptance until it is read, discarded or not delivered.
+    if (status !== 'written') v.steer_pending = false;
+    const cause = str(data.cause);
+    const newTurn = str(data.new_turn);
+    const row = s.steerRows[steer];
+    if (newTurn && row !== undefined && s.inputRows[newTurn] === undefined) {
+      d.index('inputRows', newTurn, row);
+    }
+    d.update(row, 'steer', (r) => ({ ...r, status, ...(cause ? { cause } : {}) }));
+    return;
+  }
+  if (Object.hasOwn(OP_OUTCOMES, e.type)) {
+    const op = str(data.op);
+    if (!op) return;
+    const status = OP_OUTCOMES[e.type];
+    const content = contentOf(data);
+    const reason = str(data.reason) ?? str(data.cause);
+    d.update(s.opRows[op], 'op', (r) => {
+      const { approval: _answered, ...rest } = r;
+      return {
+        ...rest,
+        status,
+        ...(content && 'result' in content ? { result: content.result } : {}),
+        ...(reason ? { reason } : {}),
+      };
+    });
+    v.awaiting_approval = anyOp(s, 'awaiting_approval');
+    v.outcome_unknown = anyOp(s, 'outcome_unknown');
+    return;
+  }
+  if (Object.hasOwn(SESSION_STATES, e.type)) {
+    v.state = SESSION_STATES[e.type];
+    if (e.type === 'session.unavailable') v.unavailable_reason = str(data.reason);
+    else delete v.unavailable_reason;
+    d.push({
+      kind: 'notice',
+      key: e.cursor,
+      type: e.type,
+      detail: str(data.cause) ?? str(data.reason),
+      at,
+    });
+    return;
+  }
+  if (SESSION_NOTICES.has(e.type)) {
+    d.push({ kind: 'notice', key: e.cursor, type: e.type, detail: str(data.reason), at });
+    return;
+  }
+  if (!e.known) d.push({ kind: 'unknown', key: e.cursor, type: e.type, at });
+  // Every other known session event (budget counts, served names, op queries,
+  // credential issues, clean-up) changes nothing the chat screens show.
+}
+
+/** The state after `e`. Returns `state` itself when nothing changed. */
+export function applyEvent(state: Chats, e: KernelEvent): Chats {
+  const id = e.session;
+  if (id === undefined) return { ...state, cursor: e.cursor };
+  const { data, at } = dataOf(e);
+  const prev = state.sessions[id];
+  let base: ChatSession;
+  if (e.type === 'session.opening') {
+    base = newSession(id, data, at, e.sessionRevision ?? 0);
+  } else if (prev) {
+    base = prev;
+  } else {
+    // An event for a session whose opening this client did not read (the log
+    // was rotated). Keep it, with what this event says.
+    base = newSession(id, {}, at, e.sessionRevision ?? 0);
+    base.view.state = 'open';
+  }
+  const d = new Draft(base);
+  if (e.sessionRevision !== undefined) d.s.view.session_revision = e.sessionRevision;
+  d.s.lastAt = Math.max(d.s.lastAt, at);
+  if (e.type !== 'session.opening') applyToSession(d, e, data, at);
+  return { sessions: { ...state.sessions, [id]: d.s }, cursor: e.cursor };
+}
+
+/** A chat's name: the first line of its first input, or its number (section 4.4). */
+export function chatName(s: ChatSession): string {
+  return s.firstLine ?? `Chat ${s.view.session}`;
+}
+
+/** The approvals waiting in a session, oldest first. */
+export function pendingApprovals(s: ChatSession): Extract<TranscriptItem, { kind: 'op' }>[] {
+  // Rows are in log order, so their indices order them.
+  return Object.values(s.opRows)
+    .sort((a, b) => a - b)
+    .map((i) => s.items[i])
+    .filter(
+      (r): r is Extract<TranscriptItem, { kind: 'op' }> => r?.kind === 'op' && !!r.approval,
+    );
+}
+
+/** Whether the owner's next message would steer the running turn. */
+export function wouldSteer(v: SessionView): boolean {
+  return v.state === 'open' && v.turn?.state === 'running' && !v.steer_pending;
+}
