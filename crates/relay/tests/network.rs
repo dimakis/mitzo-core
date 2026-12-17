@@ -12,7 +12,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const TOKEN: &str = "ghs_relaytestinstallationtokenAAAA";
 
@@ -392,6 +392,23 @@ fn git_clones_and_fetches_a_granted_repository_through_the_relay() {
     }
 }
 
+/// The log's records once one matches `want`, or after five seconds. The
+/// relay writes a record after the response has gone, so the client can
+/// finish first.
+fn logged(
+    log: &MemoryLog,
+    want: impl Fn(&mitzo_relay::AccessRecord) -> bool,
+) -> Vec<mitzo_relay::AccessRecord> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let records = log.records();
+        if records.iter().any(&want) || Instant::now() >= deadline {
+            return records;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn a_repository_outside_the_grant_is_refused_and_never_reached() {
     let f = Fixture::start();
@@ -403,12 +420,8 @@ fn a_repository_outside_the_grant_is_refused_and_never_reached() {
     );
     assert!(!out.status.success());
     assert!(f.github.seen().is_empty(), "{:?}", f.github.seen());
-    assert!(
-        f.log
-            .records()
-            .iter()
-            .any(|r| r.outcome == Outcome::RepositoryNotGranted)
-    );
+    let not_granted = |r: &mitzo_relay::AccessRecord| r.outcome == Outcome::RepositoryNotGranted;
+    assert!(logged(&f.log, not_granted).iter().any(not_granted));
 }
 
 #[test]
@@ -668,7 +681,7 @@ fn the_access_log_holds_no_secret() {
         f.relay.local_addr(),
         "CONNECT evil.example.com:443 HTTP/1.1\r\n\r\n",
     );
-    let records = f.log.records();
+    let records = logged(&f.log, |r| r.outcome == Outcome::Forwarded);
     assert!(records.iter().any(|r| r.outcome == Outcome::Forwarded));
     let text: String = records
         .iter()

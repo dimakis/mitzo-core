@@ -196,6 +196,19 @@ pub enum Outcome {
     NotForwarded { reason: NotForwarded },
 }
 
+impl Outcome {
+    /// Whether the outcome's fields agree with each other: only
+    /// [`UpstreamRefusal::LimitReached`] may carry a `reset_at`.
+    pub fn is_consistent(&self) -> bool {
+        match self {
+            Outcome::UpstreamRefused {
+                reason, reset_at, ..
+            } => reset_at.is_none() || *reason == UpstreamRefusal::LimitReached,
+            _ => true,
+        }
+    }
+}
+
 /// The relay reports what became of a request after a yes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

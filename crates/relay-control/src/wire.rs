@@ -5,17 +5,17 @@
 //! not part of this module); after the enrolment's `end` line it carries
 //! [`AnswerFrame`]s. Standard output carries [`RelayFrame`]s. One frame is
 //! one JSON object on one line of at most [`MAX_LINE`] bytes, and every
-//! frame carries `"v": 1`.
+//! frame carries `"v": 2`.
 //!
 //! ```text
-//! relay -> host  {"v":1,"type":"ready","port":49152}
-//! relay -> host  {"v":1,"type":"ask","id":1,"route":"messages","unit":"requests","amount":1}
-//! host -> relay  {"v":1,"type":"answer","id":1,"answer":"yes"}
-//! relay -> host  {"v":1,"type":"report","id":1,"unit":"requests","amount":1,"outcome":{"kind":"completed","upstream_status":200}}
-//! relay -> host  {"v":1,"type":"ask","id":2,"route":"messages","unit":"requests","amount":1}
-//! host -> relay  {"v":1,"type":"answer","id":2,"answer":"no","reason":"daily_cap"}
-//! relay -> host  {"v":1,"type":"refused_locally","reason":"credential_expired"}
-//! relay -> host  {"v":1,"type":"final","unit":"requests","asks":2,"yes":1,...}
+//! relay -> host  {"v":2,"type":"ready","port":49152}
+//! relay -> host  {"v":2,"type":"ask","id":1,"route":"messages","unit":"requests","amount":1}
+//! host -> relay  {"v":2,"type":"answer","id":1,"answer":"yes"}
+//! relay -> host  {"v":2,"type":"report","id":1,"unit":"requests","amount":1,"outcome":{"kind":"completed","upstream_status":200}}
+//! relay -> host  {"v":2,"type":"ask","id":2,"route":"messages","unit":"requests","amount":1}
+//! host -> relay  {"v":2,"type":"answer","id":2,"answer":"no","reason":"daily_cap"}
+//! relay -> host  {"v":2,"type":"refused_locally","reason":"credential_expired"}
+//! relay -> host  {"v":2,"type":"final","unit":"requests","asks":2,"yes":1,...}
 //! ```
 //!
 //! Field order is not significant. A frame must be in its canonical form:
@@ -39,8 +39,10 @@ use std::collections::HashSet;
 use std::io::{self, BufRead, Read, Write};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// The protocol version every frame carries.
-pub const VERSION: u64 = 1;
+/// The protocol version every frame carries. Version 2 added `reset_at` to
+/// an `upstream_refused` outcome; a peer on version 1 is refused with
+/// `control_version`, not misread.
+pub const VERSION: u64 = 2;
 /// Longest frame, in bytes, without its newline.
 pub const MAX_LINE: usize = 4096;
 
@@ -164,6 +166,11 @@ pub fn decode_relay(line: &str) -> Result<RelayFrame, WireError> {
     let value = without_version(line)?;
     let frame: RelayFrame = serde_json::from_value(value.clone()).map_err(|_| WireError::Shape)?;
     if serde_json::to_value(&frame).ok() != Some(value) {
+        return Err(WireError::Shape);
+    }
+    if let RelayFrame::Report(report) = &frame
+        && !report.outcome.is_consistent()
+    {
         return Err(WireError::Shape);
     }
     Ok(frame)
@@ -392,7 +399,7 @@ mod tests {
     fn roundtrip(f: RelayFrame) {
         let line = encode_relay(&f);
         assert!(line.ends_with('\n'));
-        assert!(line.contains("\"v\":1"), "{line}");
+        assert!(line.contains("\"v\":2"), "{line}");
         assert_eq!(decode_relay(line.trim_end()).unwrap(), f, "{line}");
     }
 
@@ -445,10 +452,22 @@ mod tests {
     }
 
     #[test]
+    fn only_limit_reached_carries_a_reset_time() {
+        for reason in ["credential_refused", "permission_refused"] {
+            let line = format!(
+                r#"{{"v":2,"type":"report","id":3,"unit":"requests","amount":1,"outcome":{{"kind":"upstream_refused","reason":"{reason}","upstream_status":401,"reset_at":1800000000}}}}"#
+            );
+            assert_eq!(decode_relay(&line), Err(WireError::Shape), "{line}");
+        }
+        let limit = r#"{"v":2,"type":"report","id":3,"unit":"requests","amount":1,"outcome":{"kind":"upstream_refused","reason":"limit_reached","upstream_status":429,"reset_at":1800000000}}"#;
+        assert!(decode_relay(limit).is_ok());
+    }
+
+    #[test]
     fn the_wire_names_are_the_notes() {
         assert_eq!(
             encode_relay(&RelayFrame::Ask(Ask::request(1, Route::Messages))),
-            "{\"amount\":1,\"id\":1,\"route\":\"messages\",\"type\":\"ask\",\"unit\":\"requests\",\"v\":1}\n"
+            "{\"amount\":1,\"id\":1,\"route\":\"messages\",\"type\":\"ask\",\"unit\":\"requests\",\"v\":2}\n"
         );
         // Every route's spelling, which the kernel's side depends on.
         for (route, name) in [
@@ -470,12 +489,12 @@ mod tests {
                 id: 2,
                 answer: Answer::No(NoReason::DailyCap)
             }),
-            "{\"answer\":\"no\",\"id\":2,\"reason\":\"daily_cap\",\"type\":\"answer\",\"v\":1}\n"
+            "{\"answer\":\"no\",\"id\":2,\"reason\":\"daily_cap\",\"type\":\"answer\",\"v\":2}\n"
         );
         // A missing optional field is not the canonical form.
         assert_eq!(
             decode_relay(
-                r#"{"v":1,"type":"report","id":1,"unit":"requests","amount":1,"outcome":{"kind":"upstream_error"}}"#
+                r#"{"v":2,"type":"report","id":1,"unit":"requests","amount":1,"outcome":{"kind":"upstream_error"}}"#
             ),
             Err(WireError::Shape)
         );
@@ -494,13 +513,13 @@ mod tests {
             assert_eq!(decode_answer(encode_answer(&f).trim_end()).unwrap(), f);
         }
         for bad in [
-            r#"{"v":1,"type":"answer","id":1,"answer":"yes","reason":"daily_cap"}"#,
-            r#"{"v":1,"type":"answer","id":1,"answer":"no"}"#,
-            r#"{"v":1,"type":"answer","id":1,"answer":"no","reason":"tired"}"#,
-            r#"{"v":1,"type":"answer","id":0,"answer":"yes"}"#,
-            r#"{"v":1,"type":"answer","id":1,"answer":"maybe"}"#,
-            r#"{"v":1,"type":"answer","id":1,"answer":"yes","extra":1}"#,
-            r#"{"v":1,"type":"ask","id":1,"route":"messages","unit":"requests","amount":1}"#,
+            r#"{"v":2,"type":"answer","id":1,"answer":"yes","reason":"daily_cap"}"#,
+            r#"{"v":2,"type":"answer","id":1,"answer":"no"}"#,
+            r#"{"v":2,"type":"answer","id":1,"answer":"no","reason":"tired"}"#,
+            r#"{"v":2,"type":"answer","id":0,"answer":"yes"}"#,
+            r#"{"v":2,"type":"answer","id":1,"answer":"maybe"}"#,
+            r#"{"v":2,"type":"answer","id":1,"answer":"yes","extra":1}"#,
+            r#"{"v":2,"type":"ask","id":1,"route":"messages","unit":"requests","amount":1}"#,
         ] {
             assert_eq!(decode_answer(bad), Err(WireError::Shape), "{bad}");
         }
@@ -509,7 +528,7 @@ mod tests {
             Err(WireError::Version)
         );
         assert_eq!(
-            decode_answer(r#"{"v":2,"type":"answer","id":1,"answer":"yes"}"#),
+            decode_answer(r#"{"v":1,"type":"answer","id":1,"answer":"yes"}"#),
             Err(WireError::Version)
         );
         assert_eq!(decode_answer("[1]"), Err(WireError::NotJson));
@@ -519,13 +538,13 @@ mod tests {
     #[test]
     fn unknown_relay_frames_and_fields_are_refused() {
         for bad in [
-            r#"{"v":1,"type":"hello"}"#,
-            r#"{"v":1,"type":"ready","port":1,"extra":true}"#,
-            r#"{"v":1,"type":"ask","id":1,"route":"messages","unit":"tokens","amount":1}"#,
-            r#"{"v":1,"type":"ask","id":1,"route":"other","unit":"requests","amount":1}"#,
-            r#"{"v":1,"type":"report","id":1,"unit":"requests","amount":1,"outcome":{"kind":"completed"}}"#,
-            r#"{"v":1,"type":"report","id":1,"unit":"requests","amount":1,"outcome":{"kind":"client_gone","x":1}}"#,
-            r#"{"v":1,"type":"refused_locally","reason":"tired"}"#,
+            r#"{"v":2,"type":"hello"}"#,
+            r#"{"v":2,"type":"ready","port":1,"extra":true}"#,
+            r#"{"v":2,"type":"ask","id":1,"route":"messages","unit":"tokens","amount":1}"#,
+            r#"{"v":2,"type":"ask","id":1,"route":"other","unit":"requests","amount":1}"#,
+            r#"{"v":2,"type":"report","id":1,"unit":"requests","amount":1,"outcome":{"kind":"completed"}}"#,
+            r#"{"v":2,"type":"report","id":1,"unit":"requests","amount":1,"outcome":{"kind":"client_gone","x":1}}"#,
+            r#"{"v":2,"type":"refused_locally","reason":"tired"}"#,
         ] {
             assert_eq!(decode_relay(bad), Err(WireError::Shape), "{bad}");
         }
@@ -698,8 +717,8 @@ mod tests {
     #[test]
     fn answers_must_be_canonical() {
         for bad in [
-            r#"{"v":1,"type":"answer","id":1,"answer":"yes","reason":null}"#,
-            r#"{"v":1,"type":"answer","id":1.0,"answer":"yes"}"#,
+            r#"{"v":2,"type":"answer","id":1,"answer":"yes","reason":null}"#,
+            r#"{"v":2,"type":"answer","id":1.0,"answer":"yes"}"#,
         ] {
             assert_eq!(decode_answer(bad), Err(WireError::Shape), "{bad}");
         }
