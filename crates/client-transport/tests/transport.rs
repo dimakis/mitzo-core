@@ -16,6 +16,10 @@ use mitzo_client_events::{
     After, Cursor, Digest, Hub, HubConfig, Principal, ReadRules, SessionId as EvSessionId,
 };
 use mitzo_client_transport::ids::{GeneralId, SessionId};
+use mitzo_client_transport::state::{
+    InstallationStateResult, InstallationView, SessionsListResult, StateAnswer, StateRequest,
+    StateResult, method as state_method,
+};
 use mitzo_client_transport::wire::{
     Admitted, CallerName, CallerRefusalCode, Command, CommandParams, CommandRefusal,
     CommandRefusalCode, CommandResult, EndReason, ReadParams, ReadRefusalCode, Receipt,
@@ -45,6 +49,39 @@ struct FakeService {
 }
 
 impl Service for FakeService {
+    fn state(
+        &self,
+        caller: &CallerName,
+        request: StateRequest,
+    ) -> Result<StateResult, mitzo_client_transport::wire::ReadRefusal> {
+        use mitzo_client_transport::wire::ReadRefusal as R;
+        // The owner reads the installation; a session read finds none; a
+        // list is empty. Anyone else is refused, as the read rules say for
+        // a provider.
+        if *caller != CallerName::Owner {
+            return Err(R::bare(ReadRefusalCode::Forbidden));
+        }
+        let answer = match request {
+            StateRequest::Session(_) => return Err(R::bare(ReadRefusalCode::UnknownSession)),
+            StateRequest::Sessions { .. } => StateAnswer::Sessions(Vec::new()),
+            StateRequest::Installation => StateAnswer::Installation(InstallationView {
+                generation: 1,
+                epoch: 2,
+                self_test_passed: true,
+                daily_cap: None,
+                day_count: 0,
+                reserve_free: 4096,
+                grants_all: Vec::new(),
+            }),
+            StateRequest::Accounts => StateAnswer::Accounts(Vec::new()),
+            StateRequest::Manifests => StateAnswer::Manifests(Vec::new()),
+        };
+        Ok(StateResult {
+            cursor: Cursor::Start,
+            answer,
+        })
+    }
+
     fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
         let key = match (caller, credential) {
             (CallerName::Owner, OWNER_SECRET) => CredentialKey(1),
@@ -567,12 +604,20 @@ fn read_refusals_carry_their_codes() {
     });
     assert_eq!(r.code, ReadRefusalCode::CursorAhead);
     assert_eq!(r.head, Some(Cursor::Start));
-    let r = bad(ReadParams {
-        after: After::Start,
-        filter: Some(serde_json::from_value(json!({"session": "s-1"})).unwrap()),
-        limit: None,
-    });
-    assert_eq!(r.code, ReadRefusalCode::Invalid, "not a session ID");
+    // Not a session ID: the client library cannot build such a filter, so
+    // it is sent raw.
+    let mut raw = Raw::connect(&rig);
+    raw.call(
+        1,
+        "caller.authenticate",
+        json!({"caller": "owner", "credential": OWNER_SECRET}),
+    );
+    let v = raw.call(
+        2,
+        "event.read",
+        json!({"after": "start", "filter": {"session": "s-1"}}),
+    );
+    assert_eq!(refusal_code(&v), "invalid", "not a session ID");
     let r = bad(ReadParams {
         after: After::Start,
         filter: Some(serde_json::from_value(json!({"session": "9"})).unwrap()),
@@ -602,6 +647,143 @@ fn read_refusals_carry_their_codes() {
     }) {
         Err(ClientError::Read(r)) => assert_eq!(r.code, ReadRefusalCode::Forbidden),
         other => panic!("{other:?}"),
+    }
+}
+
+/// The current-state reads (revision 21, section 3.12): a result names its
+/// cursor and the method's member; params are checked strictly; a refusal
+/// is a read refusal; an unknown method is still refused.
+#[test]
+fn current_state_reads_answer_with_a_cursor_and_refuse_as_reads() {
+    let rig = Rig::new();
+    let c = rig.owner();
+    let r: InstallationStateResult = c
+        .state(state_method::INSTALLATION_STATE, &json!({}))
+        .unwrap();
+    assert_eq!(r.cursor, Cursor::Start);
+    assert_eq!(r.installation.reserve_free, 4096);
+    let r: SessionsListResult = c
+        .state(state_method::SESSIONS_LIST, &json!({"live_only": true}))
+        .unwrap();
+    assert!(r.sessions.is_empty());
+    let refused = |m: &str, p: Value| match c.state::<Value>(m, &p) {
+        Err(ClientError::Read(r)) => r.code,
+        other => panic!("{m}: {other:?}"),
+    };
+    assert_eq!(
+        refused(state_method::SESSION_STATE, json!({"session": "9"})),
+        ReadRefusalCode::UnknownSession
+    );
+    for (m, p) in [
+        (state_method::SESSION_STATE, json!({})),
+        (state_method::SESSION_STATE, json!({"session": "s-1"})),
+        (state_method::SESSIONS_LIST, json!({"live_only": null})),
+        (state_method::INSTALLATION_STATE, json!({"x": 1})),
+        (state_method::MANIFESTS_LIST, json!([])),
+    ] {
+        assert_eq!(refused(m, p.clone()), ReadRefusalCode::Invalid, "{m} {p}");
+    }
+
+    let p = rig.client();
+    p.authenticate("provider:gate".parse().unwrap(), SERVICE_SECRET)
+        .unwrap();
+    match p.state::<Value>(state_method::ACCOUNTS_LIST, &json!({})) {
+        Err(ClientError::Read(r)) => assert_eq!(r.code, ReadRefusalCode::Forbidden),
+        other => panic!("{other:?}"),
+    }
+
+    let mut raw = Raw::connect(&rig);
+    raw.call(
+        1,
+        "caller.authenticate",
+        json!({"caller": "owner", "credential": OWNER_SECRET}),
+    );
+    let v = raw.call(2, "session.states", json!({}));
+    assert_eq!(refusal_code(&v), "invalid", "an unknown method");
+}
+
+/// After a rotation, a cursor before the current generation reaches the
+/// client as `history_rotated` with `first_cursor`, for a read and a
+/// subscription (kernel note revision 21; decision E3).
+#[test]
+fn a_cursor_before_a_rotation_is_refused_history_rotated() {
+    let rig = Rig::new();
+    rig.open_session("7");
+    rig.session_open("7");
+    let Cursor::At(last) = mitzo_client_events::EventSource::head(&*rig.source) else {
+        panic!("the log is empty")
+    };
+    rig.source
+        .rotate(Digest::new(format!("sha256:{}", "a".repeat(64))).unwrap());
+    let c = rig.owner();
+    let before = After::Cursor(mitzo_client_events::Position::new(last.seq - 1, 0));
+    let check = |r: Result<(), ClientError>| match r {
+        Err(ClientError::Read(r)) => {
+            assert_eq!(r.code, ReadRefusalCode::HistoryRotated);
+            assert_eq!(r.first_cursor, Some(last));
+            assert_eq!(r.head, None);
+        }
+        other => panic!("{other:?}"),
+    };
+    check(
+        c.read(&ReadParams {
+            after: before,
+            filter: None,
+            limit: None,
+        })
+        .map(|_| ()),
+    );
+    check(
+        c.subscribe(&SubscribeParams {
+            after: before,
+            filter: None,
+        })
+        .map(|_| ()),
+    );
+    // From first_cursor the read goes on, with store.rotated first.
+    let page = c
+        .read(&ReadParams {
+            after: After::Cursor(last),
+            filter: None,
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].event.type_name(), "store.rotated");
+}
+
+/// A read refusal that breaks a rule between members is the kernel breaking
+/// the protocol, not a refusal the caller acts on.
+#[test]
+fn a_read_refusal_that_breaks_a_member_rule_is_a_protocol_error() {
+    for data in [
+        json!({"code": "history_rotated"}),
+        json!({"code": "cursor_ahead"}),
+        json!({"code": "limit", "first_cursor": "c1.3.0"}),
+    ] {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut reader = BufReader::new(theirs.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "error": {"code": -32000, "message": "refused", "data": data},
+            });
+            let mut out = theirs;
+            out.write_all(format!("{reply}\n").as_bytes()).unwrap();
+            out
+        });
+        let c = Client::from_stream(ours).unwrap();
+        let r = c.read(&ReadParams {
+            after: After::Start,
+            filter: None,
+            limit: None,
+        });
+        assert!(matches!(r, Err(ClientError::Protocol(_))), "{r:?}");
+        drop(peer.join().unwrap());
     }
 }
 

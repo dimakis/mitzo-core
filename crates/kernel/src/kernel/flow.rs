@@ -700,7 +700,7 @@ impl<S: Storage> Kernel<S> {
             let Some(m) = &manifest else {
                 return Err(Refusal::HarnessNotAdmitted);
             };
-            self.check_account(m, label, &s.model)?;
+            self.check_account(m, label, &s.model, now)?;
         }
         // `resume` with a changed account, on the configuration this command
         // would leave, unless the manifest declares it (rule `START-kind`).
@@ -879,28 +879,15 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// Which sessions a configured name's input may go to, as a provider or
-    /// as a service, checked at step 3 (section 3.6). Interim, see r21
-    /// question: the role table (section 3.5, rule `ROLE-send`) names no
-    /// target for a service's or a provider's submit or steer, section 3.5's
-    /// origin rule says only which operation a provider must name, and the
-    /// service read rule (section 3.12) only says that submitting to a
-    /// session does not make a service one that serves it. So it fails
-    /// closed: a session the installation's configuration names for that
-    /// name (the list decision D2 uses), or one its provider side opened for
-    /// an approved operation (section 3.5, rule 3), whose `session.opening`
-    /// names it as the opener: the sessions the service read rule says a
-    /// name serves ("One namespace of names"). A session that does not
-    /// exist is neither, so the answer does not tell whether it exists.
+    /// as a service, checked at step 3 (section 3.6). Revision 21 (section
+    /// 3.5, "Where such input may go"; decision E1): only a session where
+    /// that name holds `deliver`, from the opened-child case or the owner's
+    /// grant. Any other target is `forbidden` at step 3, whether or not it
+    /// exists: a session that does not exist gives no power.
     pub(super) fn provider_may_reach(&self, name: &ProviderName, target: SessionId) -> bool {
-        let configured = self
-            .cfg
-            .services
-            .get(name)
-            .is_some_and(|sessions| sessions.contains(&target));
-        let opened = self.state.sessions.get(&target).is_some_and(
-            |s| matches!(&s.opener, crate::record::Opener::Provider { name: by, .. } if by == name),
-        );
-        configured || opened
+        self.state
+            .power(target, name, crate::serve::Power::Deliver)
+            .is_some()
     }
 
     /// Section 2, "Turn ID" (rule `INPUT-ID`, revision 20): 128 bits from
@@ -1108,10 +1095,11 @@ impl<S: Storage> Kernel<S> {
 
     /// Section 3.11, under the session's current mode and grant.
     fn policy_decide(&self, o: &Operation, spec: &ToolSpec, s: &crate::state::Session) -> Decision {
+        let write_roots = s.write_roots_in_force();
         crate::policy::decide(&PolicyView {
             mode: s.mode,
             overrides: &s.overrides,
-            write_roots: &s.write_roots,
+            write_roots: &write_roots,
             tool: &o.tool,
             spec,
             args: &o.args,
@@ -1131,6 +1119,12 @@ impl<S: Storage> Kernel<S> {
             .or_else(|| self.tool_spec(o.session, &o.tool).map(|t| t.held()))
             .unwrap_or(true);
         if !held {
+            return None;
+        }
+        // Revision 21, R24: a failure recorded `not_applied` rests on the
+        // provider's durable no-apply record (rows 12 and 18): nothing ran
+        // and nothing will, so it is never at risk, under any of the cases.
+        if o.not_applied {
             return None;
         }
         let ended = self.state.turns.get(&o.turn).and_then(|t| match t.state {
@@ -1457,10 +1451,11 @@ impl<S: Storage> Kernel<S> {
         // Row 1a (revision 20): pending approvals are a limit only when
         // policy would ask, or the recovery hold would (row 3a). A deny is
         // never asked.
+        let write_roots = s.write_roots_in_force();
         let decision = crate::policy::decide(&PolicyView {
             mode: s.mode,
             overrides: &s.overrides,
-            write_roots: &s.write_roots,
+            write_roots: &write_roots,
             tool,
             spec,
             args,
@@ -2723,6 +2718,8 @@ impl<S: Storage> Kernel<S> {
     /// again when its turn comes, because an earlier one may have changed
     /// the state it applies to.
     pub(super) fn clock(&mut self, now: u64) -> Result<(), Refusal> {
+        // Revision 21: installation-level expiries go first (section 3.9).
+        self.expire_grants_all(now)?;
         loop {
             let mut due = self.due(now);
             if due.is_empty() {

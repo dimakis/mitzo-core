@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
-use mitzo_client_events::{After, Cursor, Filter, LoggedEvent, Name, Reader};
+use mitzo_client_events::{After, Cursor, Filter, LoggedEvent, Name, Position, Reader};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::ids::{ApprovalId, Digest, GeneralId, OpId, SessionId, TurnId};
@@ -184,6 +184,19 @@ pub const LABEL_MAX: usize = 256;
 /// The longest write root, in characters.
 pub const WRITE_ROOT_MAX: usize = 4096;
 
+/// One entry of `serves` on the owner's `session.open` (revision 21,
+/// section 3.5): the grants it sets for one configured name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServeEntry {
+    /// A configured name.
+    pub name: Name,
+    /// Whether the name may deliver input to the session.
+    pub deliver: bool,
+    /// Whether the name may send the one restart a service may send.
+    pub restart: bool,
+}
+
 /// `session.open`'s configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -261,6 +274,24 @@ pub enum Command {
             skip_serializing_if = "Option::is_none"
         )]
         opened_for: Option<OpId>,
+        /// Revision 21 (section 3.5): the owner's grants of `deliver` and
+        /// `restart` in the new session, by name. The owner's only. Absent
+        /// is none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        serves: Vec<ServeEntry>,
+    },
+    /// Revision 21 (section 3.5): set both of a name's grants in a session.
+    /// Owner only; names no session revision.
+    #[serde(rename = "session.serve")]
+    Serve {
+        /// The session.
+        session: SessionId,
+        /// A configured name.
+        name: Name,
+        /// The `deliver` grant.
+        deliver: bool,
+        /// The `restart` grant.
+        restart: bool,
     },
     /// A mode change.
     #[serde(rename = "session.set_mode")]
@@ -402,6 +433,14 @@ pub enum Command {
             skip_serializing_if = "Option::is_none"
         )]
         operation: Option<OpId>,
+        /// The policy revision the sender decided under (revision 21,
+        /// section 3.6, step 6); `stale` if not current.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        expect_policy: Option<u64>,
     },
     /// Row T9.
     #[serde(rename = "turn.steer")]
@@ -421,6 +460,13 @@ pub enum Command {
             skip_serializing_if = "Option::is_none"
         )]
         operation: Option<OpId>,
+        /// The policy revision the sender decided under, as on a submit.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        expect_policy: Option<u64>,
     },
     /// Rows T4, T4a and T8.
     #[serde(rename = "turn.cancel")]
@@ -464,6 +510,7 @@ impl Command {
     /// Every method name, in schema order.
     pub const METHODS: &'static [&'static str] = &[
         "session.open",
+        "session.serve",
         "session.set_mode",
         "session.set_overrides",
         "session.close",
@@ -485,6 +532,7 @@ impl Command {
     pub fn method(&self) -> &'static str {
         match self {
             Self::SessionOpen { .. } => "session.open",
+            Self::Serve { .. } => "session.serve",
             Self::SetMode { .. } => "session.set_mode",
             Self::SetOverrides { .. } => "session.set_overrides",
             Self::Close { .. } => "session.close",
@@ -512,9 +560,13 @@ impl Command {
                 && tools.iter().collect::<BTreeSet<_>>().len() == tools.len()
         };
         match self {
-            Self::SessionOpen { config, .. } => {
+            Self::SessionOpen { config, serves, .. } => {
                 if !(label(&config.harness) && label(&config.account) && label(&config.model)) {
                     return Err("a label is 1 to 256 characters");
+                }
+                let names: BTreeSet<&Name> = serves.iter().map(|e| &e.name).collect();
+                if names.len() != serves.len() {
+                    return Err("serves names each name at most once");
                 }
                 if !config.overrides.as_deref().is_none_or(unique) {
                     return Err("overrides are unique tool names of 1 to 256 characters");
@@ -875,6 +927,9 @@ codes!(
         UnknownSession = "unknown_session",
         /// The cursor is after the head.
         CursorAhead = "cursor_ahead",
+        /// The cursor is before the current log generation (kernel note
+        /// revision 21; decision E3).
+        HistoryRotated = "history_rotated",
         /// Too many subscriptions.
         Limit = "limit",
         /// The kernel could not read its log.
@@ -902,6 +957,13 @@ pub struct ReadRefusal {
         skip_serializing_if = "Option::is_none"
     )]
     pub head: Option<Cursor>,
+    /// The earliest cursor still served, exactly with `history_rotated`.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub first_cursor: Option<Position>,
 }
 
 impl ReadRefusal {
@@ -909,24 +971,54 @@ impl ReadRefusal {
     /// kernel's diagnostics and is not sent.
     pub fn from_hub(r: &mitzo_client_events::ReadRefusal) -> Self {
         use mitzo_client_events::ReadRefusal as H;
-        let (code, detail, head) = match r {
-            H::Invalid(why) => (ReadRefusalCode::Invalid, Some(why.clone()), None),
-            H::Forbidden => (ReadRefusalCode::Forbidden, None, None),
-            H::UnknownSession => (ReadRefusalCode::UnknownSession, None, None),
-            H::CursorAhead { head } => (ReadRefusalCode::CursorAhead, None, Some(*head)),
-            H::Limit => (ReadRefusalCode::Limit, None, None),
-            H::ReadFailed(_) => (ReadRefusalCode::ReadFailed, None, None),
-        };
-        Self { code, detail, head }
+        let mut out = Self::bare(match r {
+            H::Invalid(_) => ReadRefusalCode::Invalid,
+            H::Forbidden => ReadRefusalCode::Forbidden,
+            H::UnknownSession => ReadRefusalCode::UnknownSession,
+            H::CursorAhead { .. } => ReadRefusalCode::CursorAhead,
+            H::HistoryRotated { .. } => ReadRefusalCode::HistoryRotated,
+            H::Limit => ReadRefusalCode::Limit,
+            H::ReadFailed(_) => ReadRefusalCode::ReadFailed,
+        });
+        match r {
+            H::Invalid(why) => out.detail = Some(why.clone()),
+            H::CursorAhead { head } => out.head = Some(*head),
+            H::HistoryRotated { first_cursor } => out.first_cursor = Some(*first_cursor),
+            _ => {}
+        }
+        out
     }
 
     /// `invalid`, with why.
     pub fn invalid(why: impl Into<String>) -> Self {
         Self {
-            code: ReadRefusalCode::Invalid,
             detail: Some(why.into()),
-            head: None,
+            ..Self::bare(ReadRefusalCode::Invalid)
         }
+    }
+
+    /// A refusal with only its code: for `forbidden`, `unknown_session` and
+    /// `read_failed`, which carry nothing more.
+    pub fn bare(code: ReadRefusalCode) -> Self {
+        Self {
+            code,
+            detail: None,
+            head: None,
+            first_cursor: None,
+        }
+    }
+
+    /// The rules the schema states between members, which decoding alone
+    /// does not enforce: `head` is present exactly with `cursor_ahead`, and
+    /// `first_cursor` exactly with `history_rotated`.
+    pub fn check(&self) -> Result<(), &'static str> {
+        if (self.code == ReadRefusalCode::CursorAhead) != self.head.is_some() {
+            return Err("head is present exactly with cursor_ahead");
+        }
+        if (self.code == ReadRefusalCode::HistoryRotated) != self.first_cursor.is_some() {
+            return Err("first_cursor is present exactly with history_rotated");
+        }
+        Ok(())
     }
 }
 
