@@ -50,6 +50,9 @@ pub struct FileWorkingCopies {
 pub const NAME_MAX: usize = 64;
 /// The longest a request's identifier is.
 pub const REQUEST_MAX: usize = 64;
+/// The start of a staging directory's name. No copy's name starts so: a
+/// repository's name starts with a letter or a digit.
+const STAGING: &str = ".staging-";
 
 /// Whether `s` is a repository's name: lower-case letters, digits, `.`,
 /// `_` and `-`, starting with a letter or a digit.
@@ -82,6 +85,8 @@ pub struct WorkingCopies {
 pub enum CopyError {
     /// The name is not a configured repository.
     UnknownRepository,
+    /// The request's identifier is not one ([`valid_request`]).
+    BadRequest,
     /// The clone failed; `stage` and `detail` are for the operator.
     Failed {
         /// The failing step.
@@ -98,6 +103,9 @@ pub struct Copy {
     pub repository: String,
     /// The copy's resolved path, for `session.open`'s `write_roots`.
     pub path: PathBuf,
+    /// A failure after the copy was in place, for the operator: the copy is
+    /// whole, and only its staging directory was left behind.
+    pub leftover: Option<String>,
 }
 
 impl WorkingCopies {
@@ -111,6 +119,13 @@ impl WorkingCopies {
             .root
             .canonicalize()
             .map_err(|e| format!("working_copies.root {}: {e}", f.root.display()))?;
+        if root.to_str().is_none() {
+            // A copy's path goes to the device and the kernel as text.
+            return Err(format!(
+                "working_copies.root {} is not UTF-8",
+                root.display()
+            ));
+        }
         if !root.is_dir() {
             return Err(format!(
                 "working_copies.root {} is not a directory",
@@ -139,6 +154,19 @@ impl WorkingCopies {
                 ));
             }
             repositories.insert(name, source);
+        }
+        // A gateway that stopped during a clone left its staging directory:
+        // a partial clone that no session was given. Removing it runs no Git.
+        let entries = std::fs::read_dir(&root)
+            .map_err(|e| format!("working_copies.root {}: {e}", root.display()))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|e| format!("working_copies.root {}: {e}", root.display()))?;
+            if entry.file_name().to_string_lossy().starts_with(STAGING) {
+                std::fs::remove_dir_all(entry.path()).map_err(|e| {
+                    format!("remove the stale staging {}: {e}", entry.path().display())
+                })?;
+            }
         }
         let timeout = Duration::from_secs(f.clone_timeout_s.unwrap_or(300).max(1));
         Ok(Self {
@@ -169,19 +197,20 @@ impl WorkingCopies {
             return Err(CopyError::UnknownRepository);
         };
         if !valid_request(request) {
-            return Err(CopyError::UnknownRepository);
+            return Err(CopyError::BadRequest);
         }
         let dest = self.place(repository, request);
-        let copy = Copy {
+        let mut copy = Copy {
             repository: repository.to_owned(),
             path: dest.clone(),
+            leftover: None,
         };
         // Only a finished clone is ever at `dest` (it is renamed there), so
         // its presence is the answer. Nothing reads inside it.
         if std::fs::symlink_metadata(&dest).is_ok() {
             return Ok(copy);
         }
-        let staging = self.root.join(format!(".staging-{}", random_hex()?));
+        let staging = self.root.join(format!("{STAGING}{}", random_hex()?));
         let made = self.clone_into(source, &staging).await;
         let made = made.and_then(|()| {
             std::fs::rename(staging.join("copy"), &dest).map_err(|e| CopyError::Failed {
@@ -190,17 +219,27 @@ impl WorkingCopies {
             })
         });
         // The staging directory holds, at most, a failed clone that no
-        // session has seen.
-        let cleaned = std::fs::remove_dir_all(&staging);
-        match (made, cleaned) {
-            (Err(e), _) => Err(e),
-            (Ok(()), Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(CopyError::Failed {
-                    stage: "working_copy_cleanup",
-                    detail: e.to_string(),
-                })
+        // session has seen. A failure to remove it is reported with the
+        // outcome and changes neither: the next start removes it.
+        let cleaned = match std::fs::remove_dir_all(&staging) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Some(format!("staging {} not removed: {e}", staging.display()))
             }
-            (Ok(()), _) => Ok(copy),
+            _ => None,
+        };
+        match made {
+            Err(CopyError::Failed { stage, detail }) => Err(CopyError::Failed {
+                stage,
+                detail: match cleaned {
+                    Some(c) => format!("{detail}; {c}"),
+                    None => detail,
+                },
+            }),
+            Err(e) => Err(e),
+            Ok(()) => {
+                copy.leftover = cleaned;
+                Ok(copy)
+            }
         }
     }
 
@@ -290,6 +329,25 @@ mod tests {
         for bad in ["", "a/b", "a.b", "../x", &"a".repeat(65)] {
             assert!(!valid_request(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_stale_staging_directory_is_removed_at_load_and_copies_are_not() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("copies");
+        let src = d.path().join("src");
+        std::fs::create_dir_all(root.join(".staging-0011/copy/.git")).unwrap();
+        std::fs::create_dir_all(root.join("project--r1/.git")).unwrap();
+        std::fs::create_dir(&src).unwrap();
+        WorkingCopies::load(FileWorkingCopies {
+            root: root.clone(),
+            repositories: [("project".to_owned(), src)].into(),
+            git: None,
+            clone_timeout_s: None,
+        })
+        .unwrap();
+        assert!(!root.join(".staging-0011").exists());
+        assert!(root.join("project--r1/.git").is_dir());
     }
 
     #[test]

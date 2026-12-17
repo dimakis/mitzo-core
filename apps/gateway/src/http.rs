@@ -493,10 +493,15 @@ async fn working_copy(
     };
     match made {
         Ok(copy) => match copy.path.to_str() {
-            Some(path) => json_response(
-                StatusCode::OK,
-                json!({ "repository": copy.repository, "path": path }),
-            ),
+            Some(path) => {
+                if let Some(leftover) = copy.leftover {
+                    app.report("working_copy_cleanup", "staging_left", leftover);
+                }
+                json_response(
+                    StatusCode::OK,
+                    json!({ "repository": copy.repository, "path": path }),
+                )
+            }
             None => {
                 app.report(
                     "working_copy_place",
@@ -507,6 +512,7 @@ async fn working_copy(
             }
         },
         Err(CopyError::UnknownRepository) => refusal(GatewayCode::UnknownRepository),
+        Err(CopyError::BadRequest) => refusal(GatewayCode::BadRequest),
         Err(CopyError::Failed { stage, detail }) => {
             app.report(stage, "working_copy_failed", detail);
             refusal(GatewayCode::WorkingCopyFailed)
