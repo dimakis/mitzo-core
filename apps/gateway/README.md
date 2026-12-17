@@ -53,11 +53,12 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
 
 The same route as today's Mitzo: the machine and the phone are on the owner's
 Tailscale network, and the phone opens the machine's tailnet name over HTTPS.
-The gateway listens on that interface with `tls` set to a certificate for the
-tailnet name, made and trusted on the phone exactly as today's Mitzo
-onboarding describes (its "Generate HTTPS certificate" step). Nothing is
-exposed to the public internet, and no new route is introduced. The login
-cookie is `Secure`, `HttpOnly` and `SameSite=Strict`.
+The gateway listens on the machine's tailnet address with `tls` set to a
+certificate for the tailnet name. Nothing is exposed to the public internet,
+and no new route is introduced. The login cookie is `Secure`, `HttpOnly` and
+`SameSite=Strict`. [`docs/install.md`](../../docs/install.md) is the runbook
+for the owner's Mac: it signs the certificate with a local authority limited
+to that one name and address, which the phone trusts once.
 
 ## Tests
 
