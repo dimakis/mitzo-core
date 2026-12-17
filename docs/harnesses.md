@@ -1296,19 +1296,17 @@ re-enrolment, sub-agents for Codex, route G3.
 ## 8. What the kernel design note needs
 
 **Revision 20 of the note has been accepted, and it took every change in
-the table below.** The table is kept as the record of what this design
-asked for. Three things arrived too late for it and are asked of the next
-revision:
+the second table below.** That table is kept as the record of what this
+design asked for. One rule this design asked for, the steer pending its
+answer, revision 20 left open (`docs/kernel.md`, section 13.12), and three
+things arrived too late for it. All four are asked of the next revision:
 
 | Section of the note | Asked of the next revision |
 |---|---|
 | 4.6, roots | A session's configuration directory is a write root today. The part of a harness's directory that the harness reads for decisions must not be writable by the session, and is prepared by the kernel before every launch; only saved state stays writable, and nothing reads it for a decision (rule 9 of section 3.5; sections 4.2, 4.6 and 4.8). |
 | 3.5 or 4.6 | What an instance announces about itself is checked against its launch plan, and a difference stops the instance (rule 10 of section 3.5). Today it is evidence for the suites only. |
 | 4.6, environment | The note says a launch never tells the harness which account kind is behind the relay. With the login mode of section 3.3, one route for one kind lets the harness learn that a provider's login is in use. The note needs the same narrowing that section 5.5 states. |
-
-Still open in revision 20 itself, with this design's evidence: whether a
-steer that Codex refuses after its turn's result can be waited for
-(section 3.3, "pending its answer"; section 4.5).
+| 3.5, steering | For a harness that answers every steer, a written steer with no report at its turn's end is pending its answer until the steer deadline, and no turn is admitted meanwhile; the captures show that is the order Codex produces. Revision 20 left this open: whether a steer that Codex refuses after its turn's result can be waited for (this design's section 3.3, "pending its answer"; section 4.5). |
 
 What revision 20 took:
 
@@ -1316,7 +1314,7 @@ What revision 20 took:
 |---|---|
 | 1, scope | "Claude Code only" becomes: Claude Code is the harness of the version 1 release gate; a second harness kind, Codex, is admitted as its own manifest when its suites pass. The existing application's Codex chats still stay where they are. |
 | 2, terms | The harness term names the shared seam. The proposal term is worded for any harness: the reports a harness may make of one tool call, with Claude Code's three as the example. `refused` is added to the input states. |
-| 3.5, steering | The adapter-event table gains a Codex column. A steer the harness refused is recorded discarded and does not end the instance. For a harness that answers every steer, a written steer with no report at its turn's end is pending its answer until the steer deadline, and no turn is admitted meanwhile; the captures show that is the order Codex produces. A session whose manifest has steering off refuses a steer. |
+| 3.5, steering | The adapter-event table gains a Codex column. A steer the harness refused is recorded discarded and does not end the instance. A session whose manifest has steering off refuses a steer. |
 | 3.5, cancel | For a manifest that declares that an interrupt does not stop a running tool, a cancel while a native operation is in flight stops the instance in the cancel's own step and sends no interrupt. Such an operation is recorded `outcome_unknown`, because no report of it can arrive; queued operations and pending proposals are cancelled; the turn ends cancelled. Codex leaves an interrupted command running [capture]. |
 | 4.1, launch requirements | Headed as Claude Code's; the Codex list of section 4.2 and 4.8 here is its sibling. For Claude Code: three built-in plugins load even with empty setting sources [capture, Claude], which the note's plugin row does not yet cover. |
 | 4.2, in-band tools | The in-band route has now been observed on Claude Code 2.1.322: the pre-tool hook arrives before the in-band call, and the call carries the tool-use ID [capture, Claude]. That closes the note's open point on how a Mitzo tool operation is keyed. Codex's dynamic tools are the in-band route for Codex. A dynamic tool call is not preceded by an approval request, so it is the only report of that call [capture]. The session-private socket that the note defers is not needed: Codex's hooks fail open and are not used as a gate. |
