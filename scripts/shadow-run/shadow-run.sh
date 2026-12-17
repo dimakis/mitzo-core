@@ -153,7 +153,8 @@ cmd_install() {
   for p in "${PACKAGES[@]}"; do args+=(-p "$p"); done
   (cd "$REPO" && cargo build --release --locked "${args[@]}")
   target="$(cd "$REPO" && cargo metadata --format-version 1 --no-deps |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')" ||
+    die "install: cargo metadata failed"
   mkdir -p "$BIN"
   for b in "${BINARIES[@]}"; do
     install -m 0755 "$target/release/$b" "$BIN/$b"
@@ -196,10 +197,11 @@ cmd_kerneld() {
     # Never reached: the fake answers by itself. Nothing listens on port 9.
     base_url="https://localhost:9"
   else
-    harness="$(real_claude)"
+    harness="$(real_claude)" || exit 1
     base_url="https://api.anthropic.com"
   fi
-  digest="sha256:$(shasum -a 256 "$harness" | cut -d' ' -f1)"
+  digest="sha256:$(shasum -a 256 "$harness" | cut -d' ' -f1)" || die "kerneld: cannot hash $harness"
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "kerneld: no digest for $harness"
   python3 - "$KD/kerneld.json" "$LAUNCHER" "$BIN/mitzo-containment-gate" "$harness" \
     "$digest" "$MODEL" "$base_url" "$SERVICE" <<'PY'
 import json, sys
@@ -288,8 +290,8 @@ cmd_gateway() {
   need mitzo-gateway
   check_root "$ROOT" 1
   local sid db hash pgsock
-  sid="$(session_id)"
-  db="$(marked_database)"
+  sid="$(session_id)" || exit 1
+  db="$(marked_database)" || exit 1
   postgres_path
   pg_isready -q || die "PostgreSQL is not accepting connections: brew services start postgresql@17"
   [ -e "$GW/gateway.json" ] && die "$GW/gateway.json exists"
@@ -307,11 +309,13 @@ CREATE SCHEMA IF NOT EXISTS gateway AUTHORIZATION mitzo_gateway;
 SQL
   ok "database $db: role mitzo_gateway, schema gateway"
   if [ -n "${DRY_PASS:-}" ]; then
-    hash="$("$BIN/mitzo-gateway" passphrase <"$DRY_PASS" 2>>"$LOG")"
+    hash="$("$BIN/mitzo-gateway" passphrase <"$DRY_PASS" 2>>"$LOG")" || die "gateway: passphrase failed"
   else
-    hash="$("$BIN/mitzo-gateway" passphrase)"
+    hash="$("$BIN/mitzo-gateway" passphrase)" || die "gateway: passphrase failed"
   fi
-  pgsock="$(psql -d postgres -tAc 'SHOW unix_socket_directories' | cut -d, -f1)"
+  [ -n "$hash" ] || die "gateway: no passphrase hash"
+  pgsock="$(psql -d postgres -tAc 'SHOW unix_socket_directories' | cut -d, -f1)" ||
+    die "gateway: cannot read PostgreSQL's socket directory"
   python3 - "$GW/gateway.json" "$LISTEN" "$KD/kernel.sock" "$SECRETS/gateway-owner" \
     "host=$pgsock dbname=$db user=mitzo_gateway" "$hash" "$GW/feed.sock" "$SERVICE" \
     "$SECRETS/$SERVICE-feed" "$sid" <<'PY'
@@ -341,7 +345,7 @@ cmd_maintenance() {
   need mitzo-maintenance
   check_root "$ROOT" 1
   local sid
-  sid="$(session_id)"
+  sid="$(session_id)" || exit 1
   private_dir "$MAINT/state"
   [ -e "$MAINT/maintenance.json" ] && die "$MAINT/maintenance.json exists"
   python3 - "$MAINT/maintenance.json" "$KD/kernel.sock" "$GW/feed.sock" "$SERVICE" \
@@ -373,7 +377,7 @@ PY
 cmd_check() {
   check_root "$ROOT" 1
   local sid err rc=0
-  sid="$(session_id)"
+  sid="$(session_id)" || exit 1
   owner self-test >/dev/null || die "check: the kernel's self-test did not pass"
   ok "kernel self-test passed"
   owner status "$sid" || die "check: the owner cannot read session $sid"
@@ -570,7 +574,7 @@ wait_socket() {
 cmd_uninstall() {
   check_root "$ROOT" 1
   local db l out repo trash
-  db="$(marked_database)"
+  db="$(marked_database)" || exit 1
   for l in kerneld gateway; do
     out="$(launchctl print "gui/$(id -u)/dev.mitzo.$l" 2>/dev/null || true)"
     case "$out" in

@@ -51,17 +51,9 @@ EOF
   printf '%s\n' "$h"
 }
 
-# Runs shadow-run.sh's main with the stubs, in a subshell, as HOME=$1.
-# FAIL names the one stubbed step that fails: feed, kernel, plutil, open.
-run() {
-  local home="$1"
-  shift
-  (
-    export HOME="$home"
-    unset MITZO_SHADOW_ROOT MITZO_DATABASE MITZO_PREFIX
-    [ -n "${SET_ENV:-}" ] && export "${SET_ENV?}"
-    # shellcheck source=/dev/null
-    . "$SCRIPT"
+# The stubs, sourced after the script in each run.
+STUBS="$WORK/stubs.sh"
+cat >"$STUBS" <<'EOF'
     wait_socket() { :; }
     check_socket_path() { :; }
     owner() {
@@ -90,8 +82,20 @@ run() {
     plutil() { [ "${FAIL:-}" != plutil ]; }
     launchctl() { [ -n "${LOADED:-}" ] && echo "program = $LOADED/kerneld"; [ -n "${LOADED:-}" ]; }
     pgrep() { return 1; }
-    main "$@"
-  )
+EOF
+
+# Runs shadow-run.sh's main with the stubs, as HOME=$1, in a new bash
+# process: its own `set -e` then applies as when the script runs as a
+# command, whatever context the caller is in. FAIL names the one stubbed
+# step that fails (feed, kernel, plutil, open); LOADED, a root a stubbed
+# launchd job is loaded from; SET_ENV, one NAME=value to set.
+run() {
+  local home="$1"
+  shift
+  local env=(env -u MITZO_SHADOW_ROOT -u MITZO_DATABASE -u MITZO_PREFIX
+    HOME="$home" FAIL="${FAIL:-}" LOADED="${LOADED:-}")
+  [ -n "${SET_ENV:-}" ] && env+=("$SET_ENV")
+  "${env[@]}" bash -c '. "$1"; . "$2"; shift 2; main "$@"' run "$SCRIPT" "$STUBS" "$@"
 }
 
 expect_ok() {
@@ -157,6 +161,20 @@ printf 'mitzo-shadow-root v1\nname=live\ndatabase=mitzo\n' >"$h/.mitzo-shadow/li
 expect_refused "uninstall refuses a marker that names the live database" \
   "not a mitzo_shadow_* one" run "$h" uninstall
 [ -e "$h/.mitzo-shadow/live/.mitzo-shadow-root" ] || fail "a root naming the live database was moved"
+# The same, with `set -e` suspended (an `if` condition, where bash 5 does
+# not stop on a failed command substitution): the explicit exits hold.
+if (
+  export HOME="$h"
+  . "$SCRIPT"
+  . "$STUBS"
+  main uninstall
+) >/dev/null 2>&1; then
+  fail "uninstall went on past a refused database with set -e suspended"
+elif [ -e "$h/.mitzo-shadow/live/.mitzo-shadow-root" ]; then
+  pass "uninstall refuses the live database even with set -e suspended"
+else
+  fail "a root naming the live database was moved with set -e suspended"
+fi
 
 h="$(new_home)"
 out="$(SET_ENV=MITZO_DATABASE=mitzo run "$h" uninstall 2>&1)" && fail "MITZO_DATABASE=mitzo was not refused"
