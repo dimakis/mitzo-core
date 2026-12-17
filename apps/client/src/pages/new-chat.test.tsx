@@ -1,0 +1,248 @@
+// Opening a chat end to end through the client (slice 13): the real app,
+// stores and gateway client, with only the gateway's HTTP answers and its
+// event stream played by the test.
+
+import { act, cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import { EMPTY_CHATS } from '../data/chat/model';
+import { useChat } from '../data/chat/store';
+import { FakeSource, opening, prompt, script, TURN_1, type Wire } from '../data/chat/test-fixtures';
+import { MISSING_CAPABILITY } from '../data/open/picker';
+import { NO_INSTRUCTIONS, useOpen } from '../data/open/store';
+import { ACCOUNTS, CLAUDE, CODEX, json, opened } from '../data/open/test-fixtures';
+import { describeRefusal } from '../data/refusals';
+import { useSession } from '../data/store';
+
+interface Call {
+  url: string;
+  body?: Record<string, unknown>;
+}
+
+let calls: Call[];
+let manifests: unknown[];
+let commandAnswer: () => Response;
+
+beforeEach(() => {
+  calls = [];
+  manifests = [CLAUDE, CODEX];
+  commandAnswer = () => opened('7');
+  vi.stubGlobal('EventSource', FakeSource);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      calls.push({ url, body });
+      switch (url) {
+        case '/api/me':
+          return json(200, {
+            device: 'iPhone',
+            expires_at: 1_900_000_000_000,
+            kernel: { state: 'connected', owner: 'o1', generation: 3 },
+          });
+        case '/api/manifests':
+          return json(200, { result: { cursor: 'start', manifests } });
+        case '/api/accounts':
+          return json(200, { result: { cursor: 'start', accounts: ACCOUNTS } });
+        case '/api/repositories':
+          return json(200, { repositories: [{ name: 'project' }] });
+        case '/api/working-copies':
+          return json(200, { repository: 'project', path: `/copies/project--${String(body?.request)}` });
+        case '/api/command':
+          return commandAnswer();
+        default:
+          return json(404, {});
+      }
+    }),
+  );
+});
+
+beforeAll(async () => {
+  await Promise.all([import('./Chat'), import('./Chats'), import('./NewChat')]);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  FakeSource.opened = [];
+  localStorage.clear();
+  useChat.setState({ ...EMPTY_CHATS, stream: { state: 'idle' }, actions: {}, resentSteers: {} });
+  useOpen.setState({
+    manifests: { state: 'idle' },
+    accounts: { state: 'idle' },
+    repositories: { state: 'idle' },
+    harnessOf: {},
+    attempt: null,
+  });
+  useSession.setState({ auth: { state: 'checking' }, kernel: null });
+  window.history.pushState({}, '', '/');
+});
+
+async function sheet() {
+  window.history.pushState({}, '', '/new');
+  render(<App />);
+  return screen.findByRole('form', { name: 'New chat' });
+}
+
+async function stream(...events: Wire[]) {
+  await act(async () => {
+    FakeSource.latest().send(...events);
+    await new Promise((r) => setTimeout(r, 20));
+  });
+}
+
+describe('the new-chat sheet', () => {
+  it('offers exactly the manifests’ choices, and an unusable account disabled with its reason', async () => {
+    const form = await sheet();
+    const harness = await within(form).findByRole('group', { name: 'Harness' });
+    expect(within(harness).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual([
+      'claude-code',
+      'codex',
+    ]);
+
+    const accounts = within(form).getByRole('group', { name: 'Account' });
+    const expired = within(accounts).getByRole('radio', { name: /subscription/ });
+    expect(expired).toBeDisabled();
+    expect(expired).toHaveAccessibleDescription(
+      'Claude subscription · Expired: its credential expired. Nothing renews it. Sign in again.',
+    );
+    expect(within(accounts).getByRole('radio', { name: /old-key/ })).toBeDisabled();
+    expect(within(accounts).getByRole('radio', { name: /openai/ })).toHaveAccessibleDescription(
+      'OpenAI API key · claude-code does not take OpenAI API key accounts.',
+    );
+    expect(within(accounts).getByRole('radio', { name: /work-key/ })).toBeChecked();
+
+    // The models are the manifest's list for the account's kind, and only those.
+    const models = within(form).getByRole('group', { name: 'Model' });
+    expect(within(models).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual([
+      'model-large',
+      'model-small',
+    ]);
+
+    // Another harness: its own accounts and models, and what it cannot do, said.
+    await userEvent.click(within(harness).getByRole('radio', { name: 'codex' }));
+    expect(within(form).getByRole('radio', { name: /openai/ })).toBeChecked();
+    expect(within(form).getByRole('radio', { name: /work-key/ })).toBeDisabled();
+    expect(
+      within(within(form).getByRole('group', { name: 'Model' }))
+        .getAllByRole('radio')
+        .map((r) => (r as HTMLInputElement).value),
+    ).toEqual(['model-o']);
+    const cannot = within(form).getByRole('list', { name: 'What this harness cannot do' });
+    expect(cannot).toHaveTextContent(MISSING_CAPABILITY.steering);
+    expect(cannot).toHaveTextContent(MISSING_CAPABILITY.interrupt_stops_tools);
+  });
+
+  it('shows names, and identifiers only under Details', async () => {
+    const form = await sheet();
+    await within(form).findByRole('group', { name: 'Harness' });
+    const digest = within(form).getByText(NO_INSTRUCTIONS);
+    const details = digest.closest('details');
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute('open');
+    // Outside Details, no digest and no kernel identifier.
+    const outside = form.cloneNode(true) as HTMLElement;
+    outside.querySelector('details')?.remove();
+    expect(outside.textContent).not.toMatch(/sha256:|id-\d|\/copies\//);
+  });
+
+  it('opens a chat on a repository with its own working copy, and goes to it', async () => {
+    const form = await sheet();
+    await within(form).findByRole('group', { name: 'Harness' });
+    await userEvent.selectOptions(within(form).getByRole('combobox'), 'project');
+    await userEvent.click(within(form).getByRole('button', { name: 'Open chat' }));
+
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    const copy = calls.find((c) => c.url === '/api/working-copies');
+    const command = calls.find((c) => c.url === '/api/command');
+    expect(copy?.body).toMatchObject({ repository: 'project' });
+    expect(command?.body).toMatchObject({
+      owner: 'o1',
+      generation: 3,
+      command: {
+        method: 'session.open',
+        config: {
+          harness: 'claude-code',
+          account: 'work-key',
+          model: 'model-large',
+          mode: 'agent',
+          budget: 200,
+          instructions: NO_INSTRUCTIONS,
+          write_roots: [`/copies/project--${String(copy?.body?.request)}`],
+        },
+      },
+    });
+  });
+
+  it('shows the reason when the kernel refuses the open', async () => {
+    commandAnswer = () => json(409, { refused: { code: 'account_expired' } });
+    const form = await sheet();
+    await within(form).findByRole('group', { name: 'Harness' });
+    await userEvent.click(within(form).getByRole('button', { name: 'Open chat' }));
+    const alert = await within(form).findByRole('alert');
+    const d = describeRefusal({ source: 'command', code: 'account_expired' });
+    expect(alert).toHaveTextContent(`The chat did not open. ${d.text} ${d.next}`);
+    expect(window.location.pathname).toBe('/new');
+  });
+
+  it('says which source it could not check, and never shows an empty picker as if nothing existed', async () => {
+    vi.mocked(fetch).mockImplementation(async (url) =>
+      String(url) === '/api/me'
+        ? json(200, {
+            device: 'iPhone',
+            expires_at: 1_900_000_000_000,
+            kernel: { state: 'connected', owner: 'o1', generation: 3 },
+          })
+        : String(url) === '/api/manifests'
+          ? json(503, { refused: { code: 'read_failed' } })
+          : json(200, { result: { cursor: 'start', accounts: ACCOUNTS }, repositories: [] }),
+    );
+    const form = await sheet();
+    const alert = await within(form).findByRole('alert');
+    expect(alert).toHaveTextContent('Couldn’t check the harnesses.');
+    expect(within(form).getByRole('button', { name: 'Open chat' })).toBeDisabled();
+  });
+});
+
+describe('a chat’s controls follow its harness', () => {
+  async function runningChat() {
+    window.history.pushState({}, '', '/chats/1');
+    render(<App />);
+    await vi.waitFor(() => expect(FakeSource.opened).toHaveLength(1));
+    const s = script();
+    await stream(
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'Hello')),
+    );
+    return screen.findByLabelText('Message Mitzo');
+  }
+
+  it('disables Steer, and says why, on a harness that cannot steer', async () => {
+    manifests = [CODEX];
+    const field = await runningChat();
+    const steer = await screen.findByRole('button', { name: 'Steer current turn' });
+    expect(steer).toBeDisabled();
+    expect(steer).toHaveAccessibleDescription(MISSING_CAPABILITY.steering);
+    expect(screen.getByRole('button', { name: 'Stop generation' })).toHaveAccessibleDescription(
+      MISSING_CAPABILITY.interrupt_stops_tools,
+    );
+
+    // A message written during the turn goes as the next turn, never as a steer.
+    await userEvent.type(field, 'Also this');
+    await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    const sent = calls.filter((c) => c.url === '/api/command').map((c) => c.body?.command);
+    expect(sent).toEqual([{ method: 'turn.submit', session: '1', expect: 3, prompt: 'Also this' }]);
+  });
+
+  it('offers Steer on a harness that can', async () => {
+    manifests = [CLAUDE];
+    const field = await runningChat();
+    await userEvent.type(field, 'Also this');
+    const steer = await screen.findByRole('button', { name: 'Steer current turn' });
+    expect(steer).toBeEnabled();
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+});
