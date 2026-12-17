@@ -23,11 +23,13 @@ const json = (status: number, body: unknown) =>
 let commands: { command: Record<string, unknown> }[];
 let reads: string[];
 let list: NeedsYouView;
+let readsFail: boolean;
 
 beforeEach(() => {
   commands = [];
   reads = [];
   list = viewOf([]);
+  readsFail = false;
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -41,6 +43,7 @@ beforeEach(() => {
       }
       if (url.startsWith('/api/needs-you')) {
         reads.push(url);
+        if (readsFail) return json(503, { gateway: { code: 'kernel_unreachable' } });
         return json(200, { needs_you: list });
       }
       if (url === '/api/command') {
@@ -164,6 +167,29 @@ describe('the needs-you tab', () => {
     expect(
       await screen.findByText('That item no longer needs you: it was answered or resolved.'),
     ).toBeVisible();
+  });
+
+  it('opening an item over an out-of-date list reads again before saying it has gone', async () => {
+    // The list held from before the notification, without the new item.
+    useNeedsYou.setState({ view: viewOf([storageItem()], 'c1.1.0') });
+    list = viewOf([approvalItem(), storageItem()]);
+    const before = reads.length;
+    await open(`/needs-you?item=${encodeURIComponent('approval_waiting:1:g1.1')}`, []);
+    expect(screen.queryByText(/no longer needs you/)).toBeNull();
+    const row = await screen.findByRole('listitem', { current: true });
+    expect(row).toHaveAttribute('id', 'approval_waiting:1:g1.1');
+    expect(reads.length).toBeGreaterThan(before);
+    expect(screen.queryByText(/no longer needs you/)).toBeNull();
+  });
+
+  it('while the list cannot be read, an item not in it is not called gone', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    useNeedsYou.setState({ view: viewOf([storageItem()], 'c1.1.0') });
+    readsFail = true;
+    await open(`/needs-you?item=${encodeURIComponent('approval_waiting:1:g1.1')}`, []);
+    expect(await screen.findByText(/Couldn’t check the gateway/)).toBeVisible();
+    expect(screen.getByText('Checking that item…')).toBeVisible();
+    expect(screen.queryByText(/no longer needs you/)).toBeNull();
   });
 
   it('the chat list shows the same count on its tab', async () => {

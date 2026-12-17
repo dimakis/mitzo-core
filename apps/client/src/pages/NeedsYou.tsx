@@ -201,7 +201,21 @@ export function NeedsYou() {
   // A notification opens `?item=ID` (slice 14).
   const [params] = useSearchParams();
   const opened = params.get('item');
-  const openedGone = opened !== null && view !== null && !items.some((i) => i.id === opened);
+  // The list held may be from before the notification (the app was in the
+  // background, or the stream is behind): opening an item reads the list
+  // again, and only that read, or a later one, can say the item has gone.
+  const refresh = useNeedsYou((s) => s.refresh);
+  const readSeq = useNeedsYou((s) => s.readSeq);
+  const [checkedFrom, setCheckedFrom] = useState<number | null>(null);
+  useEffect(() => {
+    if (opened === null) return;
+    setCheckedFrom(useNeedsYou.getState().nextReadSeq());
+    void refresh(useChat.getState().cursor);
+  }, [opened, refresh]);
+  const listed = opened !== null && items.some((i) => i.id === opened);
+  const checked = checkedFrom !== null && readSeq >= checkedFrom && !failure;
+  const openedGone = opened !== null && !listed && checked;
+  const openedChecking = opened !== null && !listed && !checked;
   // Times are as of this render; nothing ticks (FE-12).
   const now = Date.now();
   return (
@@ -231,6 +245,11 @@ export function NeedsYou() {
         {openedGone && (
           <p className="chat-status-message" role="status">
             That item no longer needs you: it was answered or resolved.
+          </p>
+        )}
+        {openedChecking && (
+          <p className="chat-status-message" role="status">
+            Checking that item…
           </p>
         )}
         {blocking.length > 0 && (
