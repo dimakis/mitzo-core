@@ -15,7 +15,7 @@ secret() {
   printf 'AK%s%s' 'IA' "$(LC_ALL=C tr -dc 'A-Z2-7' < /dev/urandom | head -c 16)"
 }
 
-g() { git -C "$repo" -c user.name=test -c user.email=secret-scan-test-c commit.gpgsign=false "$@"; }
+g() { git -C "$repo" -c user.name=test -c user.email=secret-scan-test -c commit.gpgsign=false "$@"; }
 
 commit() { # FILE TEXT
   printf '%s\n' "$2" > "$repo/$1"
