@@ -1,0 +1,41 @@
+# The phone shell: a thin native app around the web client the gateway
+# serves, for notifications (docs/app.md section 4.10, decision 3). Generate
+# the Xcode project with XcodeGen: `xcodegen generate` in this directory.
+# The owner's settings (team, bundle ID, gateway URL) are in Local.xcconfig,
+# made from Local.xcconfig.example and never committed.
+name: MitzoCore
+options:
+  bundleIdPrefix: dev.mitzo
+  deploymentTarget:
+    iOS: "17.0"
+configFiles:
+  Debug: Local.xcconfig
+  Release: Local.xcconfig
+targets:
+  MitzoCore:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: Mitzo Core
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UIBackgroundModes: [remote-notification]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        MitzoGatewayURL: $(MITZO_GATEWAY_URL)
+    entitlements:
+      path: Sources/MitzoCore.entitlements
+      properties:
+        aps-environment: $(MITZO_APS_ENVIRONMENT)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(MITZO_BUNDLE_ID)
+        DEVELOPMENT_TEAM: $(MITZO_TEAM_ID)
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: NO

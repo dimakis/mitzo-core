@@ -1,0 +1,5 @@
+Local.xcconfig
+MitzoCore.xcodeproj/
+Sources/Info.plist
+Sources/MitzoCore.entitlements
+DerivedData/

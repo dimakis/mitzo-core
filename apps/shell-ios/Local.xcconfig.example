@@ -1,0 +1,17 @@
+// The owner's settings for the phone shell. Copy to Local.xcconfig (which is
+// not committed) and fill in. In an xcconfig, `//` starts a comment, so the
+// URL's slashes are written `/$()/`.
+
+// Your Apple developer team ID (ten characters, Membership details).
+MITZO_TEAM_ID = TEAM123456
+
+// The App ID you registered for the shell, with Push Notifications on. The
+// same value is the gateway's push.apns.topic.
+MITZO_BUNDLE_ID = dev.mitzo.core
+
+// The gateway: https://<mac>.<tailnet>.ts.net:8643 (docs/install.md).
+MITZO_GATEWAY_URL = https:/$()/mac.example-tailnet.ts.net:8643
+
+// `development` for a build installed from Xcode; the gateway's
+// push.apns.environment must match.
+MITZO_APS_ENVIRONMENT = development
