@@ -172,10 +172,13 @@ fn a_topic_is_a_bundle_id() {
     assert!(!is_topic(""));
 }
 
+/// What the transport answers: a status and a body, or a failure to reach.
+type Answer = Result<(u16, Vec<u8>), String>;
+
 /// A transport that answers from a list and records what it was sent.
 #[derive(Default)]
 struct Fake {
-    answers: Mutex<VecDeque<Result<(u16, Vec<u8>), String>>>,
+    answers: Mutex<VecDeque<Answer>>,
     seen: Mutex<Vec<(String, Request)>>,
     sent: Option<tokio::sync::mpsc::UnboundedSender<Request>>,
 }
