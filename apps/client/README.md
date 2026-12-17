@@ -5,17 +5,36 @@ TypeScript, Zustand), ported into this repository on a new data layer over the
 gateway (`apps/gateway`). The gateway serves the built client from its own
 origin (`client_dir` in its configuration).
 
-This step brings the app shell and the sign-in screen. The chat screens are
-ported in steps I4 and I5. The Work tab is slice 3 (below).
+It has the app shell, the sign-in screen, and the chat screens on a phone:
+the chat list, and a chat (its transcript, writing and steering, Stop, and
+approvals). And the Work tab (slice 3, below).
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `src/data/` | The data layer. No components. `gateway.ts` (plain requests), `events.ts` (the kernel's events by cursor), `refusals.ts` (display text), `store.ts` (sign-in state) |
+| `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's commands, `describe.ts` gives the words for states and reasons |
 | `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
-| `src/components/`, `src/pages/` | Screens. They read the store and call its actions; they never call the gateway themselves |
-| `src/styles/` | `tokens.css` (the design system, unchanged) and `base.css` (only the rules the ported screens use) |
+| `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
+| `src/styles/` | `tokens.css` (the design system, unchanged), `base.css` (the shell and sign-in), and one sheet per chat screen plus `chat-shared.css`, each loaded with its screen, and `work.css` with the Work screens |
+
+## How the chats are read
+
+The controller opens one event stream from `start` while the device is
+signed in, and folds every event into the chats. A stream that closes is
+opened again after the last cursor it folded, so nothing is missed or folded
+twice. The session view has the members of the kernel's `session_view`
+(`sessions.list`), so the list can read that instead once the gateway
+serves it.
+
+Commands carry the owner and generation from `/api/me` and the identifiers
+from the events. A command whose answer was lost is sent again unchanged,
+with the same ID, only when the owner asks ("Send again").
+
+Not here yet: the gateway's outbox and holds (messages waiting behind a
+pending steer, Stop's hold, "Stop everything"), opening a new chat, changing
+the mode, paging a long chat backwards, and a desktop shell.
 
 ## Rules for porting a screen
 
