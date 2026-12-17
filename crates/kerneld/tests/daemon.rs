@@ -72,6 +72,7 @@ fn config_with(interrupt_stops_tools: bool) -> Config {
         native_deadline_ms: 600_000,
         cancel_deadline_ms: 600_000,
         approval_expiry_ms: 600_000,
+        approval_expiry_by_tool: Default::default(),
         max_in_flight: 8,
         max_pending_approvals: 4,
         max_steers_per_turn: 3,
