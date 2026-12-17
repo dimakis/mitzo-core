@@ -32,6 +32,8 @@ export function createNeedsYouStore(deps: NeedsYouDeps = {}) {
     let inflight = false;
     /** The newest cursor asked for while a read was out. */
     let pending: string | null = null;
+    /** Moves on when following stops: a read from before then is not applied. */
+    let generation = 0;
 
     async function read(after: string) {
       if (inflight) {
@@ -39,8 +41,10 @@ export function createNeedsYouStore(deps: NeedsYouDeps = {}) {
         return;
       }
       inflight = true;
+      const mine = generation;
       try {
         const r = await gateway.needsYou(after);
+        if (mine !== generation) return;
         if (r.ok) {
           set({ view: r.value, failure: null });
         } else {
@@ -76,12 +80,21 @@ export function createNeedsYouStore(deps: NeedsYouDeps = {}) {
         const offChat = useChat.subscribe((s, prev) => {
           if (s.cursor !== prev.cursor) void get().refresh(s.cursor);
         });
+        // A new kernel status reads again; signing out clears it, and reads nothing.
         const offKernel = useSession.subscribe((s, prev) => {
-          if (s.kernel !== prev.kernel) void get().refresh(useChat.getState().cursor);
+          if (s.kernel !== prev.kernel && s.kernel !== null) {
+            void get().refresh(useChat.getState().cursor);
+          }
         });
         return () => {
           offChat();
           offKernel();
+          // Stopped (signed out, or the screens unmounted): nothing read
+          // before now is applied, nothing queued is read, and the list is
+          // not shown to whoever signs in next until it is read again.
+          generation += 1;
+          pending = null;
+          set({ view: null, failure: null });
         };
       },
     };

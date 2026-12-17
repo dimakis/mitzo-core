@@ -100,6 +100,41 @@ describe('the needs-you store', () => {
     expect(useSession.getState().auth.state).toBe('signed_out');
   });
 
+  it('a new kernel status reads again; signing out (no status) does not', async () => {
+    const { store, asked } = setup(async () => ({ ok: true, value: viewOf([]) }));
+    useChat.setState({ cursor: 'c1.2.0' });
+    const stop = store.getState().follow();
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    useSession.setState({ kernel: { state: 'unreachable', code: 'kernel_unreachable' } });
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+    expect(asked[1]).toBe('c1.2.0');
+    useSession.setState({ kernel: null });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(asked).toHaveLength(2);
+    stop();
+  });
+
+  it('once stopped, a read already out is not applied, a queued one is not made, and the list is cleared', async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const { store, asked } = setup(async (after) => {
+      if (after === 'c1.2.0') await gate;
+      return { ok: true, value: viewOf([approvalItem()], after) };
+    });
+    await store.getState().refresh('c1.1.0');
+    expect(store.getState().view?.items).toHaveLength(1);
+    useChat.setState({ cursor: 'c1.2.0' });
+    const stop = store.getState().follow();
+    // c1.2.0 is out; c1.3.0 queues behind it.
+    useChat.setState({ cursor: 'c1.3.0' });
+    stop();
+    expect(store.getState().view).toBeNull();
+    release();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.getState().view).toBeNull();
+    expect(asked).toEqual(['c1.1.0', 'c1.2.0']);
+  });
+
   it('the count is the length of the list', () => {
     expect(needsYouCount({ view: null })).toBe(0);
     expect(needsYouCount({ view: viewOf([approvalItem(), storageItem()]) })).toBe(2);
