@@ -1,0 +1,371 @@
+//! The current-state reads and one session's events, through the gateway: a
+//! signed-in device reads every session's state, or one session's, with the
+//! cursor it is as of, and then follows one session's events from that
+//! cursor. The answers and refusals are the kernel's own; a request with no
+//! login reaches nothing.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use mitzo_client_events::Cursor;
+use mitzo_client_transport::state::{
+    AccountStateName, AccountView, CapabilitiesView, InstallationView, ManifestView, PendingView,
+    SessionStateName, SessionView, StateAnswer,
+};
+use mitzo_client_transport::wire::{Mode as WireMode, ReadRefusalCode};
+
+use super::*;
+
+/// Session 1 is open and session 2 closed. Session 3 is one the kernel
+/// forbids and session 4 one it cannot read; any other is unknown. Only the
+/// owner reads anything.
+pub(super) fn answer(
+    caller: &CallerName,
+    request: StateRequest,
+) -> Result<StateResult, ReadRefusal> {
+    if *caller != CallerName::Owner {
+        return Err(ReadRefusal::bare(ReadRefusalCode::Forbidden));
+    }
+    let answer = match request {
+        StateRequest::Sessions { live_only } => StateAnswer::Sessions(
+            [
+                view(1, SessionStateName::Open),
+                view(2, SessionStateName::Closed),
+            ]
+            .into_iter()
+            .filter(|v| !live_only || v.state == SessionStateName::Open)
+            .collect(),
+        ),
+        StateRequest::Session(SessionId(1)) => {
+            StateAnswer::Session(view(1, SessionStateName::Open))
+        }
+        StateRequest::Session(SessionId(2)) => {
+            StateAnswer::Session(view(2, SessionStateName::Closed))
+        }
+        StateRequest::Session(SessionId(3)) => {
+            return Err(ReadRefusal::bare(ReadRefusalCode::Forbidden));
+        }
+        StateRequest::Session(SessionId(4)) => {
+            return Err(ReadRefusal::bare(ReadRefusalCode::ReadFailed));
+        }
+        StateRequest::Session(_) => return Err(ReadRefusal::bare(ReadRefusalCode::UnknownSession)),
+        StateRequest::Installation => StateAnswer::Installation(InstallationView {
+            generation: 1,
+            epoch: 3,
+            self_test_passed: true,
+            daily_cap: Some(500),
+            day_count: 12,
+            reserve_free: 1 << 30,
+            grants_all: vec![],
+        }),
+        StateRequest::Accounts => StateAnswer::Accounts(vec![AccountView {
+            label: "work".into(),
+            kind: "claude-oauth".into(),
+            state: AccountStateName::Usable,
+            reason: None,
+            expiry: None,
+            renews: false,
+        }]),
+        StateRequest::Manifests => StateAnswer::Manifests(vec![ManifestView {
+            harness: "claude-code".into(),
+            capabilities: CapabilitiesView {
+                interrupt_stops_tools: true,
+                steering: true,
+                resume_across_accounts: false,
+            },
+            accounts: BTreeMap::from([(
+                "claude-oauth".into(),
+                BTreeSet::from(["opus".to_owned()]),
+            )]),
+        }]),
+    };
+    Ok(StateResult {
+        cursor: Cursor::Start,
+        answer,
+    })
+}
+
+fn view(n: u64, state: SessionStateName) -> SessionView {
+    SessionView {
+        session: SessionId(n),
+        state,
+        unavailable_reason: None,
+        session_revision: 2,
+        instance: 1,
+        turn: None,
+        steer_pending: false,
+        policy_revision: 1,
+        mode: WireMode::Agent,
+        budget: 100,
+        spent: 0,
+        powers: vec![],
+        pending: PendingView::default(),
+        outcome_unknown: false,
+        awaiting_approval: false,
+    }
+}
+
+fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
+    let mut r = Request::get(path);
+    if let Some(c) = cookie {
+        r = r.header(header::COOKIE, c);
+    }
+    r.body(Body::empty()).unwrap()
+}
+
+/// The fake kernel's answer to `request`, as the gateway must pass it on.
+fn expected(request: StateRequest) -> Value {
+    answer(&CallerName::Owner, request)
+        .unwrap()
+        .to_value()
+        .unwrap()
+}
+
+impl Rig {
+    async fn events_for(
+        &self,
+        cookie: &str,
+        after: &str,
+        session: &str,
+        last: Option<&str>,
+    ) -> Stream {
+        let mut req = Request::get(format!("/api/events?after={after}&session={session}"))
+            .header(header::COOKIE, cookie);
+        if let Some(l) = last {
+            req = req.header("last-event-id", l);
+        }
+        let r = router(self.app.clone())
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        Stream {
+            status: r.status(),
+            body: r.into_body(),
+            buf: String::new(),
+        }
+    }
+
+    fn state_reads(&self) -> Vec<(CallerName, StateRequest)> {
+        self.service.state_reads.lock().unwrap().clone()
+    }
+}
+
+fn session_of(e: &Sse) -> String {
+    let v: Value = serde_json::from_str(&e.data).unwrap();
+    v["session"].as_str().unwrap().to_owned()
+}
+
+/// Each read goes to the kernel under the owner's role, and its answer,
+/// `{cursor, …}`, comes back unchanged as the result.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_current_state_reads_pass_through_unchanged() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    for (path, request) in [
+        ("/api/sessions", StateRequest::Sessions { live_only: false }),
+        (
+            "/api/sessions?live_only=false",
+            StateRequest::Sessions { live_only: false },
+        ),
+        (
+            "/api/sessions?live_only=true",
+            StateRequest::Sessions { live_only: true },
+        ),
+        ("/api/sessions/1", StateRequest::Session(SessionId(1))),
+        ("/api/sessions/2", StateRequest::Session(SessionId(2))),
+        ("/api/installation", StateRequest::Installation),
+        ("/api/accounts", StateRequest::Accounts),
+        ("/api/manifests", StateRequest::Manifests),
+    ] {
+        let (s, headers, b) = rig.call(get(path, Some(&cookie))).await;
+        assert_eq!(s, StatusCode::OK, "{path}: {b}");
+        assert_eq!(b, json!({ "result": expected(request.clone()) }), "{path}");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store", "{path}");
+        let last = rig.state_reads().pop().unwrap();
+        assert_eq!(last, (CallerName::Owner, request), "{path}");
+    }
+    // `live_only` leaves out the closed session.
+    let (_, _, b) = rig
+        .call(get("/api/sessions?live_only=true", Some(&cookie)))
+        .await;
+    let ids: Vec<_> = b["result"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["session"].clone())
+        .collect();
+    assert_eq!(ids, [json!("1")]);
+    assert_eq!(b["result"]["cursor"], "start");
+}
+
+/// The kernel's refusal keeps its own shape, with a status for its code; a
+/// request the gateway cannot form is its own refusal and reaches nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_read_is_the_kernels_refusal() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    for (path, status, code) in [
+        ("/api/sessions/9", StatusCode::NOT_FOUND, "unknown_session"),
+        ("/api/sessions/3", StatusCode::FORBIDDEN, "forbidden"),
+        (
+            "/api/sessions/4",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "read_failed",
+        ),
+    ] {
+        let (s, _, b) = rig.call(get(path, Some(&cookie))).await;
+        assert_eq!(
+            (s, &b),
+            (status, &json!({"refused": {"code": code}})),
+            "{path}"
+        );
+    }
+    let asked = rig.state_reads().len();
+    for path in [
+        "/api/sessions/x",
+        "/api/sessions/01",
+        "/api/sessions?live_only=maybe",
+        "/api/sessions?live=true",
+    ] {
+        let (s, _, b) = rig.call(get(path, Some(&cookie))).await;
+        assert_eq!(
+            (s, gateway_code(&b)),
+            (StatusCode::BAD_REQUEST, "bad_request"),
+            "{path}"
+        );
+    }
+    assert_eq!(rig.state_reads().len(), asked, "nothing reached the kernel");
+}
+
+/// With no login, or a bad query and no login, nothing is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_login_reads_no_state() {
+    let rig = Rig::new();
+    for path in [
+        "/api/sessions",
+        "/api/sessions?live_only=maybe",
+        "/api/sessions/1",
+        "/api/sessions/x",
+        "/api/installation",
+        "/api/accounts",
+        "/api/manifests",
+    ] {
+        let (s, _, b) = rig.call(get(path, None)).await;
+        assert_eq!(
+            (s, gateway_code(&b)),
+            (StatusCode::UNAUTHORIZED, "not_signed_in"),
+            "{path}"
+        );
+    }
+    assert!(rig.state_reads().is_empty());
+}
+
+/// A kernel that cannot be reached is the gateway's refusal, as for a command.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreachable_kernel_reads_no_state() {
+    let app = bare_app(None);
+    let issued = app.logins.sign_in("phone", 1).await.unwrap();
+    let cookie = format!("{}={}", crate::http::COOKIE, issued.token);
+    let r = router(app)
+        .oneshot(get("/api/sessions", Some(&cookie)))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let b: Value =
+        serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(gateway_code(&b), "kernel_unreachable");
+}
+
+/// `session=ID` relays only that session's events, from the log and live,
+/// and a reconnect from its last cursor passes over the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_sessions_events_arrive_alone() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    rig.open_session("1");
+    rig.open_session("2");
+    let mut stream = rig.events_for(&cookie, "start", "1", None).await;
+    assert_eq!(stream.status, StatusCode::OK);
+    let a = stream.next_kernel().await;
+    let b = stream.next_kernel().await;
+    assert_eq!(
+        [event_type(&a), event_type(&b)],
+        ["session.opening", "session.open"]
+    );
+    assert_eq!([session_of(&a), session_of(&b)], ["1", "1"]);
+    // Live: session 2's step is not sent; session 1's next one is.
+    rig.open_session("2");
+    rig.open_session("1");
+    let c = stream.next_kernel().await;
+    let d = stream.next_kernel().await;
+    assert_eq!([session_of(&c), session_of(&d)], ["1", "1"]);
+    let ones: Vec<_> = rig
+        .source
+        .all()
+        .iter()
+        .filter(|e| e.session.as_ref().map(|s| s.as_str()) == Some("1"))
+        .map(|e| Some(e.position.to_string()))
+        .collect();
+    assert_eq!(vec![a.id, b.id.clone(), c.id.clone(), d.id.clone()], ones);
+    // A reconnect from b gets c and d, and none of session 2's between.
+    drop(stream);
+    let mut again = rig.events_for(&cookie, "start", "1", b.id.as_deref()).await;
+    assert_eq!(again.next_kernel().await.id, c.id);
+    assert_eq!(again.next_kernel().await.id, d.id);
+}
+
+/// The kernel examines a bounded number of events per read, so a filtered
+/// page can be empty below the head. The catch-up reads on past it, rather
+/// than taking it for the head and missing what follows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_filtered_catch_up_reads_past_an_empty_page() {
+    let mut rig = Rig::with_config(
+        OWNER_SECRET,
+        HubConfig {
+            max_scan: 2,
+            ..HubConfig::default()
+        },
+    );
+    let cookie = rig.sign_in().await;
+    // With the gateway's live subscription stopped, only the stream's
+    // catch-up can deliver the events.
+    rig.pump.take().unwrap().stop();
+    rig.open_session("1");
+    for _ in 0..3 {
+        rig.open_session("2");
+    }
+    rig.open_session("1");
+    let mut stream = rig.events_for(&cookie, "start", "1", None).await;
+    let got: Vec<_> = [
+        stream.next_kernel().await,
+        stream.next_kernel().await,
+        stream.next_kernel().await,
+        stream.next_kernel().await,
+    ]
+    .iter()
+    .map(|e| (session_of(e), e.id.clone()))
+    .collect();
+    let ones: Vec<_> = rig
+        .source
+        .all()
+        .iter()
+        .filter(|e| e.session.as_ref().map(|s| s.as_str()) == Some("1"))
+        .map(|e| ("1".to_owned(), Some(e.position.to_string())))
+        .collect();
+    assert_eq!(got, ones);
+}
+
+/// A session the kernel does not know is its refusal, ending the stream; a
+/// session ID that does not parse is the gateway's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_filter_on_an_unknown_session_is_refused() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    rig.open_session("1");
+    let mut stream = rig.events_for(&cookie, "start", "9", None).await;
+    let end = stream.end().await;
+    assert_eq!(end.event, "refused");
+    let r: Value = serde_json::from_str(&end.data).unwrap();
+    assert_eq!(r["code"], "unknown_session", "{r}");
+    let stream = rig.events_for(&cookie, "start", "x", None).await;
+    assert_eq!(stream.status, StatusCode::BAD_REQUEST);
+}

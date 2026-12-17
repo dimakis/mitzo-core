@@ -8,13 +8,27 @@
 //! | `GET /api/me` | This device's login and the kernel connection's status |
 //! | `POST /api/command` | A command envelope, forwarded unchanged; the kernel's answer |
 //! | `GET /api/events?after=CURSOR` | The kernel's events after `CURSOR` (`start`, `head` or a cursor), as server-sent events |
+//! | `GET /api/events?after=CURSOR&session=ID` | The same, for session `ID`'s events only |
+//! | `GET /api/sessions` | `sessions.list`: every session's current state and its cursor; `?live_only=true` leaves out closed and abandoned ones |
+//! | `GET /api/sessions/ID` | `session.state`: session `ID`'s current state and its cursor |
+//! | `GET /api/installation` | `installation.state` |
+//! | `GET /api/accounts` | `accounts.list` |
+//! | `GET /api/manifests` | `manifests.list` |
 //!
 //! Every request but sign-in needs a live login. Answers:
 //!
-//! - `200 {"result": …}`: the kernel's command result, in its own shape.
+//! - `200 {"result": …}`: the kernel's command result, or its current-state
+//!   read's result (`{cursor, …}`), in its own shape.
 //! - `409 {"refused": …}`: the kernel's command refusal, in its own shape.
+//! - `{"refused": …}`: the kernel's refusal of a current-state read, in its
+//!   own shape, with 400 (`invalid`), 403 (`forbidden`), 404
+//!   (`unknown_session`), 503 (`read_failed`), or otherwise 409.
 //! - `{"gateway": {"code": …}}`: the gateway's own refusal (see
 //!   [`GatewayCode`]), with 400, 401, 403, 429 or 503.
+//!
+//! A current-state read's `cursor` is where a device starts its event stream
+//! to miss nothing since the answer: `GET /api/events?after=CURSOR`, with
+//! `&session=ID` for one session.
 //!
 //! The event stream sends `kernel` events (`id` is the event's cursor, `data`
 //! the kernel's event), `status` events (the gateway's connection to the
@@ -30,14 +44,23 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use mitzo_client_events::{After, Cursor, Position};
-use mitzo_client_transport::wire::{CommandParams, ReadParams};
-use serde::Deserialize;
+use mitzo_client_events::{
+    After, Cursor, Filter, LoggedEvent, Position, SessionId as EventSessionId,
+};
+use mitzo_client_transport::ids::SessionId;
+use mitzo_client_transport::state::{
+    AccountsListResult, InstallationStateResult, ManifestsListResult, NoParams, SessionStateParams,
+    SessionStateResult, SessionsListParams, SessionsListResult, method,
+};
+use mitzo_client_transport::wire::{CommandParams, ReadParams, ReadRefusal, ReadRefusalCode};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -132,6 +155,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me", get(me))
         .route("/api/command", post(command))
         .route("/api/events", get(events))
+        .route("/api/sessions", get(sessions_list))
+        .route("/api/sessions/{session}", get(session_state))
+        .route("/api/installation", get(installation_state))
+        .route("/api/accounts", get(accounts_list))
+        .route("/api/manifests", get(manifests_list))
         .fallback(client_file)
         .layer(axum::middleware::map_response(with_security_headers))
         .with_state(app)
@@ -431,6 +459,8 @@ async fn command(
 #[derive(Deserialize)]
 struct EventsQuery {
     after: Option<String>,
+    /// Only this session's events.
+    session: Option<String>,
 }
 
 fn parse_after(s: &str) -> Option<After> {
@@ -457,8 +487,16 @@ async fn events(
     let Some(after) = resume.or(q.after.as_deref()).and_then(parse_after) else {
         return refusal(GatewayCode::BadRequest);
     };
+    let filter = match q.session.as_deref().map(EventSessionId::new) {
+        None => None,
+        Some(Ok(session)) => Some(Filter {
+            session: Some(session),
+            groups: None,
+        }),
+        Some(Err(_)) => return refusal(GatewayCode::BadRequest),
+    };
     let (tx, rx) = mpsc::channel(64);
-    tokio::spawn(relay(app, login, after, tx));
+    tokio::spawn(relay(app, login, after, filter, tx));
     let mut r = Sse::new(ReceiverStream::new(rx))
         .keep_alive(KeepAlive::default())
         .into_response();
@@ -482,10 +520,16 @@ fn is_after(after: &After, p: Position) -> bool {
     }
 }
 
-/// One device's stream: from its cursor through the log, then live. It ends
-/// when the device goes, its login ends, or the kernel refuses its read; and
-/// it changes nothing at the kernel when it ends.
-async fn relay(app: Arc<App>, login: Login, mut after: After, tx: Tx) {
+/// Whether `e` passes the device's filter.
+fn wanted(filter: Option<&Filter>, e: &LoggedEvent) -> bool {
+    filter.is_none_or(|f| f.matches(e))
+}
+
+/// One device's stream: from its cursor through the log, then live, with
+/// only the events `filter` passes when it has one. It ends when the device
+/// goes, its login ends, or the kernel refuses its read; and it changes
+/// nothing at the kernel when it ends.
+async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Filter>, tx: Tx) {
     let mut live = app.kernel.live();
     let mut status = app.kernel.status();
     let status_event = |s: &crate::kernel::Status| {
@@ -510,23 +554,28 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, tx: Tx) {
         loop {
             let params = ReadParams {
                 after,
-                filter: None,
+                filter: filter.clone(),
                 limit: Some(READ_PAGE),
             };
             let kernel = app.kernel.clone();
             let read = tokio::task::spawn_blocking(move || kernel.read(&params)).await;
             match &read {
                 Ok(Ok(page)) => {
-                    let done = page.next == page.head || page.events.is_empty();
                     for e in &page.events {
                         if !send(&tx, kernel_event(e)).await {
                             return;
                         }
                     }
-                    after = match &page.next {
+                    let next = match &page.next {
                         Cursor::Start => After::Start,
                         Cursor::At(p) => After::Cursor(*p),
                     };
+                    // A filtered page can be empty below the head: the
+                    // kernel examines a bounded number of events per read
+                    // and moves `next` past them. Only a page that reaches
+                    // the head, or moves nowhere, ends the catch-up.
+                    let done = page.next == page.head || (page.events.is_empty() && next == after);
+                    after = next;
                     if done {
                         break;
                     }
@@ -592,8 +641,12 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, tx: Tx) {
                 }
                 msg = live.recv() => match msg {
                     Ok(Live::Events(events)) => {
+                        // The one subscription carries every event; the
+                        // filter is this device's. The cursor moves only
+                        // past events sent: a read from it after a
+                        // resubscription passes over the others again.
                         for e in events.iter() {
-                            if is_after(&after, e.position) {
+                            if is_after(&after, e.position) && wanted(filter.as_ref(), e) {
                                 if !send(&tx, kernel_event(e)).await {
                                     return;
                                 }
@@ -625,7 +678,7 @@ async fn login_ended(app: &App, id: i64) -> Option<GatewayCode> {
     }
 }
 
-fn kernel_event(e: &mitzo_client_events::LoggedEvent) -> SseEvent {
+fn kernel_event(e: &LoggedEvent) -> SseEvent {
     SseEvent::default()
         .event("kernel")
         .id(e.position.to_string())
@@ -639,4 +692,109 @@ fn expiry_instant(expires_at_ms: i64) -> tokio::time::Instant {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     let left = u64::try_from(expires_at_ms.saturating_sub(now_ms)).unwrap_or(0);
     tokio::time::Instant::now() + Duration::from_millis(left)
+}
+
+/// The HTTP status of a current-state read's refusal.
+fn read_refusal_status(code: ReadRefusalCode) -> StatusCode {
+    match code {
+        ReadRefusalCode::Invalid => StatusCode::BAD_REQUEST,
+        ReadRefusalCode::Forbidden => StatusCode::FORBIDDEN,
+        ReadRefusalCode::UnknownSession => StatusCode::NOT_FOUND,
+        ReadRefusalCode::ReadFailed => StatusCode::SERVICE_UNAVAILABLE,
+        // Not refusals a current-state read makes; passed on as a refusal
+        // of the request as it stands.
+        ReadRefusalCode::CursorAhead | ReadRefusalCode::HistoryRotated | ReadRefusalCode::Limit => {
+            StatusCode::CONFLICT
+        }
+    }
+}
+
+/// One current-state read for a device already signed in, made under the
+/// owner's role. `T` is the method's result type: an answer that does not
+/// decode as it is the kernel's protocol fault, and is not passed on.
+async fn state_read<T, P>(app: Arc<App>, method: &'static str, params: P) -> Response
+where
+    T: DeserializeOwned + Serialize + Send + 'static,
+    P: Serialize + Send + 'static,
+{
+    let kernel = app.kernel.clone();
+    let answer = match tokio::task::spawn_blocking(move || kernel.state::<T>(method, &params)).await
+    {
+        Ok(a) => a,
+        Err(e) => {
+            app.report("state_read", "read_task_failed", e.to_string());
+            return refusal(GatewayCode::KernelUnreachable);
+        }
+    };
+    match answer {
+        Ok(result) => json_response(StatusCode::OK, json!({ "result": result })),
+        Err(ReadError::Refused(r)) => refused_read(&r),
+        Err(ReadError::Gateway(code)) => refusal(code),
+    }
+}
+
+fn refused_read(r: &ReadRefusal) -> Response {
+    json_response(read_refusal_status(r.code), json!({ "refused": r }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionsQuery {
+    /// Leave out closed and abandoned sessions.
+    live_only: Option<bool>,
+}
+
+async fn sessions_list(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    q: Result<Query<SessionsQuery>, QueryRejection>,
+) -> Response {
+    // The login first: a request with none learns nothing, not even that
+    // its query is wrong.
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Ok(Query(q)) = q else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let params = SessionsListParams {
+        live_only: q.live_only.unwrap_or(false),
+    };
+    state_read::<SessionsListResult, _>(app, method::SESSIONS_LIST, params).await
+}
+
+async fn session_state(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(session): Path<String>,
+) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Ok(session) = session.parse::<SessionId>() else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let params = SessionStateParams { session };
+    state_read::<SessionStateResult, _>(app, method::SESSION_STATE, params).await
+}
+
+async fn installation_state(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    state_read::<InstallationStateResult, _>(app, method::INSTALLATION_STATE, NoParams {}).await
+}
+
+async fn accounts_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    state_read::<AccountsListResult, _>(app, method::ACCOUNTS_LIST, NoParams {}).await
+}
+
+async fn manifests_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    state_read::<ManifestsListResult, _>(app, method::MANIFESTS_LIST, NoParams {}).await
 }
