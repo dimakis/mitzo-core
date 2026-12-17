@@ -5,8 +5,8 @@
 //! mitzo-gateway passphrase
 //! ```
 //!
-//! `serve` reads `FILE` (see the `config` module), applies the login table's
-//! migration, connects to the kernel daemon's socket as the owner, and
+//! `serve` reads `FILE` (see the `config` module), applies the gateway's
+//! migrations, starts the deliverer of the owner's waiting messages, connects to the kernel daemon's socket as the owner, and
 //! serves devices. Stopping it, or a device's going away, changes nothing at
 //! the kernel.
 //!
@@ -19,9 +19,11 @@ use std::sync::Arc;
 
 use mitzo_gateway::client_files::ClientFiles;
 use mitzo_gateway::config::{self, Config};
+use mitzo_gateway::deliver;
 use mitzo_gateway::http::{App, router};
 use mitzo_gateway::kernel::Kernel;
 use mitzo_gateway::logins::{Logins, PgLogins};
+use mitzo_gateway::outbox::{HoldFile, Outbox, PgOutbox};
 use mitzo_gateway::passphrase::PassphraseHash;
 use mitzo_gateway::service_feed;
 use mitzo_gateway::stderr_diagnostics;
@@ -100,6 +102,15 @@ async fn serve(cfg: Config) -> Result<(), String> {
     // and only when there is a feed: an unread receiver would hold the last
     // live batches, content included, for as long as the gateway runs.
     let live = cfg.service_feed.is_some().then(|| kernel.live());
+    // The owner's waiting messages and stops' holds, subscribed to the live
+    // feed before the pump starts.
+    let deliverer = deliver::spawn(
+        Outbox::Postgres(PgOutbox::new(cfg.database.clone(), diag.clone())),
+        kernel.clone(),
+        HoldFile::new(cfg.state_dir.as_deref()),
+        diag.clone(),
+        std::time::Duration::from_secs(2),
+    );
     let pump = kernel
         .start_subscription()
         .map_err(|e| format!("start the subscription: {e}"))?;
@@ -125,6 +136,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
     if let Some(dir) = &cfg.client_dir {
         app.client = Some(ClientFiles::load(dir)?);
     }
+    app.deliverer = Some(deliverer);
     let app = Arc::new(app);
     let service = router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
     let handle = axum_server::Handle::new();

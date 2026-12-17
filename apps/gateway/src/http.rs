@@ -14,6 +14,12 @@
 //! | `GET /api/installation` | `installation.state` |
 //! | `GET /api/accounts` | `accounts.list` |
 //! | `GET /api/manifests` | `manifests.list` |
+//! | `POST /api/messages` `{id, session, text}` | The owner's message, sent as a turn or a steer when the session can take it ([`crate::deliver`]); the same `id` again changes nothing |
+//! | `GET /api/messages?session=ID` | The messages not finished, and the holds |
+//! | `POST /api/messages/ID/take-back` | Takes back a message not yet handed over |
+//! | `POST /api/messages/ID/send` | Sends a message kept back by a stop, or refused |
+//! | `POST /api/stop` `{id, session, commands}` | One recorded stop: the hold, then its cancel or restart, forwarded as made |
+//! | `POST /api/holds/ID/lift` | Lifts session `ID`'s hold |
 //!
 //! Every request but sign-in needs a live login. Answers:
 //!
@@ -24,7 +30,9 @@
 //!   own shape, with 400 (`invalid`), 403 (`forbidden`), 404
 //!   (`unknown_session`), 503 (`read_failed`), or otherwise 409.
 //! - `{"gateway": {"code": …}}`: the gateway's own refusal (see
-//!   [`GatewayCode`]), with 400, 401, 403, 429 or 503.
+//!   [`GatewayCode`]), with 400, 401, 403, 404, 409, 429 or 503.
+//! - `200 {"message": …}`, `{"hold": …}` or `{"messages": […], "holds":
+//!   […]}`: the gateway's record of the owner's messages and holds.
 //!
 //! A current-state read's `cursor` is where a device starts its event stream
 //! to miss nothing since the answer: `GET /api/events?after=CURSOR`, with
@@ -32,7 +40,10 @@
 //!
 //! The event stream sends `kernel` events (`id` is the event's cursor, `data`
 //! the kernel's event), `status` events (the gateway's connection to the
-//! kernel), and ends after a `refused` event (the kernel's read refusal) or a
+//! kernel), `outbox` events (`{"message": …}` or `{"hold": {session,
+//! hold}}`: a change to the owner's messages or holds, with no `id`; a
+//! device lists them on connecting and keeps each message's highest `rev`),
+//! and ends after a `refused` event (the kernel's read refusal) or a
 //! `login` event (this device's login ended). A reconnecting browser sends
 //! `Last-Event-ID`, which takes the place of `after`.
 
@@ -66,8 +77,10 @@ use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::client_files::{ClientFiles, security_headers};
+use crate::deliver::{Deliverer, Update};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
 use crate::logins::{Check, DEVICE_MAX, Login, Logins};
+use crate::outbox::decimal;
 use crate::passphrase::PassphraseHash;
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -97,6 +110,9 @@ pub struct App {
     pub diag: DiagnosticSink,
     /// The built client, when the gateway serves it.
     pub client: Option<ClientFiles>,
+    /// The owner's waiting messages and his stops' holds. Without it the
+    /// message and stop routes answer `store_unavailable`.
+    pub deliverer: Option<Deliverer>,
     throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
@@ -133,6 +149,7 @@ impl App {
             recheck: Duration::from_secs(30),
             diag,
             client: None,
+            deliverer: None,
             throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
@@ -160,6 +177,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/installation", get(installation_state))
         .route("/api/accounts", get(accounts_list))
         .route("/api/manifests", get(manifests_list))
+        .route("/api/messages", get(messages_list).post(message_post))
+        .route("/api/messages/{id}/take-back", post(message_take_back))
+        .route("/api/messages/{id}/send", post(message_send))
+        .route("/api/stop", post(stop))
+        .route("/api/holds/{session}/lift", post(hold_lift))
         .fallback(client_file)
         .layer(axum::middleware::map_response(with_security_headers))
         .with_state(app)
@@ -186,6 +208,8 @@ fn status_for(code: GatewayCode) -> StatusCode {
         GatewayCode::BadRequest => StatusCode::BAD_REQUEST,
         GatewayCode::ForbiddenOrigin => StatusCode::FORBIDDEN,
         GatewayCode::SignInThrottled => StatusCode::TOO_MANY_REQUESTS,
+        GatewayCode::UnknownMessage => StatusCode::NOT_FOUND,
+        GatewayCode::IdReused | GatewayCode::NotWaiting => StatusCode::CONFLICT,
         GatewayCode::StoreUnavailable
         | GatewayCode::KernelUnreachable
         | GatewayCode::KernelCredentialRefused
@@ -456,6 +480,165 @@ async fn command(
     }
 }
 
+/// The deliverer, for a device already checked: same origin for a write,
+/// and a live login.
+async fn deliverer(
+    app: &App,
+    uri: &Uri,
+    headers: &HeaderMap,
+    write: bool,
+) -> Result<Deliverer, Response> {
+    if write {
+        same_origin(headers, uri)?;
+    }
+    signed_in(app, headers).await?;
+    app.deliverer
+        .clone()
+        .ok_or_else(|| refusal(GatewayCode::StoreUnavailable))
+}
+
+fn answered<T: Serialize>(key: &str, out: Result<T, GatewayCode>) -> Response {
+    match out {
+        Ok(v) => {
+            let mut body = serde_json::Map::new();
+            body.insert(key.to_owned(), json!(v));
+            json_response(StatusCode::OK, serde_json::Value::Object(body))
+        }
+        Err(code) => refusal(code),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PostMessage {
+    id: String,
+    session: String,
+    text: String,
+}
+
+/// `POST /api/messages`: the owner's message for a session, under the
+/// device's ID for it.
+async fn message_post(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let d = match deliverer(&app, &uri, &headers, true).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let Some(req) = json_body::<PostMessage>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let Some(session) = decimal::parse(&req.session) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    answered("message", d.post(req.id, session, req.text).await)
+}
+
+/// `POST /api/messages/ID/take-back`.
+async fn message_take_back(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    match deliverer(&app, &uri, &headers, true).await {
+        Ok(d) => answered("message", d.take_back(id).await),
+        Err(r) => r,
+    }
+}
+
+/// `POST /api/messages/ID/send`: send a message kept back or refused.
+async fn message_send(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    match deliverer(&app, &uri, &headers, true).await {
+        Ok(d) => answered("message", d.send(id).await),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessagesQuery {
+    session: Option<String>,
+}
+
+/// `GET /api/messages?session=ID`: the messages that are not finished, and
+/// the holds.
+async fn messages_list(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    q: Result<Query<MessagesQuery>, QueryRejection>,
+) -> Response {
+    let d = match deliverer(&app, &uri, &headers, false).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let Ok(Query(q)) = q else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let session = match q.session.as_deref().map(decimal::parse) {
+        None => None,
+        Some(Some(s)) => Some(s),
+        Some(None) => return refusal(GatewayCode::BadRequest),
+    };
+    match d.list(session).await {
+        Ok(l) => json_response(StatusCode::OK, json!(l)),
+        Err(code) => refusal(code),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopRequest {
+    id: String,
+    session: String,
+    commands: Vec<CommandParams>,
+}
+
+/// `POST /api/stop`: one recorded stop: the hold, then the device's cancel
+/// or restart, forwarded as made.
+async fn stop(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let d = match deliverer(&app, &uri, &headers, true).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let Some(req) = json_body::<StopRequest>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let Some(session) = decimal::parse(&req.session) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    answered("hold", d.stop(req.id, session, req.commands).await)
+}
+
+/// `POST /api/holds/ID/lift`.
+async fn hold_lift(
+    State(app): State<Arc<App>>,
+    Path(session): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let d = match deliverer(&app, &uri, &headers, true).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let Some(session) = decimal::parse(&session) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    match d.lift(session).await {
+        Ok(()) => json_response(StatusCode::OK, json!({})),
+        Err(code) => refusal(code),
+    }
+}
+
 #[derive(Deserialize)]
 struct EventsQuery {
     after: Option<String>,
@@ -532,6 +715,7 @@ fn wanted(filter: Option<&Filter>, e: &LoggedEvent) -> bool {
 async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Filter>, tx: Tx) {
     let mut live = app.kernel.live();
     let mut status = app.kernel.status();
+    let mut outbox = app.deliverer.as_ref().map(Deliverer::updates);
     let status_event = |s: &crate::kernel::Status| {
         SseEvent::default()
             .event("status")
@@ -611,6 +795,11 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                         }
                         _ = live.recv() => {}
                         _ = status.changed() => {}
+                        u = outbox_recv(&mut outbox) => {
+                            if !relay_update(&tx, filter.as_ref(), &mut outbox, u).await {
+                                return;
+                            }
+                        }
                     }
                     continue;
                 }
@@ -639,6 +828,11 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                         return;
                     }
                 }
+                u = outbox_recv(&mut outbox) => {
+                    if !relay_update(&tx, filter.as_ref(), &mut outbox, u).await {
+                        return;
+                    }
+                }
                 msg = live.recv() => match msg {
                     Ok(Live::Events(events)) => {
                         // The one subscription carries every event; the
@@ -660,6 +854,50 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
             }
+        }
+    }
+}
+
+/// The next change to the owner's messages or holds; never, without a
+/// deliverer.
+async fn outbox_recv(
+    rx: &mut Option<broadcast::Receiver<Update>>,
+) -> Result<Update, broadcast::error::RecvError> {
+    match rx {
+        Some(r) => r.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Sends one change as an `outbox` event, if it passes the device's
+/// filter. `false`: end the stream. A stream that fell behind the changes
+/// ends, so the device reconnects and lists the messages again
+/// (`GET /api/messages`) rather than miss one.
+async fn relay_update(
+    tx: &Tx,
+    filter: Option<&Filter>,
+    rx: &mut Option<broadcast::Receiver<Update>>,
+    u: Result<Update, broadcast::error::RecvError>,
+) -> bool {
+    match u {
+        Ok(u) => {
+            let session = match &u {
+                Update::Message(m) => m.session,
+                Update::Hold { session, .. } => *session,
+            };
+            let wanted = filter
+                .and_then(|f| f.session.as_ref())
+                .is_none_or(|s| s.as_str() == session.to_string());
+            if !wanted {
+                return true;
+            }
+            let data = serde_json::to_string(&u).unwrap_or_default();
+            send(tx, SseEvent::default().event("outbox").data(data)).await
+        }
+        Err(broadcast::error::RecvError::Lagged(_)) => false,
+        Err(broadcast::error::RecvError::Closed) => {
+            *rx = None;
+            true
         }
     }
 }

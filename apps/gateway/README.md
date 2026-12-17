@@ -8,16 +8,30 @@ crate: nothing under `crates/` may depend on it (`tests/dependency_direction.rs`
 
 ## What it keeps
 
-One PostgreSQL table, `gateway.device_logins` (`migrations/0001_device_logins.sql`):
-a device's name, the SHA-256 of its login token and the login's expiry.
-Sessions, turns, operations, approvals and content live only in the kernel's
-log; the gateway copies none of it.
+Three PostgreSQL tables, all owned (application spec, section 3.5):
+
+- `gateway.device_logins` (`migrations/0001_device_logins.sql`): a device's
+  name, the SHA-256 of its login token and the login's expiry.
+- `gateway.owner_messages` (`migrations/0002_owner_messages.sql`): the
+  owner's messages waiting to be sent, under the device's ID for each, with
+  the command last made for it. A finished one is kept for a week, so a late
+  resend from a device's outbox is answered and not sent twice.
+- `gateway.session_holds` (the same migration): the hold each stop placed on
+  a session, and what each of its commands was answered.
+
+And one small file, `holds.json` in `state_dir`: a stop's hold that the
+database could not take, until it can. Sessions, turns, operations,
+approvals and content live only in the kernel's log; the gateway copies
+none of it.
 
 ## What it never does
 
-- Compose a command. A command is made on the device (its command ID and the
-  revision it expects) and forwarded as made; a lost answer is retried by the
-  device with the same ID, and the kernel returns the original receipt.
+- Compose a command of its own. A command is made on the device (its command
+  ID and the revision it expects) and forwarded as made; a lost answer is
+  retried by the device with the same ID, and the kernel returns the original
+  receipt. The one exception is an owner's message (`POST /api/messages`):
+  the gateway holds its text until the session can take it and chooses only
+  whether it goes as a turn or a steer (the `deliver` module).
 - Change a session when a device disconnects, or when a login expires or is
   signed out. That only ends the device's own requests and event stream.
 - Acknowledge, snapshot or resynchronise events. A device catches up from its
@@ -31,7 +45,10 @@ See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`
 reads: `GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
 `GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
 `cursor` is where to start the event stream to miss nothing since it.
-Answers are the kernel's own shapes (`{"result": …}`, `{"refused": …}`) or the
+The owner's messages and stops: `POST /api/messages`, `GET /api/messages`,
+`POST /api/messages/ID/take-back`, `POST /api/messages/ID/send`,
+`POST /api/stop` and `POST /api/holds/ID/lift`; their changes arrive on the
+event stream as `outbox` events. Answers are the kernel's own shapes (`{"result": …}`, `{"refused": …}`) or the
 gateway's closed list of codes (`{"gateway": {"code": …}}`).
 
 ## Setting it up
@@ -39,7 +56,7 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
 1. **Database.** Once, as a PostgreSQL administrator:
    `psql -v ON_ERROR_STOP=1 -d mitzo -f migrations/provision.sql` (one role,
    `mitzo_gateway`, and one schema it owns, `gateway`). The gateway applies its
-   migration itself at start-up.
+   migrations itself at start-up.
 2. **Kernel credential.** At the machine:
    `mitzo-kerneld credential add owner --data-dir DIR`, and put the printed
    secret in a file only its owner can read (`chmod 600`). This is the
@@ -49,7 +66,9 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
 4. **Configuration.** `gateway.json`, described in the `config` module.
    `tls` is required unless `listen` is a loopback address. `client_dir`
    names the built client (`apps/client/dist`), which the gateway serves from
-   its own origin with a strict content security policy.
+   its own origin with a strict content security policy. `state_dir` names
+   a directory only the gateway's user can open (`chmod 700`), where a
+   stop's hold is kept while the database is down.
 5. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
    daemon. Restarting it stops no turn; devices reconnect from their cursors.
 

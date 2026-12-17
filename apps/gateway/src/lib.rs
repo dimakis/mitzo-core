@@ -1,11 +1,10 @@
 //! The Mitzo application's gateway (step I3 of the first v1 integration
 //! slice; application spec sections 3.1 to 3.3, 3.5 and 3.8).
 //!
-//! It does three things, and nothing else:
+//! It does four things, and nothing else:
 //!
 //! - **Sign-in.** One owner; each device gets a login that expires. A request
-//!   without a live login is refused. The logins are the only thing the
-//!   gateway stores ([`logins`], one PostgreSQL table).
+//!   without a live login is refused ([`logins`], one PostgreSQL table).
 //! - **Commands pass through.** A command is made on the device, with its
 //!   command ID and the session revision it expects. The gateway forwards it
 //!   unchanged under the owner's role and returns the kernel's answer
@@ -14,19 +13,30 @@
 //! - **Events pass through.** One subscription to the kernel, relayed to
 //!   signed-in devices in the kernel's own shape, by cursor, over one event
 //!   stream ([`http`]). No acknowledgements, snapshots or periodic resync.
+//! - **The owner's messages wait their turn.** A device hands over a
+//!   message's text under its own ID; the gateway stores it and sends it,
+//!   unchanged, as a turn or a steer when the session can take it, one steer
+//!   at a time ([`deliver`], [`outbox`]). A stop records its hold before its
+//!   commands are forwarded, in the store or, while the database is down, in
+//!   a local file. These are the two delays the application's rule 5 allows;
+//!   choosing turn or steer is the only command the gateway makes, and only
+//!   from a message a signed-in device sent.
 //!
 //! # A login is not a grant
 //!
 //! Nothing here revokes, cancels or closes anything at the kernel when a
 //! device disconnects or a login expires or is signed out (kernel design
 //! note, sections 3.6 and 3.12). An expired login only ends that device's
-//! own requests and its own event stream. The gateway composes no command.
+//! own requests and its own event stream. The gateway composes no command
+//! but the turn or steer that carries an owner's message.
 
 pub mod client_files;
 pub mod config;
+pub mod deliver;
 pub mod http;
 pub mod kernel;
 pub mod logins;
+pub mod outbox;
 pub mod passphrase;
 pub mod service_feed;
 

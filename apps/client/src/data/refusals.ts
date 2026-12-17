@@ -94,6 +94,15 @@ export const GATEWAY_REFUSALS: Table = {
     'The connection dropped before the answer: it may or may not have happened.',
     'Send it again; it will not happen twice.',
   ),
+  id_reused: t(
+    'This ID was already used for a different message or stop.',
+    'Reload Mitzo and write it again.',
+  ),
+  unknown_message: t('The gateway has no such message.', 'Reload Mitzo.'),
+  not_waiting: t(
+    'That message has already been sent, so it cannot be taken back or sent again.',
+    'Write a new message if you need to.',
+  ),
 };
 
 const NETWORK: Table = {
