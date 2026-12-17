@@ -40,11 +40,11 @@ out)** are in section 8.2 today, and decision 1 asks to move them.
 
 | # | Must be true | Status | Owner |
 |---|---|---|---|
-| 1.1 | `mitzo-kerneld`, `mitzo-gateway` and PostgreSQL run on the Mac from release builds, kept up by launchd, with the gateway serving the client | Daemon (#69), gateway (#71) and client serving merged. The install script and launchd definitions are in open #100, written for the memory-maintenance shadow run only. An installation for chats: **none** | Shadow-run installer for #100; chats' installation: **none** |
+| 1.1 | `mitzo-kerneld`, `mitzo-gateway` and PostgreSQL run on the Mac from release builds, kept up by launchd, with the gateway serving the client | Daemon (#69), gateway (#71) and client serving merged. The install script and launchd definitions are in open #100, written for the memory-maintenance shadow run only. An installation for chats: in flight | Shadow-run installer for #100; chats' installation: the MVP 1 install and phone-route worker |
 | 1.2 | `kerneld.json` can name the services the installation uses | open #98 | Shadow-run installer |
 | 1.3 | The end-to-end smoke runs the real binaries together on every pull request (Linux) | open #85 | PR shepherd; owner's bypass merge (`.github/`) |
 | 1.4 | The smoke opens a real contained session on macOS, survives a daemon restart and closes it with no process left | open #96 (contains #85) | PR shepherd; **owner's step**: one `scripts/smoke.sh` run from a Mac terminal |
-| 1.5 | The phone reaches the gateway, over the route today's app uses, with authenticated transport | Not designed (parity row 50) | **none** (decision 3) |
+| 1.5 | The phone reaches the gateway, over the route today's app uses, with authenticated transport | Not designed (parity row 50); in flight | The MVP 1 install and phone-route worker (decision 3) |
 | 1.6 | Devices can be listed and removed, and a login renewed, from a signed-in device | Device logins merged (#71). The gateway's routes are sign-in, sign-out, `me`, command and events (`apps/gateway/src/http.rs`): no route lists or removes a device | **none** |
 
 ### 2.2 A real model, on the owner's personal Claude account
@@ -58,7 +58,7 @@ network but the model relay, and it is marked a prototype.
 |---|---|---|---|
 | 2.1 | The admission suites run in CI on macOS for the pinned Claude Code (2.1.322) | open #76 | PR shepherd; owner's bypass merge (`.github/`) |
 | 2.2 | The suites are code-owner protected (decision D11, option A) | open #52 | Backlog shepherd; owner's bypass merge |
-| 2.3 | Suite 6's last row, a planting that survives a restart (`6.self-planted.restart`), is on `main` | open #54: needs a real port onto `main`, after #52 | The #54 port worker |
+| 2.3 | Suite 6's last row, a planting that survives a restart (`6.self-planted.restart`), is on `main` | open #104 (draft), a port of #54 onto `main` that supersedes it; ready after #52 | The #54 port worker |
 | 2.4 | **Suite 5 covers compaction.** The kernel note's suite 5 row requires a session long enough to compact, with the compaction carried as content and the session not stopped. `crates/admission/src/suite5.rs` has one check, `5.full-session`, a short turn that does not compact. The Claude Code codec treats `compact_boundary` as an unknown subtype (`crates/claude-protocol/src/output.rs`), and the adapter carries unknown system messages as a notice. Whether a session survives compaction today is not known | Not covered: needs a new row in suite 5, and a captured compaction crossing adapter, kernel and client | **none** |
 | 2.5 | One full run passes suites 1, 2 and 4 to 8 for that harness under the profile, with 2.3 and 2.4 in it. Run 49342628694 passed 48 of 48 for suites 4 to 6 on #48's branch, before #49 and #54. Suite 2's Claude Code profile test is marked ignored in CI (`crates/relay/tests/claude_code_capture.rs`), so its content is not covered | Partly | **none** to run and record it against the deployed manifest's digest |
 | 2.6 | The manifest is marked a prototype, and a session under it has no proxy port and no network profile | No field or check found on `main` that marks a manifest a prototype. The network port is not started by the binary yet (#47), which holds today by absence, not by a check | **none** |
@@ -87,7 +87,7 @@ network but the model relay, and it is marked a prototype.
 |---|---|---|---|
 | 4.1 | Needs you from the kernel's rows (slice 7) | in flight | Needs-you worker |
 | 4.2 | Approval cards that last and stay listed, with "Ask again" (slice 8) | in flight. How long they last is line 2.7 | Needs-you worker |
-| 4.3 | A notification on the phone for each item, withdrawn when answered, carrying no content (slice 14) | in flight for the logic. The push channel needs the phone shell (1.5) | Needs-you worker; the push channel: **none** |
+| 4.3 | A notification on the phone for each item, withdrawn when answered, carrying no content (slice 14) | in flight for the logic. The push channel needs the phone shell (1.5) | Needs-you worker; the push channel: the MVP 1 install and phone-route worker |
 
 ### 2.5 Work
 
@@ -105,8 +105,7 @@ network but the model relay, and it is marked a prototype.
 
 ### 2.7 What MVP 1 lacks, in one list
 
-Nobody owns: the chats' installation (1.1); the phone route and push (1.5,
-4.3); device management (1.6); compaction in suite 5 and the adapter (2.4);
+Nobody owns: device management (1.6); compaction in suite 5 and the adapter (2.4);
 running and recording the prototype's admission (2.5); the prototype mark
 (2.6); the approval expiry against the hold (2.7); mode change, close,
 paging and the recovery controls in the client (3.6 to 3.9); the Work tab's
