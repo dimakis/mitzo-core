@@ -204,6 +204,10 @@
   color: var(--color-warning);
 }
 
+.chat-command-meta--error {
+  color: var(--color-danger);
+}
+
 .chat-command-meta button {
   min-height: var(--control-height);
   padding: 0 var(--space-2);

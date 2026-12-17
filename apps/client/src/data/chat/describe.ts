@@ -185,6 +185,8 @@ export function runningTool(s: ChatSession): string | undefined {
 /** A transcript line for a session event. */
 export function noticeText(type: string, detail?: string): string {
   switch (type) {
+    case 'session.opening':
+      return 'Starting the agent again.';
     case 'session.stopping':
       return `Stopping: ${pick(STOP_CAUSES, detail, 'a cause')}.`;
     case 'session.quiesced':

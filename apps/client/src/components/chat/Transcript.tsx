@@ -3,7 +3,7 @@
 // identity, so a new event renders only its own row (FE-05).
 
 import { memo, useId, useLayoutEffect, useRef, useState } from 'react';
-import { useChat } from '../../data/chat/store';
+import { actionKey, useChat } from '../../data/chat/store';
 import {
   noticeText,
   opStatusText,
@@ -13,6 +13,7 @@ import {
   turnEndText,
 } from '../../data/chat/describe';
 import type { TranscriptItem } from '../../data/chat/model';
+import { ActionOutcome } from './ActionOutcome';
 import { Icon } from './Icon';
 import { Markdown } from './Markdown';
 
@@ -84,24 +85,34 @@ function InputRow({ item }: { item: Item<'input'> }) {
 }
 
 function SteerRow({ session, item }: { session: string; item: Item<'steer'> }) {
-  const send = useChat((s) => s.send);
-  const ownerDecides = steerNeedsOwner(item.status) && item.origin === 'owner' && item.text;
+  const key = actionKey.steer(session, item.steer);
+  const resendSteer = useChat((s) => s.resendSteer);
+  const resent = useChat((s) => s.resentSteers[key] === true);
+  const sending = useChat((s) => s.actions[key]?.state === 'sending');
+  const ownerDecides =
+    steerNeedsOwner(item.status) && item.origin === 'owner' && item.text !== undefined;
   return (
     <UserBubble text={item.text} origin={item.origin} at={item.at}>
       <div
         className="chat-command-meta"
         role="status"
-        data-tone={steerNeedsOwner(item.status) ? 'warning' : undefined}
+        data-tone={ownerDecides && !resent ? 'warning' : undefined}
       >
         <span>
           Steer: {steerSentence(item.status, item.cause)}
+          {resent && ' Sent again as a new message.'}
         </span>
-        {ownerDecides && (
-          <button type="button" onClick={() => void send(session, item.text!)}>
+        {ownerDecides && !resent && (
+          <button
+            type="button"
+            disabled={sending}
+            onClick={() => void resendSteer(session, item.steer)}
+          >
             Send again
           </button>
         )}
       </div>
+      {ownerDecides && <ActionOutcome actionKey={key} className="chat-command-meta" />}
     </UserBubble>
   );
 }

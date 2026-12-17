@@ -74,7 +74,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   FakeSource.opened = [];
-  useChat.setState({ ...EMPTY_CHATS, stream: { state: 'idle' }, actions: {} });
+  useChat.setState({ ...EMPTY_CHATS, stream: { state: 'idle' }, actions: {}, resentSteers: {} });
   useSession.setState({ auth: { state: 'checking' }, kernel: null });
   window.history.pushState({}, '', '/');
 });
@@ -238,6 +238,10 @@ describe('a chat', () => {
     expect(commands).toEqual([]);
     await userEvent.click(screen.getByRole('button', { name: 'Send again' }));
     expect(commands[0].command).toMatchObject({ method: 'turn.submit', prompt: 'more' });
+    // Sent once: the row no longer offers it.
+    expect(screen.getByText(/Sent again as a new message\./)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+    expect(commands).toHaveLength(1);
   });
 
   it('stops the running turn, and says when it has stopped', async () => {

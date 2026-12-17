@@ -11,7 +11,7 @@ import { create } from 'zustand';
 import { openEventStream, type EventSourceFactory, type KernelEvent } from '../events';
 import { createGateway, type Gateway, type Refusal } from '../gateway';
 import { useSession } from '../store';
-import { applyEvent, EMPTY_CHATS, wouldSteer, type Chats } from './model';
+import { applyEvents, EMPTY_CHATS, wouldSteer, type Chats } from './model';
 
 /** The stream as the screens show it. */
 export type StreamState =
@@ -51,11 +51,14 @@ export const actionKey = {
   compose: (session: string) => `compose:${session}`,
   cancel: (session: string) => `cancel:${session}`,
   op: (session: string, op: string) => `op:${session}:${op}`,
+  steer: (session: string, steer: string) => `steer:${session}:${steer}`,
 };
 
 export interface ChatState extends Chats {
   stream: StreamState;
   actions: Record<string, Action>;
+  /** The steers (by `actionKey.steer`) the owner has sent again, which offer it no more. */
+  resentSteers: Record<string, true>;
   /** Follows the kernel's events from the current cursor. Returns a function that stops. */
   follow(): () => void;
   /**
@@ -63,6 +66,11 @@ export interface ChatState extends Chats {
    * it is pending, otherwise a new turn. `true` once the kernel admitted it.
    */
   send(session: string, text: string): Promise<boolean>;
+  /**
+   * Sends the text of a steer the kernel did not deliver again, as a new
+   * message, once: the owner decides (docs/app.md section 4.5).
+   */
+  resendSteer(session: string, steer: string): Promise<boolean>;
   /** Sends an uncertain action's envelope again, with the same command ID. */
   retry(key: string): Promise<boolean>;
   /** Cancels the session's current turn. */
@@ -123,22 +131,25 @@ export function createChatStore(deps: ChatDeps = {}) {
       if (queue.length === 0) return;
       const events = queue;
       queue = [];
-      let chats: Chats = { sessions: get().sessions, cursor: get().cursor };
-      for (const e of events) {
-        // The gateway sends only events after the cursor; one that is not is
-        // a duplicate, and folding it twice would show it twice.
-        if (!isAfter(e.cursor, chats.cursor)) {
-          console.warn('[mitzo] event not after the cursor', {
-            stage: 'event_stream',
-            code: 'duplicate_event',
-            cursor: e.cursor,
-            after: chats.cursor,
-          });
-          continue;
+      // The gateway sends only events after the cursor; one that is not is a
+      // duplicate, and folding it twice would show it twice.
+      let last = get().cursor;
+      const fresh = events.filter((e) => {
+        if (isAfter(e.cursor, last)) {
+          last = e.cursor;
+          return true;
         }
-        chats = applyEvent(chats, e);
-      }
-      set(chats);
+        console.warn('[mitzo] event not after the cursor', {
+          stage: 'event_stream',
+          code: 'duplicate_event',
+          cursor: e.cursor,
+          after: last,
+        });
+        return false;
+      });
+      if (fresh.length === 0) return;
+      const chats: Chats = { sessions: get().sessions, cursor: get().cursor };
+      set(applyEvents(chats, fresh));
     };
     const enqueue = (e: KernelEvent) => {
       queue.push(e);
@@ -158,6 +169,9 @@ export function createChatStore(deps: ChatDeps = {}) {
 
     /** Sends one envelope and records its outcome under `key`. */
     async function dispatch(key: string, envelope: CommandEnvelope): Promise<boolean> {
+      // One command at a time per action: a second tap while the first is
+      // out sends nothing.
+      if (get().actions[key]?.state === 'sending') return false;
       setAction(key, { state: 'sending', envelope });
       const r = await gateway.command(envelope);
       if (r.ok) {
@@ -225,12 +239,44 @@ export function createChatStore(deps: ChatDeps = {}) {
       return dispatch(key, made.envelope);
     }
 
+    /**
+     * Sends the owner's message under `key`: a steer when a turn is running
+     * and no steer of it is pending, otherwise a new turn.
+     */
+    async function sendMessage(key: string, session: string, text: string): Promise<boolean> {
+      const prior = get().actions[key];
+      // The same text again after a lost answer goes with the same ID.
+      if (prior?.state === 'uncertain') {
+        const c = prior.envelope.command;
+        if ((c.method === 'turn.steer' ? c.text : c.prompt) === text) {
+          return dispatch(key, prior.envelope);
+        }
+      }
+      const s = get().sessions[session];
+      if (!s) {
+        setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
+        return false;
+      }
+      const v = s.view;
+      if (wouldSteer(v) && v.turn) {
+        return run(key, {
+          method: 'turn.steer',
+          session,
+          turn: v.turn.turn,
+          instance: v.instance,
+          text,
+        });
+      }
+      return run(key, { method: 'turn.submit', session, expect: v.session_revision, prompt: text });
+    }
+
     let stopFollowing: (() => void) | null = null;
 
     return {
       ...EMPTY_CHATS,
       stream: { state: 'idle' },
       actions: {},
+      resentSteers: {},
 
       follow() {
         stopFollowing?.();
@@ -295,31 +341,19 @@ export function createChatStore(deps: ChatDeps = {}) {
       },
 
       async send(session, text) {
-        const key = actionKey.compose(session);
-        const prior = get().actions[key];
-        // The same text again after a lost answer goes with the same ID.
-        if (prior?.state === 'uncertain') {
-          const c = prior.envelope.command;
-          if ((c.method === 'turn.steer' ? c.text : c.prompt) === text) {
-            return dispatch(key, prior.envelope);
-          }
-        }
+        return sendMessage(actionKey.compose(session), session, text);
+      },
+
+      async resendSteer(session, steer) {
+        const key = actionKey.steer(session, steer);
+        if (get().resentSteers[key]) return false;
         const s = get().sessions[session];
-        if (!s) {
-          setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
-          return false;
-        }
-        const v = s.view;
-        if (wouldSteer(v) && v.turn) {
-          return run(key, {
-            method: 'turn.steer',
-            session,
-            turn: v.turn.turn,
-            instance: v.instance,
-            text,
-          });
-        }
-        return run(key, { method: 'turn.submit', session, expect: v.session_revision, prompt: text });
+        const i = s?.steerRows[steer];
+        const row = i === undefined ? undefined : s?.items[i];
+        if (row?.kind !== 'steer' || row.text === undefined) return false;
+        const ok = await sendMessage(key, session, row.text);
+        if (ok) set((st) => ({ resentSteers: { ...st.resentSteers, [key]: true } }));
+        return ok;
       },
 
       async retry(key) {

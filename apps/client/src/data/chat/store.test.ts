@@ -316,6 +316,43 @@ describe("the owner's commands", () => {
     ]);
   });
 
+  it('a second tap while a command is out sends nothing', async () => {
+    let answer: (r: Result<unknown>) => void = () => {};
+    const s = script();
+    const { store, sent } = withEvents(
+      [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })],
+      () => new Promise((r) => (answer = r)),
+    );
+    const first = store.getState().send('1', 'hello');
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    answer(admitted);
+    expect(await first).toBe(true);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('a steer that was not delivered is sent again once, as a new message, when the owner asks', async () => {
+    const s = script();
+    const { store, sent } = withEvents([
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+      s.ev('turn.steer', {
+        steer: STEER_1,
+        turn: TURN_1,
+        origin: 'owner',
+        content_digest: 'x',
+        content: { text: 'more' },
+      }),
+      s.ev('steer.discarded', { steer: STEER_1, turn: TURN_1, cause: 'stopped' }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }),
+    ]);
+    expect(sent).toEqual([]);
+    expect(await store.getState().resendSteer('1', STEER_1)).toBe(true);
+    expect(await store.getState().resendSteer('1', STEER_1)).toBe(false);
+    expect(sent).toMatchObject([{ command: { method: 'turn.submit', prompt: 'more' } }]);
+    expect(store.getState().resentSteers).toEqual({ [`steer:1:${STEER_1}`]: true });
+  });
+
   it('an approval no longer waiting is not answered', async () => {
     const { store, sent } = withEvents(waitingSession());
     expect(await store.getState().approve('1', 'g1.99')).toBe(false);

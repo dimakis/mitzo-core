@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { applyEvent, chatName, EMPTY_CHATS, pendingApprovals, wouldSteer, type Chats } from './model';
+import {
+  applyEvent,
+  applyEvents,
+  chatName,
+  EMPTY_CHATS,
+  pendingApprovals,
+  wouldSteer,
+  type Chats,
+} from './model';
 import {
   asEvent,
   assistant,
@@ -18,6 +26,73 @@ const fold = (events: Wire[], from: Chats = EMPTY_CHATS) =>
   events.reduce((c, w) => applyEvent(c, asEvent(w)), from);
 
 describe('the chat fold', () => {
+  it('a relaunch (a new instance of the same session) keeps the chat, its name and transcript', () => {
+    const s = script();
+    const before = fold([
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'First words')),
+      s.ev('turn.content', assistant(TURN_1, 'reply')),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'completed' }),
+      s.ev('session.stopping', { cause: 'restart' }),
+      s.ev('session.quiesced', { reboot: false }),
+    ]);
+    // Writing to the stopped chat: the turn waits and the kernel launches again.
+    const after = fold(
+      [
+        s.ev('turn.waiting', prompt(TURN_2, 'Second words')),
+        s.ev('session.opening', { ...opening('auto'), instance: 2, start_kind: 'resume' }),
+      ],
+      before,
+    );
+    const session = after.sessions['1'];
+    expect(chatName(session)).toBe('First words');
+    expect(session.lastOwnerInputAt).toBeGreaterThan(before.sessions['1'].lastOwnerInputAt);
+    expect(session.items.slice(0, before.sessions['1'].items.length)).toEqual(
+      before.sessions['1'].items,
+    );
+    expect(session.items.slice(-2)).toMatchObject([
+      { kind: 'input', turn: TURN_2, text: 'Second words', started: false },
+      { kind: 'notice', type: 'session.opening' },
+    ]);
+    expect(session.view).toMatchObject({
+      state: 'opening',
+      instance: 2,
+      mode: 'auto',
+      turn: { turn: TURN_2, state: 'waiting' },
+    });
+    const opened = applyEvent(after, asEvent(s.ev('session.open', { instance: 2 })));
+    expect(opened.sessions['1'].view.state).toBe('open');
+  });
+
+  it('a relaunch keeps an approval still waiting', () => {
+    const s = script();
+    const session = fold([
+      ...waitingSession(s),
+      s.ev('session.opening', { ...opening(), instance: 2 }),
+    ]).sessions['1'];
+    expect(pendingApprovals(session)).toHaveLength(1);
+    expect(session.view.awaiting_approval).toBe(true);
+  });
+
+  it('folding a burst at once gives what folding it one by one gives, and changes no earlier state', () => {
+    const s = script();
+    const events = [
+      ...waitingSession(s),
+      s.ev('op.outcome_unknown', { op: 'g1.1', reason: 'kernel_restart', locality: 'local' }),
+      s.ev('turn.content', assistant(TURN_1, 'more')),
+    ];
+    const start = fold(events.slice(0, 2));
+    const snapshot = structuredClone(start);
+    const atOnce = applyEvents(start, events.slice(2).map(asEvent));
+    expect(atOnce).toEqual(fold(events.slice(2), start));
+    expect(start).toEqual(snapshot);
+    expect(atOnce.sessions['1'].view).toMatchObject({
+      awaiting_approval: false,
+      outcome_unknown: true,
+    });
+  });
+
   it("reads a session's view, name and transcript from its events", () => {
     const chats = fold(waitingSession());
     const s = chats.sessions['1'];

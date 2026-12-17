@@ -141,6 +141,9 @@ export interface ChatSession {
   steerRows: Record<string, number>;
   /** Index in `items` of each turn's input row. */
   inputRows: Record<string, number>;
+  /** How many operations are awaiting approval, and how many are outcome_unknown. */
+  opsAwaiting: number;
+  opsUnknown: number;
 }
 
 export interface Chats {
@@ -200,22 +203,28 @@ function newSession(id: string, data: Data, at: number, revision: number): ChatS
     opRows: {},
     steerRows: {},
     inputRows: {},
+    opsAwaiting: 0,
+    opsUnknown: 0,
   };
 }
 
 type RowMap = 'opRows' | 'steerRows' | 'inputRows';
 
-/** A copy of `s` that may be changed; its arrays and maps are copied on write. */
+/**
+ * A copy of a session that may be changed. Its array and maps are copied the
+ * first time they are written and then changed in place, so a draft that
+ * folds a burst of events copies each once (not once per event).
+ */
 class Draft {
   readonly s: ChatSession;
-  private itemsCopied = false;
+  private copied = new Set<'items' | RowMap>();
   constructor(prev: ChatSession) {
     this.s = { ...prev, view: { ...prev.view } };
   }
   private items(): TranscriptItem[] {
-    if (!this.itemsCopied) {
+    if (!this.copied.has('items')) {
       this.s.items = [...this.s.items];
-      this.itemsCopied = true;
+      this.copied.add('items');
     }
     return this.s.items;
   }
@@ -225,7 +234,11 @@ class Draft {
     if (index) this.index(index.map, index.id, items.length - 1);
   }
   index(map: RowMap, id: string, i: number) {
-    this.s[map] = { ...this.s[map], [id]: i };
+    if (!this.copied.has(map)) {
+      this.s[map] = { ...this.s[map] };
+      this.copied.add(map);
+    }
+    this.s[map][id] = i;
   }
   /** Replaces the row at `i` with `update(row)`, if there is one of `kind`. */
   update<K extends TranscriptItem['kind']>(
@@ -236,17 +249,21 @@ class Draft {
     if (i === undefined) return false;
     const row = this.s.items[i];
     if (!row || row.kind !== kind) return false;
-    this.items()[i] = update(row as Extract<TranscriptItem, { kind: K }>);
+    const next: TranscriptItem = update(row as Extract<TranscriptItem, { kind: K }>);
+    this.items()[i] = next;
+    if (row.kind === 'op' && next.kind === 'op') this.countOp(row.status, next.status);
     return true;
   }
-}
-
-/** Whether any operation of the session is in `status`. */
-function anyOp(s: ChatSession, status: OpStatus): boolean {
-  return Object.values(s.opRows).some((i) => {
-    const row = s.items[i];
-    return row?.kind === 'op' && row.status === status;
-  });
+  /** Keeps the counts of waiting and unknown operations, and the view's flags, as a row moves. */
+  private countOp(from: OpStatus, to: OpStatus) {
+    const s = this.s;
+    if (from === 'awaiting_approval') s.opsAwaiting -= 1;
+    if (from === 'outcome_unknown') s.opsUnknown -= 1;
+    if (to === 'awaiting_approval') s.opsAwaiting += 1;
+    if (to === 'outcome_unknown') s.opsUnknown += 1;
+    s.view.awaiting_approval = s.opsAwaiting > 0;
+    s.view.outcome_unknown = s.opsUnknown > 0;
+  }
 }
 
 const STEER_OUTCOMES: Record<string, SteerStatus> = {
@@ -407,7 +424,6 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
         status: 'awaiting_approval',
         approval: { id: approval, expiresAt: num(data.expires_at) ?? 0 },
       }));
-      v.awaiting_approval = true;
       return;
     }
   }
@@ -441,8 +457,6 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
         ...(reason ? { reason } : {}),
       };
     });
-    v.awaiting_approval = anyOp(s, 'awaiting_approval');
-    v.outcome_unknown = anyOp(s, 'outcome_unknown');
     return;
   }
   if (Object.hasOwn(SESSION_STATES, e.type)) {
@@ -467,28 +481,63 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
   // credential issues, clean-up) changes nothing the chat screens show.
 }
 
-/** The state after `e`. Returns `state` itself when nothing changed. */
-export function applyEvent(state: Chats, e: KernelEvent): Chats {
-  const id = e.session;
-  if (id === undefined) return { ...state, cursor: e.cursor };
-  const { data, at } = dataOf(e);
-  const prev = state.sessions[id];
-  let base: ChatSession;
-  if (e.type === 'session.opening') {
-    base = newSession(id, data, at, e.sessionRevision ?? 0);
-  } else if (prev) {
-    base = prev;
-  } else {
-    // An event for a session whose opening this client did not read (the log
-    // was rotated). Keep it, with what this event says.
-    base = newSession(id, {}, at, e.sessionRevision ?? 0);
-    base.view.state = 'open';
+/**
+ * A launch of an existing session: the kernel writes `session.opening` for
+ * every new instance (a restart, or writing to a stopped chat). The chat and
+ * its transcript stay; only the launch's fields change.
+ */
+function relaunch(d: Draft, e: KernelEvent, data: Data, at: number) {
+  const v = d.s.view;
+  v.state = 'opening';
+  v.instance = num(data.instance) ?? v.instance;
+  const mode = str(data.mode);
+  if (mode && MODES.has(mode)) v.mode = mode as Mode;
+  delete v.unavailable_reason;
+  d.push({ kind: 'notice', key: e.cursor, type: e.type, at });
+}
+
+/** The state after `events`, in order. Sessions no event touched keep their identity. */
+export function applyEvents(state: Chats, events: readonly KernelEvent[]): Chats {
+  if (events.length === 0) return state;
+  // One draft per session for the whole burst, so each session's rows are
+  // copied once however many of its events arrive together.
+  const drafts = new Map<string, Draft>();
+  let cursor = state.cursor;
+  for (const e of events) {
+    cursor = e.cursor;
+    const id = e.session;
+    if (id === undefined) continue;
+    const { data, at } = dataOf(e);
+    let d = drafts.get(id);
+    const prev = d?.s ?? state.sessions[id];
+    if (!prev) {
+      const fresh = newSession(id, data, at, e.sessionRevision ?? 0);
+      // An event for a session whose opening this client did not read (the
+      // log was rotated). Keep it, with what this event says.
+      if (e.type !== 'session.opening') fresh.view.state = 'open';
+      d = new Draft(fresh);
+      drafts.set(id, d);
+    } else if (!d) {
+      d = new Draft(prev);
+      drafts.set(id, d);
+    }
+    if (e.sessionRevision !== undefined) d.s.view.session_revision = e.sessionRevision;
+    d.s.lastAt = Math.max(d.s.lastAt, at);
+    if (e.type === 'session.opening') {
+      if (prev) relaunch(d, e, data, at);
+    } else {
+      applyToSession(d, e, data, at);
+    }
   }
-  const d = new Draft(base);
-  if (e.sessionRevision !== undefined) d.s.view.session_revision = e.sessionRevision;
-  d.s.lastAt = Math.max(d.s.lastAt, at);
-  if (e.type !== 'session.opening') applyToSession(d, e, data, at);
-  return { sessions: { ...state.sessions, [id]: d.s }, cursor: e.cursor };
+  if (drafts.size === 0) return { ...state, cursor };
+  const sessions = { ...state.sessions };
+  for (const [id, d] of drafts) sessions[id] = d.s;
+  return { sessions, cursor };
+}
+
+/** The state after `e`. */
+export function applyEvent(state: Chats, e: KernelEvent): Chats {
+  return applyEvents(state, [e]);
 }
 
 /** A chat's name: the first line of its first input, or its number (section 4.4). */
