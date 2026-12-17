@@ -38,6 +38,10 @@ pub trait Push: Send + Sync {
     /// Removes the notice with `key` from every device, where it is still
     /// shown, and sets the icon's count to `badge` if given. Returns at once.
     fn withdraw(&self, key: &str, badge: Option<u32>);
+    /// Sets the icon's count on every device, and nothing else: for a
+    /// change of the Needs-you count that no notice or withdrawal carries.
+    /// Content-free. Returns at once.
+    fn badge(&self, count: u32);
 }
 
 /// No push configured: every call is dropped.
@@ -47,6 +51,7 @@ pub struct NoPush;
 impl Push for NoPush {
     fn notify(&self, _notice: Notice) {}
     fn withdraw(&self, _key: &str, _badge: Option<u32>) {}
+    fn badge(&self, _count: u32) {}
 }
 
 /// One call to a [`RecordingPush`].
@@ -56,6 +61,8 @@ pub enum Recorded {
     Notify(Notice),
     /// [`Push::withdraw`]: the key and the badge.
     Withdraw(String, Option<u32>),
+    /// [`Push::badge`]: the count.
+    Badge(u32),
 }
 
 /// Records every call, in order, for tests.
@@ -98,6 +105,9 @@ impl Push for RecordingPush {
     fn withdraw(&self, key: &str, badge: Option<u32>) {
         self.record(Recorded::Withdraw(key.to_owned(), badge));
     }
+    fn badge(&self, count: u32) {
+        self.record(Recorded::Badge(count));
+    }
 }
 
 #[cfg(test)]
@@ -122,11 +132,13 @@ mod tests {
         let push: Arc<dyn Push> = rec.clone();
         push.notify(notice("a"));
         push.withdraw("a", Some(0));
+        push.badge(2);
         assert_eq!(
             rec.take(),
             [
                 Recorded::Notify(notice("a")),
-                Recorded::Withdraw("a".into(), Some(0))
+                Recorded::Withdraw("a".into(), Some(0)),
+                Recorded::Badge(2),
             ]
         );
         assert!(rec.calls().is_empty());
@@ -137,5 +149,6 @@ mod tests {
         let push: Arc<dyn Push> = Arc::new(NoPush);
         push.notify(notice("a"));
         push.withdraw("a", None);
+        push.badge(0);
     }
 }
