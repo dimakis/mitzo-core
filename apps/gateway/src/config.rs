@@ -28,6 +28,13 @@
 //!   `{"socket": "/abs/feed.sock", "services": [{"name": "maintenance",
 //!   "credential_file": "/path", "sessions": ["7"]}]}`. Each credential file
 //!   must be readable by its owner only.
+//! - `push` (optional) sends notifications to the phone shell through APNs
+//!   (see `apns`): `{"apns": {"key_file": "/abs/AuthKey.p8", "key_id":
+//!   "ABC123DEFG", "team_id": "TEAM123456", "topic": "dev.mitzo.core",
+//!   "environment": "development"}}`. The key file is the signing key the
+//!   owner downloads from Apple, readable by its owner only; `topic` is the
+//!   shell's bundle ID; `environment` is `development` for a shell installed
+//!   from Xcode and `production` for TestFlight or the App Store.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -36,6 +43,7 @@ use std::path::{Path, PathBuf};
 use mitzo_client_events::{Name, SessionId};
 use serde::Deserialize;
 
+use crate::apns::{ApnsConfig, Environment, ProviderKey, is_topic};
 use crate::passphrase::PassphraseHash;
 use crate::service_feed::{FeedConfig, FeedService};
 
@@ -67,6 +75,40 @@ struct FileConfig {
     client_dir: Option<PathBuf>,
     #[serde(default)]
     service_feed: Option<FileFeed>,
+    #[serde(default)]
+    push: Option<FilePush>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilePush {
+    apns: FileApns,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileApns {
+    key_file: PathBuf,
+    key_id: String,
+    team_id: String,
+    topic: String,
+    environment: Environment,
+}
+
+fn push(p: FilePush) -> Result<ApnsConfig, String> {
+    let a = p.apns;
+    if !is_topic(&a.topic) {
+        return Err(format!(
+            "push.apns.topic {:?} is not a bundle ID such as dev.mitzo.core",
+            a.topic
+        ));
+    }
+    let pem = read_secret(&a.key_file)?;
+    Ok(ApnsConfig {
+        key: ProviderKey::from_pem(&pem, &a.key_id, &a.team_id)?,
+        topic: a.topic,
+        environment: a.environment,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +174,8 @@ pub struct Config {
     pub client_dir: Option<PathBuf>,
     /// The service state feed, if any.
     pub service_feed: Option<FeedConfig>,
+    /// Push through APNs, if configured.
+    pub push: Option<ApnsConfig>,
 }
 
 /// Reads and checks `path`.
@@ -160,6 +204,7 @@ pub fn load(path: &Path) -> Result<Config, String> {
         login_hours: f.login_hours,
         client_dir: f.client_dir,
         service_feed: f.service_feed.map(feed).transpose()?,
+        push: f.push.map(push).transpose()?,
     })
 }
 
@@ -277,6 +322,77 @@ mod tests {
         for feed in cases {
             assert!(with_feed(p, feed.clone()).is_err(), "{feed}");
         }
+    }
+
+    fn with_push(dir: &Path, apns: serde_json::Value) -> Result<Config, String> {
+        let cred = write(dir, "cred", "secret\n", 0o600);
+        let hash = PassphraseHash::hash("correct horse battery").unwrap();
+        let v = serde_json::json!({
+            "listen": "127.0.0.1:8443",
+            "kernel_socket": dir.join("kernel.sock"),
+            "kernel_credential_file": cred,
+            "database": "host=localhost dbname=mitzo",
+            "passphrase_hash": hash.to_string(),
+            "login_hours": 24,
+            "push": {"apns": apns},
+        });
+        load(&write(dir, "gateway.json", &v.to_string(), 0o600))
+    }
+
+    /// A signing key in Apple's `.p8` form.
+    fn p8(dir: &Path, mode: u32) -> PathBuf {
+        use base64::Engine;
+        use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+        let der = EcdsaKeyPair::generate_pkcs8(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            &ring::rand::SystemRandom::new(),
+        )
+        .unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+        let pem = format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n");
+        write(dir, &format!("key-{mode:o}.p8"), &pem, mode)
+    }
+
+    #[test]
+    fn a_push_block_loads_and_a_bad_one_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let apns = |key: PathBuf, topic: &str, env: &str| {
+            serde_json::json!({
+                "key_file": key,
+                "key_id": "ABC123DEFG",
+                "team_id": "TEAM123456",
+                "topic": topic,
+                "environment": env,
+            })
+        };
+        let c = with_push(p, apns(p8(p, 0o600), "dev.mitzo.core", "development")).unwrap();
+        let push = c.push.expect("push");
+        assert_eq!(push.topic, "dev.mitzo.core");
+        assert_eq!(push.environment.host(), "api.sandbox.push.apple.com");
+        assert!(!format!("{push:?}").contains("PRIVATE"));
+        let readable =
+            with_push(p, apns(p8(p, 0o644), "dev.mitzo.core", "production")).unwrap_err();
+        assert!(readable.contains("chmod 600"), "{readable}");
+        assert!(with_push(p, apns(p8(p, 0o600), "mitzo", "production")).is_err());
+        assert!(with_push(p, apns(p8(p, 0o600), "dev.mitzo.core", "staging")).is_err());
+        assert!(
+            with_push(
+                p,
+                apns(
+                    write(p, "junk.p8", "junk", 0o600),
+                    "dev.mitzo.core",
+                    "production"
+                )
+            )
+            .is_err()
+        );
+        assert!(
+            config(p, "127.0.0.1:8443", false, 0o600)
+                .unwrap()
+                .push
+                .is_none()
+        );
     }
 
     #[test]

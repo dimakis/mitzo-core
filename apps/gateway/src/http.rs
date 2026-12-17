@@ -8,6 +8,8 @@
 //! | `GET /api/me` | This device's login and the kernel connection's status |
 //! | `POST /api/command` | A command envelope, forwarded unchanged; the kernel's answer |
 //! | `GET /api/events?after=CURSOR` | The kernel's events after `CURSOR` (`start`, `head` or a cursor), as server-sent events |
+//! | `POST /api/push/device` `{token}` | This device's APNs token: notifications go to it until it signs out |
+//! | `DELETE /api/push/device` | Ends this device's push. Its login is unchanged. |
 //!
 //! Every request but sign-in needs a live login. Answers:
 //!
@@ -44,7 +46,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::client_files::{ClientFiles, security_headers};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
-use crate::logins::{Check, DEVICE_MAX, Login, Logins};
+use crate::logins::{Check, DEVICE_MAX, Login, Logins, is_push_token};
 use crate::passphrase::PassphraseHash;
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -132,6 +134,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me", get(me))
         .route("/api/command", post(command))
         .route("/api/events", get(events))
+        .route(
+            "/api/push/device",
+            post(push_register).delete(push_unregister),
+        )
         .fallback(client_file)
         .layer(axum::middleware::map_response(with_security_headers))
         .with_state(app)
@@ -378,6 +384,54 @@ async fn sign_out(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) -> 
     r.headers_mut()
         .insert(header::SET_COOKIE, login_cookie("", 0));
     r
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushDeviceBody {
+    token: String,
+}
+
+async fn push_register(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    let login = match signed_in(&app, &headers).await {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let Some(req) = json_body::<PushDeviceBody>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let token = req.token.to_ascii_lowercase();
+    if !is_push_token(&token) {
+        return refusal(GatewayCode::BadRequest);
+    }
+    if let Err(e) = app.logins.register_push(login.id, &token).await {
+        app.report("push_register", "store_unavailable", e.to_string());
+        return refusal(GatewayCode::StoreUnavailable);
+    }
+    json_response(StatusCode::OK, json!({}))
+}
+
+async fn push_unregister(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    let login = match signed_in(&app, &headers).await {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    if let Err(e) = app.logins.unregister_push(login.id).await {
+        app.report("push_unregister", "store_unavailable", e.to_string());
+        return refusal(GatewayCode::StoreUnavailable);
+    }
+    json_response(StatusCode::OK, json!({}))
 }
 
 async fn me(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {

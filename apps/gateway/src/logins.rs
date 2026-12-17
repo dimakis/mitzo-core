@@ -4,6 +4,10 @@
 //! `HttpOnly` cookie. The table keeps only the token's SHA-256, the device's
 //! name and the expiry. Ending a login (expiry or sign-out) refuses that
 //! device and changes nothing else.
+//!
+//! A login may also carry its device's push registration
+//! (`migrations/0002_push_devices.sql`): the phone shell's APNs token, which
+//! goes with the login's row.
 
 use std::sync::Arc;
 
@@ -17,6 +21,28 @@ use crate::{Diagnostic, DiagnosticSink};
 
 /// The migration, applied at start-up. Idempotent.
 pub const MIGRATION: &str = include_str!("../migrations/0001_device_logins.sql");
+
+/// The push registrations' migration, applied after [`MIGRATION`].
+/// Idempotent.
+pub const MIGRATION_PUSH: &str = include_str!("../migrations/0002_push_devices.sql");
+
+/// One device's push registration: its login and its APNs device token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushDevice {
+    /// The login it was registered with.
+    pub login_id: i64,
+    /// The device token, lowercase hexadecimal.
+    pub token: String,
+}
+
+/// Whether `token` has the shape of an APNs device token: 64 to 200
+/// lowercase hexadecimal digits.
+pub fn is_push_token(token: &str) -> bool {
+    (64..=200).contains(&token.len())
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 /// The longest device name, in characters.
 pub const DEVICE_MAX: usize = 80;
@@ -144,6 +170,55 @@ impl Logins {
             Self::Memory(m) => Ok(m.state(id)),
         }
     }
+
+    /// Registers `token` (see [`is_push_token`]) for login `login_id`,
+    /// replacing that login's earlier token and taking the token from any
+    /// other login that had it.
+    pub async fn register_push(&self, login_id: i64, token: &str) -> Result<(), StoreError> {
+        match self {
+            Self::Postgres(p) => p.register_push(login_id, token).await,
+            #[cfg(test)]
+            Self::Memory(m) => {
+                m.register_push(login_id, token);
+                Ok(())
+            }
+        }
+    }
+
+    /// Ends login `login_id`'s push. The login is unchanged.
+    pub async fn unregister_push(&self, login_id: i64) -> Result<(), StoreError> {
+        match self {
+            Self::Postgres(p) => p.unregister_push(login_id).await,
+            #[cfg(test)]
+            Self::Memory(m) => {
+                m.unregister_push(login_id);
+                Ok(())
+            }
+        }
+    }
+
+    /// Every device with push, live or recently expired: a device whose
+    /// login has expired is still told that something waits, and signs in
+    /// again to see it. A signed-out device has no row.
+    pub async fn push_devices(&self) -> Result<Vec<PushDevice>, StoreError> {
+        match self {
+            Self::Postgres(p) => p.push_devices().await,
+            #[cfg(test)]
+            Self::Memory(m) => Ok(m.push_devices()),
+        }
+    }
+
+    /// Forgets a token the push service says is no longer valid.
+    pub async fn forget_push_token(&self, token: &str) -> Result<(), StoreError> {
+        match self {
+            Self::Postgres(p) => p.forget_push_token(token).await,
+            #[cfg(test)]
+            Self::Memory(m) => {
+                m.forget_push_token(token);
+                Ok(())
+            }
+        }
+    }
 }
 
 /// The PostgreSQL store. Reconnects when its connection has closed.
@@ -202,7 +277,7 @@ impl PgLogins {
     pub async fn migrate(&self) -> Result<(), StoreError> {
         let c = self.client().await?;
         let sql = format!(
-            "BEGIN; SELECT pg_advisory_xact_lock(hashtext('mitzo-gateway')); {MIGRATION} COMMIT;"
+            "BEGIN; SELECT pg_advisory_xact_lock(hashtext('mitzo-gateway')); {MIGRATION} {MIGRATION_PUSH} COMMIT;"
         );
         c.batch_execute(&sql)
             .await
@@ -306,6 +381,67 @@ impl PgLogins {
         )
         .await
         .map_err(|e| StoreError(format!("expire: {e}")))?;
+        Ok(())
+    }
+
+    async fn register_push(&self, login_id: i64, token: &str) -> Result<(), StoreError> {
+        let c = self.client().await?;
+        // Two statements: a token moves to the login that registered it last.
+        // A race between two registrations of one token leaves one of them.
+        c.execute(
+            "DELETE FROM gateway.push_devices WHERE apns_token = $1 AND login_id <> $2",
+            &[&token, &login_id],
+        )
+        .await
+        .map_err(|e| StoreError(format!("register push: {e}")))?;
+        c.execute(
+            "INSERT INTO gateway.push_devices (login_id, apns_token) VALUES ($1, $2) \
+             ON CONFLICT (login_id) DO UPDATE \
+             SET apns_token = EXCLUDED.apns_token, registered_at = now()",
+            &[&login_id, &token],
+        )
+        .await
+        .map_err(|e| StoreError(format!("register push: {e}")))?;
+        Ok(())
+    }
+
+    async fn unregister_push(&self, login_id: i64) -> Result<(), StoreError> {
+        let c = self.client().await?;
+        c.execute(
+            "DELETE FROM gateway.push_devices WHERE login_id = $1",
+            &[&login_id],
+        )
+        .await
+        .map_err(|e| StoreError(format!("unregister push: {e}")))?;
+        Ok(())
+    }
+
+    async fn push_devices(&self) -> Result<Vec<PushDevice>, StoreError> {
+        let c = self.client().await?;
+        let rows = c
+            .query(
+                "SELECT login_id, apns_token FROM gateway.push_devices ORDER BY login_id",
+                &[],
+            )
+            .await
+            .map_err(|e| StoreError(format!("push devices: {e}")))?;
+        Ok(rows
+            .iter()
+            .map(|r| PushDevice {
+                login_id: r.get(0),
+                token: r.get(1),
+            })
+            .collect())
+    }
+
+    async fn forget_push_token(&self, token: &str) -> Result<(), StoreError> {
+        let c = self.client().await?;
+        c.execute(
+            "DELETE FROM gateway.push_devices WHERE apns_token = $1",
+            &[&token],
+        )
+        .await
+        .map_err(|e| StoreError(format!("forget push token: {e}")))?;
         Ok(())
     }
 }
@@ -421,6 +557,13 @@ mod pg_tests {
         assert_eq!(logins.check(&recent.token).await.unwrap(), Check::Expired);
     }
 
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set MITZO_GATEWAY_TEST_DATABASE"]
+    async fn a_push_token_follows_its_login() {
+        let _one = SERIAL.lock().await;
+        super::tests::push_token_follows_its_login(Logins::Postgres(store().await)).await;
+    }
+
     /// A connection of the test's own, beside the store's.
     async fn direct() -> tokio_postgres::Client {
         let url = std::env::var("MITZO_GATEWAY_TEST_DATABASE").unwrap();
@@ -436,17 +579,18 @@ mod pg_tests {
 pub mod memory {
     //! The in-memory store, for tests only.
 
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicI64, Ordering};
 
-    use super::{Check, Issued, Login, StoreError, new_token, token_digest};
+    use super::{Check, Issued, Login, PushDevice, StoreError, new_token, token_digest};
 
     #[derive(Debug)]
     pub struct MemoryLogins {
         pub now_ms: AtomicI64,
         rows: Mutex<HashMap<[u8; 32], Login>>,
         next: AtomicI64,
+        push: Mutex<BTreeMap<i64, String>>,
     }
 
     impl Default for MemoryLogins {
@@ -461,6 +605,7 @@ pub mod memory {
                 now_ms: AtomicI64::new(i64::try_from(now).unwrap()),
                 rows: Mutex::new(HashMap::new()),
                 next: AtomicI64::new(0),
+                push: Mutex::new(BTreeMap::new()),
             }
         }
     }
@@ -516,5 +661,87 @@ pub mod memory {
                 }
             }
         }
+
+        /// As the table's foreign key: a push registration lasts as long as
+        /// its login's row.
+        fn live_push(&self) -> std::sync::MutexGuard<'_, BTreeMap<i64, String>> {
+            let ids: Vec<i64> = self.rows.lock().unwrap().values().map(|l| l.id).collect();
+            let mut push = self.push.lock().unwrap();
+            push.retain(|id, _| ids.contains(id));
+            push
+        }
+
+        pub fn register_push(&self, login_id: i64, token: &str) {
+            let mut push = self.live_push();
+            push.retain(|id, t| *id == login_id || t != token);
+            push.insert(login_id, token.to_owned());
+        }
+
+        pub fn unregister_push(&self, login_id: i64) {
+            self.live_push().remove(&login_id);
+        }
+
+        pub fn push_devices(&self) -> Vec<PushDevice> {
+            self.live_push()
+                .iter()
+                .map(|(id, t)| PushDevice {
+                    login_id: *id,
+                    token: t.clone(),
+                })
+                .collect()
+        }
+
+        pub fn forget_push_token(&self, token: &str) {
+            self.live_push().retain(|_, t| t != token);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::{Logins, PushDevice, is_push_token};
+    use crate::logins::memory::MemoryLogins;
+
+    /// Shared by the in-memory store's test and the PostgreSQL one.
+    pub(crate) async fn push_token_follows_its_login(logins: Logins) {
+        let a = logins.sign_in("phone", 24).await.unwrap().login.id;
+        let b = logins.sign_in("phone again", 24).await.unwrap().login.id;
+        let t1 = "a1".repeat(32);
+        let t2 = "b2".repeat(32);
+        let dev = |login_id: i64, token: &str| PushDevice {
+            login_id,
+            token: token.to_owned(),
+        };
+        logins.register_push(a, &t1).await.unwrap();
+        logins.register_push(a, &t2).await.unwrap();
+        assert_eq!(logins.push_devices().await.unwrap(), [dev(a, &t2)]);
+        // The token moves to the login that registered it last.
+        logins.register_push(b, &t2).await.unwrap();
+        assert_eq!(logins.push_devices().await.unwrap(), [dev(b, &t2)]);
+        // Signing a device out ends its push.
+        logins.register_push(a, &t1).await.unwrap();
+        logins.sign_out(a).await.unwrap();
+        assert_eq!(logins.push_devices().await.unwrap(), [dev(b, &t2)]);
+        // A token the push service refuses is forgotten.
+        logins.forget_push_token(&t2).await.unwrap();
+        assert!(logins.push_devices().await.unwrap().is_empty());
+        logins.register_push(b, &t1).await.unwrap();
+        logins.unregister_push(b).await.unwrap();
+        assert!(logins.push_devices().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_push_token_follows_its_login_in_memory() {
+        push_token_follows_its_login(Logins::Memory(MemoryLogins::default())).await;
+    }
+
+    #[test]
+    fn a_push_token_is_64_to_200_lowercase_hex_digits() {
+        assert!(is_push_token(&"0f".repeat(32)));
+        assert!(is_push_token(&"a".repeat(200)));
+        assert!(!is_push_token(&"a".repeat(63)));
+        assert!(!is_push_token(&"a".repeat(201)));
+        assert!(!is_push_token(&"A".repeat(64)));
+        assert!(!is_push_token(&format!("{}g", "a".repeat(63))));
     }
 }

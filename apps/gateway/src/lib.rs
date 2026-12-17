@@ -22,6 +22,7 @@
 //! note, sections 3.6 and 3.12). An expired login only ends that device's
 //! own requests and its own event stream. The gateway composes no command.
 
+pub mod apns;
 pub mod client_files;
 pub mod config;
 pub mod http;
