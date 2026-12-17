@@ -14,6 +14,7 @@
 //! | `GET /api/installation` | `installation.state` |
 //! | `GET /api/accounts` | `accounts.list` |
 //! | `GET /api/manifests` | `manifests.list` |
+//! | `GET /api/needs-you?after=CURSOR` | The Needs-you list (`needs_you` module): `{"needs_you": {sources, items}}`. With `after`, it answers once the kernel source has read past `CURSOR` (or cannot be read), waiting [`NEEDS_YOU_WAIT`] at most |
 //!
 //! Every request but sign-in needs a live login. Answers:
 //!
@@ -68,6 +69,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::client_files::{ClientFiles, security_headers};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
 use crate::logins::{Check, DEVICE_MAX, Login, Logins};
+use crate::needs_you::NeedsYou;
 use crate::passphrase::PassphraseHash;
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -97,6 +99,8 @@ pub struct App {
     pub diag: DiagnosticSink,
     /// The built client, when the gateway serves it.
     pub client: Option<ClientFiles>,
+    /// The Needs-you index, kept by [`crate::needs_you::follow`].
+    pub needs_you: Arc<NeedsYou>,
     throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
@@ -133,6 +137,7 @@ impl App {
             recheck: Duration::from_secs(30),
             diag,
             client: None,
+            needs_you: Arc::new(NeedsYou::new()),
             throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
@@ -160,6 +165,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/installation", get(installation_state))
         .route("/api/accounts", get(accounts_list))
         .route("/api/manifests", get(manifests_list))
+        .route("/api/needs-you", get(needs_you))
         .fallback(client_file)
         .layer(axum::middleware::map_response(with_security_headers))
         .with_state(app)
@@ -797,4 +803,41 @@ async fn manifests_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Resp
         return r;
     }
     state_read::<ManifestsListResult, _>(app, method::MANIFESTS_LIST, NoParams {}).await
+}
+
+/// The longest a Needs-you read waits for its source to reach `after`.
+pub const NEEDS_YOU_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NeedsYouQuery {
+    /// Answer once the kernel source has read past this cursor: the newest
+    /// kernel event the device has seen.
+    after: Option<String>,
+}
+
+async fn needs_you(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    q: Result<Query<NeedsYouQuery>, QueryRejection>,
+) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Ok(Query(q)) = q else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let view = match q.after.as_deref() {
+        None => app.needs_you.view(),
+        Some("start") => app.needs_you.view(),
+        Some(c) => match Position::try_from(c.to_owned()) {
+            Ok(p) => {
+                app.needs_you
+                    .view_after(Cursor::At(p), NEEDS_YOU_WAIT)
+                    .await
+            }
+            Err(_) => return refusal(GatewayCode::BadRequest),
+        },
+    };
+    json_response(StatusCode::OK, json!({ "needs_you": &*view }))
 }

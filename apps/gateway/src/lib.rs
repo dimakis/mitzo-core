@@ -27,7 +27,9 @@ pub mod config;
 pub mod http;
 pub mod kernel;
 pub mod logins;
+pub mod needs_you;
 pub mod passphrase;
+pub mod pg;
 pub mod service_feed;
 
 #[cfg(test)]

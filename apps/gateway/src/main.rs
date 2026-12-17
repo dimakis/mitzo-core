@@ -22,6 +22,7 @@ use mitzo_gateway::config::{self, Config};
 use mitzo_gateway::http::{App, router};
 use mitzo_gateway::kernel::Kernel;
 use mitzo_gateway::logins::{Logins, PgLogins};
+use mitzo_gateway::needs_you::{self, IndexStore, NeedsYou, PgIndex};
 use mitzo_gateway::passphrase::PassphraseHash;
 use mitzo_gateway::service_feed;
 use mitzo_gateway::stderr_diagnostics;
@@ -100,6 +101,15 @@ async fn serve(cfg: Config) -> Result<(), String> {
     // and only when there is a feed: an unread receiver would hold the last
     // live batches, content included, for as long as the gateway runs.
     let live = cfg.service_feed.is_some().then(|| kernel.live());
+    // The Needs-you index subscribes when it starts, before the pump runs,
+    // and reads the log from its stored cursor in any case.
+    let needs_you = Arc::new(NeedsYou::new());
+    tokio::spawn(needs_you::follow(
+        needs_you.clone(),
+        kernel.clone(),
+        Arc::new(IndexStore::Postgres(PgIndex::new(store.connection()))),
+        diag.clone(),
+    ));
     let pump = kernel
         .start_subscription()
         .map_err(|e| format!("start the subscription: {e}"))?;
@@ -122,6 +132,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
         cfg.login_hours,
         diag,
     );
+    app.needs_you = needs_you;
     if let Some(dir) = &cfg.client_dir {
         app.client = Some(ClientFiles::load(dir)?);
     }
