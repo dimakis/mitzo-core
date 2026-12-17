@@ -27,6 +27,20 @@ name = "seatbelt"
 path = "tests/seatbelt.rs"
 harness = false
 
+# Admission suite 7: sibling probes, and the probes behind each line of the
+# profile's base (BASE-ALLOWANCES.md). Same rules as `seatbelt`.
+[[test]]
+name = "siblings"
+path = "tests/siblings.rs"
+harness = false
+
+# Admission suite 7's history: an abandoned session, a kernel restart, and a
+# new relay that is never given the old port. Same rules as `seatbelt`.
+[[test]]
+name = "port_history"
+path = "tests/port_history.rs"
+harness = false
+
 # Admission suite 8: refusal to start. Same rules as `seatbelt`.
 [[test]]
 name = "refusal"

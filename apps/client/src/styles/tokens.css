@@ -1,0 +1,210 @@
+/* Mitzo's single theme source. Change these semantic values once for web and mobile.
+   Component styles and inline React styles reference variables, never palette literals. */
+:root {
+  color-scheme: dark;
+  --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'SF Mono', 'Fira Code', 'Cascadia Code', Menlo, monospace;
+
+  --color-bg: #131416;
+  --color-surface: #19191f;
+  --color-text: #f2f2f5;
+  --color-muted: #aaaab4;
+  --color-border: #33343d;
+  --accent-lavender: #b5a1ff;
+  --accent-teal: #78d9bf;
+  --accent-rose: #f3a6bf;
+  --accent-amber: #eac080;
+  --accent-blue: #91bfff;
+  --accent-mint: #b2dea1;
+  --accent-coral: #f6ad94;
+  --accent-plum: #d6a6eb;
+  --color-accent: var(--accent-lavender);
+  --color-on-accent: #171320;
+  --color-panel: color-mix(in srgb, var(--color-accent) 10%, var(--color-bg));
+  --color-success: #4ade80;
+  --color-warning: #fbbf24;
+  --color-danger: #ff8585;
+  --color-info: #7dd3fc;
+  --color-on-status: #171320;
+  --color-overlay: rgb(0 0 0 / 55%);
+  --color-shadow: rgb(0 0 0 / 25%);
+  --color-code-bg: #101114;
+  --color-brand-claude: #df9b82;
+  /* Artifact HTML keeps its own styling on a neutral light canvas. */
+  --color-preview-canvas: #ffffff;
+
+  /* Stable identity colors are separate from the app's action accent. */
+  --seat-color-1: #347fb5;
+  --seat-color-2: #9a65b8;
+  --seat-color-3: #b36d30;
+  --seat-color-4: #328977;
+  --seat-color-5: #b75c69;
+  --seat-color-6: #6d7cb6;
+  --seat-color-7: #927e35;
+  --seat-color-8: #537f91;
+  --seat-color-default: #665599;
+
+  --radius-control: 10px;
+  --radius-panel: 12px;
+  --radius-feature: 16px;
+  --control-height: 44px;
+  --page-gutter: 20px;
+  --mobile-masthead-height: 64px;
+  --mobile-tabs-height: 64px;
+
+  /* Motion roles shared by CSS and Web Animations. */
+  --motion-duration-fast: 150ms;
+  --motion-duration-standard: 200ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --motion-distance-popover: 4px;
+  --motion-distance-sheet: 12px;
+  --motion-duration-spin: 800ms;
+  --motion-duration-status: 1200ms;
+  /* Optional decorative wordmark splash; input never waits for these timings. */
+  --motion-duration-liquid: 1600ms;
+  --motion-duration-quote: 2200ms;
+  --motion-duration-handoff: 450ms;
+  --motion-duration-waterfall: 3200ms;
+  --motion-duration-waterfall-pause: 2200ms;
+  --motion-duration-waterfall-return: 1900ms;
+
+  /* Compatibility names resolve to the same semantic theme. Keep these aliases
+     while existing chat, workspace and task components migrate incrementally. */
+  --ui-font: var(--font-ui);
+  --code-font: var(--font-mono);
+  --font-mono-code: var(--font-mono);
+  --bg: var(--color-bg);
+  --bg-primary: var(--color-bg);
+  --surface: var(--color-surface);
+  --bg-secondary: var(--color-surface);
+  --border: var(--color-border);
+  --border-color: var(--color-border);
+  --text: var(--color-text);
+  --text-primary: var(--color-text);
+  --text-dim: var(--color-muted);
+  --text-muted: var(--color-muted);
+  --text-secondary: var(--color-muted);
+  --accent: var(--color-accent);
+  --accent-hover: color-mix(in srgb, var(--color-accent) 85%, var(--color-text));
+  --danger: var(--color-danger);
+  --error: var(--color-danger);
+  --success: var(--color-success);
+  --warning: var(--color-warning);
+  --status-ok: var(--color-success);
+  --status-warn: var(--color-warning);
+  --shadow: var(--color-shadow);
+  --code-bg: var(--color-code-bg);
+  --hover: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  --active: color-mix(in srgb, var(--color-accent) 20%, transparent);
+  --task-pending: var(--color-muted);
+  --task-active: var(--color-accent);
+  --task-done: var(--color-success);
+  --task-review: var(--color-warning);
+  --task-blocked: var(--color-danger);
+  --task-failed: var(--color-danger);
+  --task-skipped: var(--color-muted);
+  --workspace-bg: var(--color-bg);
+  --workspace-text: var(--color-text);
+  --workspace-muted: var(--color-muted);
+  --workspace-line: var(--color-border);
+  --workspace-panel: var(--color-panel);
+  --workspace-accent: var(--color-accent);
+  --workspace-radius: var(--radius-feature);
+  /* Type scale */
+  --text-2xs: 0.65rem;
+  --text-xxs: 0.7rem;
+  --text-xs: 0.75rem;
+  --text-s: 0.8rem;
+  --text-sm: 0.85rem;
+  --text-md: 0.9rem;
+  --text-base: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.5rem;
+  --text-page-title: 1.75rem;
+  /* Semantic roles: collections, focused panes, sections and disclosure rows. */
+  --text-collection-title: clamp(var(--text-page-title), 3.2vw, 2rem);
+  --text-pane-title: var(--text-lg);
+  --text-section-title: 1.0625rem;
+  --text-section-label: var(--text-sm);
+  --icon-inline-size: 16px;
+  --icon-action-size: 20px;
+
+  /* Spacing scale */
+  --space-1: 0.25rem;
+  --space-1h: 0.375rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+}
+
+[data-theme='light'] {
+  --color-brand-claude: #ae5c45;
+  color-scheme: light;
+  --color-bg: #faf9f6;
+  --color-surface: #ffffff;
+  --color-text: #202127;
+  --color-muted: #62636b;
+  --color-border: #dedee3;
+  --accent-lavender: #5e42b8;
+  --accent-teal: #166b58;
+  --accent-rose: #a43c65;
+  --accent-amber: #805600;
+  --accent-blue: #245db8;
+  --accent-mint: #386629;
+  --accent-coral: #a3422d;
+  --accent-plum: #80469b;
+  --color-on-accent: #ffffff;
+  --color-success: #187744;
+  --color-warning: #805600;
+  --color-danger: #b42332;
+  --color-info: #246383;
+  --color-on-status: #ffffff;
+  --color-shadow: rgb(0 0 0 / 12%);
+  --color-code-bg: #f0f0f2;
+}
+
+[data-accent='lavender'] {
+  --color-accent: var(--accent-lavender);
+}
+[data-accent='teal'] {
+  --color-accent: var(--accent-teal);
+}
+[data-accent='rose'] {
+  --color-accent: var(--accent-rose);
+}
+[data-accent='amber'] {
+  --color-accent: var(--accent-amber);
+}
+[data-accent='blue'] {
+  --color-accent: var(--accent-blue);
+}
+[data-accent='mint'] {
+  --color-accent: var(--accent-mint);
+}
+[data-accent='coral'] {
+  --color-accent: var(--accent-coral);
+}
+[data-accent='plum'] {
+  --color-accent: var(--accent-plum);
+}
+[data-font='arial'] {
+  --font-ui: Arial, Helvetica, sans-serif;
+}
+[data-font='georgia'] {
+  --font-ui: Georgia, 'Times New Roman', serif;
+}
+
+[data-font='verdana'] {
+  --font-ui: Verdana, Geneva, sans-serif;
+}
+[data-font='trebuchet'] {
+  --font-ui: 'Trebuchet MS', 'Segoe UI', sans-serif;
+}
+[data-font='palatino'] {
+  --font-ui: Palatino, 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+}
+[data-font='courier'] {
+  --font-ui: 'Courier New', Courier, monospace;
+}

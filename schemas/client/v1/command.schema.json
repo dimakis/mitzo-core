@@ -1,0 +1,837 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/client/v1/command.schema.json",
+  "title": "Mitzo kernel client commands, version 1",
+  "description": "The command method: its params (one envelope around one of the closed list of commands), its result (a receipt or no_effect) and its refusal, carried as the JSON-RPC error's data. Kernel note sections 3.5 and 3.6. The JSON-RPC 2.0 envelope is the transport's.",
+  "$defs": {
+    "command.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/id",
+          "description": "The command ID, chosen by the caller. Unique for that caller within its scope: the session, for a command about a session; the installation, for session.open and budget.set_cap (section 3.6). Two callers' IDs never collide. The same caller, ID and payload get the original receipt; the same caller and ID with another payload is refused mismatch."
+        },
+        "owner": {
+          "$ref": "common.schema.json#/$defs/id",
+          "description": "The owner the request names. Any other is refused forbidden."
+        },
+        "generation": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "The store generation the caller read (section 3.10). An older one is refused stale."
+        },
+        "command": {
+          "$ref": "#/$defs/command"
+        }
+      },
+      "required": [
+        "command",
+        "generation",
+        "id",
+        "owner"
+      ]
+    },
+    "command": {
+      "description": "One command. The list of methods is closed.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/session.open"
+        },
+        {
+          "$ref": "#/$defs/session.serve"
+        },
+        {
+          "$ref": "#/$defs/session.set_mode"
+        },
+        {
+          "$ref": "#/$defs/session.set_overrides"
+        },
+        {
+          "$ref": "#/$defs/session.close"
+        },
+        {
+          "$ref": "#/$defs/session.revoke"
+        },
+        {
+          "$ref": "#/$defs/session.restart"
+        },
+        {
+          "$ref": "#/$defs/session.retry_containment"
+        },
+        {
+          "$ref": "#/$defs/session.abandon"
+        },
+        {
+          "$ref": "#/$defs/budget.set_cap"
+        },
+        {
+          "$ref": "#/$defs/budget.set_session"
+        },
+        {
+          "$ref": "#/$defs/turn.submit"
+        },
+        {
+          "$ref": "#/$defs/turn.steer"
+        },
+        {
+          "$ref": "#/$defs/turn.cancel"
+        },
+        {
+          "$ref": "#/$defs/op.approve"
+        },
+        {
+          "$ref": "#/$defs/op.reject"
+        },
+        {
+          "$ref": "#/$defs/op.acknowledge"
+        }
+      ]
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "A configured label: a harness kind, an account or a model."
+    },
+    "tool_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "A tool's exact name, as in the launch manifest's tool table."
+    },
+    "expect": {
+      "$ref": "common.schema.json#/$defs/u64",
+      "description": "The session revision the caller expects, as the session's latest event carries it in session_revision. A different one is refused stale."
+    },
+    "session.open": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Row S1. Scope: the installation.",
+      "properties": {
+        "method": {
+          "const": "session.open"
+        },
+        "config": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "harness": {
+              "$ref": "#/$defs/label",
+              "description": "The harness kind. It selects the admitted launch manifest."
+            },
+            "account": {
+              "$ref": "#/$defs/label",
+              "description": "The model account, by its label."
+            },
+            "model": {
+              "$ref": "#/$defs/label",
+              "description": "The model, on the manifest's list for the account's kind."
+            },
+            "instructions": {
+              "$ref": "common.schema.json#/$defs/digest",
+              "description": "The session instructions' digest."
+            },
+            "mode": {
+              "$ref": "common.schema.json#/$defs/mode"
+            },
+            "overrides": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/tool_name"
+              },
+              "uniqueItems": true,
+              "description": "Named Mitzo tools allowed in every mode (section 3.11). Absent means none."
+            },
+            "budget": {
+              "$ref": "common.schema.json#/$defs/u64",
+              "description": "The session's request budget (section 4.3)."
+            },
+            "grant_expiry": {
+              "$ref": "common.schema.json#/$defs/millis",
+              "description": "The grant's own expiry. Absent means the grant has none."
+            },
+            "write_roots": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "uniqueItems": true,
+              "description": "The grant's write roots, resolved (section 4.6, 'Roots'): a file edit inside them is POL-N-edit-inside, outside them POL-N-edit-outside (section 3.11). Absent means none: every edit is outside."
+            }
+          },
+          "required": [
+            "account",
+            "budget",
+            "harness",
+            "instructions",
+            "mode",
+            "model"
+          ]
+        },
+        "opened_for": {
+          "$ref": "common.schema.json#/$defs/op_id",
+          "description": "Section 3.5, rules 3 and 4: the operation a provider opens this session for. Only a provider names it, and a provider always does: an owner's open that carries it is refused invalid, and a provider's open without it is refused forbidden."
+        },
+        "serves": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/serve_entry"
+          },
+          "description": "Revision 21 (section 3.5, 'The owner's grants'; decision E1): the owner's grants of deliver and restart to configured names in the new session, recorded in session.opening. The owner's only: from another role it is refused forbidden. Each name at most once, or it is refused invalid. A name that is not configured is refused invalid, and more names than the configured limit is refused limit. Absent means none. No grant gives read."
+        }
+      },
+      "required": [
+        "config",
+        "method"
+      ]
+    },
+    "serve_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "common.schema.json#/$defs/name",
+          "description": "A configured name."
+        },
+        "deliver": {
+          "type": "boolean",
+          "description": "Whether the name may submit and steer in the session, as service:<name> or as provider:<name> naming an operation it serves."
+        },
+        "restart": {
+          "type": "boolean",
+          "description": "Whether the name may send the one restart a service may send (decision D2)."
+        }
+      },
+      "required": [
+        "deliver",
+        "name",
+        "restart"
+      ]
+    },
+    "session.serve": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Revision 21 (section 3.5): set both of a name's grants in a session, as given, recorded as session.served. Owner only. It names no session revision: like a mode change it does not move one. Setting the values already recorded is no_effect; setting false where nothing was recorded is a change, and it excludes the session from that name's all-sessions grant.",
+      "properties": {
+        "method": {
+          "const": "session.serve"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "name": {
+          "$ref": "common.schema.json#/$defs/name",
+          "description": "A configured name."
+        },
+        "deliver": {
+          "type": "boolean"
+        },
+        "restart": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deliver",
+        "method",
+        "name",
+        "restart",
+        "session"
+      ]
+    },
+    "session.set_mode": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A mode change (section 3.9).",
+      "properties": {
+        "method": {
+          "const": "session.set_mode"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "mode": {
+          "$ref": "common.schema.json#/$defs/mode"
+        }
+      },
+      "required": [
+        "expect",
+        "method",
+        "mode",
+        "session"
+      ]
+    },
+    "session.set_overrides": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A change to the grant's named-tool overrides (section 3.11). tools is the full new list.",
+      "properties": {
+        "method": {
+          "const": "session.set_overrides"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tool_name"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "expect",
+        "method",
+        "session",
+        "tools"
+      ]
+    },
+    "session.close": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Close the session (rows S3, S4 and S9).",
+      "properties": {
+        "method": {
+          "const": "session.close"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        }
+      },
+      "required": [
+        "expect",
+        "method",
+        "session"
+      ]
+    },
+    "session.revoke": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Revoke the session's grant.",
+      "properties": {
+        "method": {
+          "const": "session.revoke"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        }
+      },
+      "required": [
+        "expect",
+        "method",
+        "session"
+      ]
+    },
+    "session.restart": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Restart the instance (section 3.6, step 6; rule START-kind). A restart that sets a start kind, a seed or an account names the session revision and no instance. A restart that only stops names exactly one of the two: the instance means 'end instance n, whatever it is doing'. resume together with a seed says two contrary things and is not valid.",
+      "properties": {
+        "method": {
+          "const": "session.restart"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "instance": {
+          "$ref": "common.schema.json#/$defs/u32",
+          "description": "The instance a restart that only stops ends. Stale when it is not the session's newest."
+        },
+        "start": {
+          "$ref": "common.schema.json#/$defs/start_kind"
+        },
+        "seed": {
+          "type": "string",
+          "description": "Content. A seed for a fresh start."
+        },
+        "account": {
+          "$ref": "#/$defs/label",
+          "description": "Another account for the next launch, by its label."
+        }
+      },
+      "required": [
+        "method",
+        "session"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "start"
+                ]
+              },
+              {
+                "required": [
+                  "seed"
+                ]
+              },
+              {
+                "required": [
+                  "account"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "expect"
+            ],
+            "not": {
+              "required": [
+                "instance"
+              ]
+            }
+          },
+          "else": {
+            "oneOf": [
+              {
+                "required": [
+                  "expect"
+                ]
+              },
+              {
+                "required": [
+                  "instance"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "seed",
+              "start"
+            ],
+            "properties": {
+              "start": {
+                "const": "resume"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "session.retry_containment": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Retry containment (row S7).",
+      "properties": {
+        "method": {
+          "const": "session.retry_containment"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        }
+      },
+      "required": [
+        "expect",
+        "method",
+        "session"
+      ]
+    },
+    "session.abandon": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Abandon an unavailable session (row S11).",
+      "properties": {
+        "method": {
+          "const": "session.abandon"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        }
+      },
+      "required": [
+        "expect",
+        "method",
+        "session"
+      ]
+    },
+    "budget.set_cap": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Row B5: set, change or remove the installation's daily cap. Scope: the installation.",
+      "properties": {
+        "method": {
+          "const": "budget.set_cap"
+        },
+        "value": {
+          "description": "The cap in requests, or null for none.",
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/u64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "method",
+        "value"
+      ]
+    },
+    "budget.set_session": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Row B5: change a session's budget.",
+      "properties": {
+        "method": {
+          "const": "budget.set_session"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "value": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "The budget in requests."
+        }
+      },
+      "required": [
+        "expect",
+        "method",
+        "session",
+        "value"
+      ]
+    },
+    "turn.submit": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Row T1 (and row S8 for a quiesced session). Names the session revision, whoever sends it. start and seed are the owner's only; from another role they are refused forbidden. resume together with a seed is not valid.",
+      "properties": {
+        "method": {
+          "const": "turn.submit"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Content. Larger than the content limit is refused limit, not invalid (section 3.8)."
+        },
+        "start": {
+          "$ref": "common.schema.json#/$defs/start_kind"
+        },
+        "seed": {
+          "type": "string",
+          "description": "Content. A seed for the launch a submit to a quiesced session causes."
+        },
+        "operation": {
+          "$ref": "common.schema.json#/$defs/op_id",
+          "description": "Rule ORIGIN: a provider names the operation it is serving, and the input's origin is that operation's session."
+        }
+      },
+      "required": [
+        "expect",
+        "method",
+        "prompt",
+        "session"
+      ],
+      "not": {
+        "required": [
+          "seed",
+          "start"
+        ],
+        "properties": {
+          "start": {
+            "const": "resume"
+          }
+        }
+      }
+    },
+    "turn.steer": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Row T9. Names the turn and the instance, whoever sends it.",
+      "properties": {
+        "method": {
+          "const": "turn.steer"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "turn": {
+          "$ref": "common.schema.json#/$defs/turn_id"
+        },
+        "instance": {
+          "$ref": "common.schema.json#/$defs/u32"
+        },
+        "text": {
+          "type": "string",
+          "description": "Content."
+        },
+        "operation": {
+          "$ref": "common.schema.json#/$defs/op_id",
+          "description": "Rule ORIGIN: a provider names the operation it is serving."
+        }
+      },
+      "required": [
+        "instance",
+        "method",
+        "session",
+        "text",
+        "turn"
+      ]
+    },
+    "turn.cancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Rows T4, T4a and T8. Names the turn's ID, not a revision.",
+      "properties": {
+        "method": {
+          "const": "turn.cancel"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "turn": {
+          "$ref": "common.schema.json#/$defs/turn_id"
+        }
+      },
+      "required": [
+        "method",
+        "session",
+        "turn"
+      ]
+    },
+    "op.approve": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Rows 6, 7 and 11. Names the operation and the approval, and no session revision.",
+      "properties": {
+        "method": {
+          "const": "op.approve"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "op": {
+          "$ref": "common.schema.json#/$defs/op_id"
+        },
+        "approval": {
+          "$ref": "common.schema.json#/$defs/approval_id"
+        }
+      },
+      "required": [
+        "approval",
+        "method",
+        "op",
+        "session"
+      ]
+    },
+    "op.reject": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Rows 8 and 11. Names the operation and the approval, and no session revision.",
+      "properties": {
+        "method": {
+          "const": "op.reject"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "op": {
+          "$ref": "common.schema.json#/$defs/op_id"
+        },
+        "approval": {
+          "$ref": "common.schema.json#/$defs/approval_id"
+        }
+      },
+      "required": [
+        "approval",
+        "method",
+        "op",
+        "session"
+      ]
+    },
+    "op.acknowledge": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Row 19, in every session state. Names the operation, and no session revision.",
+      "properties": {
+        "method": {
+          "const": "op.acknowledge"
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id"
+        },
+        "op": {
+          "$ref": "common.schema.json#/$defs/op_id"
+        }
+      },
+      "required": [
+        "method",
+        "op",
+        "session"
+      ]
+    },
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Section 3.6, step 10. Written in the same durable step as the command's own records, and returned only once that step is durable. A duplicate gets the same receipt.",
+      "properties": {
+        "command": {
+          "$ref": "common.schema.json#/$defs/id",
+          "description": "The command ID it answers."
+        },
+        "step": {
+          "$ref": "common.schema.json#/$defs/u64",
+          "description": "The journal sequence number of the step that admitted it: the <seq> of the cursors of the events that step wrote."
+        },
+        "admitted": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "result": {
+                  "const": "opened"
+                },
+                "session": {
+                  "$ref": "common.schema.json#/$defs/session_id",
+                  "description": "The new session."
+                }
+              },
+              "required": [
+                "result",
+                "session"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "result": {
+                  "const": "applied",
+                  "description": "Applied, or recorded to apply later; the command table in section 3.5 says which."
+                }
+              },
+              "required": [
+                "result"
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "admitted",
+        "command",
+        "step"
+      ]
+    },
+    "command.result": {
+      "description": "admitted: admitted now (step 10). duplicate: admitted before, and this is the original receipt (step 4). no_effect: it would change nothing; nothing was written and no receipt is stored, so the same command sent again is decided again (step 7).",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "answer": {
+              "enum": [
+                "admitted",
+                "duplicate"
+              ]
+            },
+            "receipt": {
+              "$ref": "#/$defs/receipt"
+            }
+          },
+          "required": [
+            "answer",
+            "receipt"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "answer": {
+              "const": "no_effect"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        }
+      ]
+    },
+    "refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Why a command was refused, carried as the JSON-RPC error's data. A refusal writes nothing and stores nothing. The list is closed (section 3.5, the code table); section 3.6 gives the order in which they are decided. Before a connection authenticates, a command gets the caller refusal of caller.schema.json instead.",
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid",
+            "forbidden",
+            "mismatch",
+            "stale",
+            "busy",
+            "unavailable",
+            "closed",
+            "no_running_turn",
+            "steer_pending",
+            "not_unavailable",
+            "outcome_unknown",
+            "unsupported",
+            "self_test",
+            "harness_not_admitted",
+            "account_missing",
+            "account_expired",
+            "account_kind_not_allowed",
+            "model_not_allowed",
+            "markers",
+            "not_approved",
+            "revoked",
+            "limit",
+            "budget",
+            "reservation",
+            "capacity",
+            "identifier_unavailable",
+            "storage_failed"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "description": "For people. Carries no content and no credential; clients decide by code."
+        }
+      },
+      "required": [
+        "code"
+      ]
+    }
+  }
+}

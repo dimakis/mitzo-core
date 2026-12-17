@@ -56,6 +56,10 @@ pub struct StubResponse {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
+    /// Send the head and the first `.0` bytes of the body, then wait `.1`
+    /// before sending the rest: a reply whose content has started but whose
+    /// stream has not ended. The wait is capped at the stub's I/O timeout.
+    pub pause: Option<(usize, Duration)>,
 }
 
 impl StubResponse {
@@ -65,6 +69,7 @@ impl StubResponse {
             status,
             content_type: "application/json".into(),
             body: body.into().into_bytes(),
+            pause: None,
         }
     }
 }
@@ -139,6 +144,7 @@ fn messages_reply(reply: &str, req: &UpstreamRequest) -> StubResponse {
         status: 200,
         content_type: "text/event-stream".into(),
         body: text.into_bytes(),
+        pause: None,
     }
 }
 
@@ -170,6 +176,7 @@ impl std::error::Error for StubError {}
 pub struct StubUpstream {
     addr: SocketAddr,
     roots: rustls::RootCertStore,
+    ca_pem: String,
     seen: Arc<Mutex<Vec<UpstreamRequest>>>,
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
@@ -196,6 +203,7 @@ impl StubUpstream {
             .map_err(cert)?
             .signed_by(&leaf_key, &ca, &ca_key)
             .map_err(cert)?;
+        let ca_pem = ca.pem();
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(CertificateDer::from(ca.der().to_vec()))
@@ -247,6 +255,7 @@ impl StubUpstream {
         Ok(StubUpstream {
             addr,
             roots,
+            ca_pem,
             seen,
             stop,
             accept: Some(accept),
@@ -262,6 +271,13 @@ impl StubUpstream {
     /// only the stub's CA.
     pub fn upstream(&self) -> Result<Upstream, rustls::Error> {
         Upstream::with_roots("localhost", self.addr.port(), self.roots.clone())
+    }
+
+    /// The stub's CA certificate as PEM, for a relay in another process to
+    /// trust the stub (and nothing else) as its upstream at
+    /// `https://localhost:<port>`.
+    pub fn ca_pem(&self) -> &str {
+        &self.ca_pem
     }
 
     /// Every request received so far, in arrival order.
@@ -359,7 +375,15 @@ fn write_response(s: &mut impl Write, r: &StubResponse) -> io::Result<()> {
         r.body.len()
     );
     s.write_all(head.as_bytes())?;
-    s.write_all(&r.body)?;
+    match r.pause {
+        Some((at, wait)) if at < r.body.len() => {
+            s.write_all(&r.body[..at])?;
+            s.flush()?;
+            std::thread::sleep(wait.min(IO_TIMEOUT));
+            s.write_all(&r.body[at..])?;
+        }
+        _ => s.write_all(&r.body)?,
+    }
     s.flush()
 }
 
