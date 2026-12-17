@@ -41,6 +41,13 @@ impl std::fmt::Debug for Upstream {
     }
 }
 
+/// The relay's TLS provider: aws-lc-rs, whose default key exchange groups
+/// offer the hybrid post-quantum X25519MLKEM768 first and fall back to
+/// classical groups (SECP384R1, X25519, SECP256R1) for a peer without it.
+pub fn tls_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::aws_lc_rs::default_provider()
+}
+
 fn public_roots() -> rustls::RootCertStore {
     rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
@@ -75,12 +82,7 @@ impl Upstream {
     ) -> Result<Self, rustls::Error> {
         rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|_| rustls::Error::General("invalid upstream host name".into()))?;
-        // rustls 0.23.48 deprecates the ring provider because it has no
-        // post-quantum key exchange. Keeping ring leaves behaviour unchanged;
-        // moving to a post-quantum provider is a separate decision.
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(tls_provider()))
             .with_safe_default_protocol_versions()?
             .with_root_certificates(roots)
             .with_no_client_auth();
@@ -386,5 +388,21 @@ mod tests {
         assert_eq!(parse_status(b"HTTP/1.1 2000 OK\r\n"), None);
         assert_eq!(parse_status(b"HTTP/2 200\r\n"), None);
         assert_eq!(parse_status(b"garbage"), None);
+    }
+
+    #[test]
+    fn the_upstream_offers_hybrid_post_quantum_key_exchange_first() {
+        use rustls::NamedGroup;
+        let groups: Vec<NamedGroup> = Upstream::anthropic()
+            .tls
+            .crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|g| g.name())
+            .collect();
+        assert_eq!(groups.first(), Some(&NamedGroup::X25519MLKEM768));
+        // A peer without it still gets a classical group.
+        assert!(groups.contains(&NamedGroup::X25519));
+        assert!(groups.contains(&NamedGroup::secp256r1));
     }
 }

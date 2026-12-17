@@ -138,6 +138,13 @@ conformance.
    Or install the hooks: `pre-commit install --hook-type pre-commit --hook-type commit-msg`.
 4. Keep macOS-only code behind `#[cfg(target_os = "macos")]` so the workspace
    builds and tests on Linux too.
+   Building needs a C compiler besides the Rust toolchain: TLS uses rustls
+   with the aws-lc-rs provider (hybrid post-quantum X25519MLKEM768 key
+   exchange first, classical groups as fallback), and its `aws-lc-sys`
+   compiles AWS-LC from C and assembly. On macOS that is the Xcode command
+   line tools; on Linux, `build-essential` or the equivalent. CMake is
+   needed only for a FIPS build, a no-assembly build or a target without
+   prebuilt sources.
 5. A pull request merges when CI is green, the Judge passes, and the automated
    reviewer has given a clean final approval for the exact head commit. See
    [`docs/merge-gate.md`](docs/merge-gate.md).

@@ -62,6 +62,16 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
 
+      # TLS uses rustls with the aws-lc-rs provider, whose aws-lc-sys
+      # compiles AWS-LC's C and assembly with the C compiler (`cc`). CMake is
+      # needed only where aws-lc-sys has no prebuilt source list (FIPS,
+      # no-asm or another target). The runner image has both; this records
+      # the versions so a build failure names the toolchain.
+      - name: Show the C toolchain
+        run: |
+          cc --version
+          cmake --version || echo "cmake is not installed"
+
       - name: Format
         run: cargo fmt --all --check
 
@@ -125,6 +135,13 @@ jobs:
       - name: Install the pinned toolchain
         if: steps.scope.outputs.kernel == 'true'
         run: rustup toolchain install
+
+      # The C toolchain aws-lc-sys builds with (see the Linux job).
+      - name: Show the C toolchain
+        if: steps.scope.outputs.kernel == 'true'
+        run: |
+          cc --version
+          cmake --version || echo "cmake is not installed"
 
       # Formatting does not depend on the platform; Linux has checked it.
       - name: Clippy

@@ -208,10 +208,7 @@ impl StubUpstream {
         roots
             .add(CertificateDer::from(ca.der().to_vec()))
             .map_err(StubError::Tls)?;
-        // rustls 0.23.48 deprecates the ring provider (no post-quantum key
-        // exchange); the stub keeps ring, like the relay.
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = mitzo_relay::tls_provider();
         let server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
             .with_safe_default_protocol_versions()
             .map_err(StubError::Tls)?

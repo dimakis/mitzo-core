@@ -167,19 +167,21 @@ async fn serve(cfg: Config) -> Result<(), String> {
     served.map_err(|e| format!("serve: {e}"))
 }
 
+/// The gateway's TLS provider, installed as the process default: aws-lc-rs,
+/// whose default key exchange groups offer the hybrid post-quantum
+/// X25519MLKEM768 first and fall back to classical groups for a client
+/// without it.
+fn tls_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::aws_lc_rs::default_provider()
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("serve") => config_path(&args)
             .and_then(|p| config::load(&p))
             .and_then(|cfg| {
-                // rustls 0.23.48 deprecates the ring provider because it has no
-                // post-quantum key exchange. Keeping ring leaves behaviour
-                // unchanged; moving to a post-quantum provider is a separate
-                // decision.
-                #[allow(deprecated)]
-                let provider = rustls::crypto::ring::default_provider();
-                if provider.install_default().is_err() {
+                if tls_provider().install_default().is_err() {
                     return Err("a TLS provider was already installed".into());
                 }
                 tokio::runtime::Builder::new_multi_thread()
@@ -197,5 +199,20 @@ fn main() -> ExitCode {
             eprintln!("mitzo-gateway: {why}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tls_provider;
+    use rustls::NamedGroup;
+
+    #[test]
+    fn the_gateway_offers_hybrid_post_quantum_key_exchange_first() {
+        let groups: Vec<NamedGroup> = tls_provider().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(groups.first(), Some(&NamedGroup::X25519MLKEM768));
+        // A client without it still gets a classical group.
+        assert!(groups.contains(&NamedGroup::X25519));
+        assert!(groups.contains(&NamedGroup::secp256r1));
     }
 }
