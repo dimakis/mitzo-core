@@ -424,14 +424,55 @@ async fn dismissals_that_cannot_be_stored_or_read_say_so_and_hide_nothing() {
 
 const WAITING: &str = "approval_waiting:7:g1.1";
 
-fn approval_notice(badge: u32) -> Notice {
+fn approval_notice() -> Notice {
     Notice {
         key: WAITING.into(),
         kind: "approval_waiting".into(),
         chat: "Chat 7".into(),
         path: "/needs-you?item=approval_waiting%3A7%3Ag1.1".into(),
-        badge: Some(badge),
+        badge: None,
     }
+}
+
+/// What a push has been asked since the last call: its notices and
+/// withdrawals in order, and the last count it was given, waiting until
+/// `done` holds of them (or [`WAIT`] passes). The follower notifies just
+/// after it publishes, so a test waits for the calls themselves.
+async fn calls_until(
+    push: &RecordingPush,
+    done: impl Fn(&[Recorded], Option<u32>) -> bool,
+) -> (Vec<Recorded>, Option<u32>) {
+    let mut calls = Vec::new();
+    let mut badge = None;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        for c in push.take() {
+            match c {
+                Recorded::Badge(n) => badge = Some(n),
+                other => calls.push(other),
+            }
+        }
+        if done(&calls, badge) || tokio::time::Instant::now() > deadline {
+            return (calls, badge);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Whatever comes within a short while, for asserting that nothing does.
+async fn calls_settled(push: &RecordingPush) -> (Vec<Recorded>, Option<u32>) {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    calls_until(push, |_, _| true).await
+}
+
+fn answered() -> Event {
+    Event::OpDispatching(OpDispatching {
+        op: op(),
+        policy_revision: 1,
+        target: DispatchTarget::Instance(1),
+        approval: Some(ApprovalId::new("3").unwrap()),
+        deadline: None,
+    })
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -445,7 +486,9 @@ async fn an_approval_that_starts_waiting_is_notified_once_and_answering_withdraw
     );
     let at = rig.approval_waiting();
     caught_up(&rig.app.needs_you, at).await;
-    assert_eq!(push.take(), [Recorded::Notify(approval_notice(1))]);
+    let (calls, badge) = calls_until(&push, |c, b| !c.is_empty() && b == Some(1)).await;
+    assert_eq!(calls, [Recorded::Notify(approval_notice())]);
+    assert_eq!(badge, Some(1), "the icon shows the list's count");
     // Other events in the session notify nothing more.
     let at = rig.step(vec![Event::SessionModeChanged(
         mitzo_client_events::event::SessionModeChanged {
@@ -454,17 +497,12 @@ async fn an_approval_that_starts_waiting_is_notified_once_and_answering_withdraw
         },
     )]);
     caught_up(&rig.app.needs_you, at).await;
-    assert!(push.take().is_empty());
-    // Answered, here or on another device: withdrawn.
-    let at = rig.step(vec![Event::OpDispatching(OpDispatching {
-        op: op(),
-        policy_revision: 1,
-        target: DispatchTarget::Instance(1),
-        approval: Some(ApprovalId::new("3").unwrap()),
-        deadline: None,
-    })]);
-    caught_up(&rig.app.needs_you, at).await;
-    assert_eq!(push.take(), [Recorded::Withdraw(WAITING.into(), Some(0))]);
+    assert_eq!(calls_settled(&push).await, (vec![], None));
+    // Answered, here or on another device: withdrawn, and the count follows.
+    caught_up(&rig.app.needs_you, rig.step(vec![answered()])).await;
+    let (calls, badge) = calls_until(&push, |c, b| !c.is_empty() && b.is_some()).await;
+    assert_eq!(calls, [Recorded::Withdraw(WAITING.into(), None)]);
+    assert_eq!(badge, Some(0));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -478,7 +516,7 @@ async fn a_notice_carries_its_type_and_chat_and_no_content() {
     );
     let at = rig.approval_waiting();
     caught_up(&rig.app.needs_you, at).await;
-    let calls = push.take();
+    let (calls, _) = calls_until(&push, |c, _| !c.is_empty()).await;
     let [Recorded::Notify(n)] = calls.as_slice() else {
         panic!("one notice: {calls:?}");
     };
@@ -503,10 +541,13 @@ async fn an_expired_approval_withdraws_its_notice() {
         push.clone(),
     );
     caught_up(&rig.app.needs_you, rig.approval_waiting()).await;
-    push.take();
+    calls_until(&push, |c, _| !c.is_empty()).await;
     caught_up(&rig.app.needs_you, rig.expire()).await;
-    // The expired item is listed instead: one item, nothing new notified.
-    assert_eq!(push.take(), [Recorded::Withdraw(WAITING.into(), Some(1))]);
+    // The expired item is listed instead: one item, nothing new notified,
+    // and the count unchanged.
+    let (calls, badge) = calls_until(&push, |c, _| !c.is_empty()).await;
+    assert_eq!(calls, [Recorded::Withdraw(WAITING.into(), None)]);
+    assert_eq!(badge, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -518,21 +559,70 @@ async fn a_gateway_restart_does_not_notify_again() {
     let f = rig.follow_with(first.clone(), store.clone(), push.clone());
     let at = rig.approval_waiting();
     caught_up(&first, at).await;
-    assert_eq!(push.take().len(), 1);
+    assert_eq!(calls_until(&push, |c, _| !c.is_empty()).await.0.len(), 1);
     f.abort();
     let _ = f.await;
     // Restarted over the stored index: the approval was notified already.
     let again = Arc::new(NeedsYou::new());
     let _g = rig.follow_with(again.clone(), store, push.clone());
     caught_up(&again, at).await;
-    assert!(push.take().is_empty());
-    let at = rig.step(vec![Event::OpDispatching(OpDispatching {
-        op: op(),
-        policy_revision: 1,
-        target: DispatchTarget::Instance(1),
-        approval: Some(ApprovalId::new("3").unwrap()),
-        deadline: None,
-    })]);
-    caught_up(&again, at).await;
-    assert_eq!(push.take(), [Recorded::Withdraw(WAITING.into(), Some(0))]);
+    assert!(calls_settled(&push).await.0.is_empty());
+    caught_up(&again, rig.step(vec![answered()])).await;
+    let (calls, _) = calls_until(&push, |c, _| !c.is_empty()).await;
+    assert_eq!(calls, [Recorded::Withdraw(WAITING.into(), None)]);
+}
+
+/// Centaur CEN-F801E01CFD09: a catch-up's pages are points in the past. An
+/// approval that waited across a page boundary and was answered before the
+/// head is never notified, nor withdrawn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_catch_up_notifies_nothing_answered_before_the_head() {
+    let rig = Rig::new();
+    rig.approval_waiting();
+    // More than one read page of other events while it waited.
+    for _ in 0..600 {
+        rig.step(vec![Event::SessionModeChanged(
+            mitzo_client_events::event::SessionModeChanged {
+                mode: Mode::Agent,
+                policy_revision: 2,
+            },
+        )]);
+    }
+    let at = rig.step(vec![answered()]);
+    let push = Arc::new(RecordingPush::new());
+    let index = Arc::new(NeedsYou::new());
+    let _f = rig.follow_with(index.clone(), Arc::new(IndexStore::memory()), push.clone());
+    caught_up(&index, at).await;
+    let (calls, badge) = calls_until(&push, |_, b| b.is_some()).await;
+    assert!(calls.is_empty(), "nothing stale is pushed: {calls:?}");
+    assert_eq!(badge, Some(0), "the count, once caught up");
+}
+
+/// Centaur CEN-0A03D10F3584: the icon's count follows the list's, whatever
+/// changes it: here a "Not needed" dismissal, which notifies nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_count_follows_a_dismissal() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    needs_you::load_dismissals(
+        rig.app.needs_you.clone(),
+        rig.app.dismissals.clone(),
+        Arc::new(|_| {}),
+    )
+    .await;
+    let push = Arc::new(RecordingPush::new());
+    let _f = rig.follow_with(
+        rig.app.needs_you.clone(),
+        Arc::new(IndexStore::memory()),
+        push.clone(),
+    );
+    rig.approval_waiting();
+    let at = rig.expire();
+    caught_up(&rig.app.needs_you, at).await;
+    let (_, badge) = calls_until(&push, |c, b| !c.is_empty() && b == Some(1)).await;
+    assert_eq!(badge, Some(1));
+    assert_eq!(rig.dismiss(&cookie, EXPIRED).await.0, StatusCode::OK);
+    let (calls, badge) = calls_until(&push, |_, b| b.is_some()).await;
+    assert!(calls.is_empty());
+    assert_eq!(badge, Some(0));
 }

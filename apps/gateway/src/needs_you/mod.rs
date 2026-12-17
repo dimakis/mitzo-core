@@ -199,6 +199,26 @@ struct Parts {
 pub struct NeedsYou {
     view: watch::Sender<Arc<View>>,
     parts: Mutex<Parts>,
+    badge: Mutex<BadgeState>,
+}
+
+/// The icon's count: the list's length, pushed whenever it changes, but only
+/// while the index is caught up (a catch-up's pages are points in the past).
+#[derive(Default)]
+struct BadgeState {
+    push: Option<Arc<dyn Push>>,
+    caught_up: bool,
+    last: Option<u32>,
+}
+
+impl std::fmt::Debug for BadgeState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BadgeState")
+            .field("push", &self.push.is_some())
+            .field("caught_up", &self.caught_up)
+            .field("last", &self.last)
+            .finish()
+    }
 }
 
 impl Default for NeedsYou {
@@ -230,6 +250,40 @@ impl NeedsYou {
         Self {
             view,
             parts: Mutex::new(parts),
+            badge: Mutex::new(BadgeState::default()),
+        }
+    }
+
+    /// Where the icon's count goes.
+    pub fn set_push(&self, push: Arc<dyn Push>) {
+        self.badge
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push = Some(push);
+    }
+
+    /// Whether the kernel source is caught up: only then is the count pushed.
+    /// Becoming caught up pushes it if it changed meanwhile.
+    fn set_caught_up(&self, caught_up: bool) {
+        self.badge
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .caught_up = caught_up;
+        if caught_up {
+            self.push_badge();
+        }
+    }
+
+    /// Pushes the list's count if it changed since the last push.
+    fn push_badge(&self) {
+        let count = u32::try_from(self.view().items.len()).unwrap_or(u32::MAX);
+        let mut b = self.badge.lock().unwrap_or_else(PoisonError::into_inner);
+        if !b.caught_up || b.last == Some(count) {
+            return;
+        }
+        if let Some(push) = &b.push {
+            push.badge(count);
+            b.last = Some(count);
         }
     }
 
@@ -260,17 +314,21 @@ impl NeedsYou {
     }
 
     fn update(&self, f: impl FnOnce(&mut Parts)) {
-        let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
-        f(&mut parts);
-        let view = compose(&parts);
-        self.view.send_if_modified(|old| {
-            if **old == view {
-                false
-            } else {
-                *old = Arc::new(view);
-                true
-            }
-        });
+        {
+            let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
+            f(&mut parts);
+            let view = compose(&parts);
+            self.view.send_if_modified(|old| {
+                if **old == view {
+                    false
+                } else {
+                    *old = Arc::new(view);
+                    true
+                }
+            });
+        }
+        // Any change of count, from any source (a dismissal included).
+        self.push_badge();
     }
 
     fn publish(&self, cursor: Cursor, fold: &Fold, health: Health, code: Option<&str>) {
@@ -687,25 +745,27 @@ impl Follower {
 
     fn publish(&mut self, health: Health, code: Option<&str>) {
         self.index.publish(self.cursor, &self.fold, health, code);
-        self.notify();
     }
 
     /// Notifies each approval that has started waiting since the last
-    /// publish, and withdraws each that has left the list, answered on any
-    /// device, expired or cancelled (slice 14). Content-free.
+    /// notify, and withdraws each that has left the list, answered on any
+    /// device, expired or cancelled (slice 14). Content-free. Called only
+    /// when the fold is caught up with the log's head, or on live events: a
+    /// catch-up page is a point in the past, and an approval waiting there
+    /// may have been answered long ago. The icon's count is the index's
+    /// own push ([`NeedsYou::set_push`]), so notices carry none.
     fn notify(&mut self) {
         let view = self.index.view();
         let waiting: BTreeSet<String> = waiting_approvals(&view.items).collect();
-        let badge = u32::try_from(view.items.len()).ok();
         for gone in self.notified.difference(&waiting) {
-            self.push.withdraw(gone, badge);
+            self.push.withdraw(gone, None);
         }
         for item in view
             .items
             .iter()
             .filter(|i| i.kind == ItemKind::ApprovalWaiting && !self.notified.contains(&i.id))
         {
-            self.push.notify(notice(item, badge));
+            self.push.notify(notice(item, None));
         }
         self.notified = waiting;
     }
@@ -757,8 +817,11 @@ pub async fn follow(
     // What the stored index already held was notified before a restart:
     // only approvals that start waiting after it are notified now.
     f.notified = waiting_approvals(&f.fold.items()).collect();
+    f.index.set_push(f.push.clone());
     f.publish(Health::CouldntCheck, Some(NOT_STARTED));
     'catch_up: loop {
+        // Behind the head: nothing is notified, and the count is not pushed.
+        f.index.set_caught_up(false);
         loop {
             let params = ReadParams {
                 after: After::from(f.cursor),
@@ -776,6 +839,9 @@ pub async fn follow(
                     let done = page.next == page.head || f.cursor == before;
                     f.publish(Health::Ok, None);
                     if done {
+                        // At the head: now the list is the present.
+                        f.notify();
+                        f.index.set_caught_up(true);
                         break;
                     }
                 }
@@ -839,6 +905,7 @@ pub async fn follow(
                         if f.apply(&events) {
                             f.save().await;
                             f.publish(Health::Ok, None);
+                            f.notify();
                         }
                     }
                     Ok(Live::Resubscribed) | Err(broadcast::error::RecvError::Lagged(_)) => {
