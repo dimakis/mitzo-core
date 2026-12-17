@@ -19,6 +19,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use mitzo_client_events::Cursor;
 use mitzo_client_transport::wire::CommandParams;
@@ -202,6 +203,12 @@ pub struct Message {
     /// A turn whose harness refused a steer: it waits for that turn to end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_steer_turn: Option<String>,
+    /// Kept back by a stop while its latest command's answer was unknown:
+    /// the kernel may have admitted it. It is not sent again by itself.
+    /// When the owner sends it, that same command goes first, so a command
+    /// already admitted is answered with its receipt and is not sent twice.
+    #[serde(default)]
+    pub unsettled: bool,
 }
 
 /// What a stop's command was answered, as recorded.
@@ -298,51 +305,120 @@ impl std::fmt::Debug for Outbox {
     }
 }
 
+/// The longest one store call may take, connecting included. Past it the
+/// call fails as if the database were down: a database that is partitioned
+/// or stalled must not hold up a stop, which the gateway forwards whatever
+/// the store does (application spec, section 3.5).
+#[cfg(not(test))]
+pub const STORE_DEADLINE: Duration = Duration::from_secs(3);
+/// The longest one store call may take, in tests.
+#[cfg(test)]
+pub const STORE_DEADLINE: Duration = Duration::from_millis(200);
+
+/// Runs one store call within [`STORE_DEADLINE`].
+async fn bounded<T>(
+    what: &str,
+    call: impl std::future::Future<Output = Result<T, StoreError>>,
+) -> Result<T, StoreError> {
+    match tokio::time::timeout(STORE_DEADLINE, call).await {
+        Ok(out) => out,
+        Err(_) => Err(StoreError(format!(
+            "{what}: no answer within {STORE_DEADLINE:?}"
+        ))),
+    }
+}
+
 impl Outbox {
     /// Every message that is not finished, in order, and every hold. Drops
-    /// finished messages older than [`FINISHED_KEPT_DAYS`].
+    /// finished messages and stop records older than [`FINISHED_KEPT_DAYS`].
     pub async fn load(&self) -> Result<(Vec<Message>, Vec<Hold>), StoreError> {
-        match self {
-            Self::Postgres(p) => p.load().await,
-            #[cfg(test)]
-            Self::Memory(m) => m.load(),
-        }
+        bounded("load", async {
+            match self {
+                Self::Postgres(p) => p.load().await,
+                #[cfg(test)]
+                Self::Memory(m) => {
+                    m.gate().await;
+                    m.load()
+                }
+            }
+        })
+        .await
     }
 
     /// One message by its ID, finished or not.
     pub async fn message(&self, id: &str) -> Result<Option<Message>, StoreError> {
-        match self {
-            Self::Postgres(p) => p.message(id).await,
-            #[cfg(test)]
-            Self::Memory(m) => m.message(id),
-        }
+        bounded("read message", async {
+            match self {
+                Self::Postgres(p) => p.message(id).await,
+                #[cfg(test)]
+                Self::Memory(m) => {
+                    m.gate().await;
+                    m.message(id)
+                }
+            }
+        })
+        .await
     }
 
     /// Writes a message, replacing the row with its ID.
     pub async fn put_message(&self, m: &Message) -> Result<(), StoreError> {
-        match self {
-            Self::Postgres(p) => p.put_message(m).await,
-            #[cfg(test)]
-            Self::Memory(s) => s.put_message(m),
-        }
+        bounded("write message", async {
+            match self {
+                Self::Postgres(p) => p.put_message(m).await,
+                #[cfg(test)]
+                Self::Memory(s) => {
+                    s.gate().await;
+                    s.put_message(m)
+                }
+            }
+        })
+        .await
     }
 
-    /// Writes a hold, replacing the session's.
+    /// Writes a hold, replacing the session's, and its stop's record, in
+    /// one statement.
     pub async fn put_hold(&self, h: &Hold) -> Result<(), StoreError> {
-        match self {
-            Self::Postgres(p) => p.put_hold(h).await,
-            #[cfg(test)]
-            Self::Memory(m) => m.put_hold(h),
-        }
+        bounded("write hold", async {
+            match self {
+                Self::Postgres(p) => p.put_hold(h).await,
+                #[cfg(test)]
+                Self::Memory(m) => {
+                    m.gate().await;
+                    m.put_hold(h)
+                }
+            }
+        })
+        .await
     }
 
-    /// Removes a session's hold.
+    /// Removes a session's hold. Its stop's record stays.
     pub async fn remove_hold(&self, session: u64) -> Result<(), StoreError> {
-        match self {
-            Self::Postgres(p) => p.remove_hold(session).await,
-            #[cfg(test)]
-            Self::Memory(m) => m.remove_hold(session),
-        }
+        bounded("lift hold", async {
+            match self {
+                Self::Postgres(p) => p.remove_hold(session).await,
+                #[cfg(test)]
+                Self::Memory(m) => {
+                    m.gate().await;
+                    m.remove_hold(session)
+                }
+            }
+        })
+        .await
+    }
+
+    /// A stop's record by its ID, whether or not its hold is still in force.
+    pub async fn stop(&self, id: &str) -> Result<Option<Hold>, StoreError> {
+        bounded("read stop", async {
+            match self {
+                Self::Postgres(p) => p.stop(id).await,
+                #[cfg(test)]
+                Self::Memory(m) => {
+                    m.gate().await;
+                    m.stop(id)
+                }
+            }
+        })
+        .await
     }
 }
 
@@ -391,7 +467,17 @@ impl PgOutbox {
             return Ok(c.clone());
         }
         *slot = None;
-        let (client, connection) = tokio_postgres::connect(&self.config, NoTls)
+        let mut config: tokio_postgres::Config = self
+            .config
+            .parse()
+            .map_err(|e| StoreError(format!("connection string: {e}")))?;
+        // A dead peer is found by keepalives, not by the operating system's
+        // TCP timeout; every call is bounded besides (`STORE_DEADLINE`).
+        config.connect_timeout(STORE_DEADLINE);
+        config.keepalives(true);
+        config.keepalives_idle(Duration::from_secs(10));
+        let (client, connection) = config
+            .connect(NoTls)
             .await
             .map_err(|e| StoreError(format!("connect: {e}")))?;
         let diag = self.diag.clone();
@@ -418,6 +504,14 @@ impl PgOutbox {
         )
         .await
         .map_err(|e| StoreError(format!("prune messages: {e}")))?;
+        c.execute(
+            "DELETE FROM gateway.stops \
+             WHERE updated_at < now() - make_interval(days => $1) \
+               AND id NOT IN (SELECT stop FROM gateway.session_holds)",
+            &[&FINISHED_KEPT_DAYS],
+        )
+        .await
+        .map_err(|e| StoreError(format!("prune stops: {e}")))?;
         let rows = c
             .query(
                 "SELECT body FROM gateway.owner_messages WHERE NOT finished ORDER BY seq",
@@ -484,8 +578,12 @@ impl PgOutbox {
         let body = encode("hold", &stored)?;
         let session = session_key(h.session)?;
         let c = self.client().await?;
+        // One statement, so the hold and its stop's record agree.
         c.execute(
-            "INSERT INTO gateway.session_holds (session, stop, body) VALUES ($1, $2, $3) \
+            "WITH stop AS ( \
+               INSERT INTO gateway.stops (id, session, body) VALUES ($2, $1, $3) \
+               ON CONFLICT (id) DO UPDATE SET body = EXCLUDED.body, updated_at = now()) \
+             INSERT INTO gateway.session_holds (session, stop, body) VALUES ($1, $2, $3) \
              ON CONFLICT (session) DO UPDATE SET stop = EXCLUDED.stop, body = EXCLUDED.body, \
                placed_at = now()",
             &[&session, &h.stop, &body],
@@ -493,6 +591,21 @@ impl PgOutbox {
         .await
         .map_err(|e| StoreError(format!("write hold: {e}")))?;
         Ok(())
+    }
+
+    async fn stop(&self, id: &str) -> Result<Option<Hold>, StoreError> {
+        let c = self.client().await?;
+        let row = c
+            .query_opt("SELECT body FROM gateway.stops WHERE id = $1", &[&id])
+            .await
+            .map_err(|e| StoreError(format!("read stop: {e}")))?;
+        row.map(|r| {
+            decode::<Hold>("stop", r.get(0)).map(|mut h| {
+                h.recorded = true;
+                h
+            })
+        })
+        .transpose()
     }
 
     async fn remove_hold(&self, session: u64) -> Result<(), StoreError> {
@@ -576,7 +689,8 @@ impl HoldFile {
 #[cfg(test)]
 pub mod memory {
     //! The store in memory, for tests. [`MemoryOutbox::set_down`] makes every
-    //! call fail as an unreachable database would.
+    //! call fail as an unreachable database would; [`MemoryOutbox::set_hung`]
+    //! makes every call wait forever, as a partitioned or stalled one would.
 
     use std::collections::BTreeMap;
     use std::sync::Mutex;
@@ -590,13 +704,32 @@ pub mod memory {
     pub struct MemoryOutbox {
         messages: Mutex<BTreeMap<String, Message>>,
         holds: Mutex<BTreeMap<u64, Hold>>,
+        stops: Mutex<BTreeMap<String, Hold>>,
         down: AtomicBool,
+        hung: AtomicBool,
     }
 
     impl MemoryOutbox {
         /// Makes the store unreachable, or reachable again.
         pub fn set_down(&self, down: bool) {
             self.down.store(down, Ordering::SeqCst);
+        }
+
+        /// Makes every call wait with no answer, or answer again.
+        pub fn set_hung(&self, hung: bool) {
+            self.hung.store(hung, Ordering::SeqCst);
+        }
+
+        /// Waits forever while the store is hung.
+        pub(crate) async fn gate(&self) {
+            if self.hung.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+        }
+
+        pub(crate) fn stop(&self, id: &str) -> Result<Option<Hold>, StoreError> {
+            self.up()?;
+            Ok(self.stops.lock().unwrap().get(id).cloned())
         }
 
         fn up(&self) -> Result<(), StoreError> {
@@ -644,6 +777,7 @@ pub mod memory {
             self.up()?;
             let mut h = h.clone();
             h.recorded = true;
+            self.stops.lock().unwrap().insert(h.stop.clone(), h.clone());
             self.holds.lock().unwrap().insert(h.session, h);
             Ok(())
         }
@@ -713,6 +847,7 @@ mod pg_tests {
             }),
             steer: None,
             no_steer_turn: None,
+            unsettled: false,
         }
     }
 
@@ -754,5 +889,12 @@ mod pg_tests {
         assert_eq!(s.message("m2").await.unwrap(), Some(sent));
         s.remove_hold(7).await.unwrap();
         assert!(s.load().await.unwrap().1.is_empty());
+        let record = s
+            .stop("s1")
+            .await
+            .unwrap()
+            .expect("the stop's record stays");
+        assert_eq!(record.session, 7);
+        assert!(s.stop("never").await.unwrap().is_none());
     }
 }

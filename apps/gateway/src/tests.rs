@@ -192,6 +192,7 @@ impl Rig {
                 diag.clone(),
                 Duration::from_millis(50),
             )
+            .expect("no hold file")
         });
         let pump = kernel.start_subscription().unwrap();
         let mut app = App::new(

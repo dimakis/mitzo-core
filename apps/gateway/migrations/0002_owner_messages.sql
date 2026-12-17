@@ -24,6 +24,17 @@ CREATE TABLE IF NOT EXISTS gateway.owner_messages (
 CREATE INDEX IF NOT EXISTS owner_messages_waiting
     ON gateway.owner_messages (seq) WHERE NOT finished;
 
+-- stops: every stop's record by its request ID, kept after its hold lifts
+-- or is replaced, so a device resending a stop is answered from the record
+-- and places no hold again. Pruned a week after its last change, unless its
+-- hold is still in force.
+CREATE TABLE IF NOT EXISTS gateway.stops (
+    id          text        PRIMARY KEY CHECK (char_length(id) BETWEEN 1 AND 128),
+    session     bigint      NOT NULL CHECK (session >= 0),
+    body        text        NOT NULL,
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS gateway.session_holds (
     session     bigint      PRIMARY KEY CHECK (session >= 0),
     stop        text        NOT NULL CHECK (char_length(stop) BETWEEN 1 AND 128),

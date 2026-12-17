@@ -51,7 +51,11 @@ async fn a_message_needs_a_login_and_goes_once_as_a_turn() {
     assert_eq!(s, StatusCode::OK);
     let received = rig.service.received();
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].id.as_str(), "m1");
+    assert_eq!(
+        received[0].id.as_str(),
+        "gw.m1.1",
+        "under the gateway's reserved prefix"
+    );
     match &received[0].command {
         Command::SubmitTurn {
             session, prompt, ..
@@ -90,6 +94,10 @@ async fn bad_requests_are_refused_and_reach_nothing() {
         assert_eq!(s, StatusCode::BAD_REQUEST);
         assert_eq!(gateway_code(&b), "bad_request");
     }
+    // The gateway's own command IDs are reserved.
+    let (s, b) = rig.command(Some(&cookie), &close_cmd("gw.m1.1", 1)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(gateway_code(&b), "bad_request");
     let (s, _, b) = rig
         .call(post(
             "/api/messages/nope/take-back",

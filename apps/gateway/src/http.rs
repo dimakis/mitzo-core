@@ -77,7 +77,7 @@ use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::client_files::{ClientFiles, security_headers};
-use crate::deliver::{Deliverer, Update};
+use crate::deliver::{Deliverer, Update, reserved_command_id};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
 use crate::logins::{Check, DEVICE_MAX, Login, Logins};
 use crate::outbox::decimal;
@@ -463,6 +463,11 @@ async fn command(
     let Some(params) = json_body::<CommandParams>(&headers, &body) else {
         return refusal(GatewayCode::BadRequest);
     };
+    // The gateway's own message commands use a reserved prefix, so a
+    // device's command can never share an ID with one of them.
+    if reserved_command_id(&params.id) {
+        return refusal(GatewayCode::BadRequest);
+    }
     let kernel = app.kernel.clone();
     let answer = match tokio::task::spawn_blocking(move || kernel.command(&params)).await {
         Ok(a) => a,

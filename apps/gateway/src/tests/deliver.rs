@@ -44,6 +44,7 @@ struct Model {
     effects: u64,
     second_steer_refused: u32,
     lose_next_answer: bool,
+    drop_next: bool,
     refuse_next: Option<CommandRefusalCode>,
     log: Vec<LoggedEvent>,
     fed: usize,
@@ -247,6 +248,10 @@ impl Port for Fake {
             return Err(CommandError::Gateway(GatewayCode::KernelUnreachable));
         }
         m.received.push(params.clone());
+        if std::mem::take(&mut m.drop_next) {
+            // Lost on the way: never admitted, and the answer is unknown.
+            return Err(CommandError::Gateway(GatewayCode::OutcomeUnknown));
+        }
         let canonical = serde_json::to_value(&params.command).unwrap();
         if let Some((payload, receipt)) = m.admitted.get(params.id.as_str()) {
             return if *payload == canonical {
@@ -399,7 +404,7 @@ impl Rig {
         let store = Arc::new(MemoryOutbox::default());
         let dir = tempfile::tempdir().unwrap();
         let (mut engine, handle) = engine(&fake, &store, dir.path());
-        engine.start().await;
+        engine.start(engine.file.read().unwrap()).await;
         Self {
             fake,
             store,
@@ -412,7 +417,7 @@ impl Rig {
     /// The gateway restarts over the same store and file.
     async fn restart(&mut self) {
         let (mut engine, handle) = engine(&self.fake, &self.store, self.dir.path());
-        engine.start().await;
+        engine.start(engine.file.read().unwrap()).await;
         self.engine = engine;
         self._handle = handle;
     }
@@ -615,7 +620,7 @@ async fn a_steer_not_delivered_goes_as_the_next_turn_ahead_of_the_next_message()
     let attempt = r.store.message("m2").unwrap().unwrap().attempt.unwrap();
     assert_eq!(
         attempt.params.id.as_str(),
-        "m2.2",
+        "gw.m2.2",
         "a new command, a new ID"
     );
     assert_eq!(r.fake.m().second_steer_refused, 0);
@@ -788,4 +793,120 @@ async fn a_stop_names_only_its_own_session_and_a_cancel_or_a_restart() {
         GatewayCode::BadRequest
     );
     assert!(r.engine.holds.is_empty());
+}
+
+#[tokio::test]
+async fn a_command_lost_before_a_stop_is_kept_and_sent_again_only_by_the_owner() {
+    let mut r = Rig::new().await;
+    // The submit never reaches the kernel, and its answer is unknown.
+    r.fake.m().drop_next = true;
+    r.post("m1", "before").await.unwrap();
+    assert!(matches!(r.state("m1"), MessageState::Sending { .. }));
+    r.stop("s1", vec![]).await.unwrap();
+    assert_eq!(r.state("m1"), MessageState::Kept);
+    assert!(r.engine.messages["m1"].unsettled);
+    // The owner writes: the hold lifts, the new message goes, and the
+    // stopped one is not sent again by itself.
+    r.post("m2", "after").await.unwrap();
+    r.events().await;
+    r.engine.on_tick().await;
+    assert_eq!(r.state("m1"), MessageState::Kept);
+    assert_eq!(r.fake.texts(), ["turn:after"]);
+    // The owner sends it: the same command goes first.
+    let before = r.fake.m().received.len();
+    r.send("m1").await.unwrap();
+    let again = r.fake.m().received[before].clone();
+    assert_eq!(
+        again.id.as_str(),
+        "gw.m1.1",
+        "the same command, the same ID"
+    );
+    assert_ne!(r.state("m1"), MessageState::Kept);
+}
+
+#[tokio::test]
+async fn a_command_admitted_before_a_stop_is_settled_from_the_log() {
+    let mut r = Rig::new().await;
+    // Admitted, but its answer was lost.
+    r.fake.m().lose_next_answer = true;
+    r.post("m1", "before").await.unwrap();
+    r.stop("s1", vec![]).await.unwrap();
+    assert_eq!(r.state("m1"), MessageState::Kept);
+    r.events().await;
+    assert_eq!(r.state("m1"), sent(Outcome::Turn));
+    assert_eq!(r.fake.texts(), ["turn:before"]);
+}
+
+#[tokio::test]
+async fn a_stop_sent_again_after_its_hold_lifted_is_answered_from_its_record() {
+    let mut r = running().await;
+    let cancel = r.cancel("s1");
+    r.stop("s1", vec![cancel.clone()]).await.unwrap();
+    r.events().await;
+    r.post("m2", "after").await.unwrap();
+    assert!(r.engine.holds.is_empty(), "writing lifted the hold");
+    let received = r.fake.m().received.len();
+    let again = r.stop("s1", vec![cancel.clone()]).await.unwrap();
+    assert_eq!(again.stop, "s1");
+    assert!(r.engine.holds.is_empty(), "no hold is placed again");
+    assert_eq!(r.fake.m().received.len(), received, "nothing is forwarded");
+    // A newer stop's hold is not replaced by a resent older one.
+    r.events().await;
+    let newer = r.cancel("s2");
+    r.stop("s2", vec![newer]).await.unwrap();
+    r.stop("s1", vec![cancel]).await.unwrap();
+    assert_eq!(r.engine.holds[&S].stop, "s2");
+}
+
+#[tokio::test]
+async fn a_stalled_database_does_not_hold_up_a_stop() {
+    let mut r = running().await;
+    r.store.set_hung(true);
+    let started = std::time::Instant::now();
+    let hold = r.stop("s1", vec![r.cancel("s1")]).await.unwrap();
+    assert!(
+        started.elapsed() < crate::outbox::STORE_DEADLINE * 5,
+        "bounded by the store's deadline: {:?}",
+        started.elapsed()
+    );
+    assert!(matches!(hold.commands[0].answer, StopAnswer::Result { .. }));
+    assert!(!hold.recorded);
+    assert_eq!(r.engine.file.read().unwrap().len(), 1, "in the local file");
+    assert_eq!(r.fake.texts(), ["turn:start", "turn.cancel"]);
+}
+
+#[tokio::test]
+async fn a_device_command_may_not_use_the_gateways_prefix() {
+    let mut r = running().await;
+    let cancel = r.cancel("gw.x.1");
+    assert_eq!(
+        r.stop("s1", vec![cancel]).await.unwrap_err(),
+        GatewayCode::BadRequest
+    );
+    assert!(r.engine.holds.is_empty());
+}
+
+#[tokio::test]
+async fn an_unreadable_hold_file_stops_the_gateway_from_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("holds.json"), b"not json").unwrap();
+    let diag: DiagnosticSink = Arc::new(|_| {});
+    let kernel = Kernel::new(
+        Arc::new(|| Err(std::io::Error::other("no kernel in this test"))),
+        "credential".into(),
+        diag.clone(),
+    );
+    let started = spawn(
+        Outbox::Memory(Arc::default()),
+        kernel,
+        HoldFile::new(Some(dir.path())),
+        diag,
+        Duration::from_millis(50),
+    );
+    assert!(started.unwrap_err().contains("hold file"));
+    assert_eq!(
+        std::fs::read(dir.path().join("holds.json")).unwrap(),
+        b"not json",
+        "the file is left as it was"
+    );
 }

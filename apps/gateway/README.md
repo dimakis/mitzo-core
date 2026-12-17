@@ -16,11 +16,17 @@ Three PostgreSQL tables, all owned (application spec, section 3.5):
   owner's messages waiting to be sent, under the device's ID for each, with
   the command last made for it. A finished one is kept for a week, so a late
   resend from a device's outbox is answered and not sent twice.
-- `gateway.session_holds` (the same migration): the hold each stop placed on
-  a session, and what each of its commands was answered.
+- `gateway.session_holds` and `gateway.stops` (the same migration): the hold
+  each stop placed on a session, and every stop's record (its commands and
+  what each was answered), kept for a week after its hold lifts so a resent
+  stop is answered from it.
 
 And one small file, `holds.json` in `state_dir`: a stop's hold that the
-database could not take, until it can. Sessions, turns, operations,
+database could not take, until it can. If that file exists and cannot be
+read, the gateway does not start; repair or remove it.
+
+The gateway's commands for a message have IDs `gw.<message id>.<n>`. A
+device's own command may not start with `gw.`. Sessions, turns, operations,
 approvals and content live only in the kernel's log; the gateway copies
 none of it.
 

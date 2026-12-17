@@ -19,8 +19,9 @@
 //!   ID until the gateway answers; a second send changes nothing. Each command
 //!   made for a message is stored before it is handed over, and one whose
 //!   answer is lost is sent again exactly, with the same command ID, so the
-//!   kernel answers it with its original receipt. A new command (after a
-//!   refusal that settled it) gets a new ID, `<id>.<n>`.
+//!   kernel answers it with its original receipt. The n-th command for a
+//!   message has the ID `gw.<id>.<n>`; a device's own commands may not use
+//!   that prefix ([`ATTEMPT_PREFIX`]), so the two never share an ID.
 //! - **Tried again only when the kernel is certain.** A steer the kernel
 //!   records as not delivered goes again as the next turn. One recorded as
 //!   discarded or delivery unknown is finished: the owner decides.
@@ -32,8 +33,14 @@
 //!   in the store, or, while the database is down, in the gateway's local
 //!   file ([`HoldFile`]); either way it is in force across a restart. It
 //!   lifts when the owner next writes, sends a kept message or lifts it.
+//!   A message whose command's answer was unknown when the stop came is
+//!   kept too, marked `unsettled`: the log settles it if the kernel had
+//!   admitted it, and otherwise only the owner sends it, which repeats that
+//!   same command first. Every store call is bounded
+//!   ([`crate::outbox::STORE_DEADLINE`]), so a stalled database delays a
+//!   stop by that much at most.
 //!
-//! One task owns this state ([`Engine::run`]); requests reach it over a
+//! One task owns this state ([`Engine`], started by [`spawn`]); requests reach it over a
 //! channel, and every change is published to the devices' event streams as
 //! an [`Update`].
 
@@ -57,8 +64,8 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, Status, code_str};
 use crate::outbox::{
-    Attempt, AttemptKind, Behind, Hold, HoldFile, MESSAGE_ID_MAX, Message, MessageState, Outbox,
-    Outcome, StopAnswer, StopCommand,
+    Attempt, AttemptKind, Behind, FINISHED_KEPT_DAYS, Hold, HoldFile, MESSAGE_ID_MAX, Message,
+    MessageState, Outbox, Outcome, StopAnswer, StopCommand,
 };
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -220,7 +227,9 @@ impl Deliverer {
 
     /// Records a stop's hold on `session`, keeps back the owner's waiting
     /// messages for it, and forwards `commands` as the device made them. The
-    /// same stop ID again sends only the commands without an answer.
+    /// same stop ID again, while its hold is in force, sends only the
+    /// commands without an answer; after its hold has lifted or been
+    /// replaced, it is answered from the stop's record and sends nothing.
     pub async fn stop(
         &self,
         id: String,
@@ -258,6 +267,22 @@ fn valid_id(id: &str) -> bool {
     id.len() <= MESSAGE_ID_MAX && id.parse::<GeneralId>().is_ok()
 }
 
+/// The prefix of every command ID the gateway makes for a message. It is
+/// reserved: a device's own command (`POST /api/command`, a stop's command)
+/// may not use it, so the two never collide in the kernel's command IDs.
+pub const ATTEMPT_PREFIX: &str = "gw.";
+
+/// Whether a device-made command uses the gateway's reserved prefix.
+pub fn reserved_command_id(id: &GeneralId) -> bool {
+    id.as_str().starts_with(ATTEMPT_PREFIX)
+}
+
+/// The command ID of message `id`'s `n`-th command: `gw.<id>.<n>`. The
+/// last segment is the number, so two messages' IDs never meet.
+fn attempt_id(id: &str, n: u32) -> String {
+    format!("{ATTEMPT_PREFIX}{id}.{n}")
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -285,6 +310,12 @@ pub struct Engine {
     diag: DiagnosticSink,
     messages: BTreeMap<String, Message>,
     holds: BTreeMap<u64, Hold>,
+    /// Every stop this process placed, by its ID: a retry is answered from
+    /// its record, also while the store is down and after its hold lifted.
+    stops: BTreeMap<String, Hold>,
+    /// The hold file still holds holds that are no longer only there (its
+    /// last rewrite failed): rewritten on the next tick, and before a lift.
+    file_stale: bool,
     /// Messages changed in memory whose store write failed; written on the
     /// next tick.
     dirty: BTreeSet<String>,
@@ -324,6 +355,8 @@ impl Engine {
             diag,
             messages: BTreeMap::new(),
             holds: BTreeMap::new(),
+            stops: BTreeMap::new(),
+            file_stale: false,
             dirty: BTreeSet::new(),
             failing: BTreeSet::new(),
             loaded: false,
@@ -366,11 +399,12 @@ impl Engine {
     /// gateway failure (the kernel or the store unreachable).
     pub(crate) async fn run(
         mut self,
+        file_holds: Vec<Hold>,
         mut requests: mpsc::Receiver<Request>,
         mut live: broadcast::Receiver<Live>,
         tick: Duration,
     ) {
-        self.start().await;
+        self.start(file_holds).await;
         let mut t = tokio::time::interval(tick);
         t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -391,16 +425,14 @@ impl Engine {
         }
     }
 
-    /// Reads the hold file, then the store. The file's holds are in force
-    /// first, whatever the store says.
-    pub async fn start(&mut self) {
-        match self.file.read() {
-            Ok(holds) => {
-                for h in holds {
-                    self.holds.insert(h.session, h);
-                }
-            }
-            Err(e) => self.report("hold_file", "hold_file_unreadable", e),
+    /// Takes the hold file's holds, read by the caller (a file that cannot
+    /// be read stops the gateway from starting: see [`spawn`]), then reads
+    /// the store. The file's holds are in force first, whatever the store
+    /// says.
+    pub(crate) async fn start(&mut self, file_holds: Vec<Hold>) {
+        for h in file_holds {
+            self.stops.insert(h.stop.clone(), h.clone());
+            self.holds.insert(h.session, h);
         }
         if !self.file.exists() {
             self.report(
@@ -488,27 +520,51 @@ impl Engine {
         }
     }
 
-    /// Rewrites the hold file with the holds not in the store.
-    fn write_file(&self) -> bool {
+    /// Rewrites the hold file with the holds not in the store, leaving out
+    /// `without`'s. A failure is reported and leaves the file stale, so it
+    /// is rewritten on the next tick.
+    fn write_file_without(&mut self, without: Option<u64>) -> bool {
         if !self.file.exists() {
             return false;
         }
-        let left: Vec<&Hold> = self.holds.values().filter(|h| !h.recorded).collect();
+        let left: Vec<&Hold> = self
+            .holds
+            .values()
+            .filter(|h| !h.recorded && Some(h.session) != without)
+            .collect();
         match self.file.write(&left) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.file_stale = false;
+                self.recovered("hold_file");
+                true
+            }
             Err(e) => {
-                self.report("hold_file", "hold_file_unwritable", e);
+                self.file_stale = true;
+                self.report_failing("hold_file", "hold_file_unwritable", e);
                 false
             }
         }
     }
 
+    fn write_file(&mut self) -> bool {
+        self.write_file_without(None)
+    }
+
     async fn on_tick(&mut self) {
+        if self.file_stale {
+            self.write_file();
+        }
         self.try_load().await;
         if !self.loaded {
             return;
         }
         self.flush_unrecorded().await;
+        // Stop records are kept as long as finished messages, and while
+        // their hold is in force.
+        let cutoff = now_ms() - i64::from(FINISHED_KEPT_DAYS) * 86_400_000;
+        let held: BTreeSet<String> = self.holds.values().map(|h| h.stop.clone()).collect();
+        self.stops
+            .retain(|id, h| h.placed_at_ms >= cutoff || held.contains(id));
         let dirty: Vec<String> = std::mem::take(&mut self.dirty).into_iter().collect();
         for id in dirty {
             self.save(&id).await;
@@ -621,12 +677,14 @@ impl Engine {
     /// One event of a session that has messages.
     async fn observe(&mut self, s: u64, e: &LoggedEvent) {
         let command = e.command_id.as_ref().map(|c| c.as_str().to_owned());
+        // A command whose answer is unknown, or one a stop kept back while it
+        // was (`unsettled`): the log says whether the kernel admitted it.
         let mine = |m: &Message, kind: AttemptKind| {
             m.session == s
-                && matches!(
+                && (matches!(
                     m.state,
                     MessageState::Sending { .. } | MessageState::Steered
-                )
+                ) || (m.state == MessageState::Kept && m.unsettled))
                 && m.attempt.as_ref().is_some_and(|a| {
                     a.kind == kind && Some(a.params.id.as_str()) == command.as_deref()
                 })
@@ -645,42 +703,29 @@ impl Engine {
                 self.set(&id, |m| {
                     m.steer = Some(steer);
                     m.state = MessageState::Steered;
+                    m.unsettled = false;
                 })
                 .await;
             }
             Event::TurnStarted(d) if d.origin == Origin::Owner && d.from_steer.is_none() => {
-                let Some(id) = self
+                if let Some(id) = self
                     .messages
                     .values()
                     .find(|m| mine(m, AttemptKind::Turn))
                     .map(|m| m.id.clone())
-                else {
-                    return;
-                };
-                self.set_state(
-                    &id,
-                    MessageState::Sent {
-                        outcome: Outcome::Turn,
-                    },
-                )
-                .await;
+                {
+                    self.admitted_turn(&id).await;
+                }
             }
             Event::TurnWaiting(d) if d.origin == Origin::Owner => {
-                let Some(id) = self
+                if let Some(id) = self
                     .messages
                     .values()
                     .find(|m| mine(m, AttemptKind::Turn))
                     .map(|m| m.id.clone())
-                else {
-                    return;
-                };
-                self.set_state(
-                    &id,
-                    MessageState::Sent {
-                        outcome: Outcome::Turn,
-                    },
-                )
-                .await;
+                {
+                    self.admitted_turn(&id).await;
+                }
             }
             Event::SteerTaken(r) => {
                 self.steer_outcome(s, r.steer.as_str(), Outcome::Taken)
@@ -715,6 +760,17 @@ impl Engine {
             }
             _ => {}
         }
+    }
+
+    /// The log shows message `id`'s turn was admitted.
+    async fn admitted_turn(&mut self, id: &str) {
+        self.set(id, |m| {
+            m.state = MessageState::Sent {
+                outcome: Outcome::Turn,
+            };
+            m.unsettled = false;
+        })
+        .await;
     }
 
     fn steered(&self, s: u64, steer: &str) -> Option<String> {
@@ -811,11 +867,26 @@ impl Engine {
                 return;
             };
             if self.holds.contains_key(&s) {
-                // Kept back by the stop. One already handed over is not sent
-                // again while the hold lasts.
+                // Kept back by the stop, and not sent again by itself after
+                // it: one waiting, and one whose command's answer was lost,
+                // which the kernel may or may not have admitted. The log
+                // still settles the latter if it was admitted (`observe`);
+                // otherwise the owner decides, and sending it repeats that
+                // same command first. One admitted as a steer is the
+                // kernel's now.
                 for (id, st) in &queue {
-                    if matches!(st, MessageState::Waiting { .. }) {
-                        self.set_state(id, MessageState::Kept).await;
+                    match st {
+                        MessageState::Waiting { .. } => {
+                            self.set_state(id, MessageState::Kept).await;
+                        }
+                        MessageState::Sending { .. } => {
+                            self.set(id, |m| {
+                                m.state = MessageState::Kept;
+                                m.unsettled = true;
+                            })
+                            .await;
+                        }
+                        _ => {}
                     }
                 }
                 return;
@@ -949,11 +1020,7 @@ impl Engine {
             ),
         };
         let n = m.attempts + 1;
-        let cid = if n == 1 {
-            m.id.clone()
-        } else {
-            format!("{}.{n}", m.id)
-        };
+        let cid = attempt_id(&m.id, n);
         let Ok(cid) = cid.parse::<GeneralId>() else {
             self.report("outbox_attempt", "bad_command_id", cid);
             self.set_state(
@@ -1234,6 +1301,7 @@ impl Engine {
             attempt: None,
             steer: None,
             no_steer_turn: None,
+            unsettled: false,
         };
         self.store.put_message(&m).await.map_err(|e| {
             self.report("outbox_post", "store_unavailable", e.to_string());
@@ -1286,9 +1354,16 @@ impl Engine {
             return Err(GatewayCode::NotWaiting);
         }
         let mut next = m;
-        next.state = MessageState::Waiting {
-            behind: Behind::Queued,
+        next.state = if next.unsettled && next.attempt.is_some() {
+            // Its last command may have been admitted: that same command
+            // goes first, and the kernel answers it once.
+            MessageState::Sending { lost: None }
+        } else {
+            MessageState::Waiting {
+                behind: Behind::Queued,
+            }
         };
+        next.unsettled = false;
         next.seq = self.next_seq;
         next.rev += 1;
         self.store.put_message(&next).await.map_err(|e| {
@@ -1307,16 +1382,22 @@ impl Engine {
         let Some(h) = self.holds.get(&session) else {
             return Ok(());
         };
-        let in_file = !h.recorded;
-        // What widens waits for the store (section 3.5).
-        self.store.remove_hold(session).await.map_err(|e| {
-            self.report("hold_lift", "store_unavailable", e.to_string());
-            GatewayCode::StoreUnavailable
-        })?;
-        self.holds.remove(&session);
-        if in_file {
-            self.write_file();
+        // The file first: a hold left in it would come back at the next
+        // start. If the file cannot be rewritten, the hold stays.
+        let in_file = self.file.exists() && (!h.recorded || self.file_stale);
+        if in_file && !self.write_file_without(Some(session)) {
+            return Err(GatewayCode::StoreUnavailable);
         }
+        // What widens waits for the store (section 3.5).
+        if let Err(e) = self.store.remove_hold(session).await {
+            self.report("hold_lift", "store_unavailable", e.to_string());
+            if in_file {
+                // Put the hold back in the file: it is still in force.
+                self.write_file();
+            }
+            return Err(GatewayCode::StoreUnavailable);
+        }
+        self.holds.remove(&session);
         self.publish(Update::Hold {
             session,
             hold: None,
@@ -1359,22 +1440,37 @@ impl Engine {
         };
         if !valid_id(&id)
             || commands.len() > STOP_COMMANDS_MAX
-            || !commands.iter().all(|c| for_session(c) && c.check().is_ok())
+            || !commands
+                .iter()
+                .all(|c| for_session(c) && c.check().is_ok() && !reserved_command_id(&c.id))
         {
             return Err(GatewayCode::BadRequest);
         }
+        let same = |h: &Hold| {
+            h.session == session
+                && h.commands.len() == commands.len()
+                && h.commands
+                    .iter()
+                    .zip(&commands)
+                    .all(|(a, b)| a.params == *b)
+        };
         match self.holds.get(&session) {
             Some(h) if h.stop == id => {
-                let same = h.commands.len() == commands.len()
-                    && h.commands
-                        .iter()
-                        .zip(&commands)
-                        .all(|(a, b)| a.params == *b);
-                if !same {
+                if !same(h) {
                     return Err(GatewayCode::IdReused);
                 }
             }
             _ => {
+                // A stop already made, whose hold has lifted or been
+                // replaced: answered from its record. No hold is placed
+                // again and nothing is forwarded.
+                if let Some(record) = self.stop_record(&id).await {
+                    return if same(&record) {
+                        Ok(record)
+                    } else {
+                        Err(GatewayCode::IdReused)
+                    };
+                }
                 let hold = Hold {
                     session,
                     stop: id,
@@ -1388,15 +1484,11 @@ impl Engine {
                         .collect(),
                     recorded: false,
                 };
+                // In force from here: nothing of the owner's is sent to a
+                // held session. One bounded store call records it (or the
+                // file does) before any command is forwarded.
                 self.holds.insert(session, hold);
                 self.record_hold(session).await;
-                // Kept back before any command is forwarded.
-                if self.loaded {
-                    self.settle(session).await;
-                } else {
-                    // The store is down: nothing is sent to a held session in
-                    // any case, and the messages are marked when it returns.
-                }
             }
         }
         let pending: Vec<usize> = self.holds[&session]
@@ -1424,7 +1516,29 @@ impl Engine {
             }
             self.record_hold(session).await;
         }
-        Ok(self.holds[&session].clone())
+        let hold = self.holds[&session].clone();
+        // The waiting messages are marked kept after the commands went: the
+        // hold already keeps them back, and marking them takes the store.
+        if self.loaded {
+            self.settle(session).await;
+        }
+        Ok(hold)
+    }
+
+    /// The record of stop `id`, from this process or the store. A store that
+    /// cannot be read answers "none": a new hold is then placed, the
+    /// stricter side.
+    async fn stop_record(&mut self, id: &str) -> Option<Hold> {
+        if let Some(h) = self.stops.get(id) {
+            return Some(h.clone());
+        }
+        match self.store.stop(id).await {
+            Ok(found) => found,
+            Err(e) => {
+                self.report("stop_record", "store_unavailable", e.to_string());
+                None
+            }
+        }
     }
 
     /// Writes the session's hold to the store, or else to the file.
@@ -1457,6 +1571,9 @@ impl Engine {
             }
         }
         let h = self.holds.get(&session).cloned();
+        if let Some(h) = &h {
+            self.stops.insert(h.stop.clone(), h.clone());
+        }
         self.publish(Update::Hold { session, hold: h });
     }
 }
@@ -1468,17 +1585,23 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 
 /// Starts the engine on its own task over the kernel, and returns its
 /// handle. The live feed is subscribed before the engine reads anything.
+///
+/// The hold file is read first. A file that exists and cannot be read or
+/// parsed is an error, and the gateway does not start: running without its
+/// holds would send what a stop kept back, and the next rewrite would
+/// destroy them. The operator repairs or removes the file.
 pub fn spawn(
     store: Outbox,
     kernel: Kernel,
     file: HoldFile,
     diag: DiagnosticSink,
     tick: Duration,
-) -> Deliverer {
+) -> Result<Deliverer, String> {
+    let file_holds = file.read().map_err(|e| format!("the hold file: {e}"))?;
     let live = kernel.live();
     let (engine, handle, rx) = Engine::new(store, Arc::new(kernel), file, diag);
-    tokio::spawn(engine.run(rx, live, tick));
-    handle
+    tokio::spawn(engine.run(file_holds, rx, live, tick));
+    Ok(handle)
 }
 
 #[cfg(test)]

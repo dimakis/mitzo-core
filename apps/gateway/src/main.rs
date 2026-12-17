@@ -110,7 +110,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
         HoldFile::new(cfg.state_dir.as_deref()),
         diag.clone(),
         std::time::Duration::from_secs(2),
-    );
+    )?;
     let pump = kernel
         .start_subscription()
         .map_err(|e| format!("start the subscription: {e}"))?;
