@@ -24,6 +24,7 @@ use mitzo_gateway::kernel::Kernel;
 use mitzo_gateway::logins::{Logins, PgLogins};
 use mitzo_gateway::needs_you::{self, DismissStore, IndexStore, NeedsYou, PgIndex};
 use mitzo_gateway::passphrase::PassphraseHash;
+use mitzo_gateway::push::NoPush;
 use mitzo_gateway::service_feed;
 use mitzo_gateway::stderr_diagnostics;
 
@@ -108,6 +109,8 @@ async fn serve(cfg: Config) -> Result<(), String> {
         needs_you.clone(),
         kernel.clone(),
         Arc::new(IndexStore::Postgres(PgIndex::new(store.connection()))),
+        // The phone's push transport replaces this when it is configured.
+        Arc::new(NoPush),
         diag.clone(),
     ));
     let dismissals = Arc::new(DismissStore::Postgres(store.connection()));

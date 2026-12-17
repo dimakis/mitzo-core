@@ -5,8 +5,8 @@
 //! the same list.
 
 use mitzo_client_events::event::{
-    DenyReason, DispatchTarget, EffectClass, OpAwaitingApproval, OpDenied, OpDispatching, OpKind,
-    OpProposed, TurnStarted,
+    ArgumentsContent, DenyReason, DispatchTarget, EffectClass, InputContent, OpAwaitingApproval,
+    OpDenied, OpDispatching, OpKind, OpProposed, TurnStarted,
 };
 use mitzo_client_events::{ApprovalId, Cursor, OperationId, Origin, Position, TurnId};
 
@@ -14,6 +14,12 @@ use super::*;
 use crate::needs_you::{
     self, DismissStore, GATEWAY, Health, IndexStore, KERNEL, NeedsYou, Stored, View,
 };
+use crate::push::{NoPush, Notice, Push, Recorded, RecordingPush};
+
+/// The test approval's prompt and arguments: content, which no notice and
+/// no list item may carry.
+const SECRET_PROMPT: &str = "list the files in the private folder";
+const SECRET_ARGS: &str = "ls private-folder";
 
 fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
     let mut r = Request::get(path);
@@ -30,11 +36,22 @@ fn sid() -> EvSessionId {
 impl Rig {
     /// Starts an index over `store`, publishing to `index`.
     fn follow(&self, index: Arc<NeedsYou>, store: Arc<IndexStore>) -> tokio::task::JoinHandle<()> {
+        self.follow_with(index, store, Arc::new(NoPush))
+    }
+
+    /// Starts an index that notifies through `push`.
+    fn follow_with(
+        &self,
+        index: Arc<NeedsYou>,
+        store: Arc<IndexStore>,
+        push: Arc<dyn Push>,
+    ) -> tokio::task::JoinHandle<()> {
         let d = self.diags.clone();
         tokio::spawn(needs_you::follow(
             index,
             self.app.kernel.clone(),
             store,
+            push,
             Arc::new(move |x| d.lock().unwrap().push(x)),
         ))
     }
@@ -60,7 +77,10 @@ impl Rig {
             origin: Origin::Owner,
             from_steer: None,
             input_digest: digest(3),
-            content: None,
+            content: Some(InputContent {
+                prompt: SECRET_PROMPT.into(),
+                seed: None,
+            }),
         })]);
         self.step(vec![Event::OpProposed(OpProposed {
             op: op(),
@@ -72,7 +92,9 @@ impl Rig {
             class: EffectClass::Effectful,
             policy_revision: 1,
             arguments_digest: digest(4),
-            content: None,
+            content: Some(ArgumentsContent {
+                arguments: json!({ "command": SECRET_ARGS }),
+            }),
         })]);
         self.step(vec![Event::OpAwaitingApproval(OpAwaitingApproval {
             op: op(),
@@ -396,4 +418,121 @@ async fn dismissals_that_cannot_be_stored_or_read_say_so_and_hide_nothing() {
     assert_eq!(v.items.len(), 1, "nothing hidden");
     assert_eq!(v.source(GATEWAY).unwrap().health, Health::CouldntCheck);
     loader.abort();
+}
+
+// ----- Notifications (slice 14) -----
+
+const WAITING: &str = "approval_waiting:7:g1.1";
+
+fn approval_notice(badge: u32) -> Notice {
+    Notice {
+        key: WAITING.into(),
+        kind: "approval_waiting".into(),
+        chat: "Chat 7".into(),
+        path: "/needs-you?item=approval_waiting%3A7%3Ag1.1".into(),
+        badge: Some(badge),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_that_starts_waiting_is_notified_once_and_answering_withdraws_it() {
+    let rig = Rig::new();
+    let push = Arc::new(RecordingPush::new());
+    let _f = rig.follow_with(
+        rig.app.needs_you.clone(),
+        Arc::new(IndexStore::memory()),
+        push.clone(),
+    );
+    let at = rig.approval_waiting();
+    caught_up(&rig.app.needs_you, at).await;
+    assert_eq!(push.take(), [Recorded::Notify(approval_notice(1))]);
+    // Other events in the session notify nothing more.
+    let at = rig.step(vec![Event::SessionModeChanged(
+        mitzo_client_events::event::SessionModeChanged {
+            mode: Mode::Agent,
+            policy_revision: 2,
+        },
+    )]);
+    caught_up(&rig.app.needs_you, at).await;
+    assert!(push.take().is_empty());
+    // Answered, here or on another device: withdrawn.
+    let at = rig.step(vec![Event::OpDispatching(OpDispatching {
+        op: op(),
+        policy_revision: 1,
+        target: DispatchTarget::Instance(1),
+        approval: Some(ApprovalId::new("3").unwrap()),
+        deadline: None,
+    })]);
+    caught_up(&rig.app.needs_you, at).await;
+    assert_eq!(push.take(), [Recorded::Withdraw(WAITING.into(), Some(0))]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_carries_its_type_and_chat_and_no_content() {
+    let rig = Rig::new();
+    let push = Arc::new(RecordingPush::new());
+    let _f = rig.follow_with(
+        rig.app.needs_you.clone(),
+        Arc::new(IndexStore::memory()),
+        push.clone(),
+    );
+    let at = rig.approval_waiting();
+    caught_up(&rig.app.needs_you, at).await;
+    let calls = push.take();
+    let [Recorded::Notify(n)] = calls.as_slice() else {
+        panic!("one notice: {calls:?}");
+    };
+    assert_eq!(n.kind, "approval_waiting");
+    assert_eq!(n.chat, "Chat 7");
+    let all = format!("{n:?}");
+    for secret in [SECRET_PROMPT, SECRET_ARGS, "private-folder"] {
+        assert!(!all.contains(secret), "{all} carries content");
+    }
+    // Nor does the list.
+    let listed = serde_json::to_string(&*rig.app.needs_you.view()).unwrap();
+    assert!(!listed.contains("private-folder"), "{listed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_approval_withdraws_its_notice() {
+    let rig = Rig::new();
+    let push = Arc::new(RecordingPush::new());
+    let _f = rig.follow_with(
+        rig.app.needs_you.clone(),
+        Arc::new(IndexStore::memory()),
+        push.clone(),
+    );
+    caught_up(&rig.app.needs_you, rig.approval_waiting()).await;
+    push.take();
+    caught_up(&rig.app.needs_you, rig.expire()).await;
+    // The expired item is listed instead: one item, nothing new notified.
+    assert_eq!(push.take(), [Recorded::Withdraw(WAITING.into(), Some(1))]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_restart_does_not_notify_again() {
+    let rig = Rig::new();
+    let store = Arc::new(IndexStore::memory());
+    let first = Arc::new(NeedsYou::new());
+    let push = Arc::new(RecordingPush::new());
+    let f = rig.follow_with(first.clone(), store.clone(), push.clone());
+    let at = rig.approval_waiting();
+    caught_up(&first, at).await;
+    assert_eq!(push.take().len(), 1);
+    f.abort();
+    let _ = f.await;
+    // Restarted over the stored index: the approval was notified already.
+    let again = Arc::new(NeedsYou::new());
+    let _g = rig.follow_with(again.clone(), store, push.clone());
+    caught_up(&again, at).await;
+    assert!(push.take().is_empty());
+    let at = rig.step(vec![Event::OpDispatching(OpDispatching {
+        op: op(),
+        policy_revision: 1,
+        target: DispatchTarget::Instance(1),
+        approval: Some(ApprovalId::new("3").unwrap()),
+        deadline: None,
+    })]);
+    caught_up(&again, at).await;
+    assert_eq!(push.take(), [Recorded::Withdraw(WAITING.into(), Some(0))]);
 }

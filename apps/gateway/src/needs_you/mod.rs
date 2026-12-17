@@ -103,6 +103,7 @@ use tokio::sync::{broadcast, watch};
 
 use crate::kernel::{Kernel, Live, ReadError, Status, code_str};
 use crate::pg::Lazy;
+use crate::push::{Notice, Push};
 use crate::{Diagnostic, DiagnosticSink};
 
 pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
@@ -601,6 +602,46 @@ struct Follower {
     cursor: Cursor,
     fold: Fold,
     store_ok: bool,
+    push: Arc<dyn Push>,
+    /// The approvals notified and not yet withdrawn.
+    notified: BTreeSet<String>,
+}
+
+/// The waiting approvals' IDs.
+fn waiting_approvals(items: &[Item]) -> impl Iterator<Item = String> + '_ {
+    items
+        .iter()
+        .filter(|i| i.kind == ItemKind::ApprovalWaiting)
+        .map(|i| i.id.clone())
+}
+
+/// A waiting approval's notice: its kind and its chat, and no content. The
+/// chat is named by its number: the name devices show is the first line of
+/// its first input, which is content.
+fn notice(item: &Item, badge: Option<u32>) -> Notice {
+    Notice {
+        key: item.id.clone(),
+        kind: item.kind.as_str().to_owned(),
+        chat: item
+            .session
+            .as_ref()
+            .map_or_else(|| "Mitzo".to_owned(), |s| format!("Chat {s}")),
+        path: format!("/needs-you?item={}", query_escape(&item.id)),
+        badge,
+    }
+}
+
+/// Percent-encodes everything but the unreserved characters.
+fn query_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 impl Follower {
@@ -644,8 +685,29 @@ impl Follower {
         }
     }
 
-    fn publish(&self, health: Health, code: Option<&str>) {
+    fn publish(&mut self, health: Health, code: Option<&str>) {
         self.index.publish(self.cursor, &self.fold, health, code);
+        self.notify();
+    }
+
+    /// Notifies each approval that has started waiting since the last
+    /// publish, and withdraws each that has left the list, answered on any
+    /// device, expired or cancelled (slice 14). Content-free.
+    fn notify(&mut self) {
+        let view = self.index.view();
+        let waiting: BTreeSet<String> = waiting_approvals(&view.items).collect();
+        let badge = u32::try_from(view.items.len()).ok();
+        for gone in self.notified.difference(&waiting) {
+            self.push.withdraw(gone, badge);
+        }
+        for item in view
+            .items
+            .iter()
+            .filter(|i| i.kind == ItemKind::ApprovalWaiting && !self.notified.contains(&i.id))
+        {
+            self.push.notify(notice(item, badge));
+        }
+        self.notified = waiting;
     }
 
     /// Starts again from an empty fold at the start of the log.
@@ -666,6 +728,7 @@ pub async fn follow(
     index: Arc<NeedsYou>,
     kernel: Kernel,
     store: Arc<IndexStore>,
+    push: Arc<dyn Push>,
     diag: DiagnosticSink,
 ) {
     // Subscribed first: what arrives while the log is read is kept, and
@@ -680,6 +743,8 @@ pub async fn follow(
         cursor: Cursor::Start,
         fold: Fold::default(),
         store_ok: true,
+        push,
+        notified: BTreeSet::new(),
     };
     match f.store.load().await {
         Ok(Some(s)) => {
@@ -689,6 +754,9 @@ pub async fn follow(
         Ok(None) => {}
         Err(e) => f.report("needs_you_load", "index_unreadable", e.to_string()),
     }
+    // What the stored index already held was notified before a restart:
+    // only approvals that start waiting after it are notified now.
+    f.notified = waiting_approvals(&f.fold.items()).collect();
     f.publish(Health::CouldntCheck, Some(NOT_STARTED));
     'catch_up: loop {
         loop {
