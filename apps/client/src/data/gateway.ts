@@ -80,6 +80,8 @@ export interface Gateway {
   me(): Promise<Result<Me>>;
   /** Sends a command envelope as made. Retry with the same envelope (same command ID). */
   command(envelope: unknown): Promise<Result<unknown>>;
+  /** Registers this device's APNs token for push (the phone app only). */
+  registerPush(token: string): Promise<Result<null>>;
 }
 
 /** The gateway on this page's origin. `base` is for tests. */
@@ -153,6 +155,10 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
       return isObject(r.value) && 'result' in r.value
         ? { ok: true, value: r.value.result }
         : { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+    },
+    async registerPush(token) {
+      const r = await post('/api/push/device', { token });
+      return r.ok ? { ok: true, value: null } : r;
     },
   };
 }

@@ -12,6 +12,7 @@ function gateway(over: Partial<Gateway>): Gateway {
     signOut: unreachable,
     me: unreachable,
     command: unreachable,
+    registerPush: unreachable,
     ...over,
   };
 }

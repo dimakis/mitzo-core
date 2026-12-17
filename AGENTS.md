@@ -48,10 +48,9 @@ new kernel crates automatically (`members = ["crates/*", …]`).
 
 The application built on the kernel lives in `apps/`: `apps/gateway` and
 `apps/maintenance` (Rust crates, each listed in `members` by name, and each
-excluded from the macOS job), `apps/client` (the web client, not a
-crate) and `apps/shell-ios` (the iOS shell, Swift, built by the owner in
-Xcode; CI does not build it, so check it with `swiftc` against the iOS SDK
-as its README says). An application crate may depend on kernel crates; no kernel crate may
+excluded from the macOS job) and `apps/client` (the web client, not a
+crate; `apps/client/ios` is the same client as the Capacitor phone app,
+built by the owner in Xcode, not by CI). An application crate may depend on kernel crates; no kernel crate may
 depend on anything in `apps/`, in any kind of dependency.
 `apps/gateway/tests/dependency_direction.rs` enforces this.
 
