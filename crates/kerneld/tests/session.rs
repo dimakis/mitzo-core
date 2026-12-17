@@ -468,6 +468,21 @@ mod mac {
         if !t.contains(&"relay.credential_issued".to_owned()) {
             return Err(format!("no relay.credential_issued: {t:?}"));
         }
+        // The model was reached only through the session's relay, with the
+        // enrolled credential: the harness's own key (the stand-in) never
+        // went upstream.
+        let upstream = stub.requests();
+        if upstream.is_empty() {
+            return Err("the turn reached no upstream".into());
+        }
+        if let Some(r) = upstream.iter().find(|r| {
+            r.header("x-api-key") != [STUB_CREDENTIAL] || !r.header("authorization").is_empty()
+        }) {
+            return Err(format!(
+                "an upstream request did not carry the enrolled credential alone: {:?}",
+                r.headers.iter().map(|(k, _)| k).collect::<Vec<_>>()
+            ));
+        }
         let cursor: Cursor = before.last().ok_or("no events")?.position.into();
 
         // 4. SIGKILL and restart.
