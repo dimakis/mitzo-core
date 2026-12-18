@@ -702,7 +702,11 @@ async fn hold_lift(
     }
 }
 
+/// `/api/events`'s query. An unknown member is refused rather than ignored:
+/// a misspelled `session` would otherwise give the device every session's
+/// events as if they were one session's.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EventsQuery {
     after: Option<String>,
     /// Only this session's events.
@@ -720,11 +724,16 @@ fn parse_after(s: &str) -> Option<After> {
 async fn events(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
-    Query(q): Query<EventsQuery>,
+    q: Result<Query<EventsQuery>, QueryRejection>,
 ) -> Response {
     let login = match signed_in(&app, &headers).await {
         Ok(l) => l,
         Err(r) => return r,
+    };
+    // After the login, as on every route: a request with none learns
+    // nothing, not even that its query is wrong.
+    let Ok(Query(q)) = q else {
+        return refusal(GatewayCode::BadRequest);
     };
     let resume = headers
         .get("last-event-id")
@@ -799,6 +808,27 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
     'catch_up: loop {
         // From the device's cursor to the head of the log.
         loop {
+            // A filtered catch-up can read many empty pages in a row, and
+            // sends nothing while it does. So before each read, as the live
+            // loop does while it waits: stop for a device that has gone, and
+            // end the stream for a login that has expired or been signed out.
+            if tx.is_closed() {
+                return;
+            }
+            if tokio::time::Instant::now() >= until {
+                let _ = send(&tx, ended(GatewayCode::LoginExpired)).await;
+                return;
+            }
+            tokio::select! {
+                biased;
+                _ = recheck.tick() => {
+                    if let Some(code) = login_ended(&app, login.id).await {
+                        let _ = send(&tx, ended(code)).await;
+                        return;
+                    }
+                }
+                () = std::future::ready(()) => {}
+            }
             let params = ReadParams {
                 after,
                 filter: filter.clone(),
