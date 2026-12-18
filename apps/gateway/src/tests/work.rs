@@ -315,3 +315,32 @@ async fn an_answer_that_is_not_json_is_refused_and_reported() {
             .any(|d| d.stage == "work_items" && d.code == "unreadable_answer")
     );
 }
+
+/// A service behind something that answers every request with a page that
+/// is not JSON, after the service may have acted on it.
+fn not_json(_: &str) -> Answer {
+    Answer::Text(200, "<html>proxy error</html>")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_answered_with_something_not_json_is_unknown_not_unwritten() {
+    let svc = StubService::start(not_json).await;
+    let rig = rig_with(Some(WorkItems::new(&svc.url(), WORK_SECRET).unwrap()));
+    let cookie = rig.sign_in().await;
+    for op in ["items/edit", "items/update"] {
+        let (s, b) = work(&rig, Some(&cookie), op, json!({"itemId": "s1"})).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{op}");
+        // It may have been applied: the device sends it again, unchanged.
+        assert_eq!(gateway_code(&b), "outcome_unknown", "{op}");
+    }
+    for op in [
+        "items/get",
+        "items/list",
+        "artifacts/find",
+        "artifacts/read",
+    ] {
+        let (_, b) = work(&rig, Some(&cookie), op, json!({"itemId": "s1"})).await;
+        assert_eq!(gateway_code(&b), "work_items_unavailable", "{op}");
+    }
+    assert_eq!(svc.received().len(), 6);
+}

@@ -112,8 +112,9 @@ pub enum GatewayCode {
     /// The connection closed before the kernel answered: the command may or
     /// may not have been admitted. Send it again with the same command ID.
     OutcomeUnknown,
-    /// The work-item service is not configured, cannot be reached, or
-    /// answered something that is not JSON. Nothing was written.
+    /// The work-item service is not configured or cannot be reached, or a
+    /// read's answer was lost or is not JSON. Nothing was written: a write
+    /// that reached the service and lost its answer is `OutcomeUnknown`.
     WorkItemsUnavailable,
     /// The repository named for a working copy is not one the owner
     /// configured.

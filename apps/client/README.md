@@ -77,10 +77,13 @@ service yet (below).
 
 - **Read on demand, never polled.** A level of the tree is read when it is
   opened; an item's page when it is opened; everything on screen again when
-  the page comes back into view (focus, or the tab becoming visible); and an
-  item after each write. A read that finds a new revision names what another
-  writer changed.
-- **Every write names the revision on screen.** If the item moved on, the
+  the page comes back into view (focus, or the tab becoming visible), only
+  what that screen shows (the tree's visible levels or the search; or the
+  item and its documents); and an item after each write. Answers about an
+  item apply in the order they were asked, so an older read never replaces
+  a newer write. A read that finds a new revision names what another writer
+  changed.
+- **Every write names the revision its form started from.** If the item moved on, the
   service refuses it and nothing is written; the item is read again, the
   page says what changed, and the owner's change is kept to apply to the new
   version or discard. Applying it again is a new request against the new

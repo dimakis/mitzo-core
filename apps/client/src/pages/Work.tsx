@@ -126,7 +126,7 @@ function SearchResults() {
 }
 
 export function Work() {
-  useRevalidateOnReturn();
+  useRevalidateOnReturn({ kind: 'tree' });
   const loadBranch = useWorkState((s) => s.loadBranch);
   const query = useWorkState((s) => s.query);
   const setQuery = useWorkState((s) => s.setQuery);

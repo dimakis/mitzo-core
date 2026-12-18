@@ -91,10 +91,23 @@ export interface WorkState {
   searchMore(): Promise<void>;
   /** Reads an item and its artifacts. */
   open(itemId: string): Promise<void>;
-  /** Reads again everything on screen: the tree's open levels, the search and each open item. */
-  revalidate(): Promise<void>;
-  edit(itemId: string, fields: BriefFields, note: string): Promise<boolean>;
-  update(itemId: string, note: string, status?: SettableState): Promise<boolean>;
+  /**
+   * Reads again what one screen shows: the tree's visible levels and the
+   * search, or one item and its artifacts.
+   */
+  revalidate(screen: Screen): Promise<void>;
+  /**
+   * Changes the brief. `baseRevision` is the revision the owner's draft
+   * started from, so a newer read never carries an old draft over another
+   * writer's change.
+   */
+  edit(itemId: string, fields: BriefFields, note: string, baseRevision: string): Promise<boolean>;
+  update(
+    itemId: string,
+    note: string,
+    status: SettableState | undefined,
+    baseRevision: string,
+  ): Promise<boolean>;
   /** Sends an uncertain write again, unchanged. */
   resend(itemId: string): Promise<boolean>;
   /** Applies a write refused for a conflict to the item as it is now. */
@@ -104,6 +117,9 @@ export interface WorkState {
   openArtifact(meta: ArtifactMeta): Promise<void>;
   readMore(artifactId: string): Promise<void>;
 }
+
+/** What a screen shows, for `revalidate`. */
+export type Screen = { kind: 'tree' } | { kind: 'item'; itemId: string };
 
 const LABELS: Array<[keyof Item, string]> = [
   ['summary', 'Title'],
@@ -153,22 +169,51 @@ export function createWorkStore(service: WorkService = createWorkService()) {
     const setPage = (itemId: string, patch: Partial<Page>) =>
       set((s) => ({ pages: { ...s.pages, [itemId]: { ...s.pages[itemId], ...patch } as Page } }));
 
+    // Answers about one item are applied in the order their requests were
+    // made: each read or write takes the next number for its item, and a read
+    // whose number has been passed by a later read or write is dropped. So an
+    // older read never replaces a write's newer receipt.
+    const issued = new Map<string, number>();
+    const next = (itemId: string) => {
+      const n = (issued.get(itemId) ?? 0) + 1;
+      issued.set(itemId, n);
+      return n;
+    };
+
     /** Reads an item and keeps what another writer changed since it was shown. */
     async function readItem(itemId: string): Promise<Item | null> {
-      const shown = get().pages[itemId]?.item;
+      const n = next(itemId);
       if (!get().pages[itemId]) setPage(itemId, { state: 'loading' });
       const r = await service.get(itemId);
+      if (issued.get(itemId) !== n) return null;
       if (!r.ok) {
         setPage(itemId, { state: 'failed', refusal: r.refusal });
         return null;
       }
       const page = get().pages[itemId];
+      const shown = page?.item;
       const changed =
         shown && shown.revision !== r.value.revision
           ? [...new Set([...(page?.changed ?? []), ...changedParts(shown, r.value)])]
           : page?.changed;
       setPage(itemId, { state: 'ready', item: r.value, refusal: undefined, changed });
       return r.value;
+    }
+
+    /** The tree's levels on screen: the top, and each expanded row under an expanded row. */
+    function visibleLevels(): string[] {
+      const { branches, expanded } = get();
+      const out = [ROOT];
+      const walk = (key: string) => {
+        for (const item of branches[key]?.items ?? []) {
+          if (expanded[item.id] && !out.includes(item.id)) {
+            out.push(item.id);
+            walk(item.id);
+          }
+        }
+      };
+      walk(ROOT);
+      return out;
     }
 
     async function loadArtifacts(itemId: string) {
@@ -192,6 +237,8 @@ export function createWorkStore(service: WorkService = createWorkService()) {
 
     async function send(itemId: string, write: Write): Promise<boolean> {
       setPage(itemId, { write: { ...write, state: 'sending', refusal: undefined } });
+      // Any read already on its way is now older than this write.
+      next(itemId);
       const r =
         write.kind === 'edit'
           ? await service.edit(write.input as EditInput)
@@ -298,38 +345,41 @@ export function createWorkStore(service: WorkService = createWorkService()) {
         await Promise.all([readItem(itemId), loadArtifacts(itemId)]);
       },
 
-      async revalidate() {
-        const { branches, expanded, pages, query } = get();
-        const levels = Object.keys(branches).filter((k) => k === ROOT || expanded[k]);
-        await Promise.all([
-          ...levels.map((k) => get().loadBranch(k === ROOT ? null : k)),
-          ...(query.trim() ? [get().setQuery(query)] : []),
-          ...Object.keys(pages)
-            .filter((id) => pages[id].state !== 'loading')
-            .map((id) => readItem(id)),
-        ]);
+      async revalidate(screen) {
+        if (screen.kind === 'tree') {
+          const query = get().query;
+          await Promise.all(
+            query.trim()
+              ? [get().setQuery(query)]
+              : visibleLevels().map((k) => get().loadBranch(k === ROOT ? null : k)),
+          );
+          return;
+        }
+        const page = get().pages[screen.itemId];
+        // A page still loading, or with the owner's write in flight, is read
+        // when that answer arrives; reading it now could only be older.
+        if (!page || page.state === 'loading' || page.write?.state === 'sending') return;
+        await Promise.all([readItem(screen.itemId), loadArtifacts(screen.itemId)]);
       },
 
-      async edit(itemId, fields, note) {
-        const item = get().pages[itemId]?.item;
-        if (!item) return false;
+      async edit(itemId, fields, note, baseRevision) {
+        if (!get().pages[itemId]?.item) return false;
         return send(itemId, {
           kind: 'edit',
           state: 'sending',
-          input: { itemId, requestId: requestId(), expectedRevision: item.revision, note, ...fields },
+          input: { itemId, requestId: requestId(), expectedRevision: baseRevision, note, ...fields },
         });
       },
 
-      async update(itemId, note, status) {
-        const item = get().pages[itemId]?.item;
-        if (!item) return false;
+      async update(itemId, note, status, baseRevision) {
+        if (!get().pages[itemId]?.item) return false;
         return send(itemId, {
           kind: 'update',
           state: 'sending',
           input: {
             itemId,
             requestId: requestId(),
-            expectedRevision: item.revision,
+            expectedRevision: baseRevision,
             note,
             ...(status ? { status } : {}),
           },
@@ -387,6 +437,13 @@ export function createWorkStore(service: WorkService = createWorkService()) {
           limit: READ_LIMIT,
         });
         if (!r.ok) {
+          if (r.refusal.source === 'work' && r.refusal.code === 'not_found') {
+            // The revision being read is gone (a newer one replaced it, or the
+            // document was removed). The item is fine: list its documents again.
+            setReader({ state: 'failed', refusal: { ...r.refusal, code: 'artifact_not_found' } });
+            void loadArtifacts(reader.meta.itemId);
+            return;
+          }
           setReader({ state: 'failed', refusal: r.refusal });
           return;
         }

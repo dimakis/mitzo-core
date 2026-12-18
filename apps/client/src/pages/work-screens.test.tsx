@@ -371,3 +371,176 @@ describe('failures', () => {
     expect(code(503, 'Work item service unavailable')).toBe('unavailable');
   });
 });
+
+describe('reads and writes in order (review fixes)', () => {
+  it('a read on return while the form is open does not carry the draft onto the new revision', async () => {
+    const stub = seed();
+    const user = userEvent.setup();
+    renderAt(stub, '/work/s1');
+    await screen.findByRole('heading', { level: 1, name: 'Tree and search' });
+    const opened = stub.read('s1').revision;
+    await user.click(screen.getByRole('button', { name: 'Edit the brief' }));
+    const form = screen.getByRole('form', { name: 'Edit the brief' });
+    await user.clear(within(form).getByLabelText('Title'));
+    await user.type(within(form).getByLabelText('Title'), 'Tree, search and filters');
+    await user.type(within(form).getByLabelText('Note for the record'), 'Broader');
+
+    // Another writer changes the title, and the owner switches apps and back.
+    stub.write.edit('s1', { summary: 'Tree and full-text search' });
+    const theirs = stub.read('s1');
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+    });
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Tree and full-text search' }),
+    ).toBeInTheDocument();
+
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was written.');
+    expect(stub.read('s1')).toEqual(theirs);
+    const sent = calls(stub, 'items/edit').at(-1)?.body as Record<string, string>;
+    expect(sent.expectedRevision).toBe(opened);
+  });
+
+  it("an older read never replaces the owner's newer write", async () => {
+    const stub = seed();
+    const deliver = stubFetch(stub);
+    const held: Array<() => void> = [];
+    let holdNextRead = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if (holdNextRead && String(input).endsWith('/items/get')) {
+        holdNextRead = false;
+        // Answered now, before the write; delivered after it.
+        const answer = await deliver(input, init);
+        await new Promise<void>((release) => held.push(release));
+        return answer;
+      }
+      return deliver(input, init);
+    };
+    const user = userEvent.setup();
+    renderAt(stub, '/work/o2', fetchImpl);
+    await screen.findByRole('heading', { level: 1, name: 'Garden shed' });
+    await user.click(screen.getByRole('button', { name: 'Add an update' }));
+    await user.type(screen.getByLabelText('Update'), 'Roof is on');
+    holdNextRead = true;
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+    });
+    await waitFor(() => expect(held).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: 'Add update' }));
+    const updates = await screen.findByRole('list', { name: 'Updates' });
+    expect(within(updates).getByText('Roof is on')).toBeInTheDocument();
+
+    await act(async () => {
+      held[0]();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(
+      within(screen.getByRole('list', { name: 'Updates' })).getByText('Roof is on'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Changed elsewhere/)).toBeNull();
+  });
+});
+
+describe('what a return to the page reads (review fixes)', () => {
+  it("an item's page reads only that item and its documents", async () => {
+    const stub = seed();
+    const user = userEvent.setup();
+    renderAt(stub, '/work');
+    await user.click(await screen.findByRole('link', { name: 'Garden shed' }));
+    await screen.findByRole('heading', { level: 1, name: 'Garden shed' });
+    await user.click(screen.getByRole('link', { name: 'Work' }));
+    await user.click(await screen.findByRole('link', { name: 'Ship the new application' }));
+    await screen.findByRole('heading', { level: 1, name: 'Ship the new application' });
+    const before = stub.calls.length;
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(
+      stub.calls.slice(before).map((c) => [c.op, (c.body as { itemId: string }).itemId]),
+    ).toEqual([
+      ['items/get', 'o1'],
+      ['artifacts/find', 'o1'],
+    ]);
+  });
+
+  it('the tree reads only the levels on screen', async () => {
+    const stub = seed();
+    const user = userEvent.setup();
+    renderAt(stub, '/work');
+    await user.click(await screen.findByRole('button', { name: 'Expand Ship the new application' }));
+    await user.click(await screen.findByRole('button', { name: 'Expand Work tab' }));
+    await screen.findByRole('link', { name: 'Tree and search' });
+    // Work tab stays expanded, but under a collapsed row it is not on screen.
+    await user.click(screen.getByRole('button', { name: 'Collapse Ship the new application' }));
+    const before = stub.calls.length;
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(stub.calls.slice(before)).toEqual([
+      { op: 'items/list', body: { parentId: null, limit: 100 } },
+    ]);
+  });
+
+  it("a document another writer saves appears on the item's page", async () => {
+    const stub = seed();
+    renderAt(stub, '/work/o2');
+    expect(await screen.findByText('No saved documents.')).toBeInTheDocument();
+    stub.write.saveArtifact({
+      id: 'c'.repeat(32),
+      itemId: 'o2',
+      filename: 'shed.md',
+      title: 'Shed plan',
+      content: 'Timber first.',
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(await screen.findByRole('button', { name: 'Shed plan' })).toBeInTheDocument();
+  });
+});
+
+describe('an artifact whose revision changes (review fixes)', () => {
+  const id = 'b'.repeat(32);
+  function bigStub() {
+    let content = '';
+    while (content.length < READ_LIMIT * 2) content += 'A line of the plan.\n';
+    return createWorkStub({
+      items: [{ id: 'x', summary: 'Big document' }],
+      artifacts: [{ id, itemId: 'x', filename: 'big.md', title: 'Big plan', content }],
+    });
+  }
+
+  it('a newer revision does not interrupt reading the one opened', async () => {
+    const stub = bigStub();
+    const user = userEvent.setup();
+    renderAt(stub, '/work/x');
+    await user.click(await screen.findByRole('button', { name: 'Big plan' }));
+    const reader = await screen.findByLabelText('Reading Big plan');
+    await within(reader).findByRole('button', { name: 'Read more' });
+    stub.write.saveArtifact({ id, itemId: 'x', filename: 'big.md', title: 'Big plan', content: 'v2' });
+    await user.click(within(reader).getByRole('button', { name: 'Read more' }));
+    await waitFor(() => expect(calls(stub, 'artifacts/read')).toHaveLength(2));
+    expect(within(reader).queryByRole('alert')).toBeNull();
+    expect((calls(stub, 'artifacts/read')[1].body as { revision: number }).revision).toBe(1);
+  });
+
+  it('a removed document is named as such, not as a missing item, and the list is read again', async () => {
+    const stub = bigStub();
+    const user = userEvent.setup();
+    renderAt(stub, '/work/x');
+    await user.click(await screen.findByRole('button', { name: 'Big plan' }));
+    const reader = await screen.findByLabelText('Reading Big plan');
+    await within(reader).findByRole('button', { name: 'Read more' });
+    const finds = calls(stub, 'artifacts/find').length;
+    stub.write.removeArtifact(id);
+    await user.click(within(reader).getByRole('button', { name: 'Read more' }));
+    expect(
+      await screen.findByText(/This revision of the document is no longer there/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/That work item does not exist/)).toBeNull();
+    await waitFor(() => expect(calls(stub, 'artifacts/find').length).toBe(finds + 1));
+  });
+});
