@@ -16,7 +16,8 @@
 
 use mitzo_crypto_provider::rcgen::{
     BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType,
-    ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, KeyPair, KeyUsagePurpose, NameConstraints,
+    ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    NameConstraints,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -54,7 +55,7 @@ impl std::error::Error for CaError {}
 /// A per-session, name-constrained certificate authority.
 pub struct SessionCa {
     cert: mitzo_crypto_provider::rcgen::Certificate,
-    key: KeyPair,
+    issuer: Issuer<'static, KeyPair>,
     pem: String,
     permitted: Vec<String>,
     lifetime: Duration,
@@ -120,9 +121,10 @@ impl SessionCa {
         params.not_after = not_after;
         let cert = params.self_signed(&key).map_err(|_| CaError::Generate)?;
         let pem = cert.pem();
+        let issuer = Issuer::new(params, key);
         Ok(SessionCa {
             cert,
-            key,
+            issuer,
             pem,
             permitted: domains.iter().map(|d| d.to_string()).collect(),
             lifetime,
@@ -161,7 +163,7 @@ impl SessionCa {
         params.not_before = now - time::Duration::minutes(5);
         params.not_after = leaf_not_after(now, self.lifetime, self.not_after);
         let leaf = params
-            .signed_by(&leaf_key, &self.cert, &self.key)
+            .signed_by(&leaf_key, &self.issuer)
             .map_err(|_| CaError::Generate)?;
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
@@ -222,7 +224,7 @@ mod tests {
         let leaf_key = KeyPair::generate().unwrap();
         let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
         params.subject_alt_names = vec![san];
-        let leaf = params.signed_by(&leaf_key, &ca.cert, &ca.key).unwrap();
+        let leaf = params.signed_by(&leaf_key, &ca.issuer).unwrap();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(ca.certificate_der()).unwrap();
         let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
