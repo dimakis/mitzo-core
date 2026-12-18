@@ -258,15 +258,51 @@ fn subscribe(c: &Client, session: &str) -> mitzo_client_transport::ClientSubscri
     .unwrap()
 }
 
+/// The gateway's live channel, read past the pump's first subscription.
+///
+/// The pump sends `Resubscribed` each time it subscribes, and the bridge
+/// answers it by ending every service subscription (`rules_changed`), as it
+/// must: a service may have missed events. `Rig::new` starts the pump before
+/// a test can take a receiver, so a receiver taken then may or may not see
+/// that first `Resubscribed`, and a bridge given it may end a subscription
+/// the test has just made. Here the pump is first seen subscribed at the
+/// kernel's hub; then a step is made, and the receiver is read until that
+/// step's batch. The pump sends its `Resubscribed` before any batch of the
+/// same subscription, so none is left for the bridge.
+async fn live_after_the_pump_subscribed(rig: &Rig) -> tokio::sync::broadcast::Receiver<Live> {
+    use tokio::sync::broadcast::error::RecvError;
+    let mut live = rig.app.kernel.live();
+    let until = Instant::now() + WAIT;
+    while rig.hub.subscriber_count() == 0 {
+        assert!(Instant::now() < until, "the pump never subscribed");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // A session the feed does not serve, so the step is only a marker.
+    rig.open_session("6");
+    let marker = EvSessionId::new("6").unwrap();
+    loop {
+        let msg = tokio::time::timeout(WAIT, live.recv())
+            .await
+            .expect("the marker step was relayed");
+        match msg {
+            Ok(Live::Events(events))
+                if events.iter().any(|e| e.session.as_ref() == Some(&marker)) =>
+            {
+                return live;
+            }
+            Ok(Live::Events(_) | Live::Resubscribed) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => panic!("the gateway's live channel closed"),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_service_subscription_sees_live_state_without_content() {
     let rig = Rig::new();
     rig.open_session("7");
     let f = feed(&rig);
-    tokio::spawn(service_feed::bridge(
-        f.feed.hub.clone(),
-        rig.app.kernel.live(),
-    ));
+    let live = live_after_the_pump_subscribed(&rig).await;
+    tokio::spawn(service_feed::bridge(f.feed.hub.clone(), live));
     let c = service(&f.socket, "maintenance", FEED_SECRET).unwrap();
     let sub = subscribe(&c, "7");
     started(&rig, "7", "a live private prompt");

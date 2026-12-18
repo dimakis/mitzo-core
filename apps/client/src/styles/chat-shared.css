@@ -1,0 +1,135 @@
+/* Rules both chat screens use: icons, the header icon button, the activity
+   bars, and the status line. Carried from today's frontend (global.css:84-88,
+   5174-5184; header-actions.css:1-38; components/SessionActivityStatus.css;
+   components/ChatStatusMessage.css), with the overrides it applies on a phone
+   already resolved. Loaded only with a chat screen (FE-09). */
+
+.ui-icon {
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+@media (pointer: coarse) {
+  button:has(> .ui-icon) {
+    min-width: var(--control-height);
+    min-height: var(--control-height);
+  }
+}
+
+button:active:not(:disabled) {
+  scale: 0.98;
+}
+
+.header-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-width: var(--control-height);
+  min-height: var(--control-height);
+  padding: var(--space-2);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--color-accent);
+  font: inherit;
+  flex-shrink: 0;
+}
+
+.header-action:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: var(--space-1);
+}
+
+.header-action > .ui-icon {
+  width: var(--icon-action-size);
+  height: var(--icon-action-size);
+}
+
+/* Three pulsing bars: a chat that is working. */
+.session-activity-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--space-4);
+  flex-shrink: 0;
+  color: var(--color-success);
+}
+
+.session-activity-bars i {
+  width: 2px;
+  height: var(--space-3);
+  border-radius: var(--radius-control);
+  background: currentColor;
+  animation: session-activity-pulse var(--motion-duration-status) linear infinite;
+}
+
+.session-activity-bars i:nth-child(2) {
+  animation-direction: reverse;
+  height: var(--space-4);
+}
+
+.session-activity-bars i:nth-child(3) {
+  height: var(--space-2);
+}
+
+@keyframes session-activity-pulse {
+  0%,
+  100% {
+    transform: scaleY(0.45);
+    opacity: 0.6;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.chat-status-message {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  color: var(--color-muted);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.chat-status-message > .ui-icon {
+  flex-shrink: 0;
+}
+
+.chat-status-message--error {
+  color: var(--color-danger);
+}
+
+.chat-status-message--action {
+  align-items: center;
+}
+
+.chat-status-message--action > span {
+  flex: 1;
+}
+
+.chat-status-message button {
+  flex-shrink: 0;
+  min-height: var(--control-height);
+  color: var(--color-accent);
+  font-size: var(--text-xs);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  button:active:not(:disabled) {
+    scale: none;
+  }
+}
