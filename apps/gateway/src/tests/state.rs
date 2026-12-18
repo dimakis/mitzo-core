@@ -18,6 +18,7 @@ use mitzo_client_transport::wire::{Mode as WireMode, ReadRefusalCode};
 use super::*;
 use crate::chats::{Chats, NameSource};
 use crate::needs_you::{Fold, IndexStore, NeedsYou, Stored};
+use crate::push::NoPush;
 
 /// Session 1 is open and session 2 closed. Session 3 is one the kernel
 /// forbids and session 4 one it cannot read; any other is unknown. Only the
@@ -517,6 +518,7 @@ fn follow_index(rig: &Rig, index: Arc<NeedsYou>, store: Arc<IndexStore>) -> Abor
         index,
         rig.app.kernel.clone(),
         store,
+        Arc::new(NoPush),
         Arc::new(|_| {}),
     )))
 }
