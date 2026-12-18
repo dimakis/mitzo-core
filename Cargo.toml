@@ -11,12 +11,15 @@ publish = false
 
 # Development builds are sized for many concurrent checkouts on one machine.
 # Measured on macOS for one clippy (all targets) plus test build of the
-# workspace: target/ is about 1.4 GB with these settings and stays there across
-# edits, against 3.7 GB cold and over 6 GB after a few edit cycles without them.
-# Build times are unchanged: these crates are small, so incremental compilation
-# saves little, while its session data and the unpacked macOS debug objects
-# made up most of target/. Line tables keep file and line numbers in panics and
-# backtraces; dependencies carry no debug information. `cargo test` uses the
+# workspace: target/ is about 1.4 GiB with these settings and stays there across
+# edits, against 3.7 GiB cold and over 6 GiB after a few edit cycles without
+# them. Incremental session data and the unpacked macOS debug objects made up
+# most of target/. Trade-off: cold builds take the same time or less and
+# single-crate edit loops are similar, while a full-workspace rebuild after
+# editing a widely used crate is a few seconds slower (warm clippy about 2-5 s
+# to 7-8 s, warm test build about 11-13 s to 16-21 s). Line tables keep file
+# and line numbers in panics and backtraces; dependencies carry no debug
+# information. `cargo test` uses the
 # test profile, which inherits these settings.
 [profile.dev]
 incremental = false
