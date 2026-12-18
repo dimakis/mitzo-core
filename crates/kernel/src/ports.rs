@@ -792,7 +792,7 @@ pub trait RandomSource {
 
 /// The operating system's random source.
 #[derive(Debug)]
-pub struct OsRandom(ring::rand::SystemRandom);
+pub struct OsRandom(());
 
 impl Default for OsRandom {
     fn default() -> Self {
@@ -803,16 +803,13 @@ impl Default for OsRandom {
 impl OsRandom {
     /// A source.
     pub fn new() -> Self {
-        Self(ring::rand::SystemRandom::new())
+        Self(())
     }
 }
 
 impl RandomSource for OsRandom {
     fn draw(&mut self) -> Result<[u8; 16], RandomUnavailable> {
-        use ring::rand::SecureRandom;
-        let mut b = [0u8; 16];
-        self.0.fill(&mut b).map_err(|_| RandomUnavailable)?;
-        Ok(b)
+        mitzo_crypto_provider::rand::array().map_err(|_| RandomUnavailable)
     }
 }
 

@@ -16,6 +16,7 @@ export const GATEWAY_CODES = [
   'kernel_wrong_role',
   'kernel_protocol',
   'outcome_unknown',
+  'work_items_unavailable',
   'id_reused',
   'unknown_message',
   'not_waiting',
@@ -34,6 +35,8 @@ export type Refusal =
   | { source: 'command'; code: string; detail?: string }
   /** The kernel refused a read. */
   | { source: 'read'; code: string; detail?: string }
+  /** The work-item service refused (`work/service.ts`). Nothing was written. */
+  | { source: 'work'; code: string; detail?: string }
   /** The gateway could not be reached, or answered something unexpected. */
   | { source: 'network'; code: 'unreachable' | 'unexpected_answer' };
 

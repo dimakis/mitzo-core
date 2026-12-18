@@ -8,6 +8,7 @@
 //! | `GET /api/me` | This device's login and the kernel connection's status |
 //! | `POST /api/command` | A command envelope, forwarded unchanged; the kernel's answer |
 //! | `GET /api/events?after=CURSOR` | The kernel's events after `CURSOR` (`start`, `head` or a cursor), as server-sent events |
+//! | `POST /api/work/{operation}` | Passed through to the work-item service (see [`work_items`]) |
 //! | `GET /api/events?after=CURSOR&session=ID` | The same, for session `ID`'s events only |
 //! | `GET /api/sessions` | `sessions.list`: every session's current state and its cursor; `?live_only=true` leaves out closed and abandoned ones. Each session also carries `name`, `name_source` and, once the owner has written, `last_input_at` ([`crate::chats`]), as of the cursor or later; `index_behind` if the gateway's index has not reached it |
 //! | `GET /api/sessions/ID` | `session.state`: session `ID`'s current state and its cursor, with the same three members |
@@ -90,6 +91,7 @@ use crate::logins::{Check, DEVICE_MAX, Login, Logins, is_push_token};
 use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
 use crate::outbox::decimal;
 use crate::passphrase::PassphraseHash;
+use crate::work_items::{self, WorkItems};
 use crate::working_copies::{CopyError, WorkingCopies};
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -122,6 +124,8 @@ pub struct App {
     pub diag: DiagnosticSink,
     /// The built client, when the gateway serves it.
     pub client: Option<ClientFiles>,
+    /// The work-item service, when one is configured.
+    pub work_items: Option<WorkItems>,
     /// The owner's waiting messages and his stops' holds. Without it the
     /// message and stop routes answer `store_unavailable`.
     pub deliverer: Option<Deliverer>,
@@ -170,6 +174,7 @@ impl App {
             index_wait: NEEDS_YOU_WAIT,
             diag,
             client: None,
+            work_items: None,
             deliverer: None,
             working_copies: None,
             copying: tokio::sync::Mutex::new(()),
@@ -180,7 +185,7 @@ impl App {
         }
     }
 
-    fn report(&self, stage: &'static str, code: &'static str, detail: String) {
+    pub(crate) fn report(&self, stage: &'static str, code: &'static str, detail: String) {
         (self.diag)(Diagnostic {
             stage,
             code,
@@ -197,6 +202,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me", get(me))
         .route("/api/command", post(command))
         .route("/api/events", get(events))
+        .route("/api/work/{*op}", post(work_items::forward))
         .route("/api/sessions", get(sessions_list))
         .route("/api/sessions/{session}", get(session_state))
         .route("/api/installation", get(installation_state))
@@ -250,6 +256,7 @@ fn status_for(code: GatewayCode) -> StatusCode {
         | GatewayCode::KernelWrongRole
         | GatewayCode::KernelProtocol
         | GatewayCode::OutcomeUnknown
+        | GatewayCode::WorkItemsUnavailable
         | GatewayCode::WorkingCopyFailed
         | GatewayCode::IndexBehind => StatusCode::SERVICE_UNAVAILABLE,
     }
@@ -289,7 +296,7 @@ fn cookie_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// The request's live login, or the refusal to send.
-async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
+pub(crate) async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
     let Some(token) = cookie_token(headers) else {
         return Err(refusal(GatewayCode::NotSignedIn));
     };
@@ -311,7 +318,7 @@ async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
 /// The request's own host is its `Host` header, or, over HTTP/2 (which a
 /// phone's browser uses with TLS), its `:authority`, which arrives in the URI
 /// with no `Host` header.
-fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
+pub(crate) fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return Ok(());
     };
@@ -330,7 +337,10 @@ fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
     }
 }
 
-fn json_body<T: for<'de> Deserialize<'de>>(headers: &HeaderMap, body: &Bytes) -> Option<T> {
+pub(crate) fn json_body<T: for<'de> Deserialize<'de>>(
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Option<T> {
     let is_json = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

@@ -1144,6 +1144,7 @@ async fn push_registration_from_another_origin_is_refused() {
 // ----- The service state feed (decision D1, route (b)) -----
 
 mod feed;
+mod work;
 
 // ----- The current-state reads and one session's events -----
 

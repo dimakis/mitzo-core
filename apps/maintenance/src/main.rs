@@ -39,6 +39,9 @@ fn args() -> Result<(PathBuf, String), String> {
 }
 
 fn main() -> ExitCode {
+    if let Err(e) = mitzo_crypto_provider::check() {
+        return fail(2, "crypto_not_fips", &e.to_string());
+    }
     let (path, model) = match args() {
         Ok(a) => a,
         Err(e) => return fail(2, "usage", &e),

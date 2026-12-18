@@ -48,6 +48,7 @@ pub mod passphrase;
 pub mod pg;
 pub mod push;
 pub mod service_feed;
+pub mod work_items;
 pub mod working_copies;
 
 #[cfg(test)]

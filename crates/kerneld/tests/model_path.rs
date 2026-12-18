@@ -35,13 +35,13 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use mitzo_crypto_provider::digest::sha256 as digest;
 use mitzo_kernel::ids::{InstanceNo, SessionId};
 use mitzo_kernel::ports::{CredentialProfile, Custodian, IssueRequest};
 use mitzo_kerneld::custodian::FileCustodian;
 use mitzo_kerneld::session::{HarnessSection, RelaySection, relay_setup};
 use mitzo_relay::{MemoryLog, Relay, StandIn};
 use mitzo_session_harness::{StubUpstream, messages_responder};
-use ring::digest::{SHA256, digest};
 
 const BIN: &str = env!("CARGO_BIN_EXE_mitzo-kerneld");
 const LABEL: &str = "personal";
@@ -52,11 +52,7 @@ const OAUTH: &str = "sk-ant-oat01-mitzo-kerneld-model-path-test-credential-01234
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 
 fn sha256(bytes: &[u8]) -> String {
-    let hex: String = digest(&SHA256, bytes)
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex: String = digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
     format!("sha256:{hex}")
 }
 
