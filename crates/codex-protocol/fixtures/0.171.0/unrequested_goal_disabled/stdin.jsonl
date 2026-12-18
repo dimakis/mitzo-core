@@ -1,0 +1,7 @@
+{"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":true},"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"thread/start","params":{"approvalPolicy":"never","sandbox":"danger-full-access"}}
+{"id":3,"method":"turn/start","params":{"input":[{"text":"Say hello.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":4,"method":"thread/goal/set","params":{"objective":"Say hello once more.","threadId":"@uuid:2@"}}
+{"id":5,"method":"thread/goal/clear","params":{"threadId":"@uuid:2@"}}
+{"id":6,"method":"turn/interrupt","params":{"threadId":"@uuid:2@","turnId":"@uuid:3@"}}

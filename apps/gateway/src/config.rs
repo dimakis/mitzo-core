@@ -28,6 +28,22 @@
 //!   `{"socket": "/abs/feed.sock", "services": [{"name": "maintenance",
 //!   "credential_file": "/path", "sessions": ["7"]}]}`. Each credential file
 //!   must be readable by its owner only.
+//! - `state_dir` (optional, recommended) is an absolute directory only its
+//!   owner can open (`chmod 700`). A stop's hold that the database cannot
+//!   take is written there (`holds.json`) and stays in force across a
+//!   restart until it is in the store. Without it, such a hold is kept in
+//!   memory only, and the gateway says so at start-up.
+//! - `working_copies` (optional) names the repositories a chat can have a
+//!   working copy of, and where copies are made (see `working_copies`):
+//!   `{"root": "/abs/copies", "repositories": {"mitzo-core": "/abs/repo"}}`,
+//!   with `git` (the program) and `clone_timeout_s` optional.
+//! - `push` (optional) sends notifications to the phone shell through APNs
+//!   (see `apns`): `{"apns": {"key_file": "/abs/AuthKey.p8", "key_id":
+//!   "ABC123DEFG", "team_id": "TEAM123456", "topic": "dev.mitzo.core",
+//!   "environment": "development"}}`. The key file is the signing key the
+//!   owner downloads from Apple, readable by its owner only; `topic` is the
+//!   shell's bundle ID; `environment` is `development` for a shell installed
+//!   from Xcode and `production` for TestFlight or the App Store.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -36,8 +52,10 @@ use std::path::{Path, PathBuf};
 use mitzo_client_events::{Name, SessionId};
 use serde::Deserialize;
 
+use crate::apns::{ApnsConfig, Environment, ProviderKey, is_topic};
 use crate::passphrase::PassphraseHash;
 use crate::service_feed::{FeedConfig, FeedService};
+use crate::working_copies::{FileWorkingCopies, WorkingCopies};
 
 /// The longest a login may last, in hours (30 days).
 pub const MAX_LOGIN_HOURS: u32 = 720;
@@ -67,6 +85,44 @@ struct FileConfig {
     client_dir: Option<PathBuf>,
     #[serde(default)]
     service_feed: Option<FileFeed>,
+    #[serde(default)]
+    state_dir: Option<PathBuf>,
+    #[serde(default)]
+    working_copies: Option<FileWorkingCopies>,
+    #[serde(default)]
+    push: Option<FilePush>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilePush {
+    apns: FileApns,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileApns {
+    key_file: PathBuf,
+    key_id: String,
+    team_id: String,
+    topic: String,
+    environment: Environment,
+}
+
+fn push(p: FilePush) -> Result<ApnsConfig, String> {
+    let a = p.apns;
+    if !is_topic(&a.topic) {
+        return Err(format!(
+            "push.apns.topic {:?} is not a bundle ID such as dev.mitzo.core",
+            a.topic
+        ));
+    }
+    let pem = read_secret(&a.key_file)?;
+    Ok(ApnsConfig {
+        key: ProviderKey::from_pem(&pem, &a.key_id, &a.team_id)?,
+        topic: a.topic,
+        environment: a.environment,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +188,13 @@ pub struct Config {
     pub client_dir: Option<PathBuf>,
     /// The service state feed, if any.
     pub service_feed: Option<FeedConfig>,
+    /// The gateway's own directory for what must not wait on the database:
+    /// the file of stops' holds not yet in the store.
+    pub state_dir: Option<PathBuf>,
+    /// The repositories chats can have working copies of, if any.
+    pub working_copies: Option<WorkingCopies>,
+    /// Push through APNs, if configured.
+    pub push: Option<ApnsConfig>,
 }
 
 /// Reads and checks `path`.
@@ -150,6 +213,9 @@ pub fn load(path: &Path) -> Result<Config, String> {
     }
     let passphrase = PassphraseHash::parse(&f.passphrase_hash).map_err(|e| e.to_string())?;
     let kernel_credential = read_secret(&f.kernel_credential_file)?;
+    if let Some(dir) = &f.state_dir {
+        state_dir(dir)?;
+    }
     Ok(Config {
         listen: f.listen,
         tls: f.tls,
@@ -160,7 +226,30 @@ pub fn load(path: &Path) -> Result<Config, String> {
         login_hours: f.login_hours,
         client_dir: f.client_dir,
         service_feed: f.service_feed.map(feed).transpose()?,
+        state_dir: f.state_dir,
+        working_copies: f.working_copies.map(WorkingCopies::load).transpose()?,
+        push: f.push.map(push).transpose()?,
     })
+}
+
+/// Checks the state directory: absolute, a directory, and the owner's
+/// alone (a hold in it decides what the gateway sends).
+fn state_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    if !dir.is_absolute() {
+        return Err("state_dir must be an absolute path".into());
+    }
+    let meta = std::fs::metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "{} is open to others; make it the owner's alone (chmod 700)",
+            dir.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Reads a secret file that only its owner may read or write.
@@ -277,6 +366,73 @@ mod tests {
         for feed in cases {
             assert!(with_feed(p, feed.clone()).is_err(), "{feed}");
         }
+    }
+
+    fn with_push(dir: &Path, apns: serde_json::Value) -> Result<Config, String> {
+        let cred = write(dir, "cred", "secret\n", 0o600);
+        let hash = PassphraseHash::hash("correct horse battery").unwrap();
+        let v = serde_json::json!({
+            "listen": "127.0.0.1:8443",
+            "kernel_socket": dir.join("kernel.sock"),
+            "kernel_credential_file": cred,
+            "database": "host=localhost dbname=mitzo",
+            "passphrase_hash": hash.to_string(),
+            "login_hours": 24,
+            "push": {"apns": apns},
+        });
+        load(&write(dir, "gateway.json", &v.to_string(), 0o600))
+    }
+
+    /// A signing key in Apple's `.p8` form.
+    fn p8(dir: &Path, mode: u32) -> PathBuf {
+        use base64::Engine;
+        let der = mitzo_crypto_provider::sign::generate_es256_pkcs8().unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&der);
+        let (begin, end) = (crate::apns::PEM_BEGIN, crate::apns::PEM_END);
+        let pem = format!("{begin}\n{b64}\n{end}\n");
+        write(dir, &format!("key-{mode:o}.p8"), &pem, mode)
+    }
+
+    #[test]
+    fn a_push_block_loads_and_a_bad_one_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let apns = |key: PathBuf, topic: &str, env: &str| {
+            serde_json::json!({
+                "key_file": key,
+                "key_id": "ABC123DEFG",
+                "team_id": "TEAM123456",
+                "topic": topic,
+                "environment": env,
+            })
+        };
+        let c = with_push(p, apns(p8(p, 0o600), "dev.mitzo.core", "development")).unwrap();
+        let push = c.push.expect("push");
+        assert_eq!(push.topic, "dev.mitzo.core");
+        assert_eq!(push.environment.host(), "api.sandbox.push.apple.com");
+        assert!(!format!("{push:?}").contains("PRIVATE"));
+        let readable =
+            with_push(p, apns(p8(p, 0o644), "dev.mitzo.core", "production")).unwrap_err();
+        assert!(readable.contains("chmod 600"), "{readable}");
+        assert!(with_push(p, apns(p8(p, 0o600), "mitzo", "production")).is_err());
+        assert!(with_push(p, apns(p8(p, 0o600), "dev.mitzo.core", "staging")).is_err());
+        assert!(
+            with_push(
+                p,
+                apns(
+                    write(p, "junk.p8", "junk", 0o600),
+                    "dev.mitzo.core",
+                    "production"
+                )
+            )
+            .is_err()
+        );
+        assert!(
+            config(p, "127.0.0.1:8443", false, 0o600)
+                .unwrap()
+                .push
+                .is_none()
+        );
     }
 
     #[test]

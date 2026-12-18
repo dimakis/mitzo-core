@@ -7,6 +7,7 @@ import { memo, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon } from '../components/chat/Icon';
 import { MitzoBrand } from '../components/shell';
+import { TabBar } from '../components/TabBar';
 import { chatStateText, needsOwner, relativeTime, streamText } from '../data/chat/describe';
 import { chatName, type ChatSession } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
@@ -99,6 +100,9 @@ export function Chats() {
           <h1>Chats</h1>
         </div>
         <div className="conversation-header-actions">
+          <Link to="/new" className="header-action" aria-label="New chat">
+            <Icon name="plus" />
+          </Link>
           <details className="conversation-options">
             <summary aria-label="Options" className="header-action">
               <Icon name="more" />
@@ -116,6 +120,7 @@ export function Chats() {
           </details>
         </div>
       </header>
+      <TabBar />
       <div className="session-list-scroll">
         {signOutRefusal && (
           <p className="chat-status-message chat-status-message--error" role="alert">

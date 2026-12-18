@@ -29,6 +29,7 @@ function setup(command: CommandFn = async () => admitted, deps: Partial<ChatDeps
       sent.push(envelope);
       return command(envelope);
     },
+    needsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
   };
   const store = createChatStore({
     gateway,
