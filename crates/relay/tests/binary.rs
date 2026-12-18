@@ -533,11 +533,11 @@ fn a_host_that_breaks_the_protocol_stops_the_relay() {
     for (text, code) in [
         ("not json\n", "control_not_json"),
         (
-            "{\"v\":1,\"type\":\"answer\",\"id\":5,\"answer\":\"yes\"}\n",
+            "{\"v\":2,\"type\":\"answer\",\"id\":5,\"answer\":\"yes\"}\n",
             "control_answer_unknown_id",
         ),
         (
-            "{\"v\":2,\"type\":\"answer\",\"id\":1,\"answer\":\"yes\"}\n",
+            "{\"v\":1,\"type\":\"answer\",\"id\":1,\"answer\":\"yes\"}\n",
             "control_version",
         ),
     ] {
