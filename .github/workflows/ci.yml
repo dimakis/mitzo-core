@@ -255,6 +255,33 @@ jobs:
       # The Judge runs on Linux, so its entry point and containment are tested
       # in the Linux job only.
 
+  # The real pieces run together: PostgreSQL, the mitzo-kerneld binary and
+  # the mitzo-gateway binary, driven over HTTP as a device would
+  # (scripts/smoke.sh, the same script the owner runs on the Mac). It signs
+  # in, checks session.open against scripts/smoke/expect.json, reads events
+  # by cursor, restarts the daemon, and reads again from the saved cursor.
+  # Linux, on every pull-request event: the daemon and the gateway both run
+  # here. The smoke gives the daemon no launcher section, so session.open is
+  # refused self_test, as scripts/smoke/expect.json says.
+  e2e-smoke:
+    name: e2e smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      # PostgreSQL is the runner image's own server binaries, run as a
+      # throwaway cluster on a Unix socket by the script, as on the Mac.
+      - name: Smoke
+        run: |
+          python3 --version
+          bash scripts/smoke.sh
+
   workflow-policy:
     name: Workflow policy
     runs-on: ubuntu-latest
@@ -401,7 +428,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [rust-linux, rust-fips, judge-log, rust-macos, workflow-policy, public-safety, client, secret-scan]
+    needs: [rust-linux, rust-fips, judge-log, rust-macos, e2e-smoke, workflow-policy, public-safety, client, secret-scan]
     runs-on: ubuntu-latest
     steps:
       # A draft fails here on purpose. That keeps it from satisfying `CI`, and,

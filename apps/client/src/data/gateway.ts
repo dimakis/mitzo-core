@@ -22,6 +22,7 @@ export const GATEWAY_CODES = [
   'not_waiting',
   'unknown_repository',
   'working_copy_failed',
+  'index_behind',
 ] as const;
 
 export type GatewayCode = (typeof GATEWAY_CODES)[number];
@@ -82,12 +83,24 @@ function refusalOf(body: unknown): Refusal | null {
   return null;
 }
 
+/** A current-state read: its answer as of `cursor`, to follow the events after. */
+export interface StateRead<T> {
+  cursor: string;
+  value: T;
+}
+
 export interface Gateway {
   signIn(passphrase: string, device: string): Promise<Result<SignedIn>>;
   signOut(): Promise<Result<null>>;
   me(): Promise<Result<Me>>;
   /** Sends a command envelope as made. Retry with the same envelope (same command ID). */
   command(envelope: unknown): Promise<Result<unknown>>;
+  /** `GET /api/sessions`: every session's view, each still to be checked by its reader. */
+  sessions(): Promise<Result<StateRead<unknown[]>>>;
+  /** `GET /api/sessions/{id}`: one session's view. */
+  session(id: string): Promise<Result<StateRead<unknown>>>;
+  /** Registers this device's APNs token for push (the phone app only). */
+  registerPush(token: string): Promise<Result<null>>;
   /**
    * The Needs-you list (`GET /api/needs-you`). With `after`, the gateway
    * answers once its index has read past that kernel cursor.
@@ -230,6 +243,17 @@ export async function callGateway(
 export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = ''): Gateway {
   const call = (path: string, init: RequestInit) => callGateway(path, init, { fetchImpl, base });
 
+  /** A current-state read: `{"result": {cursor, <member>}}`. */
+  async function stateRead(path: string, member: string): Promise<Result<StateRead<unknown>>> {
+    const r = await callGateway(path, { method: 'GET' }, { fetchImpl, base, read: true });
+    if (!r.ok) return r;
+    const result = isObject(r.value) ? r.value.result : undefined;
+    if (!isObject(result) || typeof result.cursor !== 'string' || !(member in result)) {
+      return { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+    }
+    return { ok: true, value: { cursor: result.cursor, value: result[member] } };
+  }
+
   function post(path: string, payload?: unknown): Promise<Result<unknown>> {
     return call(path, {
       method: 'POST',
@@ -279,6 +303,20 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
       return isObject(r.value) && 'result' in r.value
         ? { ok: true, value: r.value.result }
         : { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+    },
+    async sessions() {
+      const r = await stateRead('/api/sessions', 'sessions');
+      if (!r.ok) return r;
+      return Array.isArray(r.value.value)
+        ? { ok: true, value: { cursor: r.value.cursor, value: r.value.value } }
+        : { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+    },
+    async session(id) {
+      return stateRead(`/api/sessions/${encodeURIComponent(id)}`, 'session');
+    },
+    async registerPush(token) {
+      const r = await post('/api/push/device', { token });
+      return r.ok ? { ok: true, value: null } : r;
     },
     async needsYou(after) {
       const q = after && after !== 'start' ? `?after=${encodeURIComponent(after)}` : '';

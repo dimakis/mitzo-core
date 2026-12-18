@@ -130,6 +130,9 @@ pub enum GatewayCode {
     UnknownRepository,
     /// The gateway could not make the working copy. Nothing was opened.
     WorkingCopyFailed,
+    /// The gateway's index of the chats has not reached the kernel's answer
+    /// yet (or cannot be read): ask again.
+    IndexBehind,
 }
 
 impl GatewayCode {
@@ -153,6 +156,7 @@ impl GatewayCode {
         Self::NotWaiting,
         Self::UnknownRepository,
         Self::WorkingCopyFailed,
+        Self::IndexBehind,
     ];
 }
 
@@ -655,5 +659,6 @@ pub fn code_str(code: GatewayCode) -> &'static str {
         GatewayCode::NotWaiting => "not_waiting",
         GatewayCode::UnknownRepository => "unknown_repository",
         GatewayCode::WorkingCopyFailed => "working_copy_failed",
+        GatewayCode::IndexBehind => "index_behind",
     }
 }
