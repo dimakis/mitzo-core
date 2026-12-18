@@ -549,6 +549,8 @@ cmd_gateway() {
   ip="$(sed -n 's/^ip=//p' "$TLS/for")"
   [ -n "$ip" ] || die "$TLS/for names no address; run: $0 tls --renew"
   private_dir "$GW"
+  # Where a stop's hold the database cannot take is kept across a restart.
+  private_dir "$GW/state"
   if [ ${#repos[@]} -gt 0 ]; then private_dir "$COPIES"; fi
   say "Choose the passphrase you will type on the phone to sign in."
   hash="$("$BIN/mitzo-gateway" passphrase)" || die "gateway: passphrase failed"
@@ -558,9 +560,9 @@ cmd_gateway() {
   MITZO_PASSPHRASE_HASH="$hash" python3 - "$ip:$GATEWAY_PORT" "$TLS/gateway.crt" \
     "$TLS/gateway.key" "$KD/kernel.sock" "$SECRETS/gateway-owner" \
     "host=$PGRUN port=$PGPORT dbname=$DATABASE user=mitzo_gateway" \
-    "$CLIENT/current" "$COPIES" ${repos[@]+"${repos[@]}"} <<'PY' | new_private_file "$GW/gateway.json"
+    "$CLIENT/current" "$GW/state" "$COPIES" ${repos[@]+"${repos[@]}"} <<'PY' | new_private_file "$GW/gateway.json"
 import json, os, sys
-listen, cert, key, ksock, kcred, database, client, copies, *repos = sys.argv[1:]
+listen, cert, key, ksock, kcred, database, client, state, copies, *repos = sys.argv[1:]
 phash = os.environ["MITZO_PASSPHRASE_HASH"]
 config = {
     "listen": listen,
@@ -571,6 +573,7 @@ config = {
     "passphrase_hash": phash,
     "login_hours": 24,
     "client_dir": client,
+    "state_dir": state,
 }
 if repos:
     config["working_copies"] = {

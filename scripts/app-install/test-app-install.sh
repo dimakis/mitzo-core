@@ -318,8 +318,10 @@ if [ "$(json_field "$gj" 'd["listen"]')" = "100.101.102.103:8643" ] &&
   [ "$(json_field "$gj" 'd["database"]')" = "host=$h/.mitzo-app/postgres/run port=5433 dbname=mitzo_app user=mitzo_gateway" ] &&
   [ "$(json_field "$gj" 'd["client_dir"]')" = "$h/.mitzo-app/client/current" ] &&
   [ "$(json_field "$gj" 'd["working_copies"]["repositories"]["mitzo-core"]')" = "$repo" ] &&
-  [ "$(json_field "$gj" 'd["passphrase_hash"]')" = 'pbkdf2-sha256$1$stub$stub' ]; then
-  pass "gateway.json: the tailnet address with TLS, the root's database socket, the client, a repository"
+  [ "$(json_field "$gj" 'd["passphrase_hash"]')" = 'pbkdf2-sha256$1$stub$stub' ] &&
+  [ "$(json_field "$gj" 'd["state_dir"]')" = "$h/.mitzo-app/gateway/state" ] &&
+  [ "$(stat -c %a "$h/.mitzo-app/gateway/state" 2>/dev/null || stat -f %Lp "$h/.mitzo-app/gateway/state")" = 700 ]; then
+  pass "gateway.json: the tailnet address with TLS, the root's database socket, the client, a repository, a private state_dir"
 else
   fail "gateway.json: $(cat "$gj")"
 fi

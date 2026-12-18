@@ -181,7 +181,9 @@ Copies are made under `~/.mitzo-app/copies`.
 
 It asks for the passphrase you will type on the phone, and writes
 `gateway.json`: the tailnet address with TLS, the kernel's socket and
-credential, the database socket in the root, and the built client.
+credential, the database socket in the root, the built client, and
+`state_dir` (`~/.mitzo-app/gateway/state`, yours alone), where a stop's hold
+the database cannot take is kept across a restart.
 
 ```
 Choose the passphrase you will type on the phone to sign in.
