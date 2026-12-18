@@ -33,8 +33,12 @@ log; the gateway copies none of it.
 ## Interface
 
 See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`,
-`GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`,
-`GET /api/repositories`, `POST /api/working-copies`.
+`GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`
+(with `&session=ID` for one session's events), `GET /api/repositories`,
+`POST /api/working-copies`, and the kernel's current-state reads:
+`GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
+`GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
+`cursor` is where to start the event stream to miss nothing since it.
 Answers are the kernel's own shapes (`{"result": …}`, `{"refused": …}`) or the
 gateway's closed list of codes (`{"gateway": {"code": …}}`).
 
