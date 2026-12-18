@@ -1301,11 +1301,6 @@ impl Model {
             .iter()
             .filter(|&&i| self.ops[i].state == OpState::Awaiting)
             .count();
-        if in_flight >= self.cfg.max_in_flight || pending >= self.cfg.max_pending_approvals {
-            self.count("refused_limit");
-            self.deny_report(s, call, via, "limit");
-            return;
-        }
         let turn = self.running_turn(s).unwrap_or_default();
         let op = self.ops.len();
         self.ops.push(Op {
@@ -1337,25 +1332,43 @@ impl Model {
             queries: 0,
             native_elapsed: 0,
         });
+        // Row 1a's `limit`: operations in flight, or pending approvals when
+        // the proposal would wait for one (rows 3 and 3a; section 3.8).
+        let asks = matches!(self.decision(op), Decision::Ask | Decision::Hold)
+            || self.has(Fault::PendingLimitIgnoresPolicy);
+        if in_flight >= self.cfg.max_in_flight
+            || (asks && pending >= self.cfg.max_pending_approvals)
+        {
+            self.ops.pop();
+            self.count("refused_limit");
+            self.deny_report(s, call, via, "limit");
+            return;
+        }
         let pos = self.commit(vec![format!("op.proposed {call} tool={tool}")]);
         self.ops[op].pos = pos;
         self.decide(op);
+    }
+
+    /// The decision of rows 2 to 5 for `op`, under the current policy and
+    /// recovery hold.
+    fn decision(&self, op: usize) -> Decision {
+        let s = &self.ops[op].session;
+        let held = self.ops[op].effectful() && !self.uncovered(s).is_empty();
+        match self.policy(op) {
+            Policy::Deny if self.has(Fault::HoldOverridesDeny) && held => Decision::Hold,
+            Policy::Deny => Decision::Deny,
+            _ if held && !self.has(Fault::HoldIgnored) => Decision::Hold,
+            Policy::Ask => Decision::Ask,
+            Policy::Allow => Decision::Allow,
+        }
     }
 
     /// Rows 2 to 5: the decision, written at once after the proposal.
     fn decide(&mut self, op: usize) {
         let s = self.ops[op].session.clone();
         let call = self.ops[op].call.clone();
-        let policy = self.policy(op);
         let uncovered = self.uncovered(&s);
-        let held = self.ops[op].effectful() && !uncovered.is_empty();
-        let decision = match policy {
-            Policy::Deny if self.has(Fault::HoldOverridesDeny) && held => Decision::Hold,
-            Policy::Deny => Decision::Deny,
-            _ if held && !self.has(Fault::HoldIgnored) => Decision::Hold,
-            Policy::Ask => Decision::Ask,
-            Policy::Allow => Decision::Allow,
-        };
+        let decision = self.decision(op);
         match decision {
             Decision::Deny => {
                 let pos = self.commit(vec![format!("op.denied {call} reason=policy")]);
@@ -1524,10 +1537,18 @@ impl Model {
             if m.attached(s, instance).is_none() {
                 return Some("detached".to_owned());
             }
-            let Some(op) = op.filter(|&i| m.ops[i].kind == Kind::N) else {
+            let Some(op) = op else {
+                // A result that no allow explains (section 3.2, notes).
                 m.harness_violation_inner(s);
                 return None;
             };
+            if m.ops[op].kind == Kind::K {
+                // A Mitzo tool's result comes from its provider, never from
+                // the harness: the harness's report of it is dropped and
+                // counted, in every state (section 3.2, notes).
+                m.count("harness_result_for_mitzo_tool");
+                return None;
+            }
             m.native_result(op, error, digest);
             None
         })
@@ -1542,7 +1563,7 @@ impl Model {
                 self.take_back(op);
                 self.step_with(&s, |m, step| {
                     step.push(format!(
-                        "op.cancelled {call} reason=not_sent cause=premature_result"
+                        "op.cancelled {call} reason=not_sent cause=result_before_send"
                     ));
                     m.ops[op].state = OpState::Cancelled;
                     m.violation_records(&s, step);
@@ -1573,10 +1594,14 @@ impl Model {
                 let same = self.ops[op].result == Some((error, digest.to_owned()));
                 if same && !self.has(Fault::IdenticalRepeatIsViolation) {
                     self.count("repeat_result");
-                } else {
+                } else if self.has(Fault::ContradictionKeepsSession) {
                     let mut step = Vec::new();
                     self.violation_records(&s, &mut step);
                     self.commit(step);
+                } else {
+                    // Row 20: an instance that contradicts its own recorded
+                    // result breaks the protocol; the session stops (row S4).
+                    self.harness_violation_inner(&s);
                 }
             }
             OpState::Denied | OpState::Cancelled => {
@@ -1789,10 +1814,12 @@ impl Model {
             } else {
                 m.revalidate(op)
             };
-            if valid.is_err() {
-                let pos = m.commit(vec![format!("op.denied {call} reason=stale_authority")]);
+            // Row 7: as row 5, `provider_unavailable` if that is the only
+            // failure, otherwise `stale_authority`. Nothing is released.
+            if let Err(reason) = valid {
+                let pos = m.commit(vec![format!("op.denied {call} reason={reason}")]);
                 m.set_state(op, OpState::Denied, pos);
-                m.answer_refused(op, "stale_authority");
+                m.answer_refused(op, reason);
                 return Some("ok".to_owned());
             }
             let s = m.ops[op].session.clone();
@@ -1829,26 +1856,46 @@ impl Model {
     // ----- providers -----------------------------------------------------
 
     /// A provider's result for an operation (rows 12, 18, 20, 20a, 27, 29).
+    /// `not_applied` is the provider's statement that it holds a durable
+    /// no-apply record for the operation (rows 12 and 18).
     pub fn provider_result(
         &mut self,
         provider: &str,
         call: &str,
         ok: bool,
+        not_applied: bool,
         digest: &str,
     ) -> Effect {
         self.call(|m| {
-            let Some(op) = m.find_op(call).filter(|&i| m.ops[i].kind == Kind::K) else {
-                m.provider_violation_inner(provider, None);
+            // A result that names no operation of this provider: one that
+            // does not exist, or one dispatched to another provider. A
+            // violation; the connection is dropped and no operation changes
+            // state (section 3.2, notes; section 3.7).
+            let Some(op) = m
+                .find_op(call)
+                .filter(|&i| m.ops[i].kind == Kind::K)
+                .filter(|&i| {
+                    m.ops[i].provider == provider || m.has(Fault::ReconcileFromAnyProvider)
+                })
+            else {
+                m.provider_drop(provider);
                 return None;
             };
+            if not_applied && ok {
+                // `not_applied` goes with a failure only (section 3.12): an
+                // invalid message, row 13 for the operation it names.
+                m.provider_violation_inner(provider, Some(op));
+                return None;
+            }
+            let tag = if not_applied { " not_applied=true" } else { "" };
             let named = m.ops[op].provider == provider;
             match m.ops[op].state {
-                OpState::Dispatching if !named => m.provider_violation_inner(provider, None),
+                OpState::Dispatching if !named => m.provider_drop(provider),
                 OpState::Dispatching if !m.ops[op].sent => {
                     // Row 29: nothing was sent, so this cannot be true.
                     m.take_back(op);
                     let mut step = vec![format!(
-                        "op.cancelled {call} reason=not_sent cause=premature_result"
+                        "op.cancelled {call} reason=not_sent cause=result_before_send"
                     )];
                     m.provider_violation_record(provider, &mut step);
                     let pos = m.commit(step);
@@ -1862,7 +1909,7 @@ impl Model {
                     } else {
                         OpState::Failed
                     };
-                    let pos = m.commit(vec![format!("op.{} {call}", state.name())]);
+                    let pos = m.commit(vec![format!("op.{} {call}{tag}", state.name())]);
                     m.set_state(op, state, pos);
                     m.ops[op].result = Some((!ok, digest.to_owned()));
                     let s = m.ops[op].session.clone();
@@ -1883,41 +1930,53 @@ impl Model {
                         m.ops[op].delivered = Some(false);
                     }
                 }
-                OpState::Unknown if named || m.has(Fault::ReconcileFromAnyProvider) => {
-                    let result = if ok { "completed" } else { "failed" };
+                OpState::Unknown => {
+                    // Row 18: a late result reconciles.
+                    let outcome = if ok { "completed" } else { "failed" };
                     let state = if ok {
                         OpState::Completed
                     } else {
                         OpState::Failed
                     };
-                    let pos = m.commit(vec![format!("op.reconciled {call} result={result}")]);
+                    let pos =
+                        m.commit(vec![format!("op.reconciled {call} outcome={outcome}{tag}")]);
                     m.set_state(op, state, pos);
                     m.ops[op].result = Some((!ok, digest.to_owned()));
                 }
+                _ if !named => m.provider_drop(provider),
                 OpState::Completed | OpState::Failed
-                    if named
-                        && m.ops[op].result == Some((!ok, digest.to_owned()))
+                    if m.ops[op].result == Some((!ok, digest.to_owned()))
                         && !m.has(Fault::IdenticalRepeatIsViolation) =>
                 {
+                    // Row 20: an identical repeat gets the original receipt.
                     m.count("repeat_result");
                 }
                 OpState::Acknowledged => m.count("late_result"),
-                OpState::Completed
-                | OpState::Failed
-                | OpState::Denied
-                | OpState::Cancelled
-                | OpState::Unknown
-                    if named || m.ops[op].state != OpState::Unknown =>
+                OpState::Completed | OpState::Failed | OpState::Denied | OpState::Cancelled
+                    if m.has(Fault::ViolationKeepsProviderConnected) =>
                 {
-                    // Rows 20 and 20a: a violation record, and nothing else.
                     let mut step = Vec::new();
                     m.provider_violation_record(provider, &mut step);
                     m.commit(step);
                 }
-                _ => m.provider_violation_inner(provider, None),
+                // Row 20: anything but an identical repeat. Row 20a: nothing
+                // was sent to it. Either way the provider's violation record,
+                // and its connection is dropped. No operation changes state.
+                // A result for an operation still proposed or awaiting
+                // approval is the same: nothing was sent.
+                _ => m.provider_drop(provider),
             }
             None
         })
+    }
+
+    /// A provider's violation that changes no operation: its violation
+    /// record, and its connection dropped (rows 20 and 20a; section 3.7).
+    fn provider_drop(&mut self, provider: &str) {
+        let mut step = Vec::new();
+        self.provider_violation_record(provider, &mut step);
+        self.commit(step);
+        self.disconnect_inner(provider);
     }
 
     fn provider_violation_record(&mut self, provider: &str, step: &mut Step) {
@@ -2018,7 +2077,7 @@ impl Model {
             let call = self.ops[op].call.clone();
             self.take_back(op);
             let pos = self.commit(vec![format!(
-                "op.cancelled {call} reason=not_sent cause=connection_lost"
+                "op.cancelled {call} reason=not_sent cause=provider_disconnected"
             )]);
             self.set_state(op, OpState::Cancelled, pos);
             self.answer_refused(op, "cancelled");
@@ -2039,13 +2098,19 @@ impl Model {
                 .or_default()
                 .connected = true;
             // The queries wait for the provider to read, like any action.
+            // Row 28: an unknown outcome is asked about again at each
+            // connection only until its query answers reach the configured
+            // number.
+            let limit = m.cfg.query_answers;
+            let unbounded = m.has(Fault::QueryAnswersUnbounded);
             let queries: Vec<String> = m
                 .ops
                 .iter()
                 .filter(|o| {
                     o.provider == provider
                         && o.sent
-                        && matches!(o.state, OpState::Dispatching | OpState::Unknown)
+                        && (o.state == OpState::Dispatching
+                            || (o.state == OpState::Unknown && (o.queries < limit || unbounded)))
                 })
                 .map(|o| format!("{provider} query {}", o.call))
                 .collect();

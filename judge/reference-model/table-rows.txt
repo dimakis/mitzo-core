@@ -4,11 +4,11 @@
 # table but must not be encoded yet: no scenario may cite it, and the
 # coverage report lists it apart.
 #
-# Source: kernel design note, revision 19 (accepted 2026-12-11), section 3
-# and the rows of sections 4.3 and 5 that section 3 depends on. Rows with a
-# number or a letter-and-number ID in the note keep that ID. Sections 3.6 to
-# 3.12 and 5 state rules without row IDs; each rule gets a derived ID with a
-# prefix naming its section, listed under that section below.
+# Source: kernel design note, revision 20 (accepted 2026-12-11; the public
+# copy is docs/kernel.md), section 3 and the rows of sections 4.3 and 5 that
+# section 3 depends on. Rows with a number or a letter-and-number ID in the
+# note keep that ID. Every rule without a row number has the identifier that
+# section 3.13 gives it, listed under its section below.
 
 # 3.2 Normal operation
 1
@@ -70,6 +70,7 @@ T7
 T8
 T9
 T9a
+T9b
 T10
 T10a
 
@@ -85,10 +86,10 @@ S8
 S9
 S10 reserved
 S11
-# The `fresh` start kind of row S8 is not to be encoded yet.
-S8-fresh reserved
 
-# 3.5 Every command in every session state: one ID per command row
+# 3.5 Every command in every session state: one ID per command row. The
+# `fresh` start kind of row S8, reserved in revision 19, is cited as
+# START-kind (section 3.13).
 CMD-submit
 CMD-cancel
 CMD-steer
@@ -101,27 +102,36 @@ CMD-retry
 CMD-abandon
 CMD-approval
 CMD-acknowledge
+CMD-codes
+ROLE-send
 
 # 3.5 Rules that go with the turn and session rows
 OPEN-config
 OPEN-always-asks
 OPEN-one-child
 OPEN-provider-only-for
+OPEN-grant
 ORIGIN
 INPUT-ID
+STEER-outcome
+STEER-one
+START-kind
 
-# 3.6 Admitting a command: the ten steps, and "a grant is not a login"
+# 3.6 Admitting a command: the ten steps, "a grant is not a login", a
+# command ID's scope, and callers' credentials
 ADM-1-authenticate
 ADM-2-validate
 ADM-3-authorise
 ADM-4-duplicate
 ADM-5-mismatch
 ADM-6-stale
-ADM-7-no-effect
+ADM-7-state
 ADM-8-authority
 ADM-9-capacity
 ADM-10-admit
 ADM-grant-not-login
+ADM-scope
+ADM-credentials
 
 # 3.7 Unknown messages, by sender
 UNK-display
@@ -146,6 +156,8 @@ GATE-close
 GATE-close-no-wait
 GATE-revoke-receipt
 MODE-change
+CLOCK-first
+GATE-query
 
 # 3.10 Storage and failed writes
 STO-bounded-records
@@ -154,6 +166,7 @@ STO-release
 STO-finished
 STO-step-unit
 STO-fail-stop
+STO-receipt
 F1
 F2
 F3
@@ -189,6 +202,8 @@ EV-who-reads
 EV-server-restart
 EV-login-expiry
 EV-needs-owner
+EV-content
+EV-command-id
 
 # 4.3 The budget rows, and the two histories the note names
 B1

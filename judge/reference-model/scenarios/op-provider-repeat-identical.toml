@@ -28,3 +28,9 @@ expect = {}
 [[step]]
 action = "observe.log"
 expect = { steps = [] }
+
+# The connection is kept: the next Mitzo tool call is invoked.
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c2"] }

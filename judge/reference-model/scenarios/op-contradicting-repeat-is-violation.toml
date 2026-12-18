@@ -1,7 +1,7 @@
 format = 1
 id = "op-contradicting-repeat-is-violation"
 row = "20"
-title = "A different result for a finished operation is one violation record for the instance, and the state is unchanged"
+title = "An instance that contradicts its own recorded result breaks the protocol: one violation record, the session stops, and the operation's state is unchanged"
 
 [[step]]
 action = "start"
@@ -20,6 +20,8 @@ expect = {}
 [[step]]
 action = "observe.log"
 
+# A different result: the violation record, with session.stopping (row S4)
+# and the turn's end by row T7, in one durable step.
 [[step]]
 action = "harness.result"
 input = { call = "c1", digest = "b" }
@@ -27,16 +29,11 @@ expect = {}
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["protocol_violation sender=harness:s1#1"]] }
-
-[[step]]
-action = "harness.result"
-input = { call = "c1", digest = "c" }
-expect = {}
-
-[[step]]
-action = "observe.log"
-expect = { steps = [] }
+expect = { steps = [[
+  "protocol_violation sender=harness:s1#1",
+  "session.stopping s1 cause=protocol_violation",
+  "turn.ended t1 reason=failed",
+]] }
 
 [[step]]
 action = "observe.op"
@@ -46,4 +43,14 @@ expect = { state = "completed" }
 [[step]]
 action = "observe.session"
 input = { session = "s1" }
-expect = { state = "open" }
+expect = { state = "stopping" }
+
+# The instance's channel is detached: nothing more is read from it.
+[[step]]
+action = "harness.result"
+input = { call = "c1", digest = "c" }
+expect = { reply = "detached" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

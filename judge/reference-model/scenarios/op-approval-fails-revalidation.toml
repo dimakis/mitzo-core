@@ -1,7 +1,7 @@
 format = 1
 id = "op-approval-fails-revalidation"
 row = "7"
-title = "An approval given after the provider went away is denied stale_authority and dispatches nothing"
+title = "An approval given after the provider went away is denied provider_unavailable, as in row 5, and dispatches nothing"
 
 [[step]]
 action = "start"
@@ -22,11 +22,11 @@ action = "observe.log"
 [[step]]
 action = "approval.approve"
 input = { call = "c1" }
-expect = { reply = "ok", sent = ["harness deny c1 inband stale_authority"] }
+expect = { reply = "ok", sent = ["harness deny c1 inband provider_unavailable"] }
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["op.denied c1 reason=stale_authority"]] }
+expect = { steps = [["op.denied c1 reason=provider_unavailable"]] }
 
 [[step]]
 action = "provider.connect"

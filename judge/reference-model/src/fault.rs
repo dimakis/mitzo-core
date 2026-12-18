@@ -32,6 +32,9 @@ faults! {
     ReplaysOldAllow,
     /// Row 1a: a proposal with no running turn is recorded and decided.
     ProposalWithoutRunningTurn,
+    /// Row 1a: the pending-approval limit refuses a proposal that policy
+    /// would allow, as if every proposal waited for an approval.
+    PendingLimitIgnoresPolicy,
     /// Row 3a: a recovery hold does not turn an allow into an ask.
     HoldIgnored,
     /// Row 2 and "deny wins": a recovery hold turns a policy deny into an ask.
@@ -60,6 +63,13 @@ faults! {
     /// Row 20: every repeat of a result is a protocol violation, even an
     /// identical one.
     IdenticalRepeatIsViolation,
+    /// Row 20: a harness instance that contradicts its own recorded result
+    /// gets a violation record, and the session goes on.
+    ContradictionKeepsSession,
+    /// Rows 20 and 20a: a provider's result for a finished, denied or
+    /// cancelled operation gets a violation record, and its connection is
+    /// kept.
+    ViolationKeepsProviderConnected,
     /// Row 20a: the harness's expected echo of a refusal stops the session.
     DenyEchoIsViolation,
     /// Row 22: a lost harness leaves its native operation `dispatching`.

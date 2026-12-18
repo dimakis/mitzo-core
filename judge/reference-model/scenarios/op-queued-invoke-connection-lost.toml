@@ -26,4 +26,4 @@ expect = { sent = ["harness not_run c1"] }
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["op.cancelled c1 reason=not_sent cause=connection_lost"]] }
+expect = { steps = [["op.cancelled c1 reason=not_sent cause=provider_disconnected"]] }

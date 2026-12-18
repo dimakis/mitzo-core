@@ -1,7 +1,8 @@
 # judge/reference-model
 
 Protected path. The executable reference model of the operation transition
-table (kernel design note, revision 19, section 3), the scenarios built from
+table (kernel design note, revision 20, section 3; the public copy is
+[`docs/kernel.md`](../../docs/kernel.md)), the scenarios built from
 it, and the planted bugs they must catch.
 
 | Path | Contents |
@@ -33,16 +34,19 @@ and `judge/table-rows.txt`, and `--allow-empty` goes from `run.sh`.
 ## Row IDs
 
 Rows with an ID in the note keep it (`1` to `30`, `R0` to `R6`, `T1` to
-`T10a`, `S1` to `S11`, `F1` to `F7`, `B1` to `B5`). Sections 3.6 to 3.12 and
-5 state rules without IDs. Each such rule gets a derived ID whose prefix names
-its section: `CMD-` for the command table, `ADM-` for admission (3.6), `UNK-`
-(3.7), `LIM-` (3.8), `GATE-` and `MODE-` (3.9), `STO-` and `ROT-` (3.10),
-`POL-` (3.11), `EV-` (3.12) and `HOLD-` (5).
+`T10a` with `T9b`, `S1` to `S11`, `F1` to `F7`, `B1` to `B5`). Every rule
+without a row number has the identifier section 3.13 gives it. Revision 20
+adopted the IDs this model had derived and added new ones; the prefix names
+the rule's section: `CMD-` and `ROLE-` for the command and role tables,
+`OPEN-`, `ORIGIN`, `INPUT-ID`, `STEER-` and `START-kind` (3.5), `ADM-` for
+admission (3.6), `UNK-` (3.7), `LIM-` (3.8), `GATE-`, `MODE-` and `CLOCK-`
+(3.9), `STO-` and `ROT-` (3.10), `POL-` (3.11), `EV-` (3.12), `B-` (4.3) and
+`HOLD-` (5).
 
 A row the note says must not be encoded yet is listed as `reserved`: `S10`
-(until the boot identity is checked), `S8-fresh` (the `fresh` start kind) and
-`RELAY` (relay effects). No scenario may cite it, and the coverage report
-lists it apart.
+(until the boot identity is checked) and `RELAY` (relay effects). No scenario
+may cite it, and the coverage report lists it apart. The `fresh` start kind,
+reserved in revision 19, is no longer reserved and is cited as `START-kind`.
 
 The test fails unless the uncovered rows are exactly the `PENDING` list in
 `tests/scenarios.rs`. Each pull request that adds scenarios removes the rows
@@ -74,7 +78,9 @@ launch and submits turn `t1`.
 `harness.turn_result {error}`, `harness.exit`, `harness.violation`,
 `harness.reading {reading}`.
 
-**A scripted provider.** `provider.result {call, ok, digest, provider}`,
+**A scripted provider.** `provider.result {call, ok, not_applied, digest,
+provider}` (`not_applied`: the provider holds a durable no-apply record,
+rows 12 and 18),
 `provider.violation {call}`, `provider.disconnect`, `provider.connect`,
 `provider.reading {reading}`, `provider.query_answer {call, answer}`.
 
@@ -113,39 +119,54 @@ says is counted and not recorded.
 Records are written `<kind> <subject> key=value ...`, for example
 `op.cancelled c1 reason=not_sent cause=turn_cancelled`. The judge uses one
 record kind, `protocol_violation sender=...`, where the note writes both
-`protocol_violation {sender}` and `adapter.protocol_violation`.
+`protocol_violation {sender}` and `adapter.protocol_violation`. Field values
+come from the closed lists of section 3.12: for example the `not_sent` causes
+`result_before_send` and `provider_disconnected`, and on `op.reconciled` the
+field `outcome` (`completed` or `failed`). `not_applied`, which goes with a
+failure only, is written `not_applied=true` on `op.failed` and
+`op.reconciled`.
 
-## Readings the note leaves open
+## Readings
 
-Where the table was ambiguous the model takes the reading below, and the
-question is with the Mitzo Core seat for the note's next revision. A
-scenario that rests on a reading says so here.
+Revision 20 settled the questions this model had left open against
+revision 19. The model now follows the accepted text:
 
-1. **Row 26 and row T7.** Row 26 writes `turn.ended {failed}`; row T7 says a
-   turn already `cancelling` ends with its cancel's reason. The model follows
-   T7. No scenario yet has a violation during a cancel.
-2. **Row 20 and section 3.7.** Row 20 writes a violation for a contradicting
-   result about a finished operation and changes nothing else; section 3.7
-   says an invalid message from the harness stops the session. Row S4 does
-   not list row 20. The model does not stop.
-   `op-contradicting-repeat-is-violation` rests on this.
-3. **Row 17's reason.** Row 16a writes `{no_result, local}` and row 17
-   `{no_result}`. The model writes `scope=local` for every native unknown
-   outcome. `op-turn-ends-without-result` rests on this.
-4. **Row 1a's order, and a session that is not open.** Row 1a lists five
-   reasons but no order, and none for "session not open". The model checks
-   `stale_instance`, then `no_running_turn`, `unknown_tool`, `limit` and
-   `capacity`, and reads "under its limits" as operations in flight and
-   pending approvals. No scenario combines two failures. A session that is
-   not open has no attached channel: before row S2 the instance is not yet
-   attached, and from row S4 on its channel is detached. So the kernel never
-   reads a report there, and the guard "session `open`" cannot fail for a
-   report it reads. The scripted harness's action replies `detached`
-   (`op-report-on-detached-channel`).
-5. **A native result before the operation was decided.** A harness result
-   for an operation still `proposed` or `awaiting_approval` has no row; the
-   model treats it as a violation under section 3.7. No scenario yet.
-6. **Withdrawing a Mitzo tool call whose outcome is unknown** has no row;
-   the model counts it and writes nothing, as row 27 does for results.
-7. **Row 28's "ask again later"** names no interval. The model never asks
-   again by itself; a provider is asked when it connects.
+- **Row 26 and row T7.** Row 26 ends the turn by row T7: `{failed}`, or the
+  reason of its cancel if the turn was already `cancelling`.
+- **Row 20.** A harness instance that contradicts its own recorded result
+  gets `adapter.protocol_violation` with `session.stopping` (row S4), and
+  the session stops. A provider that sends anything but an identical repeat
+  gets `provider.protocol_violation`, and its connection is dropped. Row 20a
+  drops a provider's connection the same way.
+  `op-contradicting-repeat-is-violation` and
+  `op-provider-contradicting-result-drops-connection`.
+- **Row 17's reason** is `{no_result, local}`, as row 16a's.
+- **Row 1a's order** is the order row 1a now gives. A session that is not
+  `open` is `no_running_turn`; `limit` counts pending approvals only when the
+  proposal would wait for one (`op-pending-limit-only-when-asking`).
+- **A native result before the operation was decided** is a result that no
+  allow explains (section 3.2, notes): a violation, and the session stops.
+- **Withdrawing a Mitzo tool call whose outcome is unknown** is row 20b.
+- **Row 28.** The kernel asks again when the provider next connects, up to
+  the configured number of answers, and never on a timer.
+- **Row 7** denies `{provider_unavailable}` when that is the only failure,
+  as row 5 does (`op-approval-fails-revalidation`).
+
+Where the text still leaves a choice, the model takes the reading below, and
+the question is with the Mitzo Core seat for the note's next revision.
+
+1. **Row 1a's `limit` and the recovery hold.** "Pending approvals when policy
+   would ask": the model counts a proposal that row 3a would hold as one that
+   asks, since it waits for an approval too.
+2. **A session that is not open.** It has no attached channel: before row S2
+   the instance is not yet attached, and from row S4 on its channel is
+   detached. So the kernel never reads a report there. The scripted
+   harness's action replies `detached` (`op-report-on-detached-channel`).
+3. **`late` on `op.reconciled`.** Row 18 writes `{completed or failed, late}`;
+   section 3.12 gives the record the fields `outcome` and `not_applied`
+   only. The model writes no separate `late` field: `op.reconciled` is
+   written only for a result that comes after the outcome became unknown.
+4. **`not_applied` on a success.** Section 3.12 allows it with a failure
+   only. The model treats such a result as an invalid message from the
+   provider (section 3.7): row 13 for the operation it names, and the
+   connection is dropped. No scenario yet.

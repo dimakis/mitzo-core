@@ -27,4 +27,4 @@ expect = { sent = ["harness not_run c1"] }
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["op.cancelled c1 reason=not_sent cause=premature_result", "protocol_violation sender=provider:mitzo"]] }
+expect = { steps = [["op.cancelled c1 reason=not_sent cause=result_before_send", "protocol_violation sender=provider:mitzo"]] }

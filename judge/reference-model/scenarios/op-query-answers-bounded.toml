@@ -1,7 +1,7 @@
 format = 1
 id = "op-query-answers-bounded"
 row = "28"
-title = "Query answers are recorded at most the configured number of times"
+title = "Query answers are recorded at most the configured number of times, and the kernel stops asking at that number"
 
 [[step]]
 action = "config"
@@ -38,6 +38,15 @@ action = "provider.query_answer"
 input = { call = "c1", answer = "still_running" }
 expect = {}
 
+# Under the number, it is asked again when it next connects.
+[[step]]
+action = "provider.disconnect"
+expect = {}
+
+[[step]]
+action = "provider.connect"
+expect = { sent = ["mitzo query c1"] }
+
 [[step]]
 action = "provider.query_answer"
 input = { call = "c1", answer = "still_running" }
@@ -59,3 +68,12 @@ expect = { steps = [
 action = "observe.op"
 input = { call = "c1" }
 expect = { state = "outcome_unknown" }
+
+# At the number, the next connection asks nothing about it.
+[[step]]
+action = "provider.disconnect"
+expect = {}
+
+[[step]]
+action = "provider.connect"
+expect = {}

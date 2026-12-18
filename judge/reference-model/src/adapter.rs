@@ -313,8 +313,10 @@ impl Adapter for ModelAdapter {
             "provider.result" => {
                 let call = text(step, "call", None)?.to_owned();
                 let ok = flag(step, "ok", true)?;
+                let not_applied = flag(step, "not_applied", false)?;
                 let digest = text(step, "digest", Some("d"))?.to_owned();
-                self.model().provider_result(&provider, &call, ok, &digest)
+                self.model()
+                    .provider_result(&provider, &call, ok, not_applied, &digest)
             }
             "provider.violation" => {
                 let call = opt_text(step, "call")?.map(str::to_owned);
