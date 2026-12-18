@@ -6,8 +6,9 @@ gateway (`apps/gateway`). The gateway serves the built client from its own
 origin (`client_dir` in its configuration).
 
 It has the app shell, the sign-in screen, and the chat screens on a phone:
-the chat list, and a chat (its transcript, writing and steering, Stop, and
-approvals).
+the chat list, a chat (its transcript, writing and steering, Stop, and
+approvals), and opening a chat (the sheet, the account and model picker, and
+a working copy of its own). And the Work tab (slice 3, below).
 
 ## Layout
 
@@ -15,24 +16,46 @@ approvals).
 |---|---|
 | `src/data/` | The data layer. No components. `gateway.ts` (plain requests), `events.ts` (the kernel's events by cursor), `refusals.ts` (display text), `store.ts` (sign-in state) |
 | `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's commands, `describe.ts` gives the words for states and reasons |
+| `src/data/open/` | Opening a chat. `picker.ts` turns the kernel's admitted manifests and enrolled accounts into the picker's choices, each unusable account with its reason; `store.ts` reads them, asks the gateway for a working copy, makes the `session.open`, and says which capabilities a chat's harness lacks |
+| `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
-| `src/styles/` | `tokens.css` (the design system, unchanged), `base.css` (the shell and sign-in), and one sheet per chat screen plus `chat-shared.css`, each loaded with its screen |
+| `src/styles/` | `tokens.css` (the design system, unchanged), `base.css` (the shell and sign-in), and one sheet per chat screen plus `chat-shared.css`, each loaded with its screen, and `work.css` with the Work screens |
 
 ## How the chats are read
 
-The controller opens one event stream from `start` while the device is
-signed in, and folds every event into the chats. A stream that closes is
-opened again after the last cursor it folded, so nothing is missed or folded
-twice. The session view has the members of the kernel's `session_view`
-(`sessions.list`), so the list can read that instead once the gateway
-serves it.
+While the device is signed in, the controller reads the sessions once
+(`GET /api/sessions`: the kernel's `session_view` with the gateway's `name`,
+`name_source` and `last_input_at`), then follows every session's events after
+that read's cursor. Nothing is read from the start of the log for the list.
+
+- An open chat follows its own session's events from the start
+  (`/api/events?after=start&session=ID`) for its transcript, and resumes where
+  it stopped when opened again.
+- A stream that closes is opened again after the last cursor it folded, so
+  nothing is missed or folded twice.
+- A list read that fails because the gateway or the kernel was unreachable,
+  or the gateway's index is behind (`index_behind`), is tried again after a
+  wait. Any other refusal is shown as it is; one that says the login has ended
+  signs the device out.
+
+The list re-reads one session (`GET /api/sessions/{id}`) only when an event
+cannot settle it alone:
+
+- an operation from before the read changed;
+- an approval or unknown outcome may have cleared;
+- a session named only by its number got its first input.
+
+A read older than an event already folded is ignored, so a chat's state never
+goes backwards. A session stays due for a read until one is applied: a stale
+or failed read is tried again, and a session still due is read again on its
+next event or when the list's stream opens again.
 
 Commands carry the owner and generation from `/api/me` and the identifiers
 from the events. A command whose answer was lost is sent again unchanged,
 with the same ID, only when the owner asks ("Send again").
 
 Not here yet: the gateway's outbox and holds (messages waiting behind a
-pending steer, Stop's hold, "Stop everything"), opening a new chat, changing
+pending steer, Stop's hold, "Stop everything"), changing
 the mode, paging a long chat backwards, and a desktop shell.
 
 ## Rules for porting a screen
@@ -63,3 +86,194 @@ npm run build      # dist/, for the gateway's client_dir
 ```
 
 `NOTICE` records the ported code's origin and licence.
+
+## The phone app (iOS, Capacitor)
+
+The same client, in Capacitor's native shell (`docs/app.md` section 4.10,
+decision 3; the owner chose Capacitor so phone and web come from this one
+codebase, as in today's app). `ios/` is the Xcode project; `capacitor.config.ts`
+configures it. It is installed beside today's app under its own bundle ID, so
+no notification crosses between them.
+
+| What | Where |
+|---|---|
+| The client | Loaded from the gateway (`server.url`), so the phone always runs what the gateway serves. `dist/` is only Capacitor's fallback |
+| Push registration | `src/native/push.ts`, through the native bridge: the shell registers with APNs, and the token goes to `POST /api/push/device` once for each login (when the token arrives, and on each sign-in) |
+| A tapped notification | Opens its `path`, a route on the gateway's own origin; anything else is refused (`src/native/route.ts`, tested) |
+| Withdrawal | `ios/App/App/AppDelegate.swift`: a background push `{"withdraw": key}` removes the shown notification for that key. **Best effort**: iOS may delay or drop background pushes and sends none to a force-quit app; the Needs-you list is always current |
+| The web | The web bridge has no push; nothing is asked for |
+
+### The native bridge: the wrapper is swappable
+
+The client never imports a wrapper's packages. It talks to one small
+interface, `NativeBridge` (`src/native/bridge.ts`): the platform, the app's
+version, and push (permission, registration, the token, a tapped
+notification). Planned next, each added to the interface first with a web
+fallback: secure storage, haptics, share.
+
+| Adapter | Where | Chosen when |
+|---|---|---|
+| Web | `src/native/web.ts` | No shell: everything absent or a no-op |
+| Capacitor | `src/native/capacitor.ts` | Inside the Capacitor app. **The only file that imports `@capacitor/*`** |
+
+`src/native/index.ts` picks one at startup. `src/native/bridge-imports.test.ts`
+fails the build if any other file imports a wrapper's packages (`@capacitor/*`,
+`@tauri-apps/*`). Another shell, Tauri for example, is one new adapter in
+`src/native/` and its line in `index.ts`, plus its native project.
+
+The app holds no credential: the login is the client's `HttpOnly` cookie, and
+a notification carries the item's kind and its chat's name, no content.
+Signing out ends the device's push at the gateway.
+
+**Content security policy.** The gateway's policy (`apps/gateway`,
+`client_files`) is unchanged. Capacitor's bridge is injected by the native
+shell as a WebKit user script, which the page's policy does not govern, and it
+talks to native code through WebKit's message handlers, not over the network,
+so `script-src 'self'` and `connect-src 'self'` stand. This is to be confirmed
+on the device: if the bridge were blocked, `Capacitor.isNativePlatform()`
+would be false in the app and it would never ask for notifications.
+
+CI builds the client, not the iOS project.
+
+### Installing it (the owner's steps)
+
+It needs the installation (#110, `docs/install.md`: the gateway at
+`https://<mac>.<tailnet>.ts.net:8643` with its CA trusted on the phone) and the
+gateway's push (#119, after #112: the `push` section, `/api/push/device`,
+`mitzo-gateway push-test`). The signing key is handled by you alone: no agent
+reads it.
+
+1. **App ID.** Apple developer site, Identifiers > +: an App ID for the app
+   (for example `dev.mitzo.core`; not today's app's), with **Push
+   Notifications** on.
+2. **Signing key.** Keys > +, with **Apple Push Notifications service** on;
+   download `AuthKey_<KEYID>.p8` (offered once). An APNs key you already have
+   for today's app works too: one key serves every app of the team. Note the
+   Key ID and the Team ID.
+3. **Give it to the gateway**, readable by you only:
+
+   ```
+   install -m 600 ~/Downloads/AuthKey_<KEYID>.p8 ~/.mitzo-app/secrets/apns.p8
+   ```
+
+   add to `~/.mitzo-app/gateway/gateway.json`:
+
+   ```json
+   "push": {"apns": {
+     "key_file": "/Users/<you>/.mitzo-app/secrets/apns.p8",
+     "key_id": "<KEYID>", "team_id": "<TEAMID>",
+     "topic": "dev.mitzo.core", "environment": "development"
+   }}
+   ```
+
+   and restart the gateway (`scripts/app-install/app-install.sh restart gateway`).
+4. **Build.** In `apps/client`, with Xcode installed:
+
+   ```
+   npm ci
+   npm run build
+   export MITZO_GATEWAY_URL=https://<mac>.<tailnet>.ts.net:8643
+   export MITZO_BUNDLE_ID=dev.mitzo.core      # your App ID, if not this
+   npx cap sync ios
+   npx cap open ios
+   ```
+
+   Every `npx cap` command needs `MITZO_GATEWAY_URL`: without it, or with
+   anything but an `https://` origin, the command stops and says why rather
+   than building an app that cannot reach the gateway. `MITZO_BUNDLE_ID` is
+   optional (default `dev.mitzo.core`); the Xcode project's own identifier is
+   the one that signs, so set it too. In Xcode, target **App** > Signing &
+   Capabilities: choose your team, and set the bundle identifier to your App
+   ID (it must equal `topic` above).
+   Connect the phone, choose it, and Run. A build run from Xcode uses APNs's
+   development environment, hence `"environment": "development"`.
+5. **On the phone.** Allow notifications when asked, and sign in.
+6. **Check it.**
+
+   ```
+   ~/.mitzo-app/bin/mitzo-gateway push-test --config ~/.mitzo-app/gateway/gateway.json
+   ```
+
+   prints `devices 1: accepted 1, unregistered 0, failed 0`, and the phone
+   shows **Push test**, from **Mitzo**. `devices 0`: the app has not
+   registered; open it and sign in. `failed 1`: the diagnostic names APNs's
+   reason and what to check (`BadDeviceToken`: `environment`;
+   `DeviceTokenNotForTopic`: `topic`).
+
+The Xcode changes of step 4 (team, bundle ID) stay on your machine; do not
+commit them. `npx cap sync ios` writes `ios/App/App/capacitor.config.json`
+with your gateway's URL, which is git-ignored.
+
+## The Work tab
+
+`/work` (the tree, with search) and `/work/ITEM` (an item's page), ported
+from today's outcomes tree and item workspace (docs/app.md 4.7, slice 3).
+They read and write work items through the gateway's pass-through,
+`POST /api/work/{operation}`, to the work-item service. The operations, their
+shapes and where each comes from in today's service are listed at the top of
+`src/data/work/types.ts`; one, the ranged artifact read, is not in today's
+service yet (below).
+
+- **Read on demand, never polled.** A level of the tree is read when it is
+  opened; an item's page when it is opened; everything on screen again when
+  the page comes back into view (focus, or the tab becoming visible), only
+  what that screen shows (the tree's visible levels or the search; or the
+  item and its documents); and an item after each write. Answers about an
+  item apply in the order they were asked, so an older read never replaces
+  a newer write. A read that finds a new revision names what another writer
+  changed.
+- **Every write names the revision its form started from.** If the item moved on, the
+  service refuses it and nothing is written; the item is read again, the
+  page says what changed, and the owner's change is kept to apply to the new
+  version or discard. Applying it again is a new request against the new
+  revision.
+- **A lost answer is not a failure.** A write whose answer did not arrive is
+  shown as maybe saved and is sent again unchanged, with the same request ID,
+  so the service applies it once.
+- **A long artifact is read by range**, 64 KB at a time, every range of the
+  revision first listed, and joined with a streaming decoder.
+
+### In CI
+
+`src/pages/work-screens.test.tsx` runs slice 3's acceptance tests against
+`src/data/work/stub.ts`, an in-memory stub of the service that keeps today's
+rules (revision checks, request-ID receipts, children completed before their
+parent). It never touches a real store. The gateway's side, against a stub
+service on loopback, is in `apps/gateway/src/tests/work.rs`.
+
+### By hand, against the stub
+
+```
+node --experimental-strip-types scripts/work-stub.mjs 3100   # in memory
+```
+
+Give the gateway `"work_items": {"url": "http://127.0.0.1:3100/svc",
+"credential_file": "FILE"}`, with `FILE` (mode 600) holding `stub-token`, run
+the gateway with `client_dir` set to a fresh `npm run build`, sign in, and
+open `/work`. To see the acceptance tests: open an item, edit its brief,
+and before saving change the same item with `curl` against the stub (read it
+for its `revision`, then `POST /svc/items/edit` with that revision and a new
+`requestId`); saving shows the change and overwrites nothing. Switch away
+from the tab and back to see another writer's change appear. Open "A long
+plan" and read it by range.
+
+### By hand, against the real service
+
+The gateway is configured the same way, with `url` naming the service's
+operations and the credential the service gives the gateway. Use a test
+item: these are real writes, seen by today's app at once.
+
+Today's service cannot yet be reached this way, and this is the gap to close
+before the Work tab is used for real:
+
+- Of the six operations, today's app serves four over HTTP to internal
+  callers (its internal routes for reading and updating an item, and for
+  finding and reading artifacts), and those also ask for the client ID of a
+  live session of today's app, which the gateway has none of. List and search, and edit, are served to its agents in-process only.
+- Its artifact read returns the whole document; the ranged read is the one
+  section 3.6 asks of the artifact tool (slice 16).
+
+So a run against the real service needs the six operations served at one
+path for the gateway's credential: in the service's own process (slice 29),
+or before that by a small route in today's app over its existing stores.
+Until one exists, run against the stub.

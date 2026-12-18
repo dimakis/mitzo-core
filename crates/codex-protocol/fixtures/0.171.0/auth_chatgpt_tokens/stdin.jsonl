@@ -1,0 +1,8 @@
+{"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":true},"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"account/read","params":{}}
+{"id":3,"method":"account/login/start","params":{"accessToken":"stub-access-token-not-a-jwt","chatgptAccountId":"stub-account","type":"chatgptAuthTokens"}}
+{"id":4,"method":"account/read","params":{}}
+{"id":5,"method":"thread/start","params":{"approvalPolicy":"never","sandbox":"danger-full-access"}}
+{"id":6,"method":"turn/start","params":{"input":[{"text":"Say hello.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":7,"method":"turn/interrupt","params":{"threadId":"@uuid:2@","turnId":"@uuid:3@"}}

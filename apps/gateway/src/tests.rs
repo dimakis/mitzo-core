@@ -23,9 +23,10 @@ use mitzo_client_events::event::{Event, Mode, SessionOpen, SessionOpening, Start
 use mitzo_client_events::fake::FakeSource;
 use mitzo_client_events::{Digest, Hub, HubConfig, Principal, ReadRules, SessionId as EvSessionId};
 use mitzo_client_transport::ids::SessionId;
+use mitzo_client_transport::state::{StateRequest, StateResult};
 use mitzo_client_transport::wire::{
     Admitted, CallerName, Command, CommandParams, CommandRefusal, CommandRefusalCode,
-    CommandResult, Receipt,
+    CommandResult, ReadRefusal, Receipt,
 };
 use mitzo_client_transport::{Authenticated, CredentialKey, Server, ServerConfig, Service};
 use serde_json::{Value, json};
@@ -57,6 +58,10 @@ struct FakeService {
     /// If set, the next command waits on it before answering: a kernel that
     /// accepts and then does not answer.
     hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Every current-state read it was asked, with its caller.
+    state_reads: Mutex<Vec<(CallerName, StateRequest)>>,
+    /// The cursor its current-state answers are as of: `start` if unset.
+    state_cursor: Mutex<Option<mitzo_client_events::Cursor>>,
 }
 
 impl FakeService {
@@ -66,16 +71,24 @@ impl FakeService {
 }
 
 impl Service for FakeService {
+    /// The current-state reads, from fixed state: see [`state::answer`].
     fn state(
         &self,
-        _caller: &CallerName,
-        _request: mitzo_client_transport::state::StateRequest,
-    ) -> Result<mitzo_client_transport::state::StateResult, mitzo_client_transport::wire::ReadRefusal>
-    {
-        // The gateway does not use the current-state reads yet.
-        Err(mitzo_client_transport::wire::ReadRefusal::bare(
-            mitzo_client_transport::wire::ReadRefusalCode::Forbidden,
-        ))
+        caller: &CallerName,
+        request: StateRequest,
+    ) -> Result<StateResult, ReadRefusal> {
+        self.state_reads
+            .lock()
+            .unwrap()
+            .push((caller.clone(), request.clone()));
+        state::answer(
+            caller,
+            request,
+            self.state_cursor
+                .lock()
+                .unwrap()
+                .unwrap_or(mitzo_client_events::Cursor::Start),
+        )
     }
 
     fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
@@ -141,8 +154,21 @@ impl Rig {
     }
 
     fn with_credential(credential: &str) -> Self {
+        Self::with_config(credential, HubConfig::default())
+    }
+
+    fn with_config(credential: &str, config: HubConfig) -> Self {
+        Self::build(credential, config, false)
+    }
+
+    /// With the deliverer of the owner's messages, over a store in memory.
+    fn with_deliverer() -> Self {
+        Self::build(OWNER_SECRET, HubConfig::default(), true)
+    }
+
+    fn build(credential: &str, config: HubConfig, deliverer: bool) -> Self {
         let source = Arc::new(FakeSource::new(1, 1_000));
-        let hub = Hub::new(source.clone(), ReadRules::default(), HubConfig::default());
+        let hub = Hub::new(source.clone(), ReadRules::default(), config);
         let service = Arc::new(FakeService::default());
         let server = Server::new(
             service.clone(),
@@ -167,6 +193,16 @@ impl Rig {
             diag.clone(),
             TIMING,
         );
+        let deliverer = deliverer.then(|| {
+            crate::deliver::spawn(
+                crate::outbox::Outbox::Memory(Arc::default()),
+                kernel.clone(),
+                crate::outbox::HoldFile::new(None),
+                diag.clone(),
+                Duration::from_millis(50),
+            )
+            .expect("no hold file")
+        });
         let pump = kernel.start_subscription().unwrap();
         let mut app = App::new(
             kernel,
@@ -176,6 +212,8 @@ impl Rig {
             diag,
         );
         app.recheck = Duration::from_millis(50);
+        app.deliverer = deliverer;
+        app.index_wait = Duration::from_millis(500);
         Self {
             server,
             service,
@@ -992,6 +1030,7 @@ async fn every_response_carries_the_security_headers() {
         ("/chat/v1.2", StatusCode::OK),
         ("/api/me", StatusCode::UNAUTHORIZED),
         ("/api/events?after=start", StatusCode::UNAUTHORIZED),
+        ("/api/sessions", StatusCode::UNAUTHORIZED),
     ] {
         let r = router(app.clone())
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
@@ -1105,3 +1144,19 @@ async fn push_registration_from_another_origin_is_refused() {
 // ----- The service state feed (decision D1, route (b)) -----
 
 mod feed;
+mod work;
+
+// ----- The current-state reads and one session's events -----
+
+mod state;
+
+// ----- The owner's messages and stops, through the routes -----
+
+mod outbox;
+// ----- A chat's working copy (slice 13) -----
+
+mod working_copies;
+
+// ----- Needs you -----
+
+mod needs_you;

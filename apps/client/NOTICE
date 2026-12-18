@@ -6,8 +6,13 @@ layout, the shell components, and the brand images in public/. The chat
 screens (src/pages/Chats.tsx, src/pages/Chat.tsx, src/components/chat/ and
 src/styles/chat*.css) port the markup, icons and styles of its chat list,
 chat view, message bubbles, tool rows, approval card and composer, at commit
-99f3c042ad32123eaf3572c94305e6868c419afa. That software is distributed
-under the MIT License, whose notice follows.
+99f3c042ad32123eaf3572c94305e6868c419afa. The Work screens
+(src/pages/Work.tsx, src/pages/WorkItem.tsx and the first part of
+src/styles/work.css) are ported from its outcomes tree, item workspace and
+their stylesheet at commit 1556bea15fbd3524f68eebcf7c10d72de9807ebb, and
+the work-item shapes in src/data/work/ follow its server's work-item service
+at that commit. That software is distributed under the MIT License, whose
+notice follows.
 
 MIT License
 

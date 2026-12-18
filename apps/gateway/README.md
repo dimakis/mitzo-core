@@ -8,26 +8,88 @@ crate: nothing under `crates/` may depend on it (`tests/dependency_direction.rs`
 
 ## What it keeps
 
-One PostgreSQL table, `gateway.device_logins` (`migrations/0001_device_logins.sql`):
-a device's name, the SHA-256 of its login token and the login's expiry.
-Sessions, turns, operations, approvals and content live only in the kernel's
-log; the gateway copies none of it.
+Its PostgreSQL tables (application spec, section 3.5):
+
+- `gateway.device_logins` (`migrations/0001_device_logins.sql`), **owned**: a
+  device's name, the SHA-256 of its login token and the login's expiry.
+- `gateway.push_devices` (`migrations/0002_push_devices.sql`), **owned**: a
+  device's push registration, its phone shell's APNs token, which goes with
+  its login.
+- `gateway.owner_messages` (`migrations/0002_owner_messages.sql`), **owned**:
+  the owner's messages waiting to be sent, under the device's ID for each,
+  with the command last made for it. A finished one is kept for a week, so a
+  late resend from a device's outbox is answered and not sent twice.
+- `gateway.session_holds` and `gateway.stops` (the same migration),
+  **owned**: the hold each stop placed on a session, and every stop's record
+  (its commands and what each was answered), kept for a week after its hold
+  lifts so a resent stop is answered from it.
+- `gateway.needs_you_index` (`migrations/0003_needs_you_index.sql`),
+  **derived**: the kernel rows of Needs you (the `needs_you` module), a pure
+  fold of the kernel's log stored with the cursor it is as of. Dropping it
+  loses nothing; the gateway rebuilds it from the log, and also does so
+  when the kernel no longer serves the log from its cursor.
+- `gateway.needs_you_dismissed` (`migrations/0004_needs_you_dismissed.sql`),
+  **owned**: which finished items the owner dismissed with "Not needed". Its
+  `seq` is the gateway source's cursor in the list.
+
+And one small file, `holds.json` in `state_dir`: a stop's hold that the
+database could not take, until it can. If that file exists and cannot be
+read, the gateway does not start; repair or remove it.
+
+The gateway's commands for a message have IDs `gw.<message id>.<n>`. A
+device's own command may not start with `gw.`. Sessions, turns, operations,
+approvals and content live only in the kernel's log; the gateway copies
+none of it, and the Needs-you index keeps only what the list shows, without
+content.
 
 ## What it never does
 
-- Compose a command. A command is made on the device (its command ID and the
-  revision it expects) and forwarded as made; a lost answer is retried by the
-  device with the same ID, and the kernel returns the original receipt.
+- Compose a command of its own. A command is made on the device (its command
+  ID and the revision it expects) and forwarded as made; a lost answer is
+  retried by the device with the same ID, and the kernel returns the original
+  receipt. The one exception is an owner's message (`POST /api/messages`):
+  the gateway holds its text until the session can take it and chooses only
+  whether it goes as a turn or a steer (the `deliver` module).
 - Change a session when a device disconnects, or when a login expires or is
   signed out. That only ends the device's own requests and event stream.
 - Acknowledge, snapshot or resynchronise events. A device catches up from its
   own cursor (`after`, or `Last-Event-ID` on reconnect).
+- Run Git in a session's working copy. Before a chat on a repository opens,
+  the gateway clones a new copy of a configured repository for it, with no
+  hooks and no configuration but the copy's own (`working_copies` module); the
+  device names its path in the open's `write_roots`. After that the copy is
+  the session's: the gateway never reads, fetches, cleans or removes it, so
+  a hook an agent writes there never runs with the owner's rights. Removing
+  copies of closed chats is not done here yet.
 
 ## Interface
 
 See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`,
-`GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`.
-Answers are the kernel's own shapes (`{"result": …}`, `{"refused": …}`) or the
+`GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`
+(with `&session=ID` for one session's events), `GET /api/repositories`,
+`POST /api/working-copies`, and the kernel's current-state reads:
+`GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
+`GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
+`cursor` is where to start the event stream to miss nothing since it. Each
+session in the two sessions reads also carries its `name`, `name_source` and,
+once the owner has written in it, `last_input_at`, from the gateway's index
+(the `chats` module).
+And `POST /api/work/{operation}`, the owner's reads and edits of work items
+passed through to the work-item service (the `work_items` module: a closed
+list of operations, the body and the service's answer unchanged, nothing
+kept).
+`GET /api/needs-you?after=CURSOR` is the Needs-you list, `{"needs_you":
+{sources, items}}`: each source with its cursor and whether it could be
+checked, and each item with its kind, group, reason, when it started waiting
+and the commands that resolve it. `after` is the newest kernel event the
+device has seen; the answer waits, briefly, until the index has read past it.
+`POST /api/needs-you/dismiss` `{id}` dismisses a finished item for every
+device ("Not needed"), once.
+The owner's messages and stops: `POST /api/messages`, `GET /api/messages`,
+`POST /api/messages/ID/take-back`, `POST /api/messages/ID/send`,
+`POST /api/stop` and `POST /api/holds/ID/lift`; their changes arrive on the
+event stream as `outbox` events. Answers are the kernel's own shapes
+(`{"result": …}`, `{"refused": …}`) or the
 gateway's closed list of codes (`{"gateway": {"code": …}}`).
 
 ## Setting it up
@@ -35,7 +97,7 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
 1. **Database.** Once, as a PostgreSQL administrator:
    `psql -v ON_ERROR_STOP=1 -d mitzo -f migrations/provision.sql` (one role,
    `mitzo_gateway`, and one schema it owns, `gateway`). The gateway applies its
-   migration itself at start-up.
+   migrations itself at start-up.
 2. **Kernel credential.** At the machine:
    `mitzo-kerneld credential add owner --data-dir DIR`, and put the printed
    secret in a file only its owner can read (`chmod 600`). This is the
@@ -45,8 +107,18 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
 4. **Configuration.** `gateway.json`, described in the `config` module.
    `tls` is required unless `listen` is a loopback address. `client_dir`
    names the built client (`apps/client/dist`), which the gateway serves from
-   its own origin with a strict content security policy.
-5. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
+   its own origin with a strict content security policy. `state_dir` names
+   a directory only the gateway's user can open (`chmod 700`), where a
+   stop's hold is kept while the database is down. `working_copies`
+   names the repositories a chat can have a working copy of, and the
+   directory copies are made in; leave it out for chats without one.
+5. **Work items** (optional). `"work_items": {"url":
+   "http://127.0.0.1:PORT/PATH", "credential_file": "FILE"}` names the
+   work-item service on this machine and the gateway's credential at it,
+   sent as `X-Internal-Token`. Without it the Work tab says the service
+   cannot be reached. How to run it against the stub, and what the real
+   service still lacks, is in `apps/client/README.md` ("The Work tab").
+6. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
    daemon. Restarting it stops no turn; devices reconnect from their cursors.
 
 ## Reaching it from the phone

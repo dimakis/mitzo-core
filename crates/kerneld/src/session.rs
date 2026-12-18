@@ -52,6 +52,7 @@ use std::time::{Duration, SystemTime};
 
 use mitzo_admission::Timing;
 use mitzo_admission::claude::{ClaudeCode, DESCRIPTOR};
+use mitzo_crypto_provider::digest::sha256;
 use mitzo_harness::{
     HarnessLauncher, LaunchInputs, LaunchPlan, LoginMode, RelayEndpoint, SessionDirs, ToolFunction,
 };
@@ -60,8 +61,9 @@ use mitzo_kernel::policy::{ToolSpec, ToolTable};
 use mitzo_kernel::ports::{Capabilities, CredentialBlock, CredentialProfile, Manifest};
 use mitzo_kernel::record::Digest;
 use mitzo_launcher::{Program, RESERVED_ENV, RelaySetup};
-use mitzo_relay::{BaseUrl, Credential, CredentialKind, RelayConfig, RequestPolicy, Upstream};
-use ring::digest::{SHA256, digest};
+use mitzo_relay::{
+    BaseUrl, Credential, CredentialKind, EnrolError, RelayConfig, RequestPolicy, Upstream,
+};
 use serde::Deserialize;
 
 /// The harness kind an open names for Claude Code (section 4.6).
@@ -168,11 +170,7 @@ impl std::fmt::Debug for Prepared {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    digest(&SHA256, bytes)
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Checks the binary at `program` is the build `expected` names.
@@ -333,13 +331,25 @@ pub fn model_credential(blocks: &[CredentialBlock], now: SystemTime) -> Result<C
     if model.next().is_some() {
         return Err("more than one credential was issued for the model profile".into());
     }
-    let kind = CredentialKind::parse(&block.kind)
-        .map_err(|e| format!("credential kind {:?}: {}", block.kind, e.code()))?;
-    let expiry = block
-        .expiry
-        .map(|ms| SystemTime::UNIX_EPOCH + Duration::from_millis(ms));
-    Credential::enrol(kind, block.value.expose().as_bytes(), expiry, now)
-        .map_err(|e| format!("credential refused by the relay: {}", e.code()))
+    model_value(&block.kind, block.value.expose(), block.expiry, now).map_err(|e| match e {
+        EnrolError::UnknownKind => format!("credential kind {:?}: {}", block.kind, e.code()),
+        e => format!("credential refused by the relay: {}", e.code()),
+    })
+}
+
+/// A model credential as the relay takes it: `kind` in the relay's
+/// spelling, `value`, and its expiry in milliseconds since the epoch. Both
+/// the launch ([`model_credential`]) and the owner's `account enrol` use
+/// this one check, so enrolment refuses exactly what every launch would.
+pub fn model_value(
+    kind: &str,
+    value: &str,
+    expiry_ms: Option<u64>,
+    now: SystemTime,
+) -> Result<Credential, EnrolError> {
+    let kind = CredentialKind::parse(kind)?;
+    let expiry = expiry_ms.map(|ms| SystemTime::UNIX_EPOCH + Duration::from_millis(ms));
+    Credential::enrol(kind, value.as_bytes(), expiry, now)
 }
 
 /// The upstream the relays forward to.

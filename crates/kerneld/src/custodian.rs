@@ -26,12 +26,12 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use mitzo_crypto_provider::digest::sha256;
 use mitzo_kernel::ports::{
     Account, AccountState, CredentialBlock, CredentialProfile, Custodian, IssueError, IssueRequest,
     Secret, StatusError,
 };
 use mitzo_kernel::record::UpstreamReason;
-use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::Clock;
@@ -285,9 +285,7 @@ impl AccountStore {
         for label in self.labels()? {
             match fs::read(self.path(&label)) {
                 Ok(bytes) => {
-                    let mut d = [0u8; 32];
-                    d.copy_from_slice(digest(&SHA256, &bytes).as_ref());
-                    out.insert(label, d);
+                    out.insert(label, sha256(&bytes));
                 }
                 // Removed between the listing and the read.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
