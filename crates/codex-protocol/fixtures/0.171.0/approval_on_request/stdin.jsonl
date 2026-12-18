@@ -1,0 +1,4 @@
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"thread/start","params":{"approvalPolicy":"on-request","sandbox":"danger-full-access"}}
+{"id":3,"method":"turn/start","params":{"input":[{"text":"[stub:tool] Run the probe.","type":"text"}],"threadId":"@uuid:2@"}}

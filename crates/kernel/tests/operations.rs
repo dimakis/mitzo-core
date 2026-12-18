@@ -303,6 +303,88 @@ fn row_9_an_approval_expires_and_stays_listable() {
     assert_eq!(rig.kernel.state().ops[&op].args, json!({"cmd": "c1"}));
 }
 
+/// Sections 3.8 and 4.6: the configured expiry is capped at the hold the
+/// manifest's admission showed to work. Configured longer than the hold, an
+/// approval still expires at the hold.
+#[test]
+fn row_9_the_expiry_is_capped_at_the_manifests_admitted_hold() {
+    const HOLD: u64 = APPROVAL_EXPIRY / 4;
+    let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        c.manifests.insert(
+            common::HARNESS.to_owned(),
+            mitzo_kernel::ports::Manifest::new(
+                common::manifest(),
+                std::collections::BTreeMap::from([(
+                    common::ACCOUNT_KIND.to_owned(),
+                    [common::MODEL.to_owned()].into(),
+                )]),
+                mitzo_kernel::ports::Capabilities {
+                    interrupt_stops_tools: true,
+                    ..Default::default()
+                },
+                common::tools(),
+                HOLD,
+            ),
+        );
+    });
+    let s = rig.open_ready();
+    rig.connect();
+    rig.turn(s, "do it");
+    rig.set_mode(s, Mode::Agent);
+    rig.hook(s, "c1", "Bash");
+    let op = rig.op(s, "c1");
+    let t0 = rig.now;
+    rig.at(t0 + HOLD - 1);
+    assert_eq!(rig.op_state(op), OpState::AwaitingApproval);
+    rig.at(t0 + HOLD);
+    assert_eq!(
+        rig.op_state(op),
+        OpState::Denied {
+            reason: DenyReason::Expired
+        }
+    );
+}
+
+/// A hold longer than the configured expiry does not lengthen it: the
+/// expiry is the policy value, and the hold only caps it.
+#[test]
+fn row_9_a_longer_hold_does_not_lengthen_the_configured_expiry() {
+    let mut rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        c.manifests.insert(
+            common::HARNESS.to_owned(),
+            mitzo_kernel::ports::Manifest::new(
+                common::manifest(),
+                std::collections::BTreeMap::from([(
+                    common::ACCOUNT_KIND.to_owned(),
+                    [common::MODEL.to_owned()].into(),
+                )]),
+                mitzo_kernel::ports::Capabilities {
+                    interrupt_stops_tools: true,
+                    ..Default::default()
+                },
+                common::tools(),
+                APPROVAL_EXPIRY * 10,
+            ),
+        );
+    });
+    let s = rig.open_ready();
+    rig.connect();
+    rig.turn(s, "do it");
+    rig.set_mode(s, Mode::Agent);
+    rig.hook(s, "c1", "Bash");
+    let op = rig.op(s, "c1");
+    let t0 = rig.now;
+    rig.at(t0 + APPROVAL_EXPIRY - 1);
+    assert_eq!(rig.op_state(op), OpState::AwaitingApproval);
+    rig.at(t0 + APPROVAL_EXPIRY);
+    assert_eq!(
+        rig.op_state(op),
+        OpState::Denied {
+            reason: DenyReason::Expired
+        }
+    );
+}
+
 #[test]
 fn row_10_a_withdrawal_or_a_cancel_cancels_a_pending_approval() {
     let (mut rig, s, t) = ready();
