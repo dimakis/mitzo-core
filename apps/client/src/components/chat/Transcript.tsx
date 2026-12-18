@@ -3,7 +3,7 @@
 // identity, so a new event renders only its own row (FE-05).
 
 import { memo, useId, useLayoutEffect, useRef, useState } from 'react';
-import { actionKey, useChat, wasAskedAgain } from '../../data/chat/store';
+import { actionKey, selectChat, useChat, wasAskedAgain } from '../../data/chat/store';
 import {
   noticeText,
   opStatusText,
@@ -258,7 +258,7 @@ export function AskAgain({ session, op, tool }: { session: string; op: string; t
   const askAgain = useChat((s) => s.askAgain);
   // Asked here, or found in the log (another device, or before a reload).
   const asked = useChat((s) => {
-    const chat = s.sessions[session];
+    const chat = selectChat(s, session);
     return s.askedAgain[key] === true || (chat !== undefined && wasAskedAgain(chat, op, tool));
   });
   // While an answer is lost, only "Send again" (the same command) is offered.

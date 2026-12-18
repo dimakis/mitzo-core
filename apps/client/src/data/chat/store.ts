@@ -698,7 +698,7 @@ export function createChatStore(deps: ChatDeps = {}) {
 
       async setMode(session, mode) {
         const key = actionKey.mode(session);
-        const v = get().sessions[session]?.view;
+        const v = chatOf(session)?.view;
         if (!v) {
           setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
           return false;
@@ -708,7 +708,7 @@ export function createChatStore(deps: ChatDeps = {}) {
 
       async askAgain(session, op, tool) {
         const key = actionKey.ask(session, op);
-        const chat = get().sessions[session];
+        const chat = chatOf(session);
         if (get().askedAgain[key] || (chat && wasAskedAgain(chat, op, tool))) return false;
         // After a lost answer the same command goes again, with the same ID,
         // so it cannot submit two turns.
