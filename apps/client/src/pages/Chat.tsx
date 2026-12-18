@@ -2,7 +2,7 @@
 // controller (data/chat/store.ts); a desktop shell would sit over the same
 // controller (FE-01, FE-20).
 
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ApprovalCard } from '../components/chat/ApprovalCard';
 import { Composer } from '../components/chat/Composer';
@@ -11,6 +11,7 @@ import { Transcript } from '../components/chat/Transcript';
 import { chatStateText } from '../data/chat/describe';
 import { chatName, pendingApprovals, type Mode } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
+import { useOpen } from '../data/open/store';
 import '../styles/chat-shared.css';
 import '../styles/chat.css';
 
@@ -21,6 +22,11 @@ export function Chat() {
   const chat = useChat((s) => s.sessions[session]);
   const streamState = useChat((s) => s.stream.state);
   const approvals = useMemo(() => (chat ? pendingApprovals(chat) : []), [chat]);
+  // The admitted manifests say what this chat's harness can do; read once.
+  useEffect(() => {
+    const open = useOpen.getState();
+    if (open.manifests.state === 'idle') void open.load();
+  }, []);
 
   return (
     <div className="chat-page workspace-chat">

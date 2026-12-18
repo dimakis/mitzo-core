@@ -1,0 +1,196 @@
+// The Needs-you tab end to end through the client: the real app, stores and
+// gateway client, with only the gateway's HTTP answers and its event stream
+// played by the test.
+
+import { act, cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import { EMPTY_CHATS } from '../data/chat/model';
+import { useChat } from '../data/chat/store';
+import { FakeSource, script, waitingSession, type Wire } from '../data/chat/test-fixtures';
+import type { NeedsYouView } from '../data/gateway';
+import { useNeedsYou } from '../data/needs-you/store';
+import { approvalItem, budgetItem, storageItem, viewOf } from '../data/needs-you/test-fixtures';
+import { useSession } from '../data/store';
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+let commands: { command: Record<string, unknown> }[];
+let reads: string[];
+let list: NeedsYouView;
+/** The kernel's answer to every command, when set; admitted otherwise. */
+let refuseCommands: string | null;
+/** The gateway's list answer as sent, when set: for malformed answers. */
+let rawList: unknown;
+
+beforeEach(() => {
+  commands = [];
+  reads = [];
+  list = viewOf([]);
+  refuseCommands = null;
+  rawList = undefined;
+  vi.stubGlobal('EventSource', FakeSource);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/me') {
+        return json(200, {
+          device: 'iPhone',
+          expires_at: 1_900_000_000_000,
+          kernel: { state: 'connected', owner: 'o1', generation: 3 },
+        });
+      }
+      if (url.startsWith('/api/needs-you')) {
+        reads.push(url);
+        return json(200, { needs_you: rawList ?? list });
+      }
+      if (url === '/api/command') {
+        commands.push(JSON.parse(String(init?.body)));
+        if (refuseCommands) return json(409, { refused: { code: refuseCommands } });
+        return json(200, { result: { answer: 'admitted', receipt: { command: 'c', step: 1 } } });
+      }
+      return json(404, {});
+    }),
+  );
+});
+
+beforeAll(async () => {
+  await Promise.all([import('./NeedsYou'), import('./Chats'), import('./Chat')]);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  FakeSource.opened = [];
+  useChat.setState({ ...EMPTY_CHATS, stream: { state: 'idle' }, actions: {}, resentSteers: {} });
+  useSession.setState({ auth: { state: 'checking' }, kernel: null });
+  useNeedsYou.setState({ view: null, failure: null });
+  window.history.pushState({}, '', '/');
+});
+
+async function open(path: string, events: Wire[]) {
+  window.history.pushState({}, '', path);
+  render(<App />);
+  await vi.waitFor(() => expect(FakeSource.opened).toHaveLength(1));
+  await act(async () => {
+    FakeSource.latest().send(...events);
+    await new Promise((r) => setTimeout(r, 30));
+  });
+}
+
+describe('the needs-you tab', () => {
+  it('lists blocking items first, with their chat, and the count equals the list', async () => {
+    list = viewOf([approvalItem(), budgetItem(), storageItem()]);
+    await open('/needs-you', waitingSession(script()));
+    const blocking = await screen.findByRole('region', { name: 'Blocking an agent' });
+    const decision = screen.getByRole('region', { name: 'Your decision, nothing blocked' });
+    const rows = [
+      ...within(blocking).getAllByRole('listitem'),
+      ...within(decision).getAllByRole('listitem'),
+    ];
+    expect(rows).toHaveLength(3);
+    // The chat list's frame: safe area, gutter and a bounded scroll.
+    expect(screen.getByRole('heading', { name: 'Needs you' }).closest('.conversation-library')).not.toBeNull();
+    const tab = screen.getByRole('link', { name: /^Needs you/ });
+    expect(within(tab).getByLabelText('3 waiting')).toHaveTextContent('3');
+    // Named by its chat, from the chat stream.
+    expect(within(rows[0]).getByRole('link', { name: 'List the files' })).toBeInTheDocument();
+    expect(rows[0]).toHaveTextContent('Bash is waiting for your approval.');
+    expect(within(rows[1]).getByRole('link', { name: 'Chat 2' })).toBeInTheDocument();
+    expect(rows[2]).toHaveTextContent('Raise the store’s bound on the machine.');
+  });
+
+  it('reads the list again as of each cursor the stream reaches', async () => {
+    const s = script();
+    await open('/needs-you', waitingSession(s));
+    await vi.waitFor(() => expect(reads.at(-1)).toBe('/api/needs-you?after=c1.6.0'));
+    list = viewOf([], 'c1.7.0');
+    await act(async () => {
+      FakeSource.latest().send(s.ev('op.dispatching', { op: 'g1.1', policy_revision: 1, target: { instance: 1 } }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    await vi.waitFor(() => expect(reads.at(-1)).toBe('/api/needs-you?after=c1.7.0'));
+    expect(await screen.findByText('Nothing needs you.')).toBeInTheDocument();
+  });
+
+  it('a source that could not be checked says so by name and keeps its items', async () => {
+    list = viewOf([approvalItem()], 'c1.6.0', 'couldnt_check', 'kernel_unreachable');
+    await open('/needs-you', waitingSession(script()));
+    const status = await screen.findByText(/Couldn’t check the kernel/);
+    expect(status).toHaveTextContent('Showing what it said last.');
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  });
+
+  it('approving sends the item’s command, under the chat card’s key', async () => {
+    list = viewOf([approvalItem()]);
+    refuseCommands = 'stale';
+    await open('/needs-you', waitingSession(script()));
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0].command).toEqual({
+      method: 'op.approve',
+      session: '1',
+      op: 'g1.1',
+      approval: '1',
+    });
+    // The outcome is the chat card's: one key, so both show the same.
+    await vi.waitFor(() =>
+      expect(useChat.getState().actions['op:1:g1.1']).toEqual({
+        state: 'refused',
+        refusal: { source: 'command', code: 'stale' },
+      }),
+    );
+    expect(Object.keys(useChat.getState().actions)).toEqual(['op:1:g1.1']);
+  });
+
+  it('a first read that fails says there is no list yet', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    rawList = { sources: [], items: [{ id: 'x' }] };
+    await open('/needs-you', []);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('There is no list to show yet');
+    expect(alert).not.toHaveTextContent('Showing the last list');
+  });
+
+  it('a malformed answer is refused, and the page stays up', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    rawList = {
+      sources: viewOf([]).sources,
+      items: [{ ...approvalItem(), resolve: [{ by: 'command' }] }],
+    };
+    await open('/needs-you', []);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t check the gateway');
+    expect(screen.getByRole('heading', { name: 'Needs you' })).toBeVisible();
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+  });
+
+  it('a command that needs a value sends the owner’s value', async () => {
+    list = viewOf([budgetItem()]);
+    await open('/needs-you', []);
+    const input = await screen.findByLabelText('Set the budget: requests');
+    const button = screen.getByRole('button', { name: 'Set the budget' });
+    expect(button).toBeDisabled();
+    await userEvent.type(input, '50');
+    await userEvent.click(button);
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0].command).toEqual({
+      method: 'budget.set_session',
+      session: '2',
+      expect: 4,
+      value: 50,
+    });
+  });
+
+  it('the chat list shows the same count on its tab', async () => {
+    list = viewOf([approvalItem(), storageItem()]);
+    await open('/', waitingSession(script()));
+    const tab = await screen.findByRole('link', { name: /^Needs you/ });
+    await vi.waitFor(() => expect(within(tab).getByLabelText('2 waiting')).toHaveTextContent('2'));
+  });
+});
