@@ -30,6 +30,7 @@
 //! own requests and its own event stream. The gateway composes no command
 //! but the turn or steer that carries an owner's message.
 
+pub mod apns;
 pub mod client_files;
 pub mod config;
 pub mod deliver;
@@ -38,6 +39,7 @@ pub mod kernel;
 pub mod logins;
 pub mod outbox;
 pub mod passphrase;
+pub mod push;
 pub mod service_feed;
 
 #[cfg(test)]
