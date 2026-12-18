@@ -74,6 +74,9 @@ beforeEach(() => {
           ? json(200, { result: { cursor: listCursor, session } })
           : json(404, { refused: { code: 'unknown_session' } });
       }
+      if (url.startsWith('/api/needs-you')) {
+        return json(200, { needs_you: { sources: [], items: [] } });
+      }
       return json(404, {});
     }),
   );

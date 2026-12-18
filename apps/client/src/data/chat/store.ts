@@ -48,7 +48,8 @@ export interface CommandEnvelope {
   id: string;
   owner: string;
   generation: number;
-  command: { method: string; session: string } & Record<string, unknown>;
+  /** The command's body. `session` is absent only for installation commands (`budget.set_cap`). */
+  command: { method: string; session?: string } & Record<string, unknown>;
 }
 
 /** What became of the owner's last action of one kind, until the next. */
@@ -67,6 +68,8 @@ export const actionKey = {
   cancel: (session: string) => `cancel:${session}`,
   op: (session: string, op: string) => `op:${session}:${op}`,
   steer: (session: string, steer: string) => `steer:${session}:${steer}`,
+  /** A Needs-you item's action, one key per item (an approval uses `op` instead). */
+  needs: (item: string) => `needs:${item}`,
 };
 
 /** A chat's transcript: its own session's events, read from the start of the log. */
@@ -111,6 +114,11 @@ export interface ChatState extends Chats {
   cancel(session: string): Promise<boolean>;
   approve(session: string, op: string): Promise<boolean>;
   reject(session: string, op: string): Promise<boolean>;
+  /**
+   * Sends a command body as a Needs-you item gives it, under `key`, with a
+   * new envelope; the same outcome, refusal and retry rules as every action.
+   */
+  command(key: string, command: CommandEnvelope['command']): Promise<boolean>;
   /** Forgets an action's outcome once it has been seen. */
   dismiss(key: string): void;
 }
@@ -576,6 +584,10 @@ export function createChatStore(deps: ChatDeps = {}) {
 
       async reject(session, op) {
         return answer(session, op, 'op.reject');
+      },
+
+      async command(key, command) {
+        return run(key, command);
       },
 
       dismiss(key) {

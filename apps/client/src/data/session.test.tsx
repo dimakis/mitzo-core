@@ -14,6 +14,7 @@ function gateway(over: Partial<Gateway>): Gateway {
     command: unreachable,
     sessions: unreachable,
     session: unreachable,
+    needsYou: unreachable,
     ...over,
   };
 }
