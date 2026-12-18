@@ -33,9 +33,13 @@ log; the gateway copies none of it.
 ## Interface
 
 See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`,
-`GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`,
-`GET /api/repositories`, `POST /api/working-copies`,
-and `POST /api/work/{operation}`, the owner's reads and edits of work items
+`GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`
+(with `&session=ID` for one session's events), `GET /api/repositories`,
+`POST /api/working-copies`, and the kernel's current-state reads:
+`GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
+`GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
+`cursor` is where to start the event stream to miss nothing since it.
+And `POST /api/work/{operation}`, the owner's reads and edits of work items
 passed through to the work-item service (the `work_items` module: a closed
 list of operations, the body and the service's answer unchanged, nothing
 kept).

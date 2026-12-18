@@ -103,6 +103,9 @@ export function Chats() {
           <Link to="/work" className="header-action">
             Work
           </Link>
+          <Link to="/new" className="header-action" aria-label="New chat">
+            <Icon name="plus" />
+          </Link>
           <details className="conversation-options">
             <summary aria-label="Options" className="header-action">
               <Icon name="more" />

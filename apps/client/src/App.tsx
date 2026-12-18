@@ -9,6 +9,7 @@ const Chats = lazy(() => import('./pages/Chats').then((m) => ({ default: m.Chats
 const Chat = lazy(() => import('./pages/Chat').then((m) => ({ default: m.Chat })));
 const Work = lazy(() => import('./pages/Work').then((m) => ({ default: m.Work })));
 const WorkItem = lazy(() => import('./pages/WorkItem').then((m) => ({ default: m.WorkItem })));
+const NewChat = lazy(() => import('./pages/NewChat').then((m) => ({ default: m.NewChat })));
 
 /**
  * The signed-in screens. One event stream serves them all while the device
@@ -39,6 +40,7 @@ export function App() {
             }
           >
             <Route path="/" element={<Chats />} />
+            <Route path="/new" element={<NewChat />} />
             <Route path="/chats/:session" element={<Chat />} />
             <Route path="/work" element={<Work />} />
             <Route path="/work/:itemId" element={<WorkItem />} />
