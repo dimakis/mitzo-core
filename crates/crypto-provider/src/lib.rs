@@ -273,9 +273,116 @@ pub mod pbkdf2 {
     }
 }
 
+/// ECDSA P-256 with SHA-256 (ES256, RFC 7518 section 3.4), as JSON Web
+/// Tokens use it: fixed-length `r || s` signatures.
+pub mod sign {
+    use std::fmt;
+
+    use aws_lc_rs::signature::{
+        ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair,
+        UnparsedPublicKey,
+    };
+
+    /// An ES256 signature's length: `r` and `s`, 32 bytes each.
+    pub const ES256_SIGNATURE_LEN: usize = 64;
+
+    /// Why a key or a signature could not be made. Carries no key material.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SignError {
+        /// The bytes are not a PKCS#8 P-256 private key this backend accepts.
+        KeyRejected,
+        /// Signing or key generation failed inside the backend.
+        Failed,
+    }
+
+    impl fmt::Display for SignError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(match self {
+                Self::KeyRejected => "es256_key_rejected: not a PKCS#8 P-256 private key",
+                Self::Failed => "es256_failed: the signing backend failed",
+            })
+        }
+    }
+
+    impl std::error::Error for SignError {}
+
+    /// A P-256 private key, loaded once and used for many signatures.
+    pub struct Es256Key(EcdsaKeyPair);
+
+    impl fmt::Debug for Es256Key {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("Es256Key").finish_non_exhaustive()
+        }
+    }
+
+    impl Es256Key {
+        /// Loads a PKCS#8 private key (DER), such as an Apple `.p8` file's
+        /// contents after PEM decoding.
+        pub fn from_pkcs8(der: &[u8]) -> Result<Self, SignError> {
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der)
+                .map(Self)
+                .map_err(|_| SignError::KeyRejected)
+        }
+
+        /// The ES256 signature of `msg`: `r || s`.
+        pub fn sign(&self, msg: &[u8]) -> Result<[u8; ES256_SIGNATURE_LEN], SignError> {
+            let sig = self
+                .0
+                .sign(&aws_lc_rs::rand::SystemRandom::new(), msg)
+                .map_err(|_| SignError::Failed)?;
+            sig.as_ref().try_into().map_err(|_| SignError::Failed)
+        }
+
+        /// The public key, as an uncompressed SEC1 point (65 bytes).
+        pub fn public_key(&self) -> Vec<u8> {
+            self.0.public_key().as_ref().to_vec()
+        }
+    }
+
+    /// Whether `sig` (`r || s`) is `public`'s ES256 signature of `msg`.
+    /// `public` is an uncompressed SEC1 point, as [`Es256Key::public_key`]
+    /// gives.
+    pub fn verify_es256(public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, public)
+            .verify(msg, sig)
+            .is_ok()
+    }
+
+    /// A fresh P-256 private key as PKCS#8 (DER). For tests that need a
+    /// throwaway key.
+    pub fn generate_es256_pkcs8() -> Result<Vec<u8>, SignError> {
+        EcdsaKeyPair::generate_pkcs8(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            &aws_lc_rs::rand::SystemRandom::new(),
+        )
+        .map(|d| d.as_ref().to_vec())
+        .map_err(|_| SignError::Failed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn es256_signs_verifies_and_never_shows_its_key() {
+        use sign::*;
+        fn send_sync<T: Send + Sync>() {}
+        send_sync::<Es256Key>();
+        let der = generate_es256_pkcs8().unwrap();
+        let key = Es256Key::from_pkcs8(&der).unwrap();
+        let sig = key.sign(b"header.claims").unwrap();
+        assert_eq!(sig.len(), ES256_SIGNATURE_LEN);
+        let public = key.public_key();
+        assert_eq!(public.len(), 65);
+        assert!(verify_es256(&public, b"header.claims", &sig));
+        assert!(!verify_es256(&public, b"header.claimz", &sig));
+        assert_eq!(format!("{key:?}"), "Es256Key { .. }");
+        assert_eq!(
+            Es256Key::from_pkcs8(b"not a key").unwrap_err(),
+            SignError::KeyRejected
+        );
+    }
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()

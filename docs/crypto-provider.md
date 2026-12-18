@@ -9,6 +9,7 @@ Every cryptographic primitive in the workspace comes from one crate,
 | SHA-256 | `digest::sha256`, `digest::Sha256` | kernel record digests, kerneld credentials, custodian and harness digests, gateway tokens and feed, maintenance keys, admission |
 | Random bytes | `rand::fill`, `rand::array` | kernel turn IDs, relay stand-ins, credentials, tokens, salts, nonces |
 | PBKDF2-HMAC-SHA256 | `pbkdf2::derive_hmac_sha256`, `pbkdf2::verify_hmac_sha256` | the gateway owner's passphrase |
+| ES256 (ECDSA P-256, SHA-256) | `sign::Es256Key`, `sign::verify_es256`, `sign::generate_es256_pkcs8` | for the APNs JWT (#119), once it switches |
 | Test certificates | `rcgen` (re-export, `rcgen` feature) | relay tests, session-harness stub |
 
 No other workspace crate depends on a backend (ring, aws-lc-rs, aws-lc-sys,
@@ -144,5 +145,5 @@ document does not establish.
 
 Add the primitive to the provider crate, behind its backend, and call it from
 there. Do not add a backend to another crate: the isolation test will fail.
-The Apple push notification JWT (ES256) is the next expected use; it should
-sign through a function added here once both changes land.
+The Apple push notification JWT (ES256, #119) signs through `sign::Es256Key`
+and builds its APNs client config from `tls_provider()`.
