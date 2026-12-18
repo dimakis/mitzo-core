@@ -58,6 +58,9 @@ beforeEach(() => {
         commands.push(e);
         return answer(e);
       }
+      if (url.startsWith('/api/needs-you')) {
+        return json(200, { needs_you: { sources: [], items: [] } });
+      }
       return json(404, {});
     }),
   );

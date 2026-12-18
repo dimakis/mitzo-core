@@ -1,7 +1,6 @@
 // Pieces the Work screens share. No data access here beyond the controller.
 
 import type { ReactNode } from 'react';
-import { NavLink } from 'react-router-dom';
 import { describeRefusal } from '../data/refusals';
 import type { Refusal } from '../data/gateway';
 
@@ -17,18 +16,6 @@ export function RefusalLine({ refusal, children }: { refusal: Refusal; children?
       {detail && <p className="work-detail">{detail}</p>}
       {children}
     </div>
-  );
-}
-
-/** The tabs this client has so far (docs/app.md 4.1). */
-export function Tabs() {
-  return (
-    <nav className="work-tabs" aria-label="Sections">
-      <NavLink to="/" end>
-        Chats
-      </NavLink>
-      <NavLink to="/work">Work</NavLink>
-    </nav>
   );
 }
 

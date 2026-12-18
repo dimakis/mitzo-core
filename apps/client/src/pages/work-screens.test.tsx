@@ -73,6 +73,10 @@ describe('the tree', () => {
     expect(within(tree).getByRole('link', { name: 'Garden shed' })).toBeInTheDocument();
     expect(screen.queryByText('Work tab')).toBeNull();
     expect(calls(stub, 'items/list')[0].body).toEqual({ parentId: null, limit: 100 });
+    // Work is one of the shared tabs (section 4.1), and the current one here.
+    expect(
+      within(screen.getByRole('navigation', { name: 'Tabs' })).getByRole('link', { name: 'Work' }),
+    ).toHaveAttribute('aria-current', 'page');
 
     await user.click(screen.getByRole('button', { name: 'Expand Ship the new application' }));
     await user.click(await screen.findByRole('button', { name: 'Expand Work tab' }));
