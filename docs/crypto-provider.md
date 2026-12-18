@@ -45,9 +45,10 @@ it), so the same source makes either build.
 
 ### At startup
 
-Every binary (`mitzo-kerneld`, `mitzo-relay`, `mitzo-gateway`,
-`mitzo-maintenance`) calls `mitzo_crypto_provider::check()` first. In a FIPS
-build it refuses to start, with `crypto_not_fips`, unless
+Every binary that uses the provider (`mitzo-kerneld`, `mitzo-relay`,
+`mitzo-gateway`, `mitzo-maintenance`, `mitzo-admission`) calls
+`mitzo_crypto_provider::check()` first. In a FIPS build it refuses to start,
+with `crypto_not_fips`, unless
 
 - aws-lc-rs reports the module in FIPS mode (`aws_lc_rs::try_fips_mode()`,
   which runs the module's power-on self tests), and

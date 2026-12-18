@@ -20,9 +20,9 @@
 //! What a FIPS build does and does not establish is in
 //! `docs/crypto-provider.md`.
 //!
-//! Every binary calls [`check`] (or [`install_default`], which calls it)
-//! before anything else. In a FIPS build it refuses to start unless the
-//! provider reports FIPS mode ([`CryptoProvider::fips`]).
+//! Every binary that uses this crate calls [`check`] (or [`install_default`],
+//! which calls it) before anything else. In a FIPS build it refuses to start
+//! unless the provider reports FIPS mode ([`CryptoProvider::fips`]).
 
 #[cfg(not(feature = "aws-lc-rs"))]
 compile_error!(

@@ -160,6 +160,10 @@ fn in_band_tools() -> Vec<InBandTool> {
 }
 
 fn main() -> ExitCode {
+    if let Err(e) = mitzo_crypto_provider::check() {
+        eprintln!("mitzo-admission: {e}");
+        return ExitCode::from(2);
+    }
     let args = match parse() {
         Ok(a) => a,
         Err(e) => return usage(&e),
