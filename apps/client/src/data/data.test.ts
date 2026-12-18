@@ -126,6 +126,7 @@ describe('the store', () => {
       session: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
       registerPush: async () => ({ ok: true, value: null }),
       needsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
+      dismissNeedsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
     });
     await store.getState().check();
     expect(store.getState().auth.state).toBe('signed_out');

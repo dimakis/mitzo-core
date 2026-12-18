@@ -66,7 +66,14 @@ export function Chat() {
           {chat ? 'Loading this chat…' : 'Loading this chat, or it does not exist…'}
         </p>
       )}
-      {approvals[0] && <ApprovalCard session={session} op={approvals[0]} count={approvals.length} />}
+      {approvals[0] && (
+        <ApprovalCard
+          session={session}
+          op={approvals[0]}
+          count={approvals.length}
+          mode={chat.view.mode}
+        />
+      )}
       {chat && <Composer session={session} />}
     </div>
   );

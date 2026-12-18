@@ -26,6 +26,10 @@ export interface NeedsYouState {
   refresh(after?: string): Promise<void>;
   /** Reads again whenever the chat stream moves on. Returns a function that stops. */
   follow(): () => void;
+  /** Items being dismissed, and why a dismissal failed. */
+  dismissing: Record<string, 'sending' | Refusal>;
+  /** Dismisses a finished item ("Not needed"); then reads the list again. */
+  dismiss(id: string): Promise<boolean>;
 }
 
 export interface NeedsYouDeps {
@@ -82,10 +86,37 @@ export function createNeedsYouStore(deps: NeedsYouDeps = {}) {
       if (next !== null) await read(next);
     }
 
+    const setDismissing = (id: string, v: 'sending' | Refusal | null) =>
+      set((s) => {
+        const dismissing = { ...s.dismissing };
+        if (v) dismissing[id] = v;
+        else delete dismissing[id];
+        return { dismissing };
+      });
+
     return {
       view: null,
       failure: null,
+      dismissing: {},
       refresh: (after = 'start') => read(after),
+      async dismiss(id) {
+        if (get().dismissing[id] === 'sending') return false;
+        setDismissing(id, 'sending');
+        const r = await gateway.dismissNeedsYou(id);
+        if (!r.ok) {
+          console.warn('[mitzo] needs-you dismissal failed', {
+            stage: 'needs_you_dismiss',
+            source: r.refusal.source,
+            code: r.refusal.code,
+            item: id,
+          });
+          setDismissing(id, r.refusal);
+          return false;
+        }
+        setDismissing(id, null);
+        await read(useChat.getState().cursor);
+        return true;
+      },
       follow() {
         void get().refresh(useChat.getState().cursor);
         const offChat = useChat.subscribe((s, prev) => {

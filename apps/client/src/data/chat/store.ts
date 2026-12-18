@@ -67,6 +67,10 @@ export const actionKey = {
   compose: (session: string) => `compose:${session}`,
   cancel: (session: string) => `cancel:${session}`,
   op: (session: string, op: string) => `op:${session}:${op}`,
+  /** A mode change from an approval card. */
+  mode: (session: string) => `mode:${session}`,
+  /** "Ask again" for an approval that expired. */
+  ask: (session: string, op: string) => `ask:${session}:${op}`,
   steer: (session: string, steer: string) => `steer:${session}:${steer}`,
   /** A Needs-you item's action, one key per item (an approval uses `op` instead). */
   needs: (item: string) => `needs:${item}`,
@@ -91,6 +95,8 @@ export interface ChatState extends Chats {
   actions: Record<string, Action>;
   /** The steers (by `actionKey.steer`) the owner has sent again, which offer it no more. */
   resentSteers: Record<string, true>;
+  /** The expired approvals (by `actionKey.ask`) the owner has asked again about. */
+  askedAgain: Record<string, true>;
   /**
    * Reads the sessions (once), then follows the kernel's events after the
    * read's cursor. Returns a function that stops.
@@ -119,6 +125,16 @@ export interface ChatState extends Chats {
    * new envelope; the same outcome, refusal and retry rules as every action.
    */
   command(key: string, command: CommandEnvelope['command']): Promise<boolean>;
+  /**
+   * Changes the chat's mode (docs/app.md section 4.3, "Switch this chat to
+   * Auto"). The kernel then revalidates any waiting approval under it.
+   */
+  setMode(session: string, mode: 'ask' | 'agent' | 'auto'): Promise<boolean>;
+  /**
+   * Submits one standard turn asking the agent to repeat a request whose
+   * approval expired (section 4.3). Offered once for each operation.
+   */
+  askAgain(session: string, op: string, tool: string): Promise<boolean>;
   /** Forgets an action's outcome once it has been seen. */
   dismiss(key: string): void;
 }
@@ -176,6 +192,37 @@ function answerOf(v: unknown): string | undefined {
   return typeof v === 'object' && v !== null && typeof (v as { answer?: unknown }).answer === 'string'
     ? (v as { answer: string }).answer
     : undefined;
+}
+
+/** The standard turn "Ask again" submits (docs/app.md section 4.3). */
+export function askAgainPrompt(tool: string, op: string): string {
+  return (
+    `Your request to use ${tool} (operation ${op}) was denied because its approval expired ` +
+    'before I answered. If it is still needed, ask for it again.'
+  );
+}
+
+/** Each transcript's owner inputs, read once per transcript (items change by identity). */
+const ownerInputs = new WeakMap<ChatSession['items'], Set<string>>();
+
+/**
+ * Whether the log already holds this device's or another's "Ask again" for an
+ * expired operation: an owner's input with its standard prompt, which names
+ * the operation, so two expired calls of one tool are told apart. So the offer
+ * is once per operation across reloads and devices, not only in this page's
+ * memory.
+ */
+export function wasAskedAgain(chat: ChatSession, op: string, tool: string): boolean {
+  let inputs = ownerInputs.get(chat.items);
+  if (!inputs) {
+    inputs = new Set(
+      chat.items.flatMap((i) =>
+        i.kind === 'input' && i.origin === 'owner' && i.text !== undefined ? [i.text] : [],
+      ),
+    );
+    ownerInputs.set(chat.items, inputs);
+  }
+  return inputs.has(askAgainPrompt(tool, op));
 }
 
 export function createChatStore(deps: ChatDeps = {}) {
@@ -501,6 +548,8 @@ export function createChatStore(deps: ChatDeps = {}) {
 
     let stopFollowing: (() => void) | null = null;
     const stopTranscript = new Map<string, () => void>();
+    /** How many callers keep each chat's stream open (openChat's count). */
+    const transcriptOpens = new Map<string, number>();
 
     /** Reads the list once: the sessions, and the cursor to follow from. */
     async function readList(isStopped: () => boolean): Promise<Refusal | null> {
@@ -542,6 +591,7 @@ export function createChatStore(deps: ChatDeps = {}) {
       transcripts: {},
       actions: {},
       resentSteers: {},
+      askedAgain: {},
 
       follow() {
         stopFollowing?.();
@@ -569,7 +619,6 @@ export function createChatStore(deps: ChatDeps = {}) {
       },
 
       openChat(session) {
-        stopTranscript.get(session)?.();
         const setTranscript = (t: Partial<Transcript>) =>
           set((s) => {
             const prev = s.transcripts[session] ?? {
@@ -579,21 +628,42 @@ export function createChatStore(deps: ChatDeps = {}) {
             return { transcripts: { ...s.transcripts, [session]: { ...prev, ...t } } };
           });
         if (!get().transcripts[session]) setTranscript({});
-        const stop = follower({
-          session,
-          cursor: () => get().transcripts[session]?.chats.cursor ?? 'start',
-          setStream: (stream) => setTranscript({ stream }),
-          fold(events) {
-            const prev = get().transcripts[session]?.chats ?? { sessions: {}, cursor: 'start' };
-            setTranscript({ chats: applyEvents(prev, events) });
-          },
-        });
-        const stopThis = () => {
-          stop();
-          if (stopTranscript.get(session) === stopThis) stopTranscript.delete(session);
+        // Every caller keeps the chat's stream open, and the last one gone
+        // closes it: two Needs-you items of one chat do not replace each
+        // other's follower (Centaur CEN-1708646A91D8).
+        const opens = (transcriptOpens.get(session) ?? 0) + 1;
+        transcriptOpens.set(session, opens);
+        if (opens === 1) {
+          const stop = follower({
+            session,
+            cursor: () => get().transcripts[session]?.chats.cursor ?? 'start',
+            setStream: (stream) => setTranscript({ stream }),
+            fold(events) {
+              const prev = get().transcripts[session]?.chats ?? { sessions: {}, cursor: 'start' };
+              setTranscript({ chats: applyEvents(prev, events) });
+            },
+          });
+          stopTranscript.set(session, () => {
+            stop();
+            transcriptOpens.delete(session);
+            // Nothing follows the chat any more: its log stays as folded,
+            // and the stream says so instead of pretending to be live.
+            setTranscript({ stream: { state: 'idle' } });
+          });
+        }
+        let stopped = false;
+        return () => {
+          if (stopped) return;
+          stopped = true;
+          const left = (transcriptOpens.get(session) ?? 0) - 1;
+          if (left > 0) {
+            transcriptOpens.set(session, left);
+            return;
+          }
+          const close = stopTranscript.get(session);
+          stopTranscript.delete(session);
+          close?.();
         };
-        stopTranscript.set(session, stopThis);
-        return stopThis;
       },
 
 
@@ -614,7 +684,16 @@ export function createChatStore(deps: ChatDeps = {}) {
       async retry(key) {
         const a = get().actions[key];
         if (a?.state !== 'uncertain') return false;
-        return dispatch(key, a.envelope);
+        const ok = await dispatch(key, a.envelope);
+        // A once-only action admitted on its retry is done, as if admitted
+        // the first time: it is offered no more.
+        if (ok && key.startsWith('ask:')) {
+          set((st) => ({ askedAgain: { ...st.askedAgain, [key]: true } }));
+        }
+        if (ok && key.startsWith('steer:')) {
+          set((st) => ({ resentSteers: { ...st.resentSteers, [key]: true } }));
+        }
+        return ok;
       },
 
       async cancel(session) {
@@ -637,6 +716,44 @@ export function createChatStore(deps: ChatDeps = {}) {
 
       async command(key, command) {
         return run(key, command);
+      },
+
+      async setMode(session, mode) {
+        const key = actionKey.mode(session);
+        const v = chatOf(session)?.view;
+        if (!v) {
+          setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
+          return false;
+        }
+        return run(key, { method: 'session.set_mode', session, expect: v.session_revision, mode });
+      },
+
+      async askAgain(session, op, tool) {
+        const key = actionKey.ask(session, op);
+        // The transcript's log says whether the operation was asked about
+        // before; the list's copy has no rows, so it is not enough, and it
+        // is refused rather than trusted (Centaur CEN-DBCB90A14FC5). The
+        // Needs-you offer waits for the same events.
+        const chat = get().transcripts[session]?.chats.sessions[session];
+        if (get().askedAgain[key] || (chat && wasAskedAgain(chat, op, tool))) return false;
+        // After a lost answer the same command goes again, with the same ID,
+        // so it cannot submit two turns.
+        const prior = get().actions[key];
+        if (prior?.state === 'sending') return false;
+        if (prior?.state === 'uncertain') return get().retry(key);
+        const v = chat?.view;
+        if (!v) {
+          setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
+          return false;
+        }
+        const ok = await run(key, {
+          method: 'turn.submit',
+          session,
+          expect: v.session_revision,
+          prompt: askAgainPrompt(tool, op),
+        });
+        if (ok) set((st) => ({ askedAgain: { ...st.askedAgain, [key]: true } }));
+        return ok;
       },
 
       dismiss(key) {

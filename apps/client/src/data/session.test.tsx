@@ -16,6 +16,7 @@ function gateway(over: Partial<Gateway>): Gateway {
     session: unreachable,
     registerPush: unreachable,
     needsYou: unreachable,
+    dismissNeedsYou: unreachable,
     ...over,
   };
 }

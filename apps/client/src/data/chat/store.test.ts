@@ -38,6 +38,7 @@ function setup(
     session: deps.session ?? (async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } })),
     registerPush: async () => ({ ok: true, value: null }),
     needsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
+    dismissNeedsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
   };
   const { sessions: _s, session: _r, ...rest } = deps;
   const store = createChatStore({
