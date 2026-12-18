@@ -40,6 +40,14 @@ its scorecard are specified here. The existing application keeps a thin
 first version: it can run flow version 1 with what it already has, and tag
 each worker with it (section 8), but it does not get a flow engine.
 
+**Which kernel text.** `docs/kernel.md` is the public copy of revision 20
+of the kernel design note. Where this document cites revision 21 (its
+decisions E1 and E2, and its answers to the orchestration specification's
+questions), it means the revision the owner accepted on 2026-12-14, at
+commit `9c485aec` of his private workspace, as `docs/app.md` cites it.
+That revision is not yet in the public copy; the note governs wherever
+this document and either copy differ.
+
 **Determinism over trust**, the principle of the orchestration
 specification (`docs/orchestration.md`), applies here too. A flow's order,
 loops, skips, gates, budgets and stop rules are evaluated by code from
@@ -58,7 +66,7 @@ clause.
 |---|---|---|---|---|
 | What it is | One input for one session, delivered once | A fixed sequence of stages, mostly programs | A sequence of agent turns, by several roles, around one work item | A conversation between sessions |
 | Started by | An agent, a message or a pull-request event | A schedule, an event or "run now" | The owner, on a work item | The owner or the application |
-| Waits for agents | No | No: an agent stage ends when the inbox accepts its message (`docs/app.md`, decision A) | **Yes**: a step ends when its role reports, or a gate passes | Not a sequence |
+| Waits for agents | No | No: an agent stage ends when the inbox accepts its message (`docs/app.md`, decision A) | **Yes**: a step ends when its role has reported and its turn has ended, or a gate holds | Not a sequence |
 | Recurs | Never | Yes | Never: one run per piece of work | — |
 | Runs programs or brokered model calls | No | Yes | No | No |
 | Owner of its state | The application's inbox | The orchestrator's run ledger | The flow runner's run ledger (section 6) | The application |
@@ -66,11 +74,11 @@ clause.
 **The proposed line**, for both documents: a wake is one turn for one
 session; a **flow** is a sequence of agent turns, by named roles in
 sessions the owner opened, for one work item, that never recurs and runs
-no programs; anything else is a pipeline. A flow never gains a schedule. A
-recurring piece of work that starts flows (for example, "every Monday,
-start the dependency-update flow on each repository") is a pipeline whose
-last stage is the owner's start command, which the orchestration
-specification does not allow today (decision F5).
+no programs; anything else is a pipeline. A flow never gains a schedule,
+and nothing but the owner starts one (section 4.5). Recurring work that
+would start flows ("every Monday, update dependencies on each
+repository") is not a flow: at most a pipeline may wake a session to
+suggest it, and the owner starts each run.
 
 A flow delivers through the same inbox as wakes and pipelines, so there is
 still one deliverer. When rooms exist, a consultant role may be a room
@@ -107,7 +115,7 @@ member instead of a session of its own (section 4.1).
 |---|---|
 | Flow | `active`; `retired` (no new runs; its versions and runs remain) |
 | Version | `draft` (editable, not runnable); `published` (immutable); `default` (the version a new run gets unless the owner picks another; one per flow); `trial` (optional, section 9); `withdrawn` (no new runs) |
-| Run | `starting`; `running {step}`; `waiting {reason}`; then one of `ready_to_land`, `landed`, `stopped {rule}`, `cancelled {by}`, `failed {step, code}` |
+| Run | `starting`; `running {step}`; `waiting {reason}`; then one of `ready_to_land`, `stopped {rule}`, `cancelled {by}`, `failed {step, code}` |
 | Step | `pending`, `running`, then `passed`, `failed {code}` or `skipped {rule}` |
 
 `ready_to_land` is a terminal state of the run, not of the work: the flow
@@ -127,7 +135,7 @@ specifies each part.
 
 ```toml
 [roles.reviewer]
-kind = "consultant"            # "session" or "consultant"
+kind = "consultant"            # "session", "consultant" or "external"
 route = { harness = "claude-code", account = "personal-claude",
           model = "claude-opus-5-5", effort = "medium" }
 mode = "ask"
@@ -141,13 +149,13 @@ retire_at_context = 0.6        # section 4.6
 
 | Field | Meaning | Enforced by |
 |---|---|---|
-| `kind` | `session`: the role has its own kernel session for the run (an implementer always does). `consultant`: the role is asked for one bounded contribution per step, with read access only, and keeps no conversation between steps unless its recipe passes one in. `external`: the role is an existing session outside the run, named by `filled_by` (for example the seat that owns the merge queue); the runner opens nothing for it and only hands work to it | Runner |
+| `kind` | `session`: the role has its own kernel session for the run (an implementer always does). `consultant`: the role is asked for one bounded contribution per step, with read access only, and keeps no conversation between steps unless its recipe passes one in. `external`: the role is an existing session outside the run, named by `filled_by` (for example the seat that owns the merge queue); the runner opens nothing for it, holds no grant on it and delivers nothing to it; a step for it is a recorded hand-off (section 4.2) | Runner |
 | `route` | Harness, model account, model and reasoning effort. The account is named, never a credential | Kernel, at open: the admitted manifest decides which combinations exist (`docs/app.md`, section 4.9) |
 | `mode` | Ask, Agent or Auto, as the kernel defines them | Kernel |
 | `profile` | A saved agent profile, pinned by revision. The profile is the role's standing instructions | Runner, at open; the pin is part of the digest |
 | `images` | Whether the role may be sent images. It is **derived** from the route's admitted capabilities and cannot be set to `true` for a text-only model. A step whose recipe would carry an image to a role with `images = false` strips it and says so in the delivered context | Runner, when it assembles context |
 | `budget` | `requests`: the role's session request budget, set at open. **Required, and a number, for every role the run opens**, consultants included. `turns`: the most deliveries the role may be given in one run (in the runner, one consultant step is one delivery). `fresh_starts`: the most fresh starts of the role's session in one run. In the existing application a consultant's `turns` is its consultation policy's consultation count, and one consultation is one bounded turn (section 8) | `requests` by the kernel; `turns` and `fresh_starts` by the runner before each delivery or restart |
-| `grant` | What the role's session may reach, as the kernel's grant states it at open: the working copy, network, and the Mitzo tools allowed in every mode (always `flow_report`; never the tool that opens a session). Part of the digest | Kernel |
+| `grant` | What the role's session may reach, as the kernel's grant states it at open: the working copy (`read` or `write`), network (`none`, or `repository`: the run's repository through the kernel's relay, kernel design note section 4.7), and the Mitzo tools allowed in every mode. **Required for every role the run opens, and its tools always include `flow_report`**; never the tool that opens a session. Part of the digest | Kernel |
 | `recipe` | The context recipe used for this role's steps | Runner |
 | `retire_at_context` | The fraction of the context window at which the role's session gets a handover and a fresh start | Runner asks; kernel restarts (section 4.6) |
 
@@ -202,13 +210,13 @@ skip_if = { last_verdict = "approve" }
 
 [[steps]]
 id = "merge_gate"
-gate = ["ci_green", "centaur_clean"]
+gate = ["ci_green", "centaur_clean", "repository_gate"]
 on_fail = { enter = "review", at = "address" }   # back to the implementer
 max_returns = 3
 
 [[steps]]
 id = "land"
-role = "lander"
+hand_off = "lander"
 ```
 
 **Step kinds.** A step is exactly one of:
@@ -218,7 +226,7 @@ role = "lander"
 | Role turn | The runner delivers one message to the role, built from its recipe | The role has reported through `flow_report` **and** its turn has ended (section 6.3). A turn that ends without a report fails the step with `no_report` |
 | Gate | The runner reads recorded facts | The gate's condition holds, or a fact shows it cannot (section 4.4) |
 | Owner's choice | A question to the owner, with the options a role reported (`docs/app.md`, section 4.3) | The owner answers |
-| Land | The run hands the pull request to the merge queue | At once: the run is `ready_to_land` |
+| Hand-off | A recorded hand-off to an `external` role, named by `hand_off`. Nothing is delivered: for a lander, the run's record makes the pull request appear in the merge queue view (`docs/app.md`, section 5.3), which the seat already reads, and pull-request watch wakes the seat as it does today | At once: the run is `ready_to_land` |
 
 **Executions.** Each time a step runs it is a new **execution**, with a
 durable ID: the run, the step, the loop's entry count, the round, the gate
@@ -250,15 +258,22 @@ again is still reviewed.
 | Any step | A stop rule fires (section 4.6) | The run's stop |
 
 A loop entered again after a gate return gets its full `max_rounds` again,
-so a run has at most `max_rounds × (1 + max_returns)` review executions;
-the reviewer's `turns` budget bounds them first if it is smaller.
+and `exit_when` and `last_verdict` read only that entry's reports, so an
+approval from before a gate return neither skips the fix nor exits the
+loop. A loop entered at a later step (`at = "address"`) runs that step in
+round 1 and its first review in round 2, so each re-entry allows
+`max_rounds − 1` reviews, and a run has at most
+`max_rounds + max_returns × (max_rounds − 1)` review executions (9 for
+version 1); the reviewer's `turns` budget bounds them first if it is
+smaller.
 
-**Three traces**, for version 1 (section 8), each to be a runner test:
+**Four traces**, for version 1 (section 8), each to be a runner test:
 
 | Case | What happens |
 |---|---|
 | A pull request opened, never pushed to again | implement ends at report and PR open; review runs at once for that head (`unreviewed`); approve: address skipped; loop exits; gate |
 | Review exhausted, then CI red | Three reviews say `changes`; `continue_to_gate`; CI is red: return 1 enters the review loop at address (new execution, round 1); the implementer pushes; review runs for the new head |
+| Approved, then CI red | The review approves; address is skipped; the loop exits; CI is red: return 1 starts a new loop entry with no verdict, so address runs with the gate report; the implementer pushes; round 2 reviews the new head |
 | Repeated gate returns | Each red gate is a new return with new executions; with `max_returns = 3`, the fourth failure ends the run `stopped {gate_returns}` and is an item in Needs you |
 
 **Skip rules are a closed list of predicates** over facts the run already
@@ -269,7 +284,7 @@ has. A model's opinion is not one of them.
 | `task_class = [...]` | The work item's declared class (section 4.7) is in the list. The class is set by whoever starts the run |
 | `diff_lines_at_most = N` | The pull request's diff at its current head is at most N lines |
 | `paths_only = [...]` | Every changed path matches one of the globs |
-| `last_verdict = "..."` | The last recorded verdict of the loop's review step was this value |
+| `last_verdict = "..."` | The last verdict of the loop's review step **in the current loop entry** was this value. A new entry, including one after a gate return, starts with no verdict |
 
 A skipped step is recorded as `skipped {rule}` with the facts the rule
 read. Predicates combine with `all = [...]` and `any = [...]`; there is no
@@ -279,9 +294,12 @@ step's reported fields.
 **What a definition cannot change.** The repository's own merge gate (for
 this repository, `docs/merge-gate.md`) is not a flow setting. A flow can
 add gates and can stop before the merge gate; it cannot remove, weaken or
-reorder the repository's gate, and `land` is valid only after a step whose
-gate includes every gate the repository requires. The validator refuses a
-definition that lands without them.
+reorder the repository's gate. A definition names no repository (the
+owner picks one at start), so it cannot list another repository's gates.
+Instead it uses one gate, `repository_gate`, which stands for whatever
+the chosen repository requires (section 4.4), and the validator refuses a
+definition whose `land` step is not preceded by a gate step that includes
+`repository_gate`.
 
 ### 4.3 Context recipes
 
@@ -319,6 +337,11 @@ output = "review_verdict"      # the report schema, section 6.3
 
 **Rules.**
 
+- **Sources are optional unless marked.** Only a source with
+  `required = true` can fail a step with `context_unavailable`. An empty
+  source (no earlier findings, no gate report yet) is not unavailable: it
+  is delivered as empty and says so. An optional source that cannot be
+  had is left out and the context says which.
 - **Exact head.** Every code source is read at one commit, the head the
   step started for. The delivered context names it, and a reviewer's
   report must name the same commit (`head_must_match`), or the step fails
@@ -345,7 +368,7 @@ pull-request watch (`docs/app.md`, section 5.3).
 |---|---|
 | `ci_green` | Every required check is green **for the current head** |
 | `centaur_clean` | Centaur's final report for the current head is "LGTM — no issues found." with recommendation `merge`, zero in each of its four counts, and no open review threads |
-| `fresh_base` | The head contains its base branch's current tip |
+| `repository_gate` | Everything the chosen repository requires before a merge holds for the current head, **apart from base freshness**, as pull-request watch reports the repository's gate (for this repository, `docs/merge-gate.md`: CI, the Judge, Centaur's final status and code-owner review where a protected path changes) |
 | `owner_pick` | The owner answered the step's question |
 | `review_approved` | The flow's own reviewer reported `approve` for the current head |
 
@@ -355,6 +378,12 @@ and the step's `on_fail` decides what follows. A head that moves while a
 gate is being read restarts the gate for the new head. These gates are
 evidence for the merge queue; the merge itself still needs the
 repository's gate on the exact head at the time of merge.
+
+**Base freshness is the landing's, not the flow's.** A base branch that
+moves is ordinary churn, not a failure of the work, so no flow gate reads
+it and it never counts as a gate return. The repository's landing turn
+(for this repository, the merge gate's one-at-a-time update of the
+branch) brings the head up to date after the run is `ready_to_land`.
 
 ### 4.5 Triggers
 
@@ -370,12 +399,20 @@ check. The events are a closed list:
 | `role_reported` | A role's `flow_report` call |
 | `turn_ended` | The kernel's turn state for a role's session, as the gateway forwards it to its services |
 | `pull_request_open`, `pull_request_head_changed` | Pull-request watch |
-| `ci_result`, `centaur_report`, `threads_changed` | Pull-request watch, for the current head |
+| `ci_result`, `centaur_report`, `threads_changed`, `gate_changed` | Pull-request watch, for the current head |
 | `owner_answered`, `owner_stopped` | The owner's commands |
-| `deadline` | A one-shot wake the run set for itself (section 4.6) |
+| `deadline` | The runner's own one-shot due time for the run (section 4.6) |
 
-A `deadline` is a wake with a due time, which the application already has;
-it is not a timer service and never repeats.
+A `deadline` is not an inbox wake, which delivers a turn to a session. It
+is one due time per run, recorded in the run ledger when the run starts;
+the runner fires it once, also when it finds it past at recovery. It is
+not polling and never repeats.
+
+**After the run ends, no events reach it.** The late scorecard fields
+(`landed`, late quality) are therefore not filled by the runner: the
+weekly review's code stage (section 9) reads the repository's history for
+runs that ended `ready_to_land`, and records them as later records. Until
+that pipeline exists, they are `pending` or `not_measured` (section 13).
 
 ### 4.6 Budgets and stop rules
 
@@ -419,7 +456,7 @@ a turn running.
 | Rule | Effect |
 |---|---|
 | `review_rounds` | A loop reached `max_rounds` with `on_exhausted = "stop"` |
-| `gate_returns` | A gate failed `max_returns` times |
+| `gate_returns` | A gate failed again after `max_returns` returns, that is on its `max_returns + 1`th failure |
 | `role_budget` | A role's turns, consultations or fresh starts are spent, or its session refused a request for its budget |
 | `deadline` | The run's `max_wall_time` passed |
 | `context_retire` | Not a stop. A role reached `retire_at_context`: the runner asks it for a handover, then asks for a fresh start of its session, seeded with the handover and its recipe. The run goes on |
@@ -520,23 +557,31 @@ enforces.
 The owner starts a run from a work item (`docs/app.md`, section 4.7) with
 one command. Opening a session from a work item is the owner's own command
 and asks no approval there. The start command does four things, in this
-order, the last two as the owner's:
+order; steps 1 and 2 are the owner's commands, sent by the gateway:
 
-0. It records the run's **start intent** in the run ledger, pinned to its
-   version and digest, with a stable ID for each open and each grant it
-   will ask for, before anything outside the ledger happens.
-1. It opens one kernel session for each role of kind `session` and for
-   each consultant role (below), and none for an `external` role, with that role's route, mode, profile,
-   request budget and working copy.
-2. On each, it grants the flow runner `deliver` and `restart` (kernel
+0. The gateway asks the runner, the run ledger's only writer, to record
+   the run's **start intent**, pinned to its version and digest. The
+   runner writes it, with a stable ID for each open and each grant, and
+   returns the IDs. Nothing outside the ledger has happened yet.
+1. The gateway opens one kernel session for each role of kind `session`
+   and for each consultant role (below), and none for an `external` role,
+   with that role's route, mode, profile, request budget, grant and
+   working copy.
+2. On each, the gateway grants the flow runner `deliver` and `restart` (kernel
    design note, revision 21, decision E1: grants per service and per
    session, given by the owner, revocable with `session.serve`).
-3. It records each open's and each grant's outcome against its stable ID
-   as it is confirmed, and the run becomes `running` only when every one
-   is confirmed.
+3. The gateway reports each open's and each grant's outcome to the
+   runner, which records it against its stable ID; the run becomes
+   `running` only when every one is confirmed.
 
-The opens and grants use their stable IDs as the kernel commands' IDs, so
-a repeat after a crash has one effect. If any open or grant is refused,
+The opens and grants are the owner's commands and only the gateway sends
+them, using the stable IDs as the kernel commands' IDs, so a repeat has
+one effect. The runner never sends or repeats one. If the gateway is
+interrupted part way, the run is `waiting {start_unconfirmed}`: the
+gateway, when it is back, asks the kernel for each command's outcome by
+its ID and reports it; a command the kernel never received is sent again
+only by the owner's own "finish starting" in Needs you, with the same IDs,
+or the owner cancels. If any open or grant is refused,
 the run ends `failed {start_incomplete}` with the refusal, and the sessions
 already opened are listed in Needs you for the owner to close: the runner
 cannot close a session.
@@ -556,7 +601,9 @@ version of the same role, not a change to the model.
 ### 6.3 What the runner does, and may not do
 
 - **It delivers one message per role turn**, through the application's
-  inbox, keyed by run, step and round, so a repeat gives the same entry.
+  inbox, keyed by the execution ID of section 4.2 (run, step, loop entry,
+  round, gate return and attempt), so a repeat of one execution gives the
+  same entry and a new execution never collides with an old one.
 - **Roles report through one Mitzo tool, `flow_report`**, allowed in every
   mode on the run's sessions (a named-tool allowance, kernel design note,
   decision V10). Its argument is validated against the step's report
@@ -610,7 +657,7 @@ without an outcome:
 
 | Intent | Settled by |
 |---|---|
-| An open or a grant at start | Asking the kernel for the command's outcome by its ID; repeating it if it was not received. Then the start goes on, or ends `failed {start_incomplete}` as section 6.2 says |
+| An open or a grant at start | Not by the runner. The run stays `waiting {start_unconfirmed}` until the gateway reports each outcome, as section 6.2 says; a command not received is repeated only by the owner's "finish starting" |
 | A hand-over | Asking the inbox by its key: not handed over (hand it over, unless the run has a stop intent), accepted (wait for the report and the turn's end), or unknown (the run is `waiting {delivery_unknown}` until the inbox settles it) |
 | A fresh start | Asking the kernel for the restart command's outcome by its ID. One that was not received is repeated only if the session still has no turn |
 | A stop | The stop's settling, below |
@@ -695,6 +742,7 @@ mode = "auto"
 profile = { id = "implementer", revision = 1 }
 images = false
 budget = { requests = 400, fresh_starts = 3 }        # proposed
+grant = { working_copy = "write", network = "repository", tools = ["flow_report"] }
 recipe = "implement"
 retire_at_context = 0.6
 
@@ -761,13 +809,13 @@ skip_if = { last_verdict = "approve" }
 
 [[steps]]
 id = "merge_gate"
-gate = ["ci_green", "centaur_clean", "fresh_base"]
+gate = ["ci_green", "centaur_clean", "repository_gate"]
 on_fail = { enter = "review", at = "address" }
 max_returns = 3                                      # proposed
 
 [[steps]]
 id = "land"
-role = "lander"
+hand_off = "lander"
 ```
 
 **How today's pieces map.**
@@ -868,7 +916,7 @@ to a seat in the existing application, against the scorecards S5 records.
 |---|---|---|
 | Orchestration (`docs/orchestration.md`) | Both sequence work with a durable ledger and closed reason lists | A flow is not a pipeline (section 2). The runner reuses the ledger's storage rules (section 6.4). Its weekly review is a pipeline. No program or model stage is used: the kernel has no program contract in version 1 |
 | The application (`docs/app.md`) | Inbox delivery; pull-request watch; Needs you; the picker; seats and workers | The runner delivers only through the inbox and reads pull-request facts from the watch; stops are Needs you items; the same picker. Section 5.2's line gains a clause for flows (decision F5) |
-| The kernel design note, revision 21 | Sessions, grants, budgets, the service's restart | Nothing here changes the kernel. A run's sessions are opened by the owner; the runner holds `deliver` and `restart` grants (E1, D2); budgets are sessions' (no run budget); no standing open (D4). The open points are section 13's |
+| The kernel design note, revision 21 | Sessions, grants, budgets, the service's restart, the manifest's tool table | Nothing here changes the kernel's rules. It needs one addition to the admitted manifest's tool table: the Mitzo tool `flow_report`, classified there (it writes nothing to the workspace and is allowed in every mode by the grant's named-tool allowance, decision V10), and its provider routing each call, with the calling session and turn, to the runner. That is a manifest change with its own review (slice 7). A run's sessions are opened by the owner; the runner holds `deliver` and `restart` grants (E1, D2); budgets are sessions' (no run budget); no standing open (D4). The open points are section 13's |
 | Symposium | Planner and reviewer as consultations, profiles, route policies | Today's consultation is version 1's consultant; S1 and S2 make its recipe enforced. In the new application a consultant is a session, then possibly a room member |
 | Role-based model routing (the older, unstarted idea) | Independent model, effort and account per role | Section 4.1 is that idea, specified |
 
@@ -889,20 +937,20 @@ this repository's, sequenced by the Mitzo Core seat.
 
 | # | Slice | Acceptance tests | Depends on |
 |---|---|---|---|
-| 1a | **Definition schemas**: the definition, the report schemas (`plan`, `review_verdict`, `done`), and the closed lists the definition uses (step kinds, events, skip predicates, gates, stop rules, task classes). A protected path, so its own pull request with the owner's approval | Valid and invalid fixtures for each; version 1 of section 8 validates; a definition that lands without the repository's gates, sets `images = true` on a text-only route, opens a role with no numeric `requests`, or uses an unknown predicate is refused | — |
+| 1a | **Definition schemas**: the definition, the report schemas (`plan`, `review_verdict`, `done`), and the closed lists the definition uses (step kinds, events, skip predicates, gates, stop rules, task classes). A protected path, so its own pull request with the owner's approval | Valid and invalid fixtures for each; version 1 of section 8 validates; a definition that lands without the repository's gates, sets `images = true` on a text-only route, opens a role with no numeric `requests` or with no grant that includes `flow_report`, or uses an unknown predicate is refused | — |
 | 1b | **Record schemas**: the run ledger's records, the scorecard (schema version 1) with its executor and step-trace groups, failure codes and null reasons. Protected path, as 1a | Valid and invalid fixtures; an advisory and an enforced scorecard each validate; a metric value outside its unit or a null without a reason is refused | 1a |
 | 2 | **Definition library** in `apps/`: parse, validate, canonical form, digest, the diff between two versions with widening changes marked; a pinned canonical fixture of version 1 and its digest | The same definition in two key orders has one digest; a profile revision change changes the digest; every widening change in section 5 is marked; a validation error names its field | 1a |
 | 3 | **Existing application: tag and record** (S3 and S5 there; the Mitzo seat sequences it): the worker opened from the template records `flow_id`, version and the pinned fixture's digest, executor `advisory`, and the template and policy revisions; the scorecard roll-up emits section 4.7's fields with null reasons and the step trace it can observe | A worker opened from the template carries the tag; a roll-up over stub runs gives schema-valid scorecards; an unmeasured field is null with its reason, never zero; a step it cannot observe is `unknown` | 1b, 2 (the pinned fixture) |
-| 4a | **Step machine**: executions and their IDs, the transition table, waiting on facts, loops, gate returns, skip rules and stop rules, as a pure function over recorded events, with no storage | Section 4.2's three traces; three red reviews stop or continue by `on_exhausted`; a skipped step records its rule and facts; a new execution never reuses a key; the review bound is `max_rounds × (1 + max_returns)` or the reviewer's turns, whichever is smaller | 1a, 2 |
-| 4b | **Ledger and recovery**: the run ledger on `journal` with section 6.4's intents and recovery table, the stop intent and cancel settling, against a fake kernel, a fake inbox and a fake pull-request watch | A crash between each start intent and its outcome finishes the start once or ends it `start_incomplete`; a crash between intent and hand-over hands over once; a stop with a queued hand-over cancels it and waits on an unknown answer; nothing is handed over after a stop intent; a failed write stops the runner | 1b, 4a |
+| 4a | **Step machine**: executions and their IDs, the transition table, waiting on facts, loops, gate returns, skip rules and stop rules, as a pure function over recorded events, with no storage | Section 4.2's four traces; three red reviews stop or continue by `on_exhausted`; a skipped step records its rule and facts; a new execution never reuses a key; an approval before a gate return neither skips address nor exits the loop; the review bound is `max_rounds + max_returns × (max_rounds − 1)` or the reviewer's turns, whichever is smaller | 1a, 2 |
+| 4b | **Ledger and recovery**: the run ledger on `journal` with section 6.4's intents and recovery table, the stop intent and cancel settling, against a fake kernel, a fake inbox and a fake pull-request watch | A crash between a start intent and its outcomes leaves the run `waiting {start_unconfirmed}` and the runner sends no open or grant; reported outcomes complete the start once or end it `start_incomplete`; a crash between intent and hand-over hands over once; a stop with a queued hand-over cancels it and waits on an unknown answer; nothing is handed over after a stop intent; a failed write stops the runner | 1b, 4a |
 | 5 | **Recipe assembly**: sources, exact head, byte cap, digest, image stripping | A missing required diff fails the step with `context_unavailable` before any delivery; a report naming another head fails with `head_mismatch`; the cap is never exceeded; an optional source is cut and the cut stated; an image never reaches a text-only role | 4a; pull-request watch serving diffs at a head |
-| 6 | **Starting a run** in the gateway: one owner action records the start intent, then opens the run's sessions with their routes, budgets and grants under stable IDs | Each session has its role's route, numeric budget and grant; the runner holds `deliver` and `restart` on exactly those sessions; a route the manifest does not admit fails the start with `route_unavailable` and opens nothing; a refusal part way ends the start `start_incomplete` and lists the opened sessions in Needs you | 4b; the kernel's grant commands |
-| 7 | **Delivery and reports**: inbox hand-over by execution key, `flow_report` binding and validation, turn-state events, consultant fresh starts per step | A repeated hand-over gives one inbox entry; an invalid report fails the step with its code; an implementer's forged verdict and a delayed report from an old reviewer turn are refused (`report_conflict`, `report_stale`); a step advances only after its reported turn ends; a turn that ends without a report fails with `no_report`; a consultant's step starts from a fresh context with exactly its recipe | 5, 6; the application's inbox; the gateway's forwarding of turn state (decision D1) |
-| 8 | **Scorecard emission** in the runner, and late fields | A run in each terminal state emits one scorecard; `landed` and late quality are added later as records, never by rewriting; a run resumed after a crash emits once; usage fields come from the kernel's budget and usage events, null with `not_reported` where a provider gives none | 7; per-turn usage events |
+| 6 | **Starting a run** in the gateway: one owner action records the start intent, then opens the run's sessions with their routes, budgets and grants under stable IDs | Each session has its role's route, numeric budget and grant; the runner holds `deliver` and `restart` on exactly those sessions; a route the manifest does not admit fails the start with `route_unavailable` and opens nothing; a refusal part way ends the start `start_incomplete` and lists the opened sessions in Needs you; a gateway restart part way leaves `start_unconfirmed`, and only the owner's "finish starting" resends a command never received, with the same IDs | 4b; the kernel's grant commands |
+| 7 | **Delivery and reports**: inbox hand-over by execution key, `flow_report` binding and validation, turn-state events, consultant fresh starts per step | A repeated hand-over gives one inbox entry; an invalid report fails the step with its code; an implementer's forged verdict and a delayed report from an old reviewer turn are refused (`report_conflict`, `report_stale`); a step advances only after its reported turn ends; a turn that ends without a report fails with `no_report`; a consultant's step starts from a fresh context with exactly its recipe | 5, 6; the application's inbox; the gateway's forwarding of turn state (decision D1); `flow_report` in the admitted manifest's tool table, with its provider routing calls and their calling session and turn to the runner (a manifest change, reviewed separately) |
+| 8 | **Scorecard emission** in the runner | A run in each terminal state emits one scorecard, with `landed` and late quality `pending`; a run resumed after a crash emits once; usage fields come from the kernel's budget and usage events, null with `not_reported` where a provider gives none | 7; per-turn usage events |
 | 9a | **Client: picker and run page** | The picker shows each flow's default version, routes and recent results by task class; the run page renders from recorded events alone; an unusable route is disabled with its reason | 2, 8 |
 | 9b | **Client: the Flows settings section**: draft, validate, diff, publish | A draft validates as it is typed; publishing shows widening changes first and requires a reason; a published version cannot be edited | 2 |
 | 9c | **Client: the comparison view** | Groups by flow, version, task class and executor kind; a group under the evidence floor shows "not enough runs"; each metric shows its n and nulls; running runs appear in their start week | 8 |
-| 10 | **Trial versions and the weekly review pipeline** | Assignment within a task class follows the recorded seed and block, and replays to the same draws; a picked run is marked; the review's report matches a hand computation over fixtures and never compares across task classes or executor kinds | 8, 9c; the orchestrator's agent stage |
+| 10 | **Trial versions, the weekly review pipeline and late fields** | Assignment within a task class follows the recorded seed and block, and replays to the same draws; the review's code stage records `landed` and late quality from repository history as later records, never by rewriting, with `pending` before 14 days and `unobservable` for runs that never landed; a picked run is marked; the review's report matches a hand computation over fixtures and never compares across task classes or executor kinds | 8, 9c; the orchestrator's agent stage |
 
 **Order.** 1a, then 1b and 2; then 3 (in the existing application) in
 parallel with 4a and 4b; then 5, 6, 7 and 8 in order; then 9a to 9c, and
@@ -944,6 +992,15 @@ the new runner exists.
   not depend on it, through `fresh_starts`; if a restart keeps the
   session's count, the bound tightens. Whether it does is not verified against
   the kernel's text.
+- **`flow_report` in the manifest.** A named-tool allowance can name only
+  a tool in the admitted manifest's tool table. Adding `flow_report`, its
+  classification, and its provider's routing of calls (with the calling
+  session and turn) to the runner is not designed here beyond section
+  6.3, and needs its own review before slice 7.
+- **Late fields** need the weekly review pipeline, which waits for the
+  orchestrator's agent stage; until then `landed` and late quality stay
+  `pending` or `not_measured` in the new runner. The existing application's
+  roll-up (slice 3) can fill `landed` from its own pull-request records.
 - **Turn state reaching a service.** Section 6.3 relies on decision D1's
   forwarding carrying turn ends for sessions where the service holds
   `deliver`. Not verified.
@@ -979,3 +1036,21 @@ accepted.
 | B7 | Alternating by sequence could line up with the order work arrives in | Randomised, blocked assignment within task class from a recorded seed; observational where balance is not shown; late quality with `pending` and `unobservable` (sections 4.7 and 9; F4) |
 | N1 | Slices 1, 4 and 9 were too broad; slice 3 tagged digests before digests existed | Split into 1a and 1b, 4a and 4b, 9a to 9c; slice 3 depends on slice 2's pinned fixture; prerequisites named (section 11) |
 | N2 | F1 compared placements unfairly, and two policy choices were buried in section 8 | F1 compares a flow machine inside the orchestrator fairly; F8 (advisory version 1) and F9 (`continue_to_gate`) are owner decisions (sections 6.1 and 12) |
+
+**Centaur, at `265b7c0`**, found thirteen points, all fixed.
+
+| Point | What changed |
+|---|---|
+| An approval before a gate return skipped the fix and exited the loop | `last_verdict` and `exit_when` read only the current loop entry; a fourth trace, "approved, then CI red" (section 4.2) |
+| Section 6.3 keyed hand-overs by run, step and round | It uses the execution ID (section 6.3) |
+| The runner was said to repeat owner-only opens and grants, and the gateway to write the ledger | The runner is the only ledger writer; the gateway sends every open and grant as the owner's command; an unconfirmed start waits for the owner's "finish starting" (sections 6.2 and 6.4) |
+| Version 1's implementer had no grant | Added, and every opened role must have a grant with `flow_report` (sections 4.1 and 8; slice 1a) |
+| The external lander had no delivery path | `land` is a recorded hand-off with no delivery; the merge queue view shows it (section 4.2) |
+| A definition cannot know another repository's gates | One gate, `repository_gate`, stands for the chosen repository's gate (sections 4.2 and 4.4) |
+| `fresh_base` had no event and spent gate returns | Removed; base freshness is the landing's (section 4.4) |
+| Late fields and the deadline had no source | The deadline is the runner's own one-shot due time; late fields come from the weekly review's code stage (section 4.5; slice 10; section 13) |
+| `flow_report` needs a manifest change | Named in section 10, slice 7 and section 13 |
+| Whether recipe sources were required by default | Optional unless marked; empty is not unavailable (section 4.3) |
+| The review bound was overstated, and `gate_returns` miscounted | `max_rounds + max_returns × (max_rounds − 1)`; the stop is on failure `max_returns + 1` (sections 4.2 and 4.6) |
+| Small contradictions | `landed` is not a run state; `external` in the kind comment; a step ends at its turn's end; the start's owner commands; section 2 no longer cites F5 for a pipeline starting flows |
+| Revision 21 was cited without its commit | Section 1 names the commit, as `docs/app.md` does, and that the note governs |
