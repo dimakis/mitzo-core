@@ -22,11 +22,19 @@ log; the gateway copies none of it.
   signed out. That only ends the device's own requests and event stream.
 - Acknowledge, snapshot or resynchronise events. A device catches up from its
   own cursor (`after`, or `Last-Event-ID` on reconnect).
+- Run Git in a session's working copy. Before a chat on a repository opens,
+  the gateway clones a new copy of a configured repository for it, with no
+  hooks and no configuration but the copy's own (`working_copies` module); the
+  device names its path in the open's `write_roots`. After that the copy is
+  the session's: the gateway never reads, fetches, cleans or removes it, so
+  a hook an agent writes there never runs with the owner's rights. Removing
+  copies of closed chats is not done here yet.
 
 ## Interface
 
 See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`,
-`GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`.
+`GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`,
+`GET /api/repositories`, `POST /api/working-copies`.
 Answers are the kernel's own shapes (`{"result": …}`, `{"refused": …}`) or the
 gateway's closed list of codes (`{"gateway": {"code": …}}`).
 
@@ -45,7 +53,9 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
 4. **Configuration.** `gateway.json`, described in the `config` module.
    `tls` is required unless `listen` is a loopback address. `client_dir`
    names the built client (`apps/client/dist`), which the gateway serves from
-   its own origin with a strict content security policy.
+   its own origin with a strict content security policy. `working_copies`
+   names the repositories a chat can have a working copy of, and the
+   directory copies are made in; leave it out for chats without one.
 5. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
    daemon. Restarting it stops no turn; devices reconnect from their cursors.
 
