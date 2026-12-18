@@ -8,18 +8,29 @@ crate: nothing under `crates/` may depend on it (`tests/dependency_direction.rs`
 
 ## What it keeps
 
-Three PostgreSQL tables, all owned (application spec, section 3.5):
+Its PostgreSQL tables (application spec, section 3.5):
 
-- `gateway.device_logins` (`migrations/0001_device_logins.sql`): a device's
-  name, the SHA-256 of its login token and the login's expiry.
-- `gateway.owner_messages` (`migrations/0002_owner_messages.sql`): the
-  owner's messages waiting to be sent, under the device's ID for each, with
-  the command last made for it. A finished one is kept for a week, so a late
-  resend from a device's outbox is answered and not sent twice.
-- `gateway.session_holds` and `gateway.stops` (the same migration): the hold
-  each stop placed on a session, and every stop's record (its commands and
-  what each was answered), kept for a week after its hold lifts so a resent
-  stop is answered from it.
+- `gateway.device_logins` (`migrations/0001_device_logins.sql`), **owned**: a
+  device's name, the SHA-256 of its login token and the login's expiry.
+- `gateway.push_devices` (`migrations/0002_push_devices.sql`), **owned**: a
+  device's push registration, its phone shell's APNs token, which goes with
+  its login.
+- `gateway.owner_messages` (`migrations/0002_owner_messages.sql`), **owned**:
+  the owner's messages waiting to be sent, under the device's ID for each,
+  with the command last made for it. A finished one is kept for a week, so a
+  late resend from a device's outbox is answered and not sent twice.
+- `gateway.session_holds` and `gateway.stops` (the same migration),
+  **owned**: the hold each stop placed on a session, and every stop's record
+  (its commands and what each was answered), kept for a week after its hold
+  lifts so a resent stop is answered from it.
+- `gateway.needs_you_index` (`migrations/0003_needs_you_index.sql`),
+  **derived**: the kernel rows of Needs you (the `needs_you` module), a pure
+  fold of the kernel's log stored with the cursor it is as of. Dropping it
+  loses nothing; the gateway rebuilds it from the log, and also does so
+  when the kernel no longer serves the log from its cursor.
+- `gateway.needs_you_dismissed` (`migrations/0004_needs_you_dismissed.sql`),
+  **owned**: which finished items the owner dismissed with "Not needed". Its
+  `seq` is the gateway source's cursor in the list.
 
 And one small file, `holds.json` in `state_dir`: a stop's hold that the
 database could not take, until it can. If that file exists and cannot be
@@ -28,7 +39,8 @@ read, the gateway does not start; repair or remove it.
 The gateway's commands for a message have IDs `gw.<message id>.<n>`. A
 device's own command may not start with `gw.`. Sessions, turns, operations,
 approvals and content live only in the kernel's log; the gateway copies
-none of it.
+none of it, and the Needs-you index keeps only what the list shows, without
+content.
 
 ## What it never does
 
@@ -59,6 +71,13 @@ See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`
 `GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
 `GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
 `cursor` is where to start the event stream to miss nothing since it.
+`GET /api/needs-you?after=CURSOR` is the Needs-you list, `{"needs_you":
+{sources, items}}`: each source with its cursor and whether it could be
+checked, and each item with its kind, group, reason, when it started waiting
+and the commands that resolve it. `after` is the newest kernel event the
+device has seen; the answer waits, briefly, until the index has read past it.
+`POST /api/needs-you/dismiss` `{id}` dismisses a finished item for every
+device ("Not needed"), once.
 The owner's messages and stops: `POST /api/messages`, `GET /api/messages`,
 `POST /api/messages/ID/take-back`, `POST /api/messages/ID/send`,
 `POST /api/stop` and `POST /api/holds/ID/lift`; their changes arrive on the
