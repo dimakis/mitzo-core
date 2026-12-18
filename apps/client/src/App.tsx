@@ -5,9 +5,11 @@ import { useChat } from './data/chat/store';
 import { useNeedsYou } from './data/needs-you/store';
 import { SignIn } from './pages/SignIn';
 
-// Each chat screen, with its styles, loads when it is first shown (FE-09).
+// Each screen, with its styles, loads when it is first shown (FE-09).
 const Chats = lazy(() => import('./pages/Chats').then((m) => ({ default: m.Chats })));
 const Chat = lazy(() => import('./pages/Chat').then((m) => ({ default: m.Chat })));
+const Work = lazy(() => import('./pages/Work').then((m) => ({ default: m.Work })));
+const WorkItem = lazy(() => import('./pages/WorkItem').then((m) => ({ default: m.WorkItem })));
 const NeedsYou = lazy(() => import('./pages/NeedsYou').then((m) => ({ default: m.NeedsYou })));
 const NewChat = lazy(() => import('./pages/NewChat').then((m) => ({ default: m.NewChat })));
 
@@ -46,6 +48,8 @@ export function App() {
             <Route path="/needs-you" element={<NeedsYou />} />
             <Route path="/new" element={<NewChat />} />
             <Route path="/chats/:session" element={<Chat />} />
+            <Route path="/work" element={<Work />} />
+            <Route path="/work/:itemId" element={<WorkItem />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

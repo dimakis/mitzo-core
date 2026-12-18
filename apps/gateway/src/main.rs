@@ -226,6 +226,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
     if let Some(dir) = &cfg.client_dir {
         app.client = Some(ClientFiles::load(dir)?);
     }
+    app.work_items = cfg.work_items;
     app.deliverer = Some(messages);
     if let Some(copies) = &cfg.working_copies {
         // Before any request: what a stopped gateway's clone left behind.
