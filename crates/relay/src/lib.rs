@@ -41,17 +41,27 @@
 //!   [`CredentialKind::AnthropicApiKey`] (`anthropic-api-key`, sent as
 //!   `x-api-key`), [`CredentialKind::AnthropicOauth`] (`anthropic-oauth`, a
 //!   Claude subscription's long-lived token, sent as `authorization: Bearer`
-//!   with the provider's OAuth beta flag) and [`CredentialKind::OpenAiApiKey`]
-//!   (`openai-api-key`, sent as `authorization: Bearer`). Which kinds a
-//!   provider accepts is a separate check when the relay starts
-//!   ([`Provider::credential_kinds`]). The relay **never infers the kind from
-//!   the token's text**. The prototype did, and a mis-pasted value was sent
-//!   as the wrong kind.
-//! - As a consistency check only, enrolment refuses a value whose well-known
-//!   provider prefix contradicts the declared kind (`sk-ant-oat` declared as
-//!   an Anthropic API key, `sk-ant-api` declared as OAuth, or any `sk-ant-`
-//!   value declared as an OpenAI key). A value with no recognised prefix is
-//!   accepted and sent as the declared kind.
+//!   with the provider's OAuth beta flag), [`CredentialKind::OpenAiApiKey`]
+//!   (`openai-api-key`, sent as `authorization: Bearer`) and
+//!   [`CredentialKind::GithubAppToken`] (`github-app-token`, a GitHub App
+//!   installation token for the network relay, sent on git as
+//!   `authorization: Basic` with user `x-access-token`; no model provider
+//!   accepts it). Which kinds a provider accepts is a separate check when the
+//!   relay starts ([`Provider::credential_kinds`]). The relay **never infers
+//!   the kind from the token's text**. The prototype did, and a mis-pasted
+//!   value was sent as the wrong kind.
+//! - As a consistency check only, enrolment refuses with
+//!   `credential_kind_mismatch` a value whose well-known prefix contradicts
+//!   the declared kind: `sk-ant-oat` declared as an Anthropic API key,
+//!   `sk-ant-api` declared as OAuth, any `sk-ant-` value declared as an
+//!   OpenAI key, another provider's `sk-` key declared as an Anthropic kind,
+//!   a GitHub token (`ghs_`, `ghp_`, `gho_`, `ghu_`, `ghr_`, `github_pat_`)
+//!   declared as any model kind, and any `sk-` value declared as a
+//!   `github-app-token`. So GitHub tokens and model keys never cross. A
+//!   value with no recognised prefix is accepted and sent as the declared
+//!   kind.
+//! - A `github-app-token` must declare its expiry; enrolment refuses one
+//!   without it with `credential_expiry_required`.
 //! - Fail closed: enrolment refuses an empty value, a value with whitespace,
 //!   control or non-ASCII bytes, one shorter than [`credential::MIN_LEN`] or
 //!   longer than [`credential::MAX_LEN`], and one whose declared expiry is
@@ -269,6 +279,12 @@
 //!   credential refused by the upstream (401 `credential_refused` or 403
 //!   `permission_refused`), an upstream error or timeout, the caller gone,
 //!   or the response cut at the size cap.
+//! - A fourth refusal reason, `limit_reached` (the account has reached its
+//!   usage limit, kernel note r20 §4.3), carries `reset_at`, when the limit
+//!   resets in Unix seconds if the upstream said; every other refusal
+//!   carries `reset_at: null`. No upstream response maps to it yet: which
+//!   response means it is recorded for each request profile from a capture,
+//!   and a 429 or 5xx is still not a refusal.
 //! - A no is refused with its reason: 429 for `session_budget` and
 //!   `daily_cap`, 503 for `gate_closed` and `capacity`.
 //! - A host that does not answer in time ([`DEFAULT_ANSWER_TIMEOUT`], for a
@@ -308,6 +324,7 @@ pub mod credential;
 mod host;
 mod http;
 pub mod log;
+pub mod network;
 pub mod policy;
 pub mod provider;
 mod server;

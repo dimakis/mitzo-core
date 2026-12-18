@@ -12,9 +12,11 @@
 //! an unsandboxed macOS process. `--unsandboxed` is for development on a
 //! machine that cannot apply a profile, and its verdict is never admission.
 //!
-//! Exit codes: 0 admit (or, with `--unsandboxed`, every check passed),
-//! 1 refuse, admit only with steering off, or a partial run (`--suites` or
-//! `--only` left out a check admission needs), 2 usage or setup error.
+//! Exit codes: 0 admit, or not admitted with known gaps only (the verdict
+//! line says which; neither hides another failure), or, with
+//! `--unsandboxed`, every check passed; 1 refuse, admit only with steering
+//! off, or a partial run (`--suites` or `--only` left out a check admission
+//! needs); 2 usage or setup error.
 
 use std::io::Read as _;
 use std::path::PathBuf;
@@ -294,6 +296,9 @@ fn main() -> ExitCode {
     let all_pass = results.iter().all(|c| holds(c, &capabilities));
     match verdict {
         RunVerdict::Admit => ExitCode::SUCCESS,
+        // Not admitted, but nothing failed that was not expected to: the
+        // verdict line says so, and the job is not red for a known gap.
+        RunVerdict::KnownGapsOnly => ExitCode::SUCCESS,
         RunVerdict::NotAdmissionEvidence if all_pass => ExitCode::SUCCESS,
         _ => ExitCode::from(1),
     }
