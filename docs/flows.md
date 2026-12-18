@@ -255,17 +255,31 @@ again is still reviewed.
 | A gate | It holds for the current head | The next step |
 | A gate | It failed, returns < `max_returns` | `on_fail`: enter the named loop at the named step, with a new loop entry and round 1; returns + 1 |
 | A gate | It failed, returns = `max_returns` | The run ends `stopped {gate_returns}` |
-| An implementer step in a loop (`address`) | Its turn ended and the pull request's head is the head it was delivered for (nothing was pushed) | The step after the loop, recorded as `passed {no_change}`. The review is not repeated for a head it already reviewed, and nothing waits for a push that may never come |
+| An implementer step in a loop (`address`) | Its turn ended, and its `done` report names as the head it left the head it was delivered for (nothing was pushed) | `passed {no_change}`. If the current entry has no verdict yet (it was entered from a gate return), the step after the loop. If its last verdict is `changes` (the implementer declined it), the loop's `on_exhausted`: `stop` ends the run `stopped {review_declined}`; `continue_to_gate` goes to the step after the loop |
+| An implementer step in a loop (`address`) | Its turn ended, and its report names a different head | The step waits until pull-request watch shows that head, then goes on as usual (the next review is for that head) |
+| A gate, after the loop was left by `no_change` | Pull-request watch shows a head that no review in the current entry has read | The loop again at its first step, as a new entry counted as a gate return |
 | Any step | A stop rule fires (section 4.6) | The run's stop |
 
-**An address turn that pushes nothing goes to the gate.** The
+**An address turn that pushes nothing does not wait for a push.** The
 implementer may judge the findings wrong, or a gate return may have been
-a flaky check that it re-ran without a push. Either way, the gate decides
-on the same head: a re-run that is now green passes, a disagreement is
-judged by the repository's own reviewer, and a gate that is still red is
-another return, bounded by `max_returns`. The scorecard records each
+a flaky check that it re-ran without a push. Whether it pushed is decided
+by the head its `done` report names, never by pull-request watch alone,
+which can show an old reading: a push the watch has not yet seen is waited
+for, not mistaken for no change. A declined `changes` verdict follows the
+loop's `on_exhausted`, so a flow that sends unapproved changes to the
+owner still does. A flaky check re-run without a push goes back to the
+gate on the same head, and a gate that is still red is another return,
+bounded by `max_returns`. If a head the reviewer has not read appears
+anyway, the loop runs again for it. The scorecard records each
 `no_change`, so a version whose implementer often declines findings shows
 it.
+
+**An unapproved change needs a reviewer at the gate.** Because
+`continue_to_gate` can send a change whose last verdict is `changes` to
+the gate, the validator refuses a definition that uses it unless the gate
+step after that loop includes an independent reviewer's gate
+(`centaur_clean` or `review_approved`). `repository_gate` alone does not
+count, since a repository may require only CI.
 
 A loop entered again after a gate return gets its full `max_rounds` again,
 and `exit_when` and `last_verdict` read only that entry's reports, so an
@@ -277,7 +291,7 @@ round 1 and its first review in round 2, so each re-entry allows
 version 1); the reviewer's `turns` budget bounds them first if it is
 smaller.
 
-**Five traces**, for version 1 (section 8), each to be a runner test:
+**Six traces**, for version 1 (section 8), each to be a runner test:
 
 | Case | What happens |
 |---|---|
@@ -285,7 +299,8 @@ smaller.
 | Review exhausted, then CI red | Three reviews say `changes`; `continue_to_gate`; CI is red: return 1 enters the review loop at address (new execution, round 1); the implementer pushes; review runs for the new head |
 | Approved, then CI red | The review approves; address is skipped; the loop exits; CI is red: return 1 starts a new loop entry with no verdict, so address runs with the gate report; the implementer pushes; round 2 reviews the new head |
 | Repeated gate returns | Each red gate is a new return with new executions; with `max_returns = 3`, the fourth failure ends the run `stopped {gate_returns}` and is an item in Needs you |
-| An address turn that pushes nothing | A review says `changes`; address ends with the head unchanged: `passed {no_change}`, the loop is left and the gate reads that head. Or: CI is red, return 1 enters at address, the implementer re-runs the flaky check without a push: `no_change`, the gate reads the head again and passes if the re-run is green |
+| An address turn that pushes nothing | A review says `changes`; address reports the delivered head: `passed {no_change}`, then version 1's `continue_to_gate` goes to the gate, where `centaur_clean` judges it (a `stop` flow ends `stopped {review_declined}`). Or: CI is red, return 1 enters at address with no verdict, the implementer re-runs the flaky check without a push: `no_change`, the gate reads the head again and passes if the re-run is green |
+| A push the watch has not yet seen | Address reports a new head, but pull-request watch still shows the delivered one: the step waits until the watch shows the reported head, then the next review is for it. Never `no_change` |
 
 **Skip rules are a closed list of predicates** over facts the run already
 has. A model's opinion is not one of them.
@@ -467,6 +482,7 @@ a turn running.
 | Rule | Effect |
 |---|---|
 | `review_rounds` | A loop reached `max_rounds` with `on_exhausted = "stop"` |
+| `review_declined` | The implementer declined a `changes` verdict (`no_change`) in a loop with `on_exhausted = "stop"` |
 | `gate_returns` | A gate failed again after `max_returns` returns, that is on its `max_returns + 1`th failure |
 | `role_budget` | A role's turns, consultations or fresh starts are spent, or its session refused a request for its budget |
 | `deadline` | The run's `max_wall_time` passed |
@@ -619,7 +635,7 @@ version of the same role, not a change to the model.
   mode on the run's sessions (a named-tool allowance, kernel design note,
   decision V10). Its argument is validated against the step's report
   schema: a plan, a verdict with findings and the head it read, or "done"
-  with a pull request. Free text is never parsed for a decision.
+  with a pull request and the head it left. Free text is never parsed for a decision.
 - **A report is bound to its caller and its execution.** The runner
   accepts a report only when the calling session and turn, as the kernel
   identifies them on the tool call, are the session of the role whose
@@ -948,11 +964,11 @@ this repository's, sequenced by the Mitzo Core seat.
 
 | # | Slice | Acceptance tests | Depends on |
 |---|---|---|---|
-| 1a | **Definition schemas**: the definition, the report schemas (`plan`, `review_verdict`, `done`), and the closed lists the definition uses (step kinds, events, skip predicates, gates, stop rules, task classes). A protected path, so its own pull request with the owner's approval | Valid and invalid fixtures for each; version 1 of section 8 validates; a definition that lands without the repository's gates, sets `images = true` on a text-only route, opens a role with no numeric `requests` or with no grant that includes `flow_report`, or uses an unknown predicate is refused | — |
+| 1a | **Definition schemas**: the definition, the report schemas (`plan`, `review_verdict`, `done`), and the closed lists the definition uses (step kinds, events, skip predicates, gates, stop rules, task classes). A protected path, so its own pull request with the owner's approval | Valid and invalid fixtures for each; version 1 of section 8 validates; a definition that lands without the repository's gates, sets `images = true` on a text-only route, opens a role with no numeric `requests` or with no grant that includes `flow_report`, uses `continue_to_gate` without `centaur_clean` or `review_approved` in the gate after that loop, or uses an unknown predicate is refused | — |
 | 1b | **Record schemas**: the run ledger's records, the scorecard (schema version 1) with its executor and step-trace groups, failure codes and null reasons. Protected path, as 1a | Valid and invalid fixtures; an advisory and an enforced scorecard each validate; a metric value outside its unit or a null without a reason is refused | 1a |
 | 2 | **Definition library** in `apps/`: parse, validate, canonical form, digest, the diff between two versions with widening changes marked; a pinned canonical fixture of version 1 and its digest | The same definition in two key orders has one digest; a profile revision change changes the digest; every widening change in section 5 is marked; a validation error names its field | 1a |
 | 3 | **Existing application: tag and record** (S3 and S5 there; the Mitzo seat sequences it): the worker opened from the template records `flow_id`, version and the pinned fixture's digest, executor `advisory`, and the template and policy revisions; the scorecard roll-up emits section 4.7's fields with null reasons and the step trace it can observe | A worker opened from the template carries the tag; a roll-up over stub runs gives schema-valid scorecards; an unmeasured field is null with its reason, never zero; a step it cannot observe is `unknown` | 1b, 2 (the pinned fixture) |
-| 4a | **Step machine**: executions and their IDs, the transition table, waiting on facts, loops, gate returns, skip rules and stop rules, as a pure function over recorded events, with no storage | Section 4.2's five traces; an address turn that pushes nothing goes to the gate and never waits for a push; three red reviews stop or continue by `on_exhausted`; a skipped step records its rule and facts; a new execution never reuses a key; an approval before a gate return neither skips address nor exits the loop; the review bound is `max_rounds + max_returns × (max_rounds − 1)` or the reviewer's turns, whichever is smaller | 1a, 2 |
+| 4a | **Step machine**: executions and their IDs, the transition table, waiting on facts, loops, gate returns, skip rules and stop rules, as a pure function over recorded events, with no storage | Section 4.2's six traces; `no_change` is decided from the `done` report's head, never from the watch alone, and a declined `changes` verdict follows `on_exhausted`; three red reviews stop or continue by `on_exhausted`; a skipped step records its rule and facts; a new execution never reuses a key; an approval before a gate return neither skips address nor exits the loop; the review bound is `max_rounds + max_returns × (max_rounds − 1)` or the reviewer's turns, whichever is smaller | 1a, 2 |
 | 4b | **Ledger and recovery**: the run ledger on `journal` with section 6.4's intents and recovery table, the stop intent and cancel settling, against a fake kernel, a fake inbox and a fake pull-request watch | A crash between a start intent and its outcomes leaves the run `waiting {start_unconfirmed}` and the runner sends no open or grant; reported outcomes complete the start once or end it `start_incomplete`; a crash between intent and hand-over hands over once; a stop with a queued hand-over cancels it and waits on an unknown answer; nothing is handed over after a stop intent; a failed write stops the runner | 1b, 4a |
 | 5 | **Recipe assembly**: sources, exact head, byte cap, digest, image stripping | A missing required diff fails the step with `context_unavailable` before any delivery; a report naming another head fails with `head_mismatch`; the cap is never exceeded; an optional source is cut and the cut stated; an image never reaches a text-only role | 4a; pull-request watch serving diffs at a head |
 | 6 | **Starting a run** in the gateway: one owner action records the start intent, then opens the run's sessions with their routes, budgets and grants under stable IDs | Each session has its role's route, numeric budget and grant; the runner holds `deliver` and `restart` on exactly those sessions; a route the manifest does not admit fails the start with `route_unavailable` and opens nothing; a refusal part way ends the start `start_incomplete` and lists the opened sessions in Needs you; a gateway restart part way leaves `start_unconfirmed`, and only the owner's "finish starting" resends a command never received, with the same IDs | 4b; the kernel's grant commands |
@@ -1067,3 +1083,5 @@ accepted.
 | Revision 21 was cited without its commit | Section 1 names the commit, as `docs/app.md` does, and that the note governs |
 
 **Centaur, at `40592cd`**, verified all thirteen fixed and raised one follow-up: an address turn that pushes nothing left the next review waiting for a push. Such a turn now passes as `no_change` and the run goes to the gate, which decides on the same head; a fifth trace covers it (section 4.2; slice 4a).
+
+**Centaur, at `45ebe3d`**, found two problems in that rule, both fixed. Whether an address turn pushed is now decided from the head its `done` report names, and a push the watch has not yet seen is waited for. A declined `changes` verdict follows `on_exhausted` (a `stop` flow ends `stopped {review_declined}`). The validator requires an independent reviewer gate after any loop that uses `continue_to_gate`. A sixth trace covers the race (sections 4.2 and 4.6; slices 1a and 4a).
