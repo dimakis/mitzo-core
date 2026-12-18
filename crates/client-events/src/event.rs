@@ -712,7 +712,9 @@ pub struct GrantRevoked {
 }
 
 /// `session.served` (section 3.5, revision 21): the owner's
-/// `session.serve` set both of a name's per-session grants, as given.
+/// `session.serve` set both of a name's per-session grants, as given, or
+/// the owner's `serves` on `session.open` gave them (one for each name,
+/// after the opening's step's other events).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionServed {

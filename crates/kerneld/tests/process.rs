@@ -187,6 +187,7 @@ fn the_binary_keeps_its_record_and_answers_once_across_a_kill() {
                 write_roots: Some(vec!["/workspace".into()]),
             },
             opened_for: None,
+            serves: Vec::new(),
         },
         ..cap("open-1", generation, 0)
     });
@@ -263,6 +264,83 @@ fn the_binary_keeps_its_record_and_answers_once_across_a_kill() {
     let all = read_all(&c, After::Start);
     let caps = types(&all).iter().filter(|t| *t == "budget.cap").count();
     assert_eq!(caps, 1, "{:?}", types(&all));
+}
+
+/// Revision 21, section 3.5, through the shipped binary: a name the owner
+/// grants in `serves` must be configured, and `kerneld.json`'s `services`
+/// configures it. Without it the open is refused `invalid` at step 2; with
+/// it the open passes that step and, on this build with no launcher, is
+/// refused `self_test` instead. A malformed name stops the start.
+#[test]
+fn kerneld_json_services_configures_the_names_an_open_may_grant() {
+    use mitzo_client_transport::wire::ServeEntry;
+    let open = |c: &Client, generation: u64| {
+        c.command(&CommandParams {
+            command: Command::SessionOpen {
+                config: SessionConfig {
+                    harness: "claude-code".into(),
+                    account: "acct-a".into(),
+                    model: "model-a".into(),
+                    instructions: Digest([7; 32]),
+                    mode: Mode::Agent,
+                    overrides: None,
+                    budget: 100,
+                    grant_expiry: None,
+                    write_roots: None,
+                },
+                opened_for: None,
+                serves: vec![ServeEntry {
+                    name: mitzo_client_events::Name::new("maintenance").unwrap(),
+                    deliver: true,
+                    restart: false,
+                }],
+            },
+            ..cap("open-served", generation, 0)
+        })
+    };
+    let code = |r| match r {
+        Err(ClientError::Command(r)) => r.code.code().to_owned(),
+        other => panic!("session.open on a build with no launcher: {other:?}"),
+    };
+
+    let unconfigured = data_dir();
+    let secret = add_credential(unconfigured.path());
+    let served = Served::start(unconfigured.path());
+    let (c, generation) = owner(unconfigured.path(), &secret);
+    assert_eq!(code(open(&c, generation)), "invalid");
+    drop(c);
+    drop(served);
+
+    let configured = data_dir();
+    std::fs::write(
+        configured.path().join("kerneld.json"),
+        format!(r#"{{"owner": "{OWNER}", "capacity": 4194304, "services": ["maintenance"]}}"#),
+    )
+    .unwrap();
+    let secret = add_credential(configured.path());
+    let served = Served::start(configured.path());
+    let (c, generation) = owner(configured.path(), &secret);
+    assert_eq!(code(open(&c, generation)), "self_test");
+    drop(c);
+    drop(served);
+
+    let bad = data_dir();
+    std::fs::write(
+        bad.path().join("kerneld.json"),
+        format!(r#"{{"owner": "{OWNER}", "capacity": 4194304, "services": ["Not A Name"]}}"#),
+    )
+    .unwrap();
+    let out = Process::new(BIN)
+        .args(["serve", "--data-dir"])
+        .arg(bad.path())
+        .output()
+        .expect("the binary runs");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("kerneld.json services"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// `account enrol` with `input` on standard input.

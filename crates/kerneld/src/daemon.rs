@@ -35,7 +35,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mitzo_client_events::{Hub, HubConfig, ReadRules, SourceError};
 use mitzo_client_transport::ids::GeneralId;
-use mitzo_client_transport::wire::{CallerName, CommandParams, CommandRefusal, CommandResult};
+use mitzo_client_transport::state::{StateRequest, StateResult};
+use mitzo_client_transport::wire::{
+    CallerName, CommandParams, CommandRefusal, CommandResult, ReadRefusal as WireReadRefusal,
+    ReadRefusalCode,
+};
 use mitzo_client_transport::{Authenticated, Server, ServerConfig, Service};
 use mitzo_journal::{FailStop, FileStorage};
 use mitzo_kernel::admission::{Answer, Caller, Refusal};
@@ -50,6 +54,7 @@ use crate::credentials;
 use crate::custodian::AccountStore;
 use crate::events::Mapper;
 use crate::source::EventStore;
+use crate::state;
 
 /// The socket's name in the data directory.
 pub const SOCKET: &str = "kernel.sock";
@@ -319,6 +324,7 @@ impl StepObserver for ChannelObserver {
 /// The transport's service: credentials and commands.
 struct KernelService {
     kernel: KernelHandle,
+    store: Arc<EventStore>,
     creds: credentials::Store,
     owner: GeneralId,
     issued: Issued,
@@ -382,6 +388,36 @@ impl Service for KernelService {
             // down. Nothing was admitted on this call.
             Err(KernelGone) => Err(convert::refusal(Refusal::StorageFailed)),
         }
+    }
+
+    fn state(
+        &self,
+        caller: &CallerName,
+        request: StateRequest,
+    ) -> Result<StateResult, WireReadRefusal> {
+        let kcaller = convert::caller(caller);
+        let (tx, rx) = mpsc::channel();
+        // On the kernel's thread, so the answer is the state at one step.
+        // drive returns once the publisher has passed that step.
+        let drive: Drive = Box::new(move |k, _now| {
+            let _unheard = tx.send(state::answer(k, &kcaller, request));
+        });
+        let gone = || {
+            (self.diag)(Diagnostic {
+                stage: "state_read",
+                code: "kernel_gone",
+                session: None,
+                step: None,
+                detail: "the kernel's thread has ended; the read is refused read_failed".into(),
+            });
+            WireReadRefusal::bare(ReadRefusalCode::ReadFailed)
+        };
+        self.kernel.drive(drive).map_err(|KernelGone| gone())?;
+        let (seq, answer) = rx.recv().map_err(|_| gone())??;
+        Ok(StateResult {
+            cursor: self.store.cursor_at(seq),
+            answer,
+        })
     }
 }
 
@@ -497,6 +533,7 @@ impl Daemon {
         let issued: Issued = Arc::default();
         let service = Arc::new(KernelService {
             kernel: kernel.clone(),
+            store: Arc::clone(&store),
             creds: credentials::Store::new(&opts.data_dir),
             owner,
             issued: Arc::clone(&issued),

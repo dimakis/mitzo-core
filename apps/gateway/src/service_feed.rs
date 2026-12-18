@@ -38,8 +38,10 @@ use mitzo_client_events::{
     ServiceGrant, SessionId, SourceError,
 };
 use mitzo_client_transport::ids::GeneralId;
+use mitzo_client_transport::state::{StateRequest, StateResult};
 use mitzo_client_transport::wire::{
     CallerName, CommandParams, CommandRefusal, CommandRefusalCode, CommandResult, ReadParams,
+    ReadRefusal, ReadRefusalCode,
 };
 use mitzo_client_transport::{Authenticated, CredentialKey, Server, ServerConfig, Service};
 
@@ -260,6 +262,17 @@ impl Service for FeedCallers {
         _params: CommandParams,
     ) -> Result<CommandResult, CommandRefusal> {
         Err(CommandRefusal::new(CommandRefusalCode::Forbidden))
+    }
+
+    /// The current-state reads are the kernel's, under its read rules,
+    /// which do not widen for a forwarded name. This listener forwards
+    /// events only, so it refuses them as it refuses commands.
+    fn state(
+        &self,
+        _caller: &CallerName,
+        _request: StateRequest,
+    ) -> Result<StateResult, ReadRefusal> {
+        Err(ReadRefusal::bare(ReadRefusalCode::Forbidden))
     }
 }
 

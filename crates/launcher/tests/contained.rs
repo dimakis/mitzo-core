@@ -26,6 +26,7 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::collections::BTreeSet;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::path::{Path, PathBuf};
@@ -149,6 +150,16 @@ mod mac {
             "child" => loop {
                 std::thread::sleep(Duration::from_secs(60));
             },
+            // Write a file in a granted root and in one not granted, then
+            // say which writes succeeded.
+            "write" => {
+                let granted = std::fs::write(Path::new(arg(1)).join("w"), "x").is_ok();
+                let other = std::fs::write(Path::new(arg(2)).join("w"), "x").is_ok();
+                println!("granted={granted} other={other}");
+                let _flush = std::io::stdout().flush();
+                let mut line = String::new();
+                let _rest = std::io::stdin().lock().read_line(&mut line);
+            }
             other => eprintln!("unknown helper {other}"),
         }
         std::process::exit(0)
@@ -374,7 +385,8 @@ mod mac {
         let mut r = rig_with(root, gate, &["hang"], false, never)?;
         r.self_test()?;
         let params = r.launcher.reserve(S, I, &[]).map_err(|e| e.0)?;
-        r.launcher.launch(S, I, &params, &issued());
+        r.launcher
+            .launch(S, I, &params, &issued(), &BTreeSet::new());
         let io = match r.next()? {
             Report::Launched(_, _, io) => io,
             other => return Err(format!("expected launched, got {other:?}")),
@@ -413,7 +425,8 @@ mod mac {
         r.self_test()?;
         let params = r.launcher.reserve(S, I, &[]).map_err(|e| e.0)?;
         let port = params.reservation.clone().ok_or("no reservation")?;
-        r.launcher.launch(S, I, &params, &issued());
+        r.launcher
+            .launch(S, I, &params, &issued(), &BTreeSet::new());
         let io = match r.next()? {
             Report::Launched(s, i, io) if (s, i) == (S, I) => io,
             other => return Err(format!("expected launched, got {other:?}")),
@@ -455,6 +468,71 @@ mod mac {
         Ok(format!("relay port {port}; {}", line.trim()))
     }
 
+    /// The grant's write roots reach containment: the session writes in a
+    /// granted root, and not in a sibling that was not granted. A root not
+    /// in its resolved form fails the launch.
+    fn grant_roots(root: &Path, gate: &Path) -> Outcome {
+        let granted = root.join("granted");
+        let other = root.join("not-granted");
+        for d in [&granted, &other] {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        let resolve = |p: &Path| {
+            std::fs::canonicalize(p)
+                .map_err(|e| e.to_string())
+                .map(|p| p.display().to_string())
+        };
+        let (g, o) = (resolve(&granted)?, resolve(&other)?);
+        let mut r = rig(root, gate, &["write", &g, &o], false)?;
+        r.self_test()?;
+        let params = r.launcher.reserve(S, I, &[]).map_err(|e| e.0)?;
+        r.launcher
+            .launch(S, I, &params, &issued(), &BTreeSet::from([g.clone()]));
+        let io = match r.next()? {
+            Report::Launched(_, _, io) => io,
+            other => return Err(format!("expected launched, got {other:?}")),
+        };
+        let mut line = String::new();
+        BufReader::new(io.stdout)
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        if line.trim() != "granted=true other=false" {
+            return Err(format!("session said {line:?}"));
+        }
+        r.launcher.stop(S, I);
+        match r.next()? {
+            Report::Contained(_, _, ContainOutcome::Quiesced) => {}
+            other => return Err(format!("expected quiesced, got {other:?}")),
+        }
+        r.launcher.cleanup(S, I).map_err(|e| e.0)?;
+        r.launcher.release(&params);
+        drop(io.stdin);
+
+        // Named through a symlink: refused before anything starts.
+        let link = root.join("granted-link");
+        std::os::unix::fs::symlink(&granted, &link).map_err(|e| e.to_string())?;
+        let i2 = InstanceNo(2);
+        let params2 = r.launcher.reserve(S, i2, &[]).map_err(|e| e.0)?;
+        let unresolved = BTreeSet::from([link.display().to_string()]);
+        r.launcher.launch(S, i2, &params2, &issued(), &unresolved);
+        match r.next()? {
+            Report::Failed(s, i, why) if (s, i) == (S, i2) && why.contains("not resolved") => {}
+            other => {
+                return Err(format!(
+                    "unresolved root: expected launch_failed, got {other:?}"
+                ));
+            }
+        }
+        r.launcher.stop(S, i2);
+        match r.next()? {
+            Report::Contained(_, _, ContainOutcome::Quiesced) => {}
+            other => return Err(format!("unresolved root: expected quiesced, got {other:?}")),
+        }
+        r.launcher.cleanup(S, i2).map_err(|e| e.0)?;
+        r.launcher.release(&params2);
+        Ok(format!("{g} writable, {o} not, a symlinked root refused"))
+    }
+
     /// A stop for a launch that never ran is answered quiesced; a failed
     /// launch is reported, then answered by its stop.
     fn failures(root: &Path, gate: &Path) -> Outcome {
@@ -468,7 +546,8 @@ mod mac {
         }
         let i2 = InstanceNo(2);
         let params2 = r.launcher.reserve(S, i2, &[]).map_err(|e| e.0)?;
-        r.launcher.launch(S, i2, &params2, &issued());
+        r.launcher
+            .launch(S, i2, &params2, &issued(), &BTreeSet::new());
         match r.next()? {
             Report::Failed(s, i, why)
                 if (s, i) == (S, i2) && why.contains("refused by the test") => {}
@@ -505,7 +584,8 @@ mod mac {
             let mut r = rig(root, gate, &["hang"], false)?;
             r.self_test()?;
             params = r.launcher.reserve(S, I, &[]).map_err(|e| e.0)?;
-            r.launcher.launch(S, I, &params, &issued());
+            r.launcher
+                .launch(S, I, &params, &issued(), &BTreeSet::new());
             let io = match r.next()? {
                 Report::Launched(_, _, io) => io,
                 other => return Err(format!("expected launched, got {other:?}")),
@@ -580,6 +660,7 @@ mod mac {
         type Row<'a> = (&'a str, fn(&Path, &Path) -> Outcome);
         let rows: Vec<Row> = vec![
             ("the real self-test admits launches", self_test),
+            ("the grant's write roots, and no others", grant_roots),
             ("a contained session through its relay", session),
             ("never-launched and failed launches", failures),
             ("recovery ends a crashed launcher's session", recovery),
