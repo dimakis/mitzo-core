@@ -1118,3 +1118,6 @@ mod feed;
 // ----- The current-state reads and one session's events -----
 
 mod state;
+// ----- A chat's working copy (slice 13) -----
+
+mod working_copies;

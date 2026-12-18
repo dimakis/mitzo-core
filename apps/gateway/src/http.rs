@@ -14,6 +14,8 @@
 //! | `GET /api/installation` | `installation.state` |
 //! | `GET /api/accounts` | `accounts.list` |
 //! | `GET /api/manifests` | `manifests.list` |
+//! | `GET /api/repositories` | `{repositories: [{name}]}`: the repositories a chat can have a working copy of |
+//! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
 //! | `POST /api/push/device` `{token}` | This device's APNs token: notifications go to it until it signs out |
 //! | `DELETE /api/push/device` | Ends this device's push. Its login is unchanged. |
 //!
@@ -21,12 +23,13 @@
 //!
 //! - `200 {"result": …}`: the kernel's command result, or its current-state
 //!   read's result (`{cursor, …}`), in its own shape.
+//! - `200 {…}`: the other routes' answers, as above.
 //! - `409 {"refused": …}`: the kernel's command refusal, in its own shape.
 //! - `{"refused": …}`: the kernel's refusal of a current-state read, in its
 //!   own shape, with 400 (`invalid`), 403 (`forbidden`), 404
 //!   (`unknown_session`), 503 (`read_failed`), or otherwise 409.
 //! - `{"gateway": {"code": …}}`: the gateway's own refusal (see
-//!   [`GatewayCode`]), with 400, 401, 403, 429 or 503.
+//!   [`GatewayCode`]), with 400, 401, 403, 404, 429 or 503.
 //!
 //! A current-state read's `cursor` is where a device starts its event stream
 //! to miss nothing since the answer: `GET /api/events?after=CURSOR`, with
@@ -71,6 +74,7 @@ use crate::client_files::{ClientFiles, security_headers};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
 use crate::logins::{Check, DEVICE_MAX, Login, Logins, is_push_token};
 use crate::passphrase::PassphraseHash;
+use crate::working_copies::{CopyError, WorkingCopies};
 use crate::{Diagnostic, DiagnosticSink};
 
 /// The login cookie's name.
@@ -99,6 +103,10 @@ pub struct App {
     pub diag: DiagnosticSink,
     /// The built client, when the gateway serves it.
     pub client: Option<ClientFiles>,
+    /// The repositories a chat can have a working copy of, when configured.
+    pub working_copies: Option<WorkingCopies>,
+    /// One working copy is made at a time.
+    copying: tokio::sync::Mutex<()>,
     throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
@@ -135,6 +143,8 @@ impl App {
             recheck: Duration::from_secs(30),
             diag,
             client: None,
+            working_copies: None,
+            copying: tokio::sync::Mutex::new(()),
             throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
@@ -162,6 +172,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/installation", get(installation_state))
         .route("/api/accounts", get(accounts_list))
         .route("/api/manifests", get(manifests_list))
+        .route("/api/repositories", get(repositories))
+        .route("/api/working-copies", post(working_copy))
         .route(
             "/api/push/device",
             post(push_register).delete(push_unregister),
@@ -190,6 +202,7 @@ fn status_for(code: GatewayCode) -> StatusCode {
             StatusCode::UNAUTHORIZED
         }
         GatewayCode::BadRequest => StatusCode::BAD_REQUEST,
+        GatewayCode::UnknownRepository => StatusCode::NOT_FOUND,
         GatewayCode::ForbiddenOrigin => StatusCode::FORBIDDEN,
         GatewayCode::SignInThrottled => StatusCode::TOO_MANY_REQUESTS,
         GatewayCode::StoreUnavailable
@@ -197,7 +210,8 @@ fn status_for(code: GatewayCode) -> StatusCode {
         | GatewayCode::KernelCredentialRefused
         | GatewayCode::KernelWrongRole
         | GatewayCode::KernelProtocol
-        | GatewayCode::OutcomeUnknown => StatusCode::SERVICE_UNAVAILABLE,
+        | GatewayCode::OutcomeUnknown
+        | GatewayCode::WorkingCopyFailed => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 
@@ -511,6 +525,109 @@ async fn command(
             json_response(StatusCode::CONFLICT, json!({ "refused": r }))
         }
         Err(CommandError::Gateway(code)) => refusal(code),
+    }
+}
+
+async fn repositories(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let names: Vec<_> = app
+        .working_copies
+        .iter()
+        .flat_map(WorkingCopies::names)
+        .map(|name| json!({ "name": name }))
+        .collect();
+    json_response(StatusCode::OK, json!({ "repositories": names }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyRequest {
+    repository: String,
+    /// The device's identifier for this open: the same again after a lost
+    /// answer gets the same copy.
+    request: String,
+}
+
+/// A working copy for one open. The device names its path in the open's
+/// `write_roots`; nothing here touches the copy again.
+async fn working_copy(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Some(req) = json_body::<CopyRequest>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    if !crate::working_copies::valid_request(&req.request) {
+        return refusal(GatewayCode::BadRequest);
+    }
+    if app.working_copies.is_none() {
+        return refusal(GatewayCode::UnknownRepository);
+    }
+    // The copy is made in a task of its own, which finishes and cleans up
+    // after itself, and reports its failures, even when the device goes
+    // away mid-clone (the lost answer this route is built for). The device's
+    // retry with the same request then finds the finished copy.
+    let task = tokio::spawn(make_copy(app.clone(), req));
+    let made = match task.await {
+        Ok(made) => made,
+        Err(e) => {
+            app.report("working_copy", "working_copy_failed", e.to_string());
+            return refusal(GatewayCode::WorkingCopyFailed);
+        }
+    };
+    match made {
+        Ok((repository, path)) => json_response(
+            StatusCode::OK,
+            json!({ "repository": repository, "path": path }),
+        ),
+        Err(CopyError::UnknownRepository) => refusal(GatewayCode::UnknownRepository),
+        Err(CopyError::BadRequest) => refusal(GatewayCode::BadRequest),
+        Err(CopyError::Failed { .. }) => refusal(GatewayCode::WorkingCopyFailed),
+    }
+}
+
+/// Makes one working copy, one at a time, and reports what went wrong. Its
+/// answer is the repository and the copy's path as text.
+async fn make_copy(app: Arc<App>, req: CopyRequest) -> Result<(String, String), CopyError> {
+    let Some(copies) = &app.working_copies else {
+        return Err(CopyError::UnknownRepository);
+    };
+    let made = {
+        let _one = app.copying.lock().await;
+        copies.make(&req.repository, &req.request).await
+    };
+    match made {
+        Ok(copy) => {
+            if let Some(leftover) = copy.leftover {
+                app.report("working_copy_cleanup", "staging_left", leftover);
+            }
+            match copy.path.to_str() {
+                Some(path) => Ok((copy.repository, path.to_owned())),
+                None => {
+                    let detail = "the copy's path is not UTF-8".to_owned();
+                    app.report("working_copy_place", "working_copy_failed", detail.clone());
+                    Err(CopyError::Failed {
+                        stage: "working_copy_place",
+                        detail,
+                    })
+                }
+            }
+        }
+        Err(CopyError::Failed { stage, detail }) => {
+            app.report(stage, "working_copy_failed", detail.clone());
+            Err(CopyError::Failed { stage, detail })
+        }
+        Err(e) => Err(e),
     }
 }
 
