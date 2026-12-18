@@ -89,8 +89,44 @@ jobs:
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
 
+      # The Judge builds the candidate in a bubblewrap sandbox. This runs the
+      # same preparation the Judge workflow runs (bubblewrap, user namespaces,
+      # Docker stopped), so a fault in it shows here before it can block the
+      # required Judge check. It comes after every step above, none of which
+      # needs Docker.
+      - name: Install the judge's sandbox
+        run: bash .github/scripts/prepare-judge-sandbox.sh
+
+      - name: Judge containment self-test
+        run: bash judge/contain-selftest.sh
+
       - name: Judge entry point
         run: bash .github/scripts/test-judge-run.sh
+
+  # The judge entry-point test above prints, for real, the judge's output for
+  # a candidate that emits workflow commands, plus controls, and plants a
+  # host-only secret. Only the finished job's log and annotations show what
+  # the runner did with that, so they are checked here.
+  judge-log:
+    name: Judge log
+    needs: rust-linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: No candidate output became a workflow command, and no host secret reached the log
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: bash .github/scripts/check-judge-log.sh "$REPO" "$RUN_ID" "$RUN_ATTEMPT" "Rust (ubuntu-latest)"
 
   rust-macos:
     # Version 1 runs on macOS only, so macOS is the platform that matters.
@@ -135,13 +171,8 @@ jobs:
         if: steps.scope.outputs.kernel == 'true'
         run: cargo test --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --locked
 
-      # The Judge runs on macOS, where judge/run.sh hashes with `shasum` and
-      # the test uses BSD tar and sed, so its entry point is tested here too.
-      # The runner's own fmt, clippy and unit tests are platform-independent
-      # and run on Linux only.
-      - name: Judge entry point
-        if: steps.scope.outputs.kernel == 'true'
-        run: bash .github/scripts/test-judge-run.sh
+      # The Judge runs on Linux, so its entry point and containment are tested
+      # in the Linux job only.
 
   workflow-policy:
     name: Workflow policy
@@ -274,17 +305,26 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
-      - name: Scan the full history
-        run: gitleaks git --redact --verbose --exit-code 1 .
+      - name: Secret scan tests
+        run: bash .github/scripts/test-secret-scan.sh
+
+      # A pull request is scanned over its own commits, a push to main over
+      # main's whole history. Never `--all`: the checkout holds every branch,
+      # and another branch's string must not fail a pull request.
+      - name: Scan
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/secret-scan.sh "$EVENT"
 
   ci:
     name: CI
     if: always()
-    needs: [rust-linux, rust-macos, workflow-policy, public-safety, client, secret-scan]
+    needs: [rust-linux, judge-log, rust-macos, workflow-policy, public-safety, client, secret-scan]
     runs-on: ubuntu-latest
     steps:
       # A draft fails here on purpose. That keeps it from satisfying `CI`, and,
-      # because the Judge judges only green CI, from starting a macOS Judge run.
+      # because the Judge judges only green CI, from starting a Judge run.
       # Marking the pull request ready runs CI again, macOS included.
       - name: Check all jobs
         env:
