@@ -50,6 +50,10 @@ beforeEach(() => {
           kernel: { state: 'connected', owner: 'o1', generation: 3 },
         });
       }
+      if (url === '/api/sessions') {
+        // The chat list's read: no sessions yet, followed from the start.
+        return json(200, { result: { cursor: 'start', sessions: [] } });
+      }
       if (url.startsWith('/api/needs-you')) {
         reads.push(url);
         if (readsFail) return json(503, { gateway: { code: 'kernel_unreachable' } });
@@ -75,7 +79,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   FakeSource.opened = [];
-  useChat.setState({ ...EMPTY_CHATS, stream: { state: 'idle' }, actions: {}, resentSteers: {} });
+  useChat.setState({
+    ...EMPTY_CHATS,
+    listed: false,
+    stream: { state: 'idle' },
+    transcripts: {},
+    actions: {},
+    resentSteers: {},
+  });
   useSession.setState({ auth: { state: 'checking' }, kernel: null });
   useNeedsYou.setState({ view: null, failure: null });
   window.history.pushState({}, '', '/');

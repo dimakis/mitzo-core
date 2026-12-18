@@ -23,9 +23,10 @@ use mitzo_client_events::event::{Event, Mode, SessionOpen, SessionOpening, Start
 use mitzo_client_events::fake::FakeSource;
 use mitzo_client_events::{Digest, Hub, HubConfig, Principal, ReadRules, SessionId as EvSessionId};
 use mitzo_client_transport::ids::SessionId;
+use mitzo_client_transport::state::{StateRequest, StateResult};
 use mitzo_client_transport::wire::{
     Admitted, CallerName, Command, CommandParams, CommandRefusal, CommandRefusalCode,
-    CommandResult, Receipt,
+    CommandResult, ReadRefusal, Receipt,
 };
 use mitzo_client_transport::{Authenticated, CredentialKey, Server, ServerConfig, Service};
 use serde_json::{Value, json};
@@ -57,6 +58,10 @@ struct FakeService {
     /// If set, the next command waits on it before answering: a kernel that
     /// accepts and then does not answer.
     hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Every current-state read it was asked, with its caller.
+    state_reads: Mutex<Vec<(CallerName, StateRequest)>>,
+    /// The cursor its current-state answers are as of: `start` if unset.
+    state_cursor: Mutex<Option<mitzo_client_events::Cursor>>,
 }
 
 impl FakeService {
@@ -66,6 +71,26 @@ impl FakeService {
 }
 
 impl Service for FakeService {
+    /// The current-state reads, from fixed state: see [`state::answer`].
+    fn state(
+        &self,
+        caller: &CallerName,
+        request: StateRequest,
+    ) -> Result<StateResult, ReadRefusal> {
+        self.state_reads
+            .lock()
+            .unwrap()
+            .push((caller.clone(), request.clone()));
+        state::answer(
+            caller,
+            request,
+            self.state_cursor
+                .lock()
+                .unwrap()
+                .unwrap_or(mitzo_client_events::Cursor::Start),
+        )
+    }
+
     fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
         let key = match (caller, credential) {
             (CallerName::Owner, OWNER_SECRET) => CredentialKey(1),
@@ -129,8 +154,21 @@ impl Rig {
     }
 
     fn with_credential(credential: &str) -> Self {
+        Self::with_config(credential, HubConfig::default())
+    }
+
+    fn with_config(credential: &str, config: HubConfig) -> Self {
+        Self::build(credential, config, false)
+    }
+
+    /// With the deliverer of the owner's messages, over a store in memory.
+    fn with_deliverer() -> Self {
+        Self::build(OWNER_SECRET, HubConfig::default(), true)
+    }
+
+    fn build(credential: &str, config: HubConfig, deliverer: bool) -> Self {
         let source = Arc::new(FakeSource::new(1, 1_000));
-        let hub = Hub::new(source.clone(), ReadRules::default(), HubConfig::default());
+        let hub = Hub::new(source.clone(), ReadRules::default(), config);
         let service = Arc::new(FakeService::default());
         let server = Server::new(
             service.clone(),
@@ -155,6 +193,16 @@ impl Rig {
             diag.clone(),
             TIMING,
         );
+        let deliverer = deliverer.then(|| {
+            crate::deliver::spawn(
+                crate::outbox::Outbox::Memory(Arc::default()),
+                kernel.clone(),
+                crate::outbox::HoldFile::new(None),
+                diag.clone(),
+                Duration::from_millis(50),
+            )
+            .expect("no hold file")
+        });
         let pump = kernel.start_subscription().unwrap();
         let mut app = App::new(
             kernel,
@@ -164,6 +212,8 @@ impl Rig {
             diag,
         );
         app.recheck = Duration::from_millis(50);
+        app.deliverer = deliverer;
+        app.index_wait = Duration::from_millis(500);
         Self {
             server,
             service,
@@ -980,6 +1030,7 @@ async fn every_response_carries_the_security_headers() {
         ("/chat/v1.2", StatusCode::OK),
         ("/api/me", StatusCode::UNAUTHORIZED),
         ("/api/events?after=start", StatusCode::UNAUTHORIZED),
+        ("/api/sessions", StatusCode::UNAUTHORIZED),
     ] {
         let r = router(app.clone())
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
@@ -996,6 +1047,116 @@ async fn every_response_carries_the_security_headers() {
     assert_security_headers(&r, "no client");
 }
 
+// ----- Push registration -----
+
+fn push_device(method: &str, cookie: Option<&str>, body: Option<Value>) -> Request<Body> {
+    let mut r = Request::builder()
+        .method(method)
+        .uri("/api/push/device")
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(c) = cookie {
+        r = r.header(header::COOKIE, c);
+    }
+    r.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_registers_for_push_and_signing_out_ends_it() {
+    let rig = Rig::new();
+    let token = "ab".repeat(32);
+    let (s, _, b) = rig
+        .call(push_device("POST", None, Some(json!({"token": token}))))
+        .await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "not_signed_in")
+    );
+    let phone = rig.sign_in().await;
+    for bad in [
+        json!({"token": "zz"}),
+        json!({"token": token, "x": 1}),
+        json!({}),
+    ] {
+        let (s, _, b) = rig.call(push_device("POST", Some(&phone), Some(bad))).await;
+        assert_eq!(
+            (s, gateway_code(&b)),
+            (StatusCode::BAD_REQUEST, "bad_request")
+        );
+    }
+    // An uppercase token, as some devices print it, is stored lowercase.
+    let (s, _, _) = rig
+        .call(push_device(
+            "POST",
+            Some(&phone),
+            Some(json!({"token": token.to_uppercase()})),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let devices = rig.memory().push_devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].token, token);
+    let (s, _, _) = rig.call(push_device("DELETE", Some(&phone), None)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(rig.memory().push_devices().is_empty());
+    rig.call(push_device(
+        "POST",
+        Some(&phone),
+        Some(json!({"token": token})),
+    ))
+    .await;
+    let req = Request::post("/api/sign-out")
+        .header(header::COOKIE, &phone)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(rig.call(req).await.0, StatusCode::OK);
+    assert!(
+        rig.memory().push_devices().is_empty(),
+        "signing out ends push"
+    );
+    assert!(
+        rig.service.received().is_empty(),
+        "nothing reaches the kernel"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_registration_from_another_origin_is_refused() {
+    let rig = Rig::new();
+    let phone = rig.sign_in().await;
+    let mut req = push_device(
+        "POST",
+        Some(&phone),
+        Some(json!({"token": "ab".repeat(32)})),
+    );
+    req.headers_mut()
+        .insert(header::ORIGIN, "https://elsewhere.example".parse().unwrap());
+    req.headers_mut()
+        .insert(header::HOST, "gateway.example".parse().unwrap());
+    let (s, _, b) = rig.call(req).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_origin")
+    );
+    assert!(rig.memory().push_devices().is_empty());
+}
+
 // ----- The service state feed (decision D1, route (b)) -----
 
 mod feed;
+mod work;
+
+// ----- The current-state reads and one session's events -----
+
+mod state;
+
+// ----- The owner's messages and stops, through the routes -----
+
+mod outbox;
+// ----- A chat's working copy (slice 13) -----
+
+mod working_copies;
+
+// ----- Needs you -----
+
+mod needs_you;

@@ -1,0 +1,6 @@
+{"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":true},"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"thread/start","params":{"approvalPolicy":{"granular":{"mcp_elicitations":true,"request_permissions":true,"rules":true,"sandbox_approval":true,"skill_approval":true}},"sandbox":"danger-full-access"}}
+{"id":3,"method":"turn/start","params":{"input":[{"text":"[stub:tool] Run the probe.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":4,"method":"turn/start","params":{"input":[{"text":"[stub:safe] List the files.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":5,"method":"turn/start","params":{"input":[{"text":"[stub:patch] Add the file.","type":"text"}],"threadId":"@uuid:2@"}}

@@ -18,6 +18,7 @@ import {
   script,
   TURN_1,
   waitingSession,
+  wireView,
   type Wire,
 } from '../data/chat/test-fixtures';
 import type { NeedsYouItem, NeedsYouView } from '../data/gateway';
@@ -43,12 +44,17 @@ let commands: Envelope[];
 let answer: (e: Envelope) => Response;
 let list: NeedsYouView;
 let dismissed: string[];
+/** What the gateway's `/api/sessions` answers, as of `listCursor`. */
+let views: ReturnType<typeof wireView>[];
+let listCursor: string;
 
 beforeEach(() => {
   commands = [];
   dismissed = [];
   answer = admitted;
   list = viewOf([]);
+  views = [wireView('1', { name: 'List the files', name_source: 'first_input' })];
+  listCursor = 'start';
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -71,6 +77,16 @@ beforeEach(() => {
         commands.push(e);
         return answer(e);
       }
+      if (url === '/api/sessions') {
+        return json(200, { result: { cursor: listCursor, sessions: views } });
+      }
+      const one = /^\/api\/sessions\/(.+)$/.exec(url);
+      if (one) {
+        const session = views.find((v) => v.session === one[1]);
+        return session
+          ? json(200, { result: { cursor: listCursor, session } })
+          : json(404, { refused: { code: 'unknown_session' } });
+      }
       return json(404, {});
     }),
   );
@@ -88,7 +104,9 @@ afterEach(() => {
   FakeSource.opened = [];
   useChat.setState({
     ...EMPTY_CHATS,
+    listed: false,
     stream: { state: 'idle' },
+    transcripts: {},
     actions: {},
     resentSteers: {},
     askedAgain: {},
@@ -98,16 +116,38 @@ afterEach(() => {
   window.history.pushState({}, '', '/');
 });
 
-async function open(path: string, events: Wire[]) {
+/**
+ * Opens the app at `path`: it reads the sessions, then follows the events
+ * after the read. At a chat it also follows that chat's own events from the
+ * start; `events` are sent on that stream.
+ */
+async function open(path: string, events: Wire[] = []) {
   window.history.pushState({}, '', path);
   render(<App />);
-  await vi.waitFor(() => expect(FakeSource.opened).toHaveLength(1));
+  await vi.waitFor(() =>
+    expect(FakeSource.opened.map((s) => s.url)).toContain(`/api/events?after=${listCursor}`),
+  );
+  const chat = /^\/chats\/(.+)$/.exec(path);
+  if (chat) {
+    await vi.waitFor(() =>
+      expect(FakeSource.opened.map((s) => s.url)).toContain(
+        `/api/events?after=start&session=${chat[1]}`,
+      ),
+    );
+  }
   await stream(...events);
 }
 
+/**
+ * Sends events as the gateway would: on the open chat's own stream when there
+ * is one, else on the list's. Then lets the store fold them.
+ */
 async function stream(...events: Wire[]) {
+  const open = [...FakeSource.opened].reverse().filter((s) => s.readyState !== 2);
+  const target = open.find((s) => s.url.includes('&session=')) ?? open[0];
+  if (!target) throw new Error('no open stream');
   await act(async () => {
-    FakeSource.latest().send(...events);
+    target.send(...events);
     await new Promise((r) => setTimeout(r, 30));
   });
 }
@@ -203,10 +243,26 @@ describe('the approval card', () => {
       ...waitingSession(s),
       s.ev('op.denied', { op: 'g1.1', reason: 'expired' }),
       s.ev('turn.ended', { turn: TURN_1, reason: 'completed' }),
-      s.ev('turn.started', prompt('3'.repeat(32), askAgainPrompt('Bash'))),
+      s.ev('turn.started', prompt('3'.repeat(32), askAgainPrompt('Bash', 'g1.1'))),
     ]);
     expect(await screen.findByText(/Asked the agent again\./)).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
+  });
+
+  it('asking again about one expired call of a tool does not mark another call of it', async () => {
+    const s = script();
+    await open('/chats/1', [
+      ...waitingSession(s),
+      s.ev('op.proposed', proposed('g1.2', TURN_1, 'Bash', { command: 'pwd' })),
+      s.ev('op.awaiting_approval', { op: 'g1.2', approval: '2', expires_at: 1_797_000_000_000, shown: [] }),
+      s.ev('op.denied', { op: 'g1.1', reason: 'expired' }),
+      s.ev('op.denied', { op: 'g1.2', reason: 'expired' }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'completed' }),
+      s.ev('turn.started', prompt('3'.repeat(32), askAgainPrompt('Bash', 'g1.1'))),
+    ]);
+    expect(await screen.findAllByText(/Expired, not answered\./)).toHaveLength(2);
+    expect(screen.getAllByText(/Asked the agent again\./)).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Ask again' })).toHaveLength(1);
   });
 
   it('the expiry shows its day when it is not today', () => {
@@ -232,7 +288,7 @@ describe('the approval card', () => {
       method: 'turn.submit',
       session: '1',
       expect: 7,
-      prompt: askAgainPrompt('Bash'),
+      prompt: askAgainPrompt('Bash', 'g1.1'),
     });
     // Offered once.
     expect(await screen.findByText(/Asked the agent again\./)).toBeVisible();
@@ -293,13 +349,16 @@ describe('the approval card', () => {
   it('the gateway restarting with an approval pending changes nothing', async () => {
     const s = script();
     await open('/chats/1', waitingSession(s));
+    const chatStream = FakeSource.opened.find((o) => o.url.includes('&session=1'))!;
     await act(async () => {
-      FakeSource.latest().closeFromServer();
-      // The store checks the login, then opens again after its first backoff.
+      chatStream.closeFromServer();
+      // The chat's own stream opens again after its first backoff, from the
+      // last cursor it saw.
       await new Promise((r) => setTimeout(r, 1_200));
     });
-    await vi.waitFor(() => expect(FakeSource.opened).toHaveLength(2));
-    expect(FakeSource.latest().url).toBe('/api/events?after=c1.6.0');
+    await vi.waitFor(() =>
+      expect(FakeSource.opened.map((o) => o.url)).toContain('/api/events?after=c1.6.0&session=1'),
+    );
     expect(card()).not.toBeNull();
     await userEvent.click(within(card() as HTMLElement).getByRole('button', { name: 'Approve' }));
     await vi.waitFor(() => expect(commands).toHaveLength(1));

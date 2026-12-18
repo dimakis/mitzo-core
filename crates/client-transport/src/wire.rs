@@ -433,6 +433,14 @@ pub enum Command {
             skip_serializing_if = "Option::is_none"
         )]
         operation: Option<OpId>,
+        /// The policy revision the sender decided under (revision 21,
+        /// section 3.6, step 6); `stale` if not current.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        expect_policy: Option<u64>,
     },
     /// Row T9.
     #[serde(rename = "turn.steer")]
@@ -452,6 +460,13 @@ pub enum Command {
             skip_serializing_if = "Option::is_none"
         )]
         operation: Option<OpId>,
+        /// The policy revision the sender decided under, as on a submit.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        expect_policy: Option<u64>,
     },
     /// Rows T4, T4a and T8.
     #[serde(rename = "turn.cancel")]
@@ -982,7 +997,9 @@ impl ReadRefusal {
         }
     }
 
-    fn bare(code: ReadRefusalCode) -> Self {
+    /// A refusal with only its code: for `forbidden`, `unknown_session` and
+    /// `read_failed`, which carry nothing more.
+    pub fn bare(code: ReadRefusalCode) -> Self {
         Self {
             code,
             detail: None,
