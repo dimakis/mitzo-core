@@ -17,6 +17,8 @@ export interface Wire {
   at: number;
   session?: string;
   session_revision?: number;
+  /** The command the gateway made for the owner (`gw.<id>.<n>`), on input and steer events. */
+  command_id?: string;
   type: string;
   data: Record<string, unknown>;
 }
@@ -241,6 +243,8 @@ export class FakeOutbox {
   stopAnswer: (params: Json) => Json = stopAdmitted;
   /** Whether a stop's hold is in the store (`false`: the gateway's local file only). */
   recorded = true;
+  /** The gateway cannot be reached: every route's request fails as the network would. */
+  offline = false;
   private seq = 0;
 
   /** Changes a message as the gateway would, and returns its `outbox` event. */
@@ -399,6 +403,7 @@ export class FakeOutbox {
 
   /** `fetch` for the outbox routes, for `createGateway`. */
   fetch = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (this.offline) throw new TypeError('fetch failed');
     const a = this.route(String(url), init);
     if (!a) return new Response('{}', { status: 404 });
     return new Response(JSON.stringify(a.body), {
