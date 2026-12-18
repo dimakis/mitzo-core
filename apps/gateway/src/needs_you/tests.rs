@@ -93,6 +93,10 @@ impl Log {
     }
 
     fn propose(&self, s: u32, t: u32, o: u32, class: EffectClass) {
+        self.propose_as(s, t, o, "Bash", OpKind::Native, class);
+    }
+
+    fn propose_as(&self, s: u32, t: u32, o: u32, tool: &str, kind: OpKind, class: EffectClass) {
         self.session(
             s,
             vec![Event::OpProposed(OpProposed {
@@ -100,8 +104,8 @@ impl Log {
                 turn: turn(t),
                 instance: 1,
                 tool_call_id: format!("call-{o}"),
-                tool: "Bash".into(),
-                kind: OpKind::Native,
+                tool: tool.into(),
+                kind,
                 class,
                 policy_revision: 1,
                 arguments_digest: digest(4),
@@ -590,7 +594,7 @@ fn blocking_items_come_first_and_the_longest_waiting_first_within_a_group() {
         vec![
             "approval_waiting:2:g1.7",
             "approval_waiting:1:g1.8",
-            "storage_near_bound"
+            "storage_near_bound:c1.1.0"
         ]
     );
 }
@@ -643,6 +647,177 @@ fn a_fold_stored_part_way_and_continued_gives_the_same_list() {
         assert_eq!(resumed.items(), whole.items());
     }
     assert_eq!(whole.items().len(), 4);
+}
+
+fn kinds(l: &Log) -> Vec<ItemKind> {
+    l.items().iter().map(|i| i.kind).collect()
+}
+
+fn failed_result(o: u32, not_applied: bool) -> Event {
+    Event::OpFailed(OpFailed {
+        op: op(o),
+        not_applied,
+        result: ResultMeta {
+            digest: digest(5),
+            length: 1,
+            truncated: false,
+        },
+        content: None,
+    })
+}
+
+fn release(l: &Log, s: u32, o: u32) {
+    let up_to = l.src.all().last().unwrap().position;
+    l.session(
+        s,
+        vec![Event::SessionRecoveryReleased(SessionRecoveryReleased {
+            op: op(o),
+            up_to,
+        })],
+    );
+}
+
+/// Centaur CEN-EAE6983B5B01: a close does not wait for a Mitzo tool still at
+/// its provider, which can still end unknown and needs acknowledging.
+#[test]
+fn an_outcome_that_becomes_unknown_after_its_session_closed_is_listed() {
+    let l = Log::new();
+    l.open(1, 1);
+    l.propose_as(1, 1, 1, "save_note", OpKind::Kernel, EffectClass::Effectful);
+    l.dispatching(1, 1);
+    l.turn_ended(1, 1, TurnEndReason::Completed);
+    l.session(1, vec![Event::SessionClosed(Default::default())]);
+    assert!(
+        l.items().is_empty(),
+        "nothing yet: the tool is still at its provider"
+    );
+    l.session(
+        1,
+        vec![Event::OpOutcomeUnknown(OpOutcomeUnknown {
+            op: op(1),
+            reason: UnknownReason::Timeout,
+            locality: Locality::External,
+        })],
+    );
+    assert_eq!(
+        kinds(&l),
+        [ItemKind::OutcomeUnknown],
+        "and no hold for an ended session"
+    );
+    let Resolve::Command { command, .. } = &l.items()[0].resolve[0] else {
+        panic!("acknowledge");
+    };
+    assert_eq!(command["method"], "op.acknowledge");
+    l.session(1, vec![Event::OpUnknownAcknowledged(OpRef { op: op(1) })]);
+    assert!(l.items().is_empty());
+    // Nothing is left to raise: only its ID is kept, and later events of it
+    // bring nothing back.
+    let stored = serde_json::to_value(l.fold()).unwrap();
+    assert_eq!(stored["sessions"], json!({}));
+    l.session(1, vec![Event::SessionCleanedUp(Default::default())]);
+    assert!(l.items().is_empty());
+}
+
+/// Centaur CEN-DA7446BDAA4A (1): a sub-agent start is not held (the
+/// kernel's `ToolSpec::held`), so an interrupted one raises no hold.
+#[test]
+fn an_interrupted_sub_agent_start_is_not_a_hold() {
+    let l = Log::new();
+    l.open(1, 1);
+    l.propose_as(1, 1, 1, "Agent", OpKind::Native, EffectClass::Effectful);
+    l.dispatching(1, 1);
+    l.session(1, vec![Event::OpInterrupted(OpRef { op: op(1) })]);
+    l.turn_ended(1, 1, TurnEndReason::Cancelled);
+    assert!(l.items().is_empty());
+}
+
+/// Centaur CEN-DA7446BDAA4A (2): a failure the provider never applied is
+/// never at risk (R24).
+#[test]
+fn a_failure_never_applied_is_not_a_hold() {
+    let l = Log::new();
+    l.open(1, 1);
+    l.propose_as(1, 1, 1, "save_note", OpKind::Kernel, EffectClass::Effectful);
+    l.dispatching(1, 1);
+    l.session(1, vec![failed_result(1, true)]);
+    l.turn_ended(1, 1, TurnEndReason::Cancelled);
+    assert!(l.items().is_empty());
+}
+
+/// Centaur CEN-DA7446BDAA4A (3): case (b)'s at-risk position is the later
+/// of the failure and the turn's end, so a release between them covers
+/// nothing.
+#[test]
+fn a_release_between_a_failure_and_its_turns_end_does_not_cover_it() {
+    let l = Log::new();
+    l.open(1, 1);
+    l.propose(1, 1, 1, EffectClass::Effectful);
+    l.dispatching(1, 1);
+    l.session(1, vec![failed_result(1, false)]);
+    release(&l, 1, 9);
+    l.turn_ended(1, 1, TurnEndReason::Cancelled);
+    assert_eq!(kinds(&l), [ItemKind::RecoveryHold]);
+}
+
+/// Centaur CEN-DA7446BDAA4A (4): a Mitzo tool's result reconciled late is
+/// case (d): at risk from the reconciliation, past an earlier release.
+#[test]
+fn a_late_reconciliation_of_a_mitzo_tool_reopens_the_hold() {
+    let l = Log::new();
+    l.open(1, 1);
+    l.propose_as(1, 1, 1, "save_note", OpKind::Kernel, EffectClass::Effectful);
+    l.dispatching(1, 1);
+    l.session(
+        1,
+        vec![Event::OpOutcomeUnknown(OpOutcomeUnknown {
+            op: op(1),
+            reason: UnknownReason::Timeout,
+            locality: Locality::External,
+        })],
+    );
+    release(&l, 1, 9);
+    assert_eq!(kinds(&l), [ItemKind::OutcomeUnknown]);
+    l.session(
+        1,
+        vec![Event::OpReconciled(
+            mitzo_client_events::event::OpReconciled {
+                op: op(1),
+                outcome: mitzo_client_events::event::Outcome::Completed,
+                late: true,
+                not_applied: false,
+                result: ResultMeta {
+                    digest: digest(5),
+                    length: 1,
+                    truncated: false,
+                },
+                content: None,
+            },
+        )],
+    );
+    assert_eq!(kinds(&l), [ItemKind::RecoveryHold]);
+}
+
+/// Centaur CEN-7CBA8E6930F6: a rotation frees nothing (section 3.10), so the
+/// warning stands; the owner dismisses it, and each threshold is its own
+/// item.
+#[test]
+fn a_storage_warning_outlasts_a_rotation_and_each_threshold_is_its_own_item() {
+    let l = storage_near_bound();
+    let first = l.items()[0].id.clone();
+    l.installation(Event::StoreRotated(
+        mitzo_client_events::event::StoreRotated {
+            generation: 2,
+            previous_digest: digest(9),
+        },
+    ));
+    let items = l.items();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, first);
+    assert!(items[0].resolve.contains(&Resolve::Application {
+        action: "not_needed".into()
+    }));
+    l.installation(Event::StorageThreshold(StorageThreshold { percent: 95 }));
+    assert_ne!(l.items()[0].id, first, "a later threshold is a new item");
 }
 
 #[test]
