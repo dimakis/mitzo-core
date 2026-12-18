@@ -467,6 +467,9 @@ mod tests {
 
     #[test]
     fn the_known_gap_list_counts_only_with_a_code_owner() {
+        // The repository's own rules give the list an owner (#52); losing
+        // that rule would silently turn every listed known gap into a FAIL.
+        assert!(known_gaps_code_owned(CODEOWNERS));
         assert!(!known_gaps_code_owned(
             "/contract/ @o\n/schemas/ @o\n/judge/ @o\n/.github/ @o\n"
         ));
