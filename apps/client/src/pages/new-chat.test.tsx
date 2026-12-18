@@ -304,11 +304,12 @@ describe('a chat’s controls follow its harness', () => {
       MISSING_CAPABILITY.interrupt_stops_tools,
     );
 
-    // A message written during the turn goes as the next turn, never as a steer.
+    // A message written during the turn goes to the gateway's outbox, as the next turn, never as a steer from here.
     await userEvent.type(field, 'Also this');
     await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    const sent = calls.filter((c) => c.url === '/api/command').map((c) => c.body?.command);
-    expect(sent).toEqual([{ method: 'turn.submit', session: '1', expect: 3, prompt: 'Also this' }]);
+    const posted = calls.filter((c) => c.url === '/api/messages' && c.body).map((c) => c.body);
+    expect(posted).toEqual([{ id: expect.any(String), session: '1', text: 'Also this' }]);
+    expect(calls.filter((c) => c.url === '/api/command')).toEqual([]);
   });
 
   it('offers Steer on a harness that can', async () => {

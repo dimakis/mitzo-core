@@ -11,6 +11,7 @@ import { create } from 'zustand';
 import { openEventStream, type EventSourceFactory, type KernelEvent } from '../events';
 import { createGateway, type Gateway, type Refusal, type Result } from '../gateway';
 import { useSession } from '../store';
+import { steerNeedsOwner } from './describe';
 import {
   applyEvents,
   applyRead,
@@ -890,7 +891,12 @@ export function createChatStore(deps: ChatDeps = {}) {
         const s = chatOf(session);
         const i = s?.steerRows[steer];
         const row = i === undefined ? undefined : s?.items[i];
-        if (row?.kind !== 'steer' || row.text === undefined) return false;
+        // One not delivered the gateway sends as the next turn by itself;
+        // only one discarded, or whose delivery is unknown, goes again when
+        // the owner asks (docs/app.md section 4.5).
+        if (row?.kind !== 'steer' || row.text === undefined || !steerNeedsOwner(row.status)) {
+          return false;
+        }
         const id = sendAgainId(session, steer);
         const { messages, pending } = get().outbox;
         // Asked already, here or on another device: the gateway has it once.

@@ -15,7 +15,7 @@ a working copy of its own). And the Work tab (slice 3, below).
 | Path | What |
 |---|---|
 | `src/data/` | The data layer. No components. `gateway.ts` (plain requests), `events.ts` (the kernel's events by cursor), `refusals.ts` (display text), `store.ts` (sign-in state) |
-| `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's commands, `describe.ts` gives the words for states and reasons |
+| `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's messages and stops, `outbox.ts` holds the gateway's outbox and its changes, `describe.ts` gives the words for states and reasons |
 | `src/data/open/` | Opening a chat. `picker.ts` turns the kernel's admitted manifests and enrolled accounts into the picker's choices, each unusable account with its reason; `store.ts` reads them, asks the gateway for a working copy, makes the `session.open`, and says which capabilities a chat's harness lacks |
 | `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
@@ -54,8 +54,31 @@ Commands carry the owner and generation from `/api/me` and the identifiers
 from the events. A command whose answer was lost is sent again unchanged,
 with the same ID, only when the owner asks ("Send again").
 
-Not here yet: the gateway's outbox and holds (messages waiting behind a
-pending steer, Stop's hold, "Stop everything"), changing
+## The owner's messages and stops
+
+A message written goes to the gateway's outbox (`POST /api/messages`), not to
+the kernel: the gateway holds it until the session can take it, and decides
+whether it goes as a turn or a steer. `src/data/chat/outbox.ts` holds the
+wire's shapes (a message's state, a stop's hold) and folds the changes:
+outbox `events` on the list's stream, and `GET /api/messages` again at every
+stream connection, an event newer than the listing winning.
+
+- A message is posted under one device-made ID; a post that fails is posted
+  again, with the same ID, when the connection returns, so it is stored once.
+  A message waiting, kept back by a stop, or refused is shown below the
+  transcript with what became of it, and can be taken back into the composer
+  (if it was certainly never sent) or sent again.
+- A steer not delivered goes as the next turn by itself; one discarded, or
+  whose delivery is unknown, goes again as a new message only when the owner
+  asks, under an ID made from the steer (`again.<session>.<steer>`), the same
+  on every device.
+- Stop is a request to the gateway (`POST /api/stop`) that holds the session
+  and cancels the running turn (or restarts the instance for "Stop
+  everything"). The hold and its commands' answers are shown in words, with
+  "Complete the stop", "Stop again" and "Lift the hold" as they apply, and it
+  lifts when the owner next writes.
+
+Not here yet: changing
 the mode, paging a long chat backwards, and a desktop shell.
 
 ## Rules for porting a screen
