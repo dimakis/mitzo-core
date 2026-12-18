@@ -28,6 +28,12 @@
 //!   `{"socket": "/abs/feed.sock", "services": [{"name": "maintenance",
 //!   "credential_file": "/path", "sessions": ["7"]}]}`. Each credential file
 //!   must be readable by its owner only.
+//! - `work_items` (optional) is the work-item service the owner's Work tab reads
+//!   and edits through (see `work_items`):
+//!   `{"url": "http://127.0.0.1:3100/PATH", "credential_file": "/path"}`. The
+//!   service is on this machine, so `url` is plain HTTP on a loopback address;
+//!   the credential file must be readable by its owner only. Without it, the
+//!   Work tab says the service cannot be reached.
 //! - `state_dir` (optional, recommended) is an absolute directory only its
 //!   owner can open (`chmod 700`). A stop's hold that the database cannot
 //!   take is written there (`holds.json`) and stays in force across a
@@ -55,6 +61,7 @@ use serde::Deserialize;
 use crate::apns::{ApnsConfig, Environment, ProviderKey, is_topic};
 use crate::passphrase::PassphraseHash;
 use crate::service_feed::{FeedConfig, FeedService};
+use crate::work_items::WorkItems;
 use crate::working_copies::{FileWorkingCopies, WorkingCopies};
 
 /// The longest a login may last, in hours (30 days).
@@ -86,11 +93,20 @@ struct FileConfig {
     #[serde(default)]
     service_feed: Option<FileFeed>,
     #[serde(default)]
+    work_items: Option<FileWorkItems>,
+    #[serde(default)]
     state_dir: Option<PathBuf>,
     #[serde(default)]
     working_copies: Option<FileWorkingCopies>,
     #[serde(default)]
     push: Option<FilePush>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileWorkItems {
+    url: String,
+    credential_file: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -188,6 +204,8 @@ pub struct Config {
     pub client_dir: Option<PathBuf>,
     /// The service state feed, if any.
     pub service_feed: Option<FeedConfig>,
+    /// The work-item service, if any.
+    pub work_items: Option<WorkItems>,
     /// The gateway's own directory for what must not wait on the database:
     /// the file of stops' holds not yet in the store.
     pub state_dir: Option<PathBuf>,
@@ -226,6 +244,10 @@ pub fn load(path: &Path) -> Result<Config, String> {
         login_hours: f.login_hours,
         client_dir: f.client_dir,
         service_feed: f.service_feed.map(feed).transpose()?,
+        work_items: f
+            .work_items
+            .map(|w| WorkItems::new(&w.url, &read_secret(&w.credential_file)?))
+            .transpose()?,
         state_dir: f.state_dir,
         working_copies: f.working_copies.map(WorkingCopies::load).transpose()?,
         push: f.push.map(push).transpose()?,
@@ -365,6 +387,70 @@ mod tests {
         ];
         for feed in cases {
             assert!(with_feed(p, feed.clone()).is_err(), "{feed}");
+        }
+    }
+
+    fn with_work_items(dir: &Path, work: serde_json::Value) -> Result<Config, String> {
+        let cred = write(dir, "cred", "secret\n", 0o600);
+        let hash = PassphraseHash::hash("correct horse battery").unwrap();
+        let v = serde_json::json!({
+            "listen": "127.0.0.1:8443",
+            "kernel_socket": dir.join("kernel.sock"),
+            "kernel_credential_file": cred,
+            "database": "host=localhost dbname=mitzo",
+            "passphrase_hash": hash.to_string(),
+            "login_hours": 24,
+            "work_items": work,
+        });
+        load(&write(dir, "gateway.json", &v.to_string(), 0o600))
+    }
+
+    #[test]
+    fn a_work_items_block_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let cred = write(d.path(), "work-cred", "work-secret\n", 0o600);
+        let c = with_work_items(
+            d.path(),
+            serde_json::json!({"url": "http://127.0.0.1:3100/svc/", "credential_file": cred}),
+        )
+        .unwrap();
+        let shown = format!("{:?}", c.work_items.expect("a work-item service"));
+        assert!(
+            shown.contains("127.0.0.1:3100") && shown.contains("\"/svc\""),
+            "{shown}"
+        );
+        assert!(!shown.contains("work-secret"));
+        assert!(
+            config(d.path(), "127.0.0.1:8443", false, 0o600)
+                .unwrap()
+                .work_items
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_bad_work_items_block_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let ok = write(p, "work-cred", "work-secret\n", 0o600);
+        let open = write(p, "work-open", "work-secret\n", 0o644);
+        let empty = write(p, "work-empty", "\n", 0o600);
+        let cases = [
+            // Readable by others, empty, or missing.
+            serde_json::json!({"url": "http://127.0.0.1:3100", "credential_file": open}),
+            serde_json::json!({"url": "http://127.0.0.1:3100", "credential_file": empty}),
+            serde_json::json!({"url": "http://127.0.0.1:3100", "credential_file": p.join("none")}),
+            // Not loopback, not plain HTTP, not an address, or a path no request can carry.
+            serde_json::json!({"url": "http://10.0.0.2:3100", "credential_file": ok}),
+            serde_json::json!({"url": "https://127.0.0.1:3100", "credential_file": ok}),
+            serde_json::json!({"url": "http://localhost:3100", "credential_file": ok}),
+            serde_json::json!({"url": "http://127.0.0.1:3100/a<b", "credential_file": ok}),
+            // A field the block does not have, or one it needs missing.
+            serde_json::json!({"url": "http://127.0.0.1:3100", "credential_file": ok, "extra": 1}),
+            serde_json::json!({"url": "http://127.0.0.1:3100"}),
+        ];
+        for work in cases {
+            assert!(with_work_items(p, work.clone()).is_err(), "{work}");
         }
     }
 

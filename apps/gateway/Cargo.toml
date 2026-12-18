@@ -21,6 +21,9 @@ base64 = "0.22"
 bytes = "1"
 h2 = "0.4"
 http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 mitzo-client-events = { path = "../../crates/client-events" }
 mitzo-client-transport = { path = "../../crates/client-transport" }
 mitzo-crypto-provider = { path = "../../crates/crypto-provider", features = ["tls"] }
@@ -34,6 +37,5 @@ tokio-stream = { version = "0.1", default-features = false }
 webpki-roots = "1"
 
 [dev-dependencies]
-http-body-util = "0.1"
 tempfile = "3"
 tower = { version = "0.5", default-features = false, features = ["util"] }

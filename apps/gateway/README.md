@@ -71,6 +71,10 @@ See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`
 `GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
 `GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
 `cursor` is where to start the event stream to miss nothing since it.
+And `POST /api/work/{operation}`, the owner's reads and edits of work items
+passed through to the work-item service (the `work_items` module: a closed
+list of operations, the body and the service's answer unchanged, nothing
+kept).
 `GET /api/needs-you?after=CURSOR` is the Needs-you list, `{"needs_you":
 {sources, items}}`: each source with its cursor and whether it could be
 checked, and each item with its kind, group, reason, when it started waiting
@@ -105,7 +109,13 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
    stop's hold is kept while the database is down. `working_copies`
    names the repositories a chat can have a working copy of, and the
    directory copies are made in; leave it out for chats without one.
-5. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
+5. **Work items** (optional). `"work_items": {"url":
+   "http://127.0.0.1:PORT/PATH", "credential_file": "FILE"}` names the
+   work-item service on this machine and the gateway's credential at it,
+   sent as `X-Internal-Token`. Without it the Work tab says the service
+   cannot be reached. How to run it against the stub, and what the real
+   service still lacks, is in `apps/client/README.md` ("The Work tab").
+6. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
    daemon. Restarting it stops no turn; devices reconnect from their cursors.
 
 ## Reaching it from the phone
