@@ -67,6 +67,123 @@ npm run build      # dist/, for the gateway's client_dir
 
 `NOTICE` records the ported code's origin and licence.
 
+## The phone app (iOS, Capacitor)
+
+The same client, in Capacitor's native shell (`docs/app.md` section 4.10,
+decision 3; the owner chose Capacitor so phone and web come from this one
+codebase, as in today's app). `ios/` is the Xcode project; `capacitor.config.ts`
+configures it. It is installed beside today's app under its own bundle ID, so
+no notification crosses between them.
+
+| What | Where |
+|---|---|
+| The client | Loaded from the gateway (`server.url`), so the phone always runs what the gateway serves. `dist/` is only Capacitor's fallback |
+| Push registration | `src/native/push.ts`, through the native bridge: the shell registers with APNs, and the token goes to `POST /api/push/device` once for each login (when the token arrives, and on each sign-in) |
+| A tapped notification | Opens its `path`, a route on the gateway's own origin; anything else is refused (`src/native/route.ts`, tested) |
+| Withdrawal | `ios/App/App/AppDelegate.swift`: a background push `{"withdraw": key}` removes the shown notification for that key. **Best effort**: iOS may delay or drop background pushes and sends none to a force-quit app; the Needs-you list is always current |
+| The web | The web bridge has no push; nothing is asked for |
+
+### The native bridge: the wrapper is swappable
+
+The client never imports a wrapper's packages. It talks to one small
+interface, `NativeBridge` (`src/native/bridge.ts`): the platform, the app's
+version, and push (permission, registration, the token, a tapped
+notification). Planned next, each added to the interface first with a web
+fallback: secure storage, haptics, share.
+
+| Adapter | Where | Chosen when |
+|---|---|---|
+| Web | `src/native/web.ts` | No shell: everything absent or a no-op |
+| Capacitor | `src/native/capacitor.ts` | Inside the Capacitor app. **The only file that imports `@capacitor/*`** |
+
+`src/native/index.ts` picks one at startup. `src/native/bridge-imports.test.ts`
+fails the build if any other file imports a wrapper's packages (`@capacitor/*`,
+`@tauri-apps/*`). Another shell, Tauri for example, is one new adapter in
+`src/native/` and its line in `index.ts`, plus its native project.
+
+The app holds no credential: the login is the client's `HttpOnly` cookie, and
+a notification carries the item's kind and its chat's name, no content.
+Signing out ends the device's push at the gateway.
+
+**Content security policy.** The gateway's policy (`apps/gateway`,
+`client_files`) is unchanged. Capacitor's bridge is injected by the native
+shell as a WebKit user script, which the page's policy does not govern, and it
+talks to native code through WebKit's message handlers, not over the network,
+so `script-src 'self'` and `connect-src 'self'` stand. This is to be confirmed
+on the device: if the bridge were blocked, `Capacitor.isNativePlatform()`
+would be false in the app and it would never ask for notifications.
+
+CI builds the client, not the iOS project.
+
+### Installing it (the owner's steps)
+
+It needs the installation (#110, `docs/install.md`: the gateway at
+`https://<mac>.<tailnet>.ts.net:8643` with its CA trusted on the phone) and the
+gateway's push (#119, after #112: the `push` section, `/api/push/device`,
+`mitzo-gateway push-test`). The signing key is handled by you alone: no agent
+reads it.
+
+1. **App ID.** Apple developer site, Identifiers > +: an App ID for the app
+   (for example `dev.mitzo.core`; not today's app's), with **Push
+   Notifications** on.
+2. **Signing key.** Keys > +, with **Apple Push Notifications service** on;
+   download `AuthKey_<KEYID>.p8` (offered once). An APNs key you already have
+   for today's app works too: one key serves every app of the team. Note the
+   Key ID and the Team ID.
+3. **Give it to the gateway**, readable by you only:
+
+   ```
+   install -m 600 ~/Downloads/AuthKey_<KEYID>.p8 ~/.mitzo-app/secrets/apns.p8
+   ```
+
+   add to `~/.mitzo-app/gateway/gateway.json`:
+
+   ```json
+   "push": {"apns": {
+     "key_file": "/Users/<you>/.mitzo-app/secrets/apns.p8",
+     "key_id": "<KEYID>", "team_id": "<TEAMID>",
+     "topic": "dev.mitzo.core", "environment": "development"
+   }}
+   ```
+
+   and restart the gateway (`scripts/app-install/app-install.sh restart gateway`).
+4. **Build.** In `apps/client`, with Xcode installed:
+
+   ```
+   npm ci
+   npm run build
+   export MITZO_GATEWAY_URL=https://<mac>.<tailnet>.ts.net:8643
+   export MITZO_BUNDLE_ID=dev.mitzo.core      # your App ID, if not this
+   npx cap sync ios
+   npx cap open ios
+   ```
+
+   Every `npx cap` command needs `MITZO_GATEWAY_URL`: without it, or with
+   anything but an `https://` origin, the command stops and says why rather
+   than building an app that cannot reach the gateway. `MITZO_BUNDLE_ID` is
+   optional (default `dev.mitzo.core`); the Xcode project's own identifier is
+   the one that signs, so set it too. In Xcode, target **App** > Signing &
+   Capabilities: choose your team, and set the bundle identifier to your App
+   ID (it must equal `topic` above).
+   Connect the phone, choose it, and Run. A build run from Xcode uses APNs's
+   development environment, hence `"environment": "development"`.
+5. **On the phone.** Allow notifications when asked, and sign in.
+6. **Check it.**
+
+   ```
+   ~/.mitzo-app/bin/mitzo-gateway push-test --config ~/.mitzo-app/gateway/gateway.json
+   ```
+
+   prints `devices 1: accepted 1, unregistered 0, failed 0`, and the phone
+   shows **Push test**, from **Mitzo**. `devices 0`: the app has not
+   registered; open it and sign in. `failed 1`: the diagnostic names APNs's
+   reason and what to check (`BadDeviceToken`: `environment`;
+   `DeviceTokenNotForTopic`: `topic`).
+
+The Xcode changes of step 4 (team, bundle ID) stay on your machine; do not
+commit them. `npx cap sync ios` writes `ios/App/App/capacitor.config.json`
+with your gateway's URL, which is git-ignored.
+
 ## The Work tab
 
 `/work` (the tree, with search) and `/work/ITEM` (an item's page), ported

@@ -95,7 +95,9 @@ apps/                 the application on the kernel; it may depend on crates/,
   gateway/            device sign-in, commands forwarded unchanged under the
                       owner's role, the kernel's events relayed by cursor
   client/             the phone-first web client (React, Vite, TypeScript),
-                      served by the gateway; not a crate
+                      served by the gateway; not a crate. ios/ is the same
+                      client as the phone app (Capacitor), built in Xcode,
+                      not by CI
   maintenance/        a scheduled job's model step as one turn in a session
                       the owner opened: request file in, reply file out,
                       delivered by a named service, once across restarts
