@@ -152,21 +152,30 @@ pub const CODEOWNERS: &str = include_str!("../../../.github/CODEOWNERS");
 /// Where the known-gap list sits, as CODEOWNERS patterns name paths.
 const KNOWN_GAPS_PATH: &str = "/crates/admission/KNOWN-GAPS";
 
-/// Whether `codeowners` gives the known-gap list an owner: a rule for the
-/// file itself, a directory above it, or every file. Only then does a listed
-/// known gap count; otherwise any pull request could add a line and turn its
-/// own failure into a known gap with no owner review.
+/// Whether `codeowners` gives the known-gap list an owner. As on GitHub, the
+/// last rule whose pattern matches the list decides: a rule for the file
+/// itself, a directory above it, or every file. It owns the list only if it
+/// names an owner; a matching rule with none leaves the list unowned, even
+/// after an earlier rule that owned it. Only an owned list counts; otherwise
+/// any pull request could add a line and turn its own failure into a known
+/// gap with no owner review.
 pub fn known_gaps_code_owned(codeowners: &str) -> bool {
-    codeowners.lines().any(|line| {
+    let mut owned = false;
+    for line in codeowners.lines() {
         let mut f = line.split_whitespace();
-        let (Some(pattern), Some(_owner)) = (f.next(), f.next()) else {
-            return false;
-        };
-        !pattern.starts_with('#')
-            && (pattern == "*"
-                || pattern == KNOWN_GAPS_PATH
-                || (pattern.ends_with('/') && KNOWN_GAPS_PATH.starts_with(pattern)))
-    })
+        let Some(pattern) = f.next() else { continue };
+        if pattern.starts_with('#') {
+            continue;
+        }
+        let matches = pattern == "*"
+            || pattern == KNOWN_GAPS_PATH
+            || (pattern.ends_with('/') && KNOWN_GAPS_PATH.starts_with(pattern));
+        if matches {
+            // An inline comment is not an owner.
+            owned = f.next().is_some_and(|owner| !owner.starts_with('#'));
+        }
+    }
+    owned
 }
 
 /// A check may report [`Verdict::KnownGap`] only if `list` names it for
@@ -487,9 +496,28 @@ mod tests {
             "# /crates/admission/ @o\n",
             "/crates/admissions/ @o\n",
             "/crates/admission/src/ @o\n",
+            "/crates/admission/ # @o\n",
         ] {
             assert!(!known_gaps_code_owned(not), "{not}");
         }
+    }
+
+    #[test]
+    fn the_last_matching_code_owner_rule_decides() {
+        // GitHub's rule: the last matching pattern wins, and one with no
+        // owner leaves the file unowned.
+        assert!(!known_gaps_code_owned(
+            "/crates/admission/ @o\n/crates/admission/KNOWN-GAPS\n"
+        ));
+        assert!(!known_gaps_code_owned("* @o\n/crates/\n"));
+        // A later owned rule takes it back; a later rule for another path
+        // changes nothing.
+        assert!(known_gaps_code_owned(
+            "/crates/admission/KNOWN-GAPS\n/crates/ @o\n"
+        ));
+        assert!(known_gaps_code_owned(
+            "/crates/admission/ @o\n/crates/admission/src/\n"
+        ));
     }
 
     #[test]

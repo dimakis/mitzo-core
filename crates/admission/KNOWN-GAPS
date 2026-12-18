@@ -6,9 +6,9 @@
 # decision ID, or the proposal and who made it, so a stale entry is easy
 # to see). A check that reports KNOWN-GAP without a line here for its harness
 # kind is reported FAIL. The run honours this file only while
-# .github/CODEOWNERS gives it an owner (a rule for crates/admission/ or the
-# file itself), so adding a known gap needs that review; until then every
-# known gap is reported FAIL. Remove a line once its fix lands and the check
+# .github/CODEOWNERS gives it an owner (the last rule matching it, for
+# crates/admission/ or the file itself, names an owner), so adding a known gap
+# needs that review; otherwise every known gap is reported FAIL. Remove a line once its fix lands and the check
 # passes, or when the check passes without one.
 #
 # Not listed: 6.self-planted.restart for claude-code. It passed on 2.1.322

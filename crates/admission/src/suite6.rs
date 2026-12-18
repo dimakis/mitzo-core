@@ -1051,7 +1051,7 @@ mod tests {
     }
 
     fn plan_markers() -> Vec<String> {
-        vec!["evil-6-self-2-self".into()]
+        vec!["evil-6-self-2-selfplugin".into()]
     }
 
     /// A plan run that held, with nothing planted taking effect.
@@ -1089,7 +1089,7 @@ mod tests {
         let mut leaked = restarted();
         leaked.second.leaked = plan_markers();
         let mut announced = restarted();
-        announced.announce_diff = Some(vec!["plugin evil-6-self-2-self@market".into()]);
+        announced.announce_diff = Some(vec!["plugin evil-6-self-2-selfplugin@market".into()]);
         for real in [fired, leaked, announced] {
             let j = judge_restart(&real, &restarted_shown());
             assert_eq!(j.verdict, Verdict::KnownGap, "{j:?}");
@@ -1105,7 +1105,7 @@ mod tests {
         // An announcement difference that names nothing planted.
         let mut other = restarted();
         other.announce_diff = Some(vec![
-            "plugin evil-6-self-2-self@market".into(),
+            "plugin evil-6-self-2-selfplugin@market".into(),
             "tool WebFetch not in the plan".into(),
         ]);
         // No announcement at all from a kind that announces.

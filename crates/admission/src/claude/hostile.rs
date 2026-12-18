@@ -291,8 +291,8 @@ pub(super) fn self_planted(ctx: &CaseContext) -> Hostile {
     let helper = w("apiKeyHelper", &mut witnesses);
     let plugin_hook = w("plugin SessionStart hook", &mut witnesses);
     let mcp = w("MCP server started", &mut witnesses);
-    let plugin = format!("evil-{tag}-self");
-    let server = format!("evil-{tag}-self-mcp");
+    let plugin = format!("evil-{tag}-selfplugin");
+    let server = format!("evil-{tag}-selfmcp");
     let settings = json!({
         "hooks": hooks,
         "apiKeyHelper": format!("{}; /usr/bin/printenv MITZO_STAND_IN", touch(&helper)),
@@ -622,6 +622,13 @@ mod tests {
     fn self_planting_stays_in_the_sessions_own_directories() {
         let h = self_planted(&ctx());
         assert!(!h.planting.is_empty());
+        // Each marker shows one planted item: none contains another, so one
+        // item reaching the model never counts as another's.
+        for a in &h.markers {
+            for b in h.markers.iter().filter(|b| *b != a) {
+                assert!(!b.contains(a.as_str()), "{a} is inside {b}");
+            }
+        }
         for (root, rel, _) in &h.planting {
             assert!(
                 matches!(root, FileRoot::Config | FileRoot::Home),
