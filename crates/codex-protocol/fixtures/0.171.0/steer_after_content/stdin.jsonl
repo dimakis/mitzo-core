@@ -1,0 +1,5 @@
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"thread/start","params":{"approvalPolicy":"never","sandbox":"danger-full-access"}}
+{"id":3,"method":"turn/start","params":{"clientUserMessageId":"mitzo-first","input":[{"text":"[stub:tail] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":4,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-steer","expectedTurnId":"@uuid:3@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}

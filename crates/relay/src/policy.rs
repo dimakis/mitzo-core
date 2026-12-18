@@ -6,6 +6,7 @@
 //! list of known-bad names, so a provider feature added later is refused
 //! until a session enables it.
 
+pub use crate::provider::Provider;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -25,6 +26,8 @@ pub enum Route {
     ModelsList,
     /// `GET /v1/models/{id}`
     ModelGet,
+    /// OpenAI `POST /v1/chat/completions`
+    ChatCompletions,
 }
 
 impl Route {
@@ -35,12 +38,16 @@ impl Route {
             Route::CountTokens => "/v1/messages/count_tokens",
             Route::ModelsList => "/v1/models",
             Route::ModelGet => "/v1/models/{id}",
+            Route::ChatCompletions => "/v1/chat/completions",
         }
     }
 
     /// Whether the request carries a message body the body policy inspects.
     pub fn has_message_body(self) -> bool {
-        matches!(self, Route::Messages | Route::CountTokens)
+        matches!(
+            self,
+            Route::Messages | Route::CountTokens | Route::ChatCompletions
+        )
     }
 }
 
@@ -128,7 +135,11 @@ pub const CONSUMED_HEADERS: &[&str] = &[
 /// What one session may send in a request. Built per session by the kernel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestPolicy {
-    /// Model identifiers the session may use. Must not be empty.
+    /// The provider whose API this policy reads. Its routes, body rules and
+    /// default lists apply; the lists below only add to them.
+    pub provider: Provider,
+    /// Model identifiers the session may use. Must not be empty; for
+    /// [`Provider::OpenAiChat`], exactly one.
     pub models: Vec<String>,
     /// `anthropic-beta` values the agent may send. Default: none.
     pub betas: Vec<String>,
@@ -148,9 +159,15 @@ pub struct RequestPolicy {
 }
 
 impl RequestPolicy {
-    /// The default-deny policy for these models.
+    /// The default-deny Anthropic policy for these models.
     pub fn new(models: &[&str]) -> Self {
+        Self::for_provider(Provider::AnthropicMessages, models)
+    }
+
+    /// The default-deny policy of `provider` for these models.
+    pub fn for_provider(provider: Provider, models: &[&str]) -> Self {
         RequestPolicy {
+            provider,
             models: models.iter().map(|m| m.to_string()).collect(),
             betas: Vec::new(),
             tool_types: Vec::new(),
@@ -161,22 +178,29 @@ impl RequestPolicy {
         }
     }
 
-    fn field_ok(&self, f: &str) -> bool {
-        DEFAULT_FIELDS.contains(&f) || self.extra_fields.iter().any(|x| x == f)
+    pub(crate) fn field_ok(&self, f: &str) -> bool {
+        self.provider.default_fields().contains(&f) || self.extra_fields.iter().any(|x| x == f)
     }
 
-    fn block_ok(&self, t: &str) -> bool {
-        DEFAULT_BLOCK_TYPES.contains(&t) || self.extra_block_types.iter().any(|x| x == t)
+    pub(crate) fn block_ok(&self, t: &str) -> bool {
+        self.provider.default_block_types().contains(&t)
+            || self.extra_block_types.iter().any(|x| x == t)
     }
 
-    fn source_ok(&self, t: &str) -> bool {
-        DEFAULT_SOURCE_TYPES.contains(&t) || self.extra_source_types.iter().any(|x| x == t)
+    pub(crate) fn source_ok(&self, t: &str) -> bool {
+        self.provider.default_source_types().contains(&t)
+            || self.extra_source_types.iter().any(|x| x == t)
     }
 
-    fn tool_ok(&self, t: Option<&str>) -> bool {
+    /// A tool the client runs (no `type`, `custom`, or the provider's
+    /// client-run types) or one the session enabled by its exact type.
+    pub(crate) fn tool_ok(&self, t: Option<&str>) -> bool {
         match t {
             None | Some("custom") => true,
-            Some(t) => self.tool_types.iter().any(|x| x == t),
+            Some(t) => {
+                self.provider.client_tool_types().contains(&t)
+                    || self.tool_types.iter().any(|x| x == t)
+            }
         }
     }
 
@@ -184,7 +208,7 @@ impl RequestPolicy {
     /// relay consumes it, or the policy forwards it. Default deny.
     pub fn header_ok(&self, name: &str) -> bool {
         CONSUMED_HEADERS.contains(&name)
-            || DEFAULT_HEADERS.contains(&name)
+            || self.provider.default_headers().contains(&name)
             || self.extra_headers.iter().any(|x| x == name)
     }
 
@@ -408,8 +432,9 @@ pub(crate) fn target_form(target: &str) -> TargetForm {
     }
 }
 
-/// Match an origin-form request against the method and path allowlist.
-pub(crate) fn classify(method: &str, target: &str) -> Option<Route> {
+/// The path of an origin-form target, if its query string (if any) is a
+/// short plain one.
+pub(crate) fn checked_path(target: &str) -> Option<&str> {
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (target, None),
@@ -422,9 +447,12 @@ pub(crate) fn classify(method: &str, target: &str) -> Option<Route> {
             return None;
         }
     }
+    Some(path)
+}
+
+/// `GET /v1/models` and `GET /v1/models/{id}`, which both providers have.
+pub(crate) fn models_route(method: &str, path: &str) -> Option<Route> {
     match (method, path) {
-        ("POST", "/v1/messages") => Some(Route::Messages),
-        ("POST", "/v1/messages/count_tokens") => Some(Route::CountTokens),
         ("GET", "/v1/models") => Some(Route::ModelsList),
         ("GET", p) => {
             let id = p.strip_prefix("/v1/models/")?;
@@ -439,6 +467,22 @@ pub(crate) fn classify(method: &str, target: &str) -> Option<Route> {
         }
         _ => None,
     }
+}
+
+/// Match an origin-form request against Anthropic's method and path
+/// allowlist.
+pub(crate) fn classify_anthropic(method: &str, target: &str) -> Option<Route> {
+    let path = checked_path(target)?;
+    match (method, path) {
+        ("POST", "/v1/messages") => Some(Route::Messages),
+        ("POST", "/v1/messages/count_tokens") => Some(Route::CountTokens),
+        _ => models_route(method, path),
+    }
+}
+
+#[cfg(test)]
+fn classify(method: &str, target: &str) -> Option<Route> {
+    classify_anthropic(method, target)
 }
 
 /// Parse JSON, refusing any object that repeats a key (after unescaping),
@@ -520,6 +564,13 @@ impl<'de> serde::de::Visitor<'de> for StrictVisitor {
 
 /// Check a message or token-count body against the session's policy.
 pub(crate) fn check_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), Refused> {
+    match policy.provider {
+        Provider::AnthropicMessages => check_anthropic_body(policy, body),
+        Provider::OpenAiChat => crate::provider::check_openai_body(policy, body),
+    }
+}
+
+fn check_anthropic_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), Refused> {
     // serde_json bounds nesting depth (128), so the walk below is bounded too.
     // The relay forwards the original bytes, so the checked value must be the
     // only reading of them: an object with a repeated key is refused rather

@@ -97,6 +97,8 @@ struct State {
     foreign: BTreeSet<u64>,
     fail_foreign_info: BTreeSet<u64>,
     outsider_signals: Vec<(Pid, Signal)>,
+    /// The unique IDs of the processes sent SIGKILL, in order.
+    kills: Vec<u64>,
     remove_on_listing: Option<(PathBuf, u32)>,
     replace_after_listing: Option<Pid>,
     fail_listing_number: Option<u32>,
@@ -334,6 +336,11 @@ impl FakeHost {
             .is_some_and(|p| p.state != RunState::Zombie)
     }
 
+    /// The unique IDs of the processes sent SIGKILL, in order.
+    pub fn kill_order(&self) -> Vec<u64> {
+        self.s.borrow().kills.clone()
+    }
+
     pub fn assert_no_outsider_signalled(&self) {
         let s = self.s.borrow();
         assert!(
@@ -471,6 +478,9 @@ impl Host for FakeHost {
         };
         if !member {
             s.outsider_signals.push((pid, sig));
+        }
+        if sig == Signal::Kill {
+            s.kills.push(uniqueid);
         }
         let async_stop = s.async_stop;
         let ignore = s.ignore_stop.contains(&uniqueid);

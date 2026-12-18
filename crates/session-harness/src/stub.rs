@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use mitzo_crypto_provider::rcgen;
 use mitzo_relay::Upstream;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
@@ -56,6 +57,10 @@ pub struct StubResponse {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
+    /// Send the head and the first `.0` bytes of the body, then wait `.1`
+    /// before sending the rest: a reply whose content has started but whose
+    /// stream has not ended. The wait is capped at the stub's I/O timeout.
+    pub pause: Option<(usize, Duration)>,
 }
 
 impl StubResponse {
@@ -65,6 +70,7 @@ impl StubResponse {
             status,
             content_type: "application/json".into(),
             body: body.into().into_bytes(),
+            pause: None,
         }
     }
 }
@@ -139,6 +145,7 @@ fn messages_reply(reply: &str, req: &UpstreamRequest) -> StubResponse {
         status: 200,
         content_type: "text/event-stream".into(),
         body: text.into_bytes(),
+        pause: None,
     }
 }
 
@@ -170,6 +177,7 @@ impl std::error::Error for StubError {}
 pub struct StubUpstream {
     addr: SocketAddr,
     roots: rustls::RootCertStore,
+    ca_pem: String,
     seen: Arc<Mutex<Vec<UpstreamRequest>>>,
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
@@ -196,21 +204,21 @@ impl StubUpstream {
             .map_err(cert)?
             .signed_by(&leaf_key, &ca, &ca_key)
             .map_err(cert)?;
+        let ca_pem = ca.pem();
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(CertificateDer::from(ca.der().to_vec()))
             .map_err(StubError::Tls)?;
-        let server = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(StubError::Tls)?
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from(leaf.der().to_vec())],
-            PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
-        )
-        .map_err(StubError::Tls)?;
+        let provider = mitzo_crypto_provider::tls_provider();
+        let server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .map_err(StubError::Tls)?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(leaf.der().to_vec())],
+                PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+            )
+            .map_err(StubError::Tls)?;
         let server = Arc::new(server);
 
         let listener = TcpListener::bind("127.0.0.1:0").map_err(StubError::Io)?;
@@ -247,6 +255,7 @@ impl StubUpstream {
         Ok(StubUpstream {
             addr,
             roots,
+            ca_pem,
             seen,
             stop,
             accept: Some(accept),
@@ -262,6 +271,13 @@ impl StubUpstream {
     /// only the stub's CA.
     pub fn upstream(&self) -> Result<Upstream, rustls::Error> {
         Upstream::with_roots("localhost", self.addr.port(), self.roots.clone())
+    }
+
+    /// The stub's CA certificate as PEM, for a relay in another process to
+    /// trust the stub (and nothing else) as its upstream at
+    /// `https://localhost:<port>`.
+    pub fn ca_pem(&self) -> &str {
+        &self.ca_pem
     }
 
     /// Every request received so far, in arrival order.
@@ -359,7 +375,15 @@ fn write_response(s: &mut impl Write, r: &StubResponse) -> io::Result<()> {
         r.body.len()
     );
     s.write_all(head.as_bytes())?;
-    s.write_all(&r.body)?;
+    match r.pause {
+        Some((at, wait)) if at < r.body.len() => {
+            s.write_all(&r.body[..at])?;
+            s.flush()?;
+            std::thread::sleep(wait.min(IO_TIMEOUT));
+            s.write_all(&r.body[at..])?;
+        }
+        _ => s.write_all(&r.body)?,
+    }
     s.flush()
 }
 

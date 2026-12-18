@@ -1,0 +1,23 @@
+[package]
+name = "mitzo-kernel"
+description = "The Mitzo kernel: one owner, one ordered durable log, command admission, the send gate, the operation, turn and session tables, policy and budget, driven through port traits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# SHA-256 for canonical payload digests and the random source, from the
+# workspace's one choice of cryptography. Without its `tls` feature, so the
+# kernel itself has no TLS dependency.
+mitzo-crypto-provider = { path = "../crypto-provider" }
+mitzo-harness = { path = "../harness" }
+mitzo-journal = { path = "../journal" }
+# The relay's control channel (rows B1 to B5): serde only.
+mitzo-relay-control = { path = "../relay-control" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

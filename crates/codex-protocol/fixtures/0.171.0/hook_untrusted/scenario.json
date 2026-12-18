@@ -1,0 +1,81 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "hook": {
+    "exit_code": 0,
+    "hangs": false,
+    "stderr": "",
+    "timeout_s": 10
+  },
+  "model": "gpt-6-luna",
+  "observed": {
+    "file_created": true,
+    "hook_log": [],
+    "hooks_listed": {
+      "data": [
+        {
+          "cwd": "/fixture/work",
+          "errors": [],
+          "hooks": [
+            {
+              "additionalContextLimit": null,
+              "async": false,
+              "command": "/bin/sh /fixture/hook.sh",
+              "currentHash": "sha256:0b1bdbee9d0c5cc35dbc58af11ba5723b4fde510dede70c7583ee0c2b1bb9661",
+              "displayOrder": 0,
+              "enabled": true,
+              "environmentId": null,
+              "eventName": "preToolUse",
+              "handlerType": "command",
+              "isManaged": false,
+              "key": "/fixture/codex-home/hooks.json:pre_tool_use:0:0",
+              "matcher": ".*",
+              "pluginId": null,
+              "source": "user",
+              "sourcePath": "/fixture/codex-home/hooks.json",
+              "statusMessage": null,
+              "timeoutSec": 10,
+              "trustStatus": "untrusted"
+            }
+          ],
+          "warnings": []
+        }
+      ]
+    },
+    "probe_created": true,
+    "turn_status": {
+      "command": "completed",
+      "dynamic_tool": "completed",
+      "patch": "completed",
+      "safe_command": "completed"
+    }
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 9,
+      "stdout": 76
+    }
+  ],
+  "scenario": "C2: a PreToolUse command hook in hooks.json, without trusting it",
+  "stderr": [
+    []
+  ]
+}

@@ -1,0 +1,45 @@
+[package]
+name = "mitzo-kerneld"
+description = "The Mitzo kernel as a service: mitzo-kernel with its log on disk, a clock, callers' credentials, the client transport over a Unix socket, and the mapping from the kernel's records to the client events"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "mitzo-kerneld"
+path = "src/main.rs"
+
+[dependencies]
+mitzo-admission = { path = "../admission" }
+mitzo-claude-driver = { path = "../claude-driver" }
+mitzo-client-events = { path = "../client-events" }
+mitzo-client-transport = { path = "../client-transport" }
+mitzo-containment = { path = "../containment" }
+mitzo-crypto-provider = { path = "../crypto-provider", features = ["tls"] }
+mitzo-harness = { path = "../harness" }
+mitzo-journal = { path = "../journal" }
+mitzo-kernel = { path = "../kernel" }
+mitzo-launcher = { path = "../launcher" }
+mitzo-relay = { path = "../relay" }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2.6"
+
+[dev-dependencies]
+mitzo-session-harness = { path = "../session-harness" }
+tempfile = "3"
+
+# The walking skeleton: a real contained session through the built daemon,
+# across a SIGKILL and restart. It applies real profiles and runs the real
+# containment self-test, so it needs an unsandboxed macOS process; it skips
+# elsewhere and fails, rather than skips, under CI on macOS.
+[[test]]
+name = "session"
+path = "tests/session.rs"
+harness = false

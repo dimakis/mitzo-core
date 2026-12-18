@@ -5,8 +5,9 @@ use serde_json::{Map, Value};
 
 use crate::content::{ContentBlock, MessageContent};
 use crate::control::{ControlCancelRequest, ControlRequest, ControlResponse, KeepAlive};
-use crate::tagged::{from_fields, serde_via_value, tag_of, to_tagged};
-use crate::{Extra, PermissionMode, ResultSubtype};
+use crate::{CommandState, Extra, PermissionMode, ResultSubtype};
+use mitzo_protocol_support::serde_via_value;
+use mitzo_protocol_support::tagged::{from_fields, tag_of, to_tagged};
 
 /// One line of Claude Code's standard output, tagged by `type`.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +31,9 @@ pub enum OutputMessage {
     ControlCancelRequest(ControlCancelRequest),
     /// `keep_alive`.
     KeepAlive(KeepAlive),
+    /// `command_lifecycle`: what has become of an input the host wrote with
+    /// a `uuid`.
+    CommandLifecycle(CommandLifecycle),
     /// Any other `type`, kept whole.
     Unknown(Map<String, Value>),
 }
@@ -82,7 +86,7 @@ pub struct SystemInit {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub capabilities: Option<Vec<String>>,
     /// Other members.
@@ -121,7 +125,7 @@ pub struct AssistantMessage {
     pub message: AssistantBody,
     /// The `tool_use` id of the subagent call this belongs to; null for the
     /// main conversation.
-    #[serde(deserialize_with = "crate::tagged::nullable")]
+    #[serde(deserialize_with = "mitzo_protocol_support::tagged::nullable")]
     pub parent_tool_use_id: Option<String>,
     /// The session's id.
     pub session_id: String,
@@ -132,7 +136,7 @@ pub struct AssistantMessage {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub error: Option<String>,
     /// Other members.
@@ -152,7 +156,7 @@ pub struct AssistantBody {
     /// The content blocks.
     pub content: Vec<ContentBlock>,
     /// Why generation stopped; null while a response is still streaming.
-    #[serde(deserialize_with = "crate::tagged::nullable")]
+    #[serde(deserialize_with = "mitzo_protocol_support::tagged::nullable")]
     pub stop_reason: Option<String>,
     /// Other members (`type`, `usage`, `stop_sequence`, ...).
     #[serde(flatten)]
@@ -175,7 +179,7 @@ pub struct UserMessage {
     pub message: UserBody,
     /// The `tool_use` id of the subagent call this belongs to; null for the
     /// main conversation.
-    #[serde(deserialize_with = "crate::tagged::nullable")]
+    #[serde(deserialize_with = "mitzo_protocol_support::tagged::nullable")]
     pub parent_tool_use_id: Option<String>,
     /// The session's id.
     pub session_id: String,
@@ -224,18 +228,18 @@ pub struct ResultMessage {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub result: Option<String>,
     /// Error descriptions. Present on the `error_*` subtypes only.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::tagged::present"
+        deserialize_with = "mitzo_protocol_support::tagged::present"
     )]
     pub errors: Option<Vec<String>>,
     /// The last model response's stop reason, or null.
-    #[serde(deserialize_with = "crate::tagged::nullable")]
+    #[serde(deserialize_with = "mitzo_protocol_support::tagged::nullable")]
     pub stop_reason: Option<String>,
     /// Estimated cost so far, in US dollars. Not a billing statement. Kept as
     /// a JSON number so that an integer `0` stays an integer when encoded.
@@ -267,13 +271,34 @@ pub struct PermissionDenial {
     pub extra: Extra,
 }
 
+/// `command_lifecycle`: Claude Code's report on an input the host wrote
+/// with a `uuid`. An input with no `uuid` is not reported. On 2.1.322 an
+/// input is reported `queued`, then `started`, then `completed` or
+/// `cancelled`; a message written while a turn is running is `started`
+/// either inside that turn or, after that turn's result, as a turn of its
+/// own (see the fixtures' README).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CommandLifecycle {
+    /// The `uuid` the host gave the input.
+    pub command_uuid: String,
+    /// What has become of it.
+    pub state: CommandState,
+    /// The session's id.
+    pub session_id: String,
+    /// This message's id.
+    pub uuid: String,
+    /// Other members.
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
 /// `stream_event`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StreamEvent {
     /// The Messages API stream event, as received.
     pub event: Value,
     /// The `tool_use` id of the subagent call this belongs to, or null.
-    #[serde(deserialize_with = "crate::tagged::nullable")]
+    #[serde(deserialize_with = "mitzo_protocol_support::tagged::nullable")]
     pub parent_tool_use_id: Option<String>,
     /// The session's id.
     pub session_id: String,
@@ -353,6 +378,7 @@ impl OutputMessage {
             "control_response" => Self::ControlResponse(from_fields(map, &tags)?),
             "control_cancel_request" => Self::ControlCancelRequest(from_fields(map, &tags)?),
             "keep_alive" => Self::KeepAlive(from_fields(map, &tags)?),
+            "command_lifecycle" => Self::CommandLifecycle(from_fields(map, &tags)?),
             _ => Self::Unknown(map),
         })
     }
@@ -369,6 +395,7 @@ impl OutputMessage {
             Self::ControlResponse(m) => to_tagged(&[("type", "control_response")], m),
             Self::ControlCancelRequest(m) => to_tagged(&[("type", "control_cancel_request")], m),
             Self::KeepAlive(m) => to_tagged(&[("type", "keep_alive")], m),
+            Self::CommandLifecycle(m) => to_tagged(&[("type", "command_lifecycle")], m),
             Self::Unknown(m) => Value::Object(m.clone()),
         }
     }
@@ -390,6 +417,7 @@ impl OutputMessage {
             Self::ControlResponse(_) => "control_response",
             Self::ControlCancelRequest(_) => "control_cancel_request",
             Self::KeepAlive(_) => "keep_alive",
+            Self::CommandLifecycle(_) => "command_lifecycle",
             Self::Unknown(m) => tag_of(m, "type").unwrap_or_default(),
         }
     }

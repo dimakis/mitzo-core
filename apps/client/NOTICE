@@ -1,0 +1,37 @@
+Parts of this client are ported from today's Mitzo web frontend
+(https://github.com/dimakis/mitzo, frontend/, at commit
+319c4a8a6cb8697ee303dce6e45dca18bb4ea7cf): src/styles/tokens.css, the rules
+of src/styles/base.css taken from its global.css, the sign-in screen's
+layout, the shell components, and the brand images in public/. The chat
+screens (src/pages/Chats.tsx, src/pages/Chat.tsx, src/components/chat/ and
+src/styles/chat*.css) port the markup, icons and styles of its chat list,
+chat view, message bubbles, tool rows, approval card and composer, at commit
+99f3c042ad32123eaf3572c94305e6868c419afa. The Work screens
+(src/pages/Work.tsx, src/pages/WorkItem.tsx and the first part of
+src/styles/work.css) are ported from its outcomes tree, item workspace and
+their stylesheet at commit 1556bea15fbd3524f68eebcf7c10d72de9807ebb, and
+the work-item shapes in src/data/work/ follow its server's work-item service
+at that commit. That software is distributed under the MIT License, whose
+notice follows.
+
+MIT License
+
+Copyright (c) 2026 Job Nijenhuis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
