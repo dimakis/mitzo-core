@@ -1713,8 +1713,14 @@ is a count: how many of its rows are merged, and how many smoke-tested.
 #### 8.4.1 How to read it
 
 The statuses are as of 2026-12-15, read from this repository's `main` at
-`e71bb03` and its open pull requests. Each row is one function of today's
-app, with four columns besides its design:
+`e71bb03` and its open pull requests. **Merges after that snapshot are not
+yet reflected**, so the table can understate progress. Among them: the
+gateway's APNs push and device routes (rows 47 and 50), the memory
+maintenance shadow-run runbook and script (8.4.3's background workload),
+the chat screens, and real contained sessions through the daemon. The
+seat refreshes the table, the count of 8.4.2 and 8.4.3 against a later
+commit as one change, and names that commit here. Each row is one
+function of today's app, with four columns besides its design:
 
 - **Use**: how often the owner uses the function today. **1** is several
   times a day, **2** is most weeks, **3** is rarely, or once. **Every value
@@ -1750,8 +1756,9 @@ app, with four columns besides its design:
   section 9, of the build brief's steps I1 to I5, or of another document.
   "None" means nobody carries it yet.
 
-The seat updates a row when the pull request that moves it merges, and the
-count of section 8.4.2 with it.
+Once this table is on `main`, the seat updates a row when the pull request
+that moves it merges, and the count of section 8.4.2 with it. The first such
+update brings the snapshot above forward to a named commit.
 
 #### 8.4.2 The count
 
