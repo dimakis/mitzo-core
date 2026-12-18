@@ -6,11 +6,13 @@ amendment of 2026-12-17. Pinned to the private source at commit
 
 The kernel design note is written and reviewed in the owner's private
 workspace. The owner accepted revision 21 on 2026-12-14 (section 14.18),
-and decided per-tool approval expiry on 2026-12-17 (section 14.22); it is
-the contract the builders code to, in place of revision 20 (accepted on
-2026-12-11, decision V19). This file is a reviewed copy of that revision for this public repository, made under the
-owner's decision D10 (section 13.1), so that documents here can link to the
-contract instead of citing a private note by section number.
+and decided per-tool approval expiry on 2026-12-17 (section 14.22).
+Revision 21, with that amendment, is the contract the builders code to;
+it replaces revision 20, accepted on 2026-12-11 (decision V19). This file
+is a reviewed copy of revision 21 with its 2026-12-17 amendment, for this
+public repository, made under the owner's decision D10 (section 13.1), so
+that documents here can link to the contract instead of citing a private
+note by section number.
 
 **The rules are the source's.** Every state, transition, rule, table,
 interface, admission requirement, decision and open question below is the
@@ -39,6 +41,18 @@ when a later revision of the note is accepted and a new copy is reviewed.
   "revision 4", refer to an earlier and fuller design that this note
   narrows. It is not public. Where the two disagree about version 1, this
   note governs.
+- **Section 14.2's Adopted rules are carried, not folded.** Section 14.9
+  of the source asks the copy to fold each Adopted row of section 14.2
+  that names no text change into the section or row its "Where" column
+  names. Sixteen such rows (R10, R12 to R18, R21, R30 to R34, R44 and
+  R45) are rules that exist only in that table. This copy carries them
+  as written, in section 14.2, rather than rewriting normative table
+  rows. Each is the rule for the section or row it names, and section
+  14.2 is normative for them. Where section 14's head says the copy
+  folds them, read section 14.2.
+- **One cross-reference corrected.** In section 3.12, `history_rotated`'s
+  resume position is "the cursor bullet above"; the source says "below",
+  but the cursor bullet comes earlier in the same list. No rule changes.
 - **Experiments 1 to 5** are cited by number. Their reports are not public.
 - **Evidence labels** in square brackets are kept as written: `[run]` seen
   in a run, `[src]` read in source, `[doc]` read in documentation, `[NV]`
@@ -49,7 +63,9 @@ not verified.
 
 **How to read this note.** The parts that say what version 1 must do are
 sections 1 to 3, the statements at the head of section 4, sections 4.1, 4.2,
-the head of 4.3, 4.4.1, 4.6 and 4.7, and sections 5 and 7. Section 3.13
+the head of 4.3, 4.4.1, 4.6 and 4.7, sections 5 and 7, and the sixteen
+Adopted rows in section 14.2 (see "What was changed for publication").
+Section 3.13
 gives an identifier to every rule that has no row number. Section 8 records
 the decisions, section 9 what has not been verified, section 13 the
 owner's decisions on revision 20's eleven questions, and section 14 his
@@ -2263,7 +2279,7 @@ would wire its own wake path, as in Mitzo now.
   read its log. Revision 21 adds `history_rotated {first_cursor}`: the
   cursor is before the old generation's last record, and `first_cursor`
   is that record's position, just before `store.rotated`, from which a
-  read resumes (the cursor bullet below; E3, decided by the owner; section 14.1). In version 1 the
+  read resumes (the cursor bullet above; E3, decided by the owner; section 14.1). In version 1 the
   event interface serves the current generation only; a rotated
   generation is kept read-only on disk and no client reads it.
 - **A subscription ends** with a reason and the cursor to resume after:
@@ -4759,7 +4775,8 @@ rule), Changed (the builder follows a different rule), Answered (no
 interim existed), Deferred (not in this revision, with the reason), For
 the owner (section 14.1). Where an Adopted row names no text change, this
 table is the rule, and the public copy folds it into the section named
-in its "Where" column.
+in its "Where" column. *This copy carries those rows in section 14.2
+instead, as its header says.*
 
 *Omitted from the public copy: the list of inputs; section 14.2 except
 its Adopted rows that name no text change; sections 14.2a to 14.7, 14.9
