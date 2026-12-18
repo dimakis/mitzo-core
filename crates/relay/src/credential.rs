@@ -16,6 +16,9 @@ pub const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 const OAUTH_PREFIX: &str = "sk-ant-oat";
 const API_KEY_PREFIX: &str = "sk-ant-api";
 const ANTHROPIC_PREFIX: &str = "sk-ant-";
+/// GitHub's token prefixes: installation, personal, OAuth, user-to-server,
+/// refresh and fine-grained personal tokens.
+const GITHUB_PREFIXES: &[&str] = &["ghs_", "ghp_", "gho_", "ghu_", "ghr_", "github_pat_"];
 
 /// The kind of account a credential belongs to. Always declared at
 /// enrolment, never inferred from the value. The kind alone fixes how the
@@ -30,17 +33,30 @@ pub enum CredentialKind {
     AnthropicOauth,
     /// An OpenAI API key, sent as `authorization: Bearer <key>`.
     OpenAiApiKey,
+    /// A GitHub App installation token, minted by the kernel for one
+    /// session from the App the owner enrolled (the App's key never reaches
+    /// the relay). Accepted only by the network profiles. Its presentation
+    /// depends on the route and nothing else: on git's smart HTTP,
+    /// `authorization: Basic` with user `x-access-token`. Never sent on a
+    /// redirect. An expiry must be declared.
+    GithubAppToken,
 }
 
 impl CredentialKind {
-    pub const ALL: [CredentialKind; 3] = [
+    pub const ALL: [CredentialKind; 4] = [
         CredentialKind::AnthropicApiKey,
         CredentialKind::AnthropicOauth,
         CredentialKind::OpenAiApiKey,
+        CredentialKind::GithubAppToken,
     ];
 
-    /// Parse the enrolment spelling: `anthropic-api-key`, `anthropic-oauth`
-    /// or `openai-api-key`. Nothing else.
+    /// Whether a credential of this kind must declare an expiry.
+    pub fn expiry_required(self) -> bool {
+        self == CredentialKind::GithubAppToken
+    }
+
+    /// Parse the enrolment spelling: `anthropic-api-key`, `anthropic-oauth`,
+    /// `openai-api-key` or `github-app-token`. Nothing else.
     pub fn parse(s: &str) -> Result<Self, EnrolError> {
         Self::ALL
             .into_iter()
@@ -53,6 +69,7 @@ impl CredentialKind {
             Self::AnthropicApiKey => "anthropic-api-key",
             Self::AnthropicOauth => "anthropic-oauth",
             Self::OpenAiApiKey => "openai-api-key",
+            Self::GithubAppToken => "github-app-token",
         }
     }
 }
@@ -66,6 +83,7 @@ pub enum EnrolError {
     TooShort,
     TooLong,
     KindMismatch,
+    ExpiryRequired,
     Expired,
     Read,
 }
@@ -80,6 +98,7 @@ impl EnrolError {
             Self::TooShort => "credential_too_short",
             Self::TooLong => "credential_too_long",
             Self::KindMismatch => "credential_kind_mismatch",
+            Self::ExpiryRequired => "credential_expiry_required",
             Self::Expired => "credential_expired",
             Self::Read => "credential_read_failed",
         }
@@ -97,6 +116,7 @@ impl fmt::Display for EnrolError {
             Self::TooShort => "credential is too short",
             Self::TooLong => "credential is too long",
             Self::KindMismatch => "credential's provider prefix contradicts its declared kind",
+            Self::ExpiryRequired => "credential kind requires a declared expiry",
             Self::Expired => "credential has expired or expires within the safety margin",
             Self::Read => "credential could not be read from its pipe",
         };
@@ -177,17 +197,29 @@ impl Credential {
         // `sk-svcacct-`, `sk-admin-`, …) is never sent to Anthropic.
         let other_providers_key =
             buf.starts_with(b"sk-") && !buf.starts_with(ANTHROPIC_PREFIX.as_bytes());
+        // A GitHub token is never sent to a model provider.
+        let github_token = GITHUB_PREFIXES
+            .iter()
+            .any(|p| buf.starts_with(p.as_bytes()));
         let contradicts = match kind {
             CredentialKind::AnthropicOauth => {
-                buf.starts_with(API_KEY_PREFIX.as_bytes()) || other_providers_key
+                buf.starts_with(API_KEY_PREFIX.as_bytes()) || other_providers_key || github_token
             }
             CredentialKind::AnthropicApiKey => {
-                buf.starts_with(OAUTH_PREFIX.as_bytes()) || other_providers_key
+                buf.starts_with(OAUTH_PREFIX.as_bytes()) || other_providers_key || github_token
             }
-            CredentialKind::OpenAiApiKey => buf.starts_with(ANTHROPIC_PREFIX.as_bytes()),
+            CredentialKind::OpenAiApiKey => {
+                buf.starts_with(ANTHROPIC_PREFIX.as_bytes()) || github_token
+            }
+            // A model provider's key is never sent to GitHub. No length is
+            // assumed: installation tokens are moving to a longer format.
+            CredentialKind::GithubAppToken => buf.starts_with(b"sk-"),
         };
         if contradicts {
             return Err(EnrolError::KindMismatch);
+        }
+        if kind.expiry_required() && expires_at.is_none() {
+            return Err(EnrolError::ExpiryRequired);
         }
         let cred = Credential {
             kind,
@@ -285,6 +317,57 @@ mod tests {
         for k in anthropic {
             assert!(enrol(k, b"relay-test-unprefixed-value-zz", None).is_ok());
         }
+    }
+
+    #[test]
+    fn github_tokens_and_model_keys_never_cross() {
+        let model_kinds = [
+            CredentialKind::AnthropicApiKey,
+            CredentialKind::AnthropicOauth,
+            CredentialKind::OpenAiApiKey,
+        ];
+        for v in [
+            "ghs_relaytestinstallationtokenAAAA",
+            "ghp_relaytestpersonaltokenAAAAAAAA",
+            "github_pat_relaytestfinegrainedAAAA",
+        ] {
+            for k in model_kinds {
+                assert_eq!(
+                    enrol(k, v.as_bytes(), None).err(),
+                    Some(EnrolError::KindMismatch),
+                    "{v} as {k:?}"
+                );
+            }
+        }
+        let exp = Some(now() + Duration::from_secs(3600));
+        for v in [
+            "sk-ant-api03-relay-test-value",
+            "sk-proj-relay-test-value-zz",
+        ] {
+            assert_eq!(
+                enrol(CredentialKind::GithubAppToken, v.as_bytes(), exp).err(),
+                Some(EnrolError::KindMismatch),
+                "{v}"
+            );
+        }
+        assert!(
+            enrol(
+                CredentialKind::GithubAppToken,
+                b"ghs_relaytestinstallationtokenAAAA",
+                exp
+            )
+            .is_ok()
+        );
+        // An installation token must declare its expiry.
+        assert_eq!(
+            enrol(
+                CredentialKind::GithubAppToken,
+                b"ghs_relaytestinstallationtokenAAAA",
+                None
+            )
+            .err(),
+            Some(EnrolError::ExpiryRequired)
+        );
     }
 
     #[test]

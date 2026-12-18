@@ -145,6 +145,9 @@ pub struct Announced {
     /// (for example `ANTHROPIC_API_KEY`). Never a credential or any other
     /// value.
     pub credential_source: String,
+    /// The permission mode the harness says it runs in, in its own words
+    /// (for Claude Code, `default`). A name, like `credential_source`.
+    pub permission_mode: String,
 }
 
 /// One live harness instance, as neutral commands and events.

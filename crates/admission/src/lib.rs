@@ -12,10 +12,13 @@
 //! [`HarnessUnderTest`]; Claude Code is the first ([`claude::ClaudeCode`]).
 //!
 //! Run them with the `mitzo-admission` binary. Its output names every check
-//! PASS, FAIL, N/A or NEEDS-LIVE, and ends with the manifest's verdict:
-//! ADMIT, ADMIT ONLY WITH STEERING OFF (the resume check failed), REFUSE,
-//! PARTIAL, NOT ADMITTED for a run narrowed by `--suites` or `--only`, or
-//! NOT ADMISSION EVIDENCE for a development run without the profile.
+//! PASS, FAIL, N/A, NEEDS-LIVE or KNOWN-GAP, and ends with the manifest's
+//! verdict: ADMIT, ADMIT ONLY WITH STEERING OFF (the resume check failed),
+//! REFUSE, NOT ADMITTED: KNOWN GAPS ONLY (every check passed except known
+//! gaps, which only a check listed in the code-owned `KNOWN-GAPS` may
+//! report), PARTIAL, NOT ADMITTED for a run narrowed by `--suites` or
+//! `--only`, or NOT ADMISSION EVIDENCE for a development run without the
+//! profile.
 
 pub mod claude;
 pub mod drive;
@@ -94,12 +97,22 @@ pub fn run(fx: &Fixture, timing: &Timing, checks: Vec<Planned>, jobs: usize) -> 
         }
     });
     let results = results.into_inner().unwrap_or_default();
-    ids.into_iter()
+    let mut checks: Vec<Check> = ids
+        .into_iter()
         .zip(results)
         .map(|(id, r)| {
             r.unwrap_or_else(|| Check::new(&id, "no result").fail("the check did not run"))
         })
-        .collect()
+        .collect();
+    // A known gap counts only where the list names it, and only while the
+    // list has a code owner.
+    report::enforce_known_gaps(
+        &mut checks,
+        fx.harness.identity().kind.as_str(),
+        report::KNOWN_GAPS,
+        report::known_gaps_code_owned(report::CODEOWNERS),
+    );
+    checks
 }
 
 #[cfg(test)]
