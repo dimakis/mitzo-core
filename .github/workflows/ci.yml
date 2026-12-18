@@ -305,8 +305,17 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
-      - name: Scan the full history
-        run: gitleaks git --redact --verbose --exit-code 1 .
+      - name: Secret scan tests
+        run: bash .github/scripts/test-secret-scan.sh
+
+      # A pull request is scanned over its own commits, a push to main over
+      # main's whole history. Never `--all`: the checkout holds every branch,
+      # and another branch's string must not fail a pull request.
+      - name: Scan
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/secret-scan.sh "$EVENT"
 
   ci:
     name: CI

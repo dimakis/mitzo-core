@@ -1,0 +1,62 @@
+// One chat, the phone shell. Everything it shows comes from the chat
+// controller (data/chat/store.ts); a desktop shell would sit over the same
+// controller (FE-01, FE-20).
+
+import { useMemo } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ApprovalCard } from '../components/chat/ApprovalCard';
+import { Composer } from '../components/chat/Composer';
+import { Icon } from '../components/chat/Icon';
+import { Transcript } from '../components/chat/Transcript';
+import { chatStateText } from '../data/chat/describe';
+import { chatName, pendingApprovals, type Mode } from '../data/chat/model';
+import { useChat } from '../data/chat/store';
+import '../styles/chat-shared.css';
+import '../styles/chat.css';
+
+const MODE_NAMES: Record<Mode, string> = { ask: 'Ask', agent: 'Agent', auto: 'Auto' };
+
+export function Chat() {
+  const { session = '' } = useParams();
+  const chat = useChat((s) => s.sessions[session]);
+  const streamState = useChat((s) => s.stream.state);
+  const approvals = useMemo(() => (chat ? pendingApprovals(chat) : []), [chat]);
+
+  return (
+    <div className="chat-page workspace-chat">
+      <div className="chat-mobile-topbar">
+        <div className="workspace-controls-heading">
+          <Link className="chat-top-action header-action" aria-label="Back to chats" to="/">
+            <Icon name="back" />
+          </Link>
+          <div className="workspace-controls-context">
+            <h1 className="sr-only">Conversation</h1>
+            <strong className="workspace-controls-profile">
+              {chat ? chatName(chat) : `Chat ${session}`}
+            </strong>
+            {chat && (
+              <span>
+                {chatStateText(chat)} · {MODE_NAMES[chat.view.mode]}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+      {chat ? (
+        <>
+          <Transcript session={session} items={chat.items} />
+          {approvals[0] && (
+            <ApprovalCard session={session} op={approvals[0]} count={approvals.length} />
+          )}
+          <Composer session={session} />
+        </>
+      ) : (
+        <p className="chat-empty" role="status">
+          {streamState === 'live' || streamState === 'idle'
+            ? 'Loading this chat…'
+            : 'This chat is not in the events read so far.'}
+        </p>
+      )}
+    </div>
+  );
+}

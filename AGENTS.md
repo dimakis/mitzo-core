@@ -5,10 +5,13 @@ the layout and the protected-path rule.
 
 ## Rules
 
-- **Protected paths.** Do not change `contract/`, `schemas/`, `judge/` or
-  `.github/` as a side effect of kernel work. Such a change goes in its own pull
-  request, says why in the description, and waits for the owner's approval. Never
-  weaken a scenario, checker, schema or gate to make a kernel change pass.
+- **Protected paths.** Do not change `contract/`, `schemas/`, `judge/`,
+  `.github/` or the admission suites (`crates/admission/`, the suite rows in
+  `crates/containment/tests/` and the files they rely on; the full list is in
+  `.github/CODEOWNERS`) as a side effect of kernel work. Such a change goes in
+  its own pull request, says why in the description, and waits for the owner's
+  approval. Never weaken a scenario, checker, schema, suite or gate to make a
+  kernel change pass.
 - **The judge is not yours to pick.** The Judge check uses the revision named by
   `judge/JUDGING_REVISION` on the default branch. Do not try to change which
   judge your pull request runs against.
