@@ -60,19 +60,15 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-/**
- * The refusal an error body carries, if it is one of the gateway's shapes. The
- * kernel's own refusal (`refused`) is a command's on `/api/command` and a
- * read's on the current-state routes.
- */
-function refusalOf(body: unknown, kernel: 'command' | 'read'): Refusal | null {
+/** The refusal an error body carries, if it is one of the gateway's shapes. */
+function refusalOf(body: unknown): Refusal | null {
   if (!isObject(body)) return null;
   const g = body.gateway;
   if (isObject(g) && typeof g.code === 'string') return { source: 'gateway', code: g.code };
   const r = body.refused;
   if (isObject(r) && typeof r.code === 'string') {
     return {
-      source: kernel,
+      source: 'command',
       code: r.code,
       ...(typeof r.detail === 'string' ? { detail: r.detail } : {}),
     };
@@ -98,35 +94,43 @@ export interface Gateway {
   session(id: string): Promise<Result<StateRead<unknown>>>;
 }
 
+/**
+ * One request to the gateway: its body on success, otherwise the refusal it
+ * carries. A kernel refusal (`{"refused": …}`) is a command's unless `read`
+ * says the route is one of the kernel's reads.
+ */
+export async function callGateway(
+  path: string,
+  init: RequestInit,
+  { fetchImpl = (...a) => fetch(...a), base = '', read = false }: { fetchImpl?: Fetch; base?: string; read?: boolean } = {},
+): Promise<Result<unknown>> {
+  let res: Response;
+  try {
+    res = await fetchImpl(base + path, { credentials: 'same-origin', ...init });
+  } catch {
+    return { ok: false, refusal: { source: 'network', code: 'unreachable' } };
+  }
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (res.ok) return { ok: true, value: body };
+  const refusal = refusalOf(body) ?? { source: 'network', code: 'unexpected_answer' };
+  return {
+    ok: false,
+    refusal: read && refusal.source === 'command' ? { ...refusal, source: 'read' } : refusal,
+  };
+}
+
 /** The gateway on this page's origin. `base` is for tests. */
 export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = ''): Gateway {
-  async function call(
-    path: string,
-    init: RequestInit,
-    kernel: 'command' | 'read' = 'command',
-  ): Promise<Result<unknown>> {
-    let res: Response;
-    try {
-      res = await fetchImpl(base + path, { credentials: 'same-origin', ...init });
-    } catch {
-      return { ok: false, refusal: { source: 'network', code: 'unreachable' } };
-    }
-    let body: unknown = null;
-    try {
-      body = await res.json();
-    } catch {
-      body = null;
-    }
-    if (res.ok) return { ok: true, value: body };
-    return {
-      ok: false,
-      refusal: refusalOf(body, kernel) ?? { source: 'network', code: 'unexpected_answer' },
-    };
-  }
+  const call = (path: string, init: RequestInit) => callGateway(path, init, { fetchImpl, base });
 
   /** A current-state read: `{"result": {cursor, <member>}}`. */
   async function stateRead(path: string, member: string): Promise<Result<StateRead<unknown>>> {
-    const r = await call(path, { method: 'GET' }, 'read');
+    const r = await callGateway(path, { method: 'GET' }, { fetchImpl, base, read: true });
     if (!r.ok) return r;
     const result = isObject(r.value) ? r.value.result : undefined;
     if (!isObject(result) || typeof result.cursor !== 'string' || !(member in result)) {
