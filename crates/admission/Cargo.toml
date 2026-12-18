@@ -18,10 +18,10 @@ path = "src/bin/mitzo-admission.rs"
 libc = "0.2"
 mitzo-claude-adapter = { path = "../claude-adapter" }
 mitzo-claude-protocol = { path = "../claude-protocol" }
+mitzo-crypto-provider = { path = "../crypto-provider" }
 mitzo-harness = { path = "../harness" }
 mitzo-relay = { path = "../relay" }
 mitzo-session-harness = { path = "../session-harness" }
-ring = "0.17"
 serde_json = "1"
 
 [dev-dependencies]

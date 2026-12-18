@@ -94,6 +94,55 @@ export const GATEWAY_REFUSALS: Table = {
     'The connection dropped before the answer: it may or may not have happened.',
     'Send it again; it will not happen twice.',
   ),
+  id_reused: t(
+    'This ID was already used for a different message or stop.',
+    'Reload Mitzo and write it again.',
+  ),
+  unknown_message: t('The gateway has no such message.', 'Reload Mitzo.'),
+  not_waiting: t(
+    'That message has already been sent, so it cannot be taken back or sent again.',
+    'Write a new message if you need to.',
+  ),
+  unknown_repository: t(
+    'That repository is not one the gateway is set up to copy. Nothing was opened.',
+    'Choose another, or add it to the gateway’s configuration on the Mac.',
+  ),
+  working_copy_failed: t(
+    'The gateway could not make a working copy. Nothing was opened.',
+    'Try again; the gateway’s log on the Mac says why.',
+  ),
+  work_items_unavailable: t(
+    'The gateway cannot reach the work-item service.',
+    'Check the service on the Mac, then try again.',
+  ),
+};
+
+/** The work-item service's refusals, as `work/service.ts` names them. */
+export const WORK_REFUSALS: Table = {
+  invalid: t('The work-item service did not take that input.', 'Check what you entered.'),
+  not_found: t('That work item does not exist.', 'Go back to the tree.'),
+  artifact_not_found: t(
+    'This revision of the document is no longer there; the item is unchanged.',
+    'Open the document again from the list.',
+  ),
+  changed: t(
+    'The item changed since you opened it. Nothing was written.',
+    'Look at what changed, then apply your change again.',
+  ),
+  unfinished_children: t(
+    'Its child work is not all completed, so it cannot be completed.',
+    'Complete the children first.',
+  ),
+  request_reused: t(
+    'This request was already sent with different content.',
+    'Start the change again from the screen.',
+  ),
+  credential_refused: t(
+    'The work-item service refused the gateway.',
+    'Check the gateway’s work-item credential.',
+  ),
+  unavailable: t('The work-item service cannot use its store.', 'Try again in a moment.'),
+  refused: t('The work-item service refused this.', 'Read its reason, then try again.'),
 };
 
 const NETWORK: Table = {
@@ -110,7 +159,9 @@ export function describeRefusal(r: Refusal): RefusalText {
         ? READ_REFUSALS
         : r.source === 'gateway'
           ? GATEWAY_REFUSALS
-          : NETWORK;
+          : r.source === 'work'
+            ? WORK_REFUSALS
+            : NETWORK;
   return (
     (Object.hasOwn(table, r.code) ? table[r.code] : undefined) ??
     t(`Refused, with a reason this version of Mitzo does not know (${r.code}).`, 'Update Mitzo.')
