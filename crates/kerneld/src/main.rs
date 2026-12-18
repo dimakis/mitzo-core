@@ -8,8 +8,10 @@
 //! mitzo-kerneld store rotate --data-dir DIR
 //! ```
 //!
-//! `serve` reads `DIR/kerneld.json` (`{"owner": "...", "capacity": BYTES}`),
-//! starts the kernel on `DIR/journal`, and listens on `DIR/kernel.sock`.
+//! `serve` reads `DIR/kerneld.json` (`{"owner": "...", "capacity": BYTES}`,
+//! and optionally `"services": ["name", ...]`, the configured service names
+//! the owner may grant in a session), starts the kernel on `DIR/journal`, and
+//! listens on `DIR/kernel.sock`.
 //! launchd restarts it; a restart is a kernel restart (section 3.3).
 //!
 //! `credential` is the owner's local command for callers' credentials
@@ -37,11 +39,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mitzo_client_events::HubConfig;
+use mitzo_client_events::{HubConfig, Name};
 use mitzo_client_transport::ServerConfig;
 use mitzo_journal::FailStop;
 use mitzo_kernel::Config;
-use mitzo_kernel::ids::{OwnerId, ToolName};
+use mitzo_kernel::ids::{OwnerId, ProviderName, SessionId, ToolName};
 use mitzo_kernel::ports::Secret;
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::admin::{Rotated, rotate};
@@ -78,6 +80,13 @@ struct FileConfig {
     /// Section 4.3: the installation's time zone, minutes east of UTC.
     #[serde(default)]
     utc_offset_minutes: i32,
+    /// Section 3.5 (revision 21): the configured service names. A name here
+    /// may be granted `deliver` and `restart` in a session by the owner's
+    /// `serves` on `session.open` or by `session.serve`; a name not here is
+    /// refused `invalid`. Configuration names no sessions: the grants are
+    /// the owner's, recorded in the log.
+    #[serde(default)]
+    services: Vec<String>,
     /// Section 3.8, row 9: how long an approval lasts, in milliseconds,
     /// unless its tool has a value below. The kernel caps it, for each
     /// session, at the hold its manifest's admission showed to work
@@ -105,7 +114,28 @@ fn default_approval_expiry_ms() -> u64 {
     3_600_000
 }
 
-fn kernel_config(f: &FileConfig, accounts: BTreeSet<String>) -> Config {
+/// The configured service names, each checked as the client wire names it
+/// (`service:<name>`). Each maps to no sessions: revision 21's configuration
+/// grants nothing itself (section 3.5).
+fn service_names(names: &[String]) -> Result<BTreeMap<ProviderName, BTreeSet<SessionId>>, String> {
+    let mut out = BTreeMap::new();
+    for n in names {
+        Name::new(n).map_err(|e| format!("kerneld.json services: {n:?}: {e}"))?;
+        if out
+            .insert(ProviderName::new(n.clone()), BTreeSet::new())
+            .is_some()
+        {
+            return Err(format!("kerneld.json services: {n:?} is named twice"));
+        }
+    }
+    Ok(out)
+}
+
+fn kernel_config(
+    f: &FileConfig,
+    accounts: BTreeSet<String>,
+    services: BTreeMap<ProviderName, BTreeSet<SessionId>>,
+) -> Config {
     Config {
         owner: OwnerId::new(f.owner.clone()),
         capacity: f.capacity,
@@ -114,7 +144,7 @@ fn kernel_config(f: &FileConfig, accounts: BTreeSet<String>) -> Config {
         manifests: Default::default(),
         // R6: the start refreshes the kernel's view of every enrolled label.
         accounts,
-        services: Default::default(),
+        services,
         max_id_draws: 8,
         max_served_names: 16,
         // Section 3.8 (revision 21): the longest an all-sessions grant may
@@ -171,7 +201,8 @@ fn load_config(dir: &Path) -> Result<(Config, Option<LauncherSection>), String> 
     let file: FileConfig =
         serde_json::from_slice(&text).map_err(|e| format!("kerneld.json: {e}"))?;
     let accounts = AccountStore::new(dir).labels().map_err(|e| e.to_string())?;
-    let kernel = kernel_config(&file, accounts);
+    let services = service_names(&file.services)?;
+    let kernel = kernel_config(&file, accounts, services);
     Ok((kernel, file.launcher))
 }
 
@@ -409,6 +440,42 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    fn names(n: &[&str]) -> Result<BTreeMap<ProviderName, BTreeSet<SessionId>>, String> {
+        service_names(&n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn configured_service_names_grant_no_session() {
+        let got = names(&["maintenance", "mitzo"]).unwrap();
+        assert_eq!(got.len(), 2);
+        assert!(got.values().all(BTreeSet::is_empty));
+        assert!(got.contains_key(&ProviderName::new("maintenance")));
+        assert!(names(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_bad_or_repeated_service_name_is_refused() {
+        assert!(names(&["maintenance", "maintenance"]).is_err());
+        assert!(names(&[""]).is_err());
+        assert!(names(&["service:maintenance"]).is_err());
+    }
+
+    #[test]
+    fn services_is_optional_and_a_list() {
+        let f: FileConfig = serde_json::from_str(r#"{"owner": "o", "capacity": 1}"#).unwrap();
+        assert!(f.services.is_empty());
+        let f: FileConfig =
+            serde_json::from_str(r#"{"owner": "o", "capacity": 1, "services": ["maintenance"]}"#)
+                .unwrap();
+        assert_eq!(f.services, ["maintenance"]);
+        assert!(
+            serde_json::from_str::<FileConfig>(
+                r#"{"owner": "o", "capacity": 1, "services": "maintenance"}"#
+            )
+            .is_err()
+        );
+    }
+
     fn file(json: &str) -> FileConfig {
         serde_json::from_str(json).unwrap()
     }
@@ -417,7 +484,11 @@ mod tests {
     /// has its own value; the kernel caps both at the admitted hold.
     #[test]
     fn approval_expiry_defaults_to_an_hour_with_no_tool_values() {
-        let c = kernel_config(&file(r#"{"owner":"o","capacity":1}"#), BTreeSet::new());
+        let c = kernel_config(
+            &file(r#"{"owner":"o","capacity":1}"#),
+            BTreeSet::new(),
+            BTreeMap::new(),
+        );
         assert_eq!(c.approval_expiry_ms, 3_600_000);
         assert!(c.approval_expiry_by_tool.is_empty());
     }
@@ -430,6 +501,7 @@ mod tests {
                 r#"{"owner":"o","capacity":1,"approval_expiry_ms":120000,"approval_expiry_by_tool":{"Bash":30000}}"#,
             ),
             BTreeSet::new(),
+            BTreeMap::new(),
         );
         assert_eq!(c.approval_expiry_ms, 120_000);
         assert_eq!(

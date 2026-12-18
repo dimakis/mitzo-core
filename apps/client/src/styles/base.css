@@ -1,7 +1,7 @@
 /* The rules of today's global.css that the shell and the sign-in screen use,
-   carried over unchanged, plus the few this client's sign-in and signed-in
-   placeholder add (marked below). Nothing else from global.css is carried:
-   each screen brings its own rules when it is ported (FE-07, FE-09). */
+   carried over unchanged, plus the few this client's sign-in screen adds
+   (marked below). Nothing else from global.css is carried: each screen
+   brings its own rules when it is ported (FE-07, FE-09). */
 
 * {
   margin: 0;
@@ -160,41 +160,6 @@ input:focus {
 .refusal-next {
   display: block;
   color: var(--text-muted);
-}
-
-/* ===== Signed in (until the chat screens are ported) ===== */
-
-.home-page {
-  max-width: 600px;
-  margin: 0 auto;
-  padding: max(var(--space-4), env(safe-area-inset-top)) var(--page-gutter) var(--space-6);
-  display: grid;
-  gap: var(--space-4);
-}
-
-.home-page header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.home-status {
-  color: var(--text-muted);
-  font-size: var(--text-sm);
-  line-height: 1.5;
-}
-
-.event-list {
-  list-style: none;
-  display: grid;
-  gap: var(--space-1);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-}
-
-.event-list .unknown {
-  color: var(--warning);
 }
 
 .sr-only {
