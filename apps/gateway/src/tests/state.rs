@@ -638,6 +638,51 @@ async fn an_index_behind_the_answer_is_refused() {
     );
 }
 
+/// A stored index that cannot be read at the start is not written over: its
+/// chats may hold names the log can no longer give. Once it can be read, the
+/// next write keeps them beside the new ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_index_is_not_written_over() {
+    let rig = Rig::new();
+    let store = Arc::new(IndexStore::memory());
+    let older: Chats = serde_json::from_value(json!({
+        "sessions": {"9": {"first_input": "Kept from before"}}
+    }))
+    .unwrap();
+    store
+        .save(&Stored {
+            cursor: Cursor::Start,
+            fold: Fold::default(),
+            chats: older,
+        })
+        .await
+        .unwrap();
+    store.set_unreadable(true);
+    let index = Arc::new(NeedsYou::new());
+    let _f = follow_index(&rig, index.clone(), store.clone());
+    rig.open_session("1");
+    // Naming a chat makes a write due; it is held back.
+    let first = input(&rig, "1", Origin::Owner, "First");
+    caught_up_to(&index, &first).await;
+    store.set_unreadable(false);
+    let held = store.load().await.unwrap().unwrap();
+    let nine = EvSessionId::new("9").unwrap();
+    let one = EvSessionId::new("1").unwrap();
+    assert_eq!(held.chats.name(&nine).0, "Kept from before");
+    assert_eq!(held.chats.name(&one).1, NameSource::Number, "not written");
+    // Readable again: the next write reads it first and keeps its names.
+    rig.open_session("2");
+    let second = input(&rig, "2", Origin::Owner, "Second");
+    caught_up_to(&index, &second).await;
+    let written = store.load().await.unwrap().unwrap();
+    assert_eq!(written.chats.name(&nine).0, "Kept from before");
+    assert_eq!(written.chats.name(&one).0, "First");
+    assert_eq!(
+        written.chats.name(&EvSessionId::new("2").unwrap()).0,
+        "Second"
+    );
+}
+
 /// A rotation takes a chat's first input out of the log; the index keeps
 /// the name it already had, and the follower's new start applies the log
 /// over it. A log that is not the one the index was built from drops it.

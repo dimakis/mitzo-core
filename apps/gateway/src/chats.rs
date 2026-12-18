@@ -98,6 +98,32 @@ impl Chats {
         named
     }
 
+    /// Whether [`Chats::apply`] can change anything for `e`: an input to a
+    /// session. The rest (most events, and all streamed content) are passed
+    /// over without touching the chats.
+    pub fn concerns(e: &LoggedEvent) -> bool {
+        e.session.is_some()
+            && matches!(
+                e.event,
+                Event::TurnWaiting(_) | Event::TurnStarted(_) | Event::TurnSteer(_)
+            )
+    }
+
+    /// Takes in what an older copy knew: its first input came first, so it
+    /// names the chat; the later of the two last input times stays.
+    pub fn absorb(&mut self, older: Chats) {
+        for (session, old) in older.sessions {
+            let chat = self.sessions.entry(session).or_default();
+            if old.first_input.is_some() {
+                chat.first_input = old.first_input;
+            }
+            chat.last_input_at = match (chat.last_input_at, old.last_input_at) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+        }
+    }
+
     /// The chat's part, if it has had an input.
     pub fn get(&self, session: &SessionId) -> Option<&Chat> {
         self.sessions.get(session)
@@ -263,6 +289,36 @@ mod tests {
         // A cut does not leave a space before the ellipsis.
         let spaced = format!("{} {}", "a".repeat(78), "b".repeat(10));
         assert_eq!(first_line(&spaced).unwrap(), format!("{}…", "a".repeat(78)));
+    }
+
+    #[test]
+    fn an_older_copy_names_first_and_the_later_input_time_stays() {
+        let mut older = Chats::default();
+        older.apply(&logged(1, 10, "7", waiting(Origin::Owner, "Before")));
+        older.apply(&logged(2, 15, "8", waiting(Origin::Owner, "Only older")));
+        let mut now = Chats::default();
+        now.apply(&logged(5, 50, "7", waiting(Origin::Owner, "After")));
+        now.apply(&logged(6, 60, "9", waiting(Origin::Owner, "Only now")));
+        now.absorb(older);
+        assert_eq!(now.name(&sid("7")).0, "Before");
+        assert_eq!(now.last_input_at(&sid("7")), Some(50));
+        assert_eq!(now.name(&sid("8")).0, "Only older");
+        assert_eq!(now.last_input_at(&sid("8")), Some(15));
+        assert_eq!(now.name(&sid("9")).0, "Only now");
+    }
+
+    #[test]
+    fn only_inputs_concern_the_chats() {
+        assert!(Chats::concerns(&logged(1, 1, "7", steer(Origin::Owner))));
+        assert!(Chats::concerns(&logged(
+            1,
+            1,
+            "7",
+            waiting(Origin::Owner, "x")
+        )));
+        let mut no_session = logged(1, 1, "7", waiting(Origin::Owner, "x"));
+        no_session.session = None;
+        assert!(!Chats::concerns(&no_session));
     }
 
     #[test]
