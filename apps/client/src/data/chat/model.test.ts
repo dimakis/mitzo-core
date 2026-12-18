@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   applyEvent,
   applyEvents,
+  applyRead,
+  chatsFromList,
+  parseSessionRead,
   chatName,
   EMPTY_CHATS,
   pendingApprovals,
@@ -19,6 +22,7 @@ import {
   TURN_1,
   TURN_2,
   waitingSession,
+  wireView,
   type Wire,
 } from './test-fixtures';
 
@@ -273,5 +277,126 @@ describe('the chat fold', () => {
     expect(session.items[0]).toMatchObject({ kind: 'input', origin: 'service:timers' });
     expect(session.items[0]).not.toHaveProperty('text');
     expect(session.items[1]).not.toHaveProperty('arguments');
+  });
+});
+
+describe('sessions read from the gateway', () => {
+  it("reads a session_view with the gateway's name, and refuses anything else", () => {
+    expect(
+      parseSessionRead(
+        wireView('7', {
+          turn: { turn: TURN_1, state: 'running' },
+          name: 'Deploy',
+          name_source: 'first_input',
+          last_input_at: 42,
+        }),
+      ),
+    ).toEqual({
+      view: {
+        session: '7',
+        state: 'open',
+        session_revision: 5,
+        instance: 1,
+        turn: { turn: TURN_1, state: 'running' },
+        steer_pending: false,
+        mode: 'agent',
+        awaiting_approval: false,
+        outcome_unknown: false,
+      },
+      name: 'Deploy',
+      nameSource: 'first_input',
+      lastInputAt: 42,
+    });
+    for (const bad of [
+      null,
+      'x',
+      { session: '7' },
+      wireView('7', { state: 'sleeping' }),
+      wireView('7', { name: '' }),
+      wireView('7', { turn: { turn: TURN_1, state: 'odd' } }),
+      wireView('7', { awaiting_approval: 'yes' }),
+    ]) {
+      expect(parseSessionRead(bad)).toBeNull();
+    }
+  });
+
+  it('a read older than an event already folded is stale and changes nothing', () => {
+    const s = script('7', 40, 5);
+    const listed = chatsFromList([parseSessionRead(wireView('7'))!], 'c1.40.0');
+    const after = applyEvent(listed, asEvent(s.ev('session.mode_changed', { mode: 'auto', policy_revision: 2 })));
+    const older = applyRead(after, parseSessionRead(wireView('7', { mode: 'ask' }))!, 'c1.40.0');
+    expect(older.stale).toBe(true);
+    expect(older.chats).toBe(after);
+    const newer = applyRead(after, parseSessionRead(wireView('7', { mode: 'auto' }))!, 'c1.41.0');
+    expect(newer.stale).toBe(false);
+    // The newer read keeps the rows and moves the last input time forward only.
+    expect(newer.chats.sessions['7'].items).toBe(after.sessions['7'].items);
+  });
+
+  it('a session read with an approval waiting keeps it until a read says otherwise', () => {
+    const s = script('7', 40, 5);
+    const listed = chatsFromList(
+      [parseSessionRead(wireView('7', { awaiting_approval: true }))!],
+      'c1.40.0',
+    );
+    const reads = new Set<string>();
+    // A newer operation is proposed, waits, and is answered: the earlier one may still wait.
+    const after = applyEvents(
+      listed,
+      [
+        s.ev('op.proposed', proposed('g1.20', TURN_1, 'Read', {})),
+        s.ev('op.awaiting_approval', { op: 'g1.20', approval: '4', expires_at: 1, shown: [] }),
+        s.ev('op.dispatching', { op: 'g1.20', policy_revision: 1, target: { instance: 1 } }),
+      ].map(asEvent),
+      reads,
+    );
+    expect(after.sessions['7'].view.awaiting_approval).toBe(true);
+    expect(reads).toEqual(new Set(['7']));
+  });
+
+  it('a session first seen after its opening takes its flags from reads, as a listed one does', () => {
+    const s = script('9', 40, 5);
+    const reads = new Set<string>();
+    const seen = applyEvents(
+      EMPTY_CHATS,
+      [asEvent(s.ev('op.awaiting_approval', { op: 'g1.3', approval: '1', expires_at: 1, shown: [] }))],
+      reads,
+    );
+    expect(seen.sessions['9'].fromRead).toBe(true);
+    expect(reads).toEqual(new Set(['9']));
+    const read = applyRead(
+      seen,
+      parseSessionRead(wireView('9', { awaiting_approval: true, session_revision: 6 }))!,
+      'c1.41.0',
+    ).chats;
+    // A later operation's answer does not clear the flag the read set.
+    const after = applyEvents(
+      read,
+      [
+        s.ev('op.proposed', proposed('g1.30', TURN_1, 'Read', {})),
+        s.ev('op.awaiting_approval', { op: 'g1.30', approval: '2', expires_at: 1, shown: [] }),
+        s.ev('op.dispatching', { op: 'g1.30', policy_revision: 1, target: { instance: 1 } }),
+      ].map(asEvent),
+    );
+    expect(after.sessions['9'].view.awaiting_approval).toBe(true);
+  });
+
+  it('a session folded from its opening needs no read for its flags', () => {
+    const reads = new Set<string>();
+    const s = script();
+    applyEvents(
+      EMPTY_CHATS,
+      [
+        ...waitingSession(s),
+        s.ev('op.dispatching', { op: 'g1.1', policy_revision: 1, target: { instance: 1 } }),
+      ].map(asEvent),
+      reads,
+    );
+    // Only the name is asked for, once, at the first input.
+    expect(reads).toEqual(new Set(['1']));
+    const again = new Set<string>();
+    const chats = fold(waitingSession(script()));
+    applyEvents(chats, [asEvent(script('1', 6, 6).ev('turn.started', prompt(TURN_2, 'x')))], again);
+    expect(again).toEqual(new Set());
   });
 });

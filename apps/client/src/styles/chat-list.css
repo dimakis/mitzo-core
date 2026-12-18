@@ -1,8 +1,9 @@
 /* The chat list on a phone, from today's frontend (pages/SessionList.tsx:
    global.css:510-552, 1111-1166; workspace-chat.css:556-614, 698-848;
    session-library.css:24-40, 303-381; mobile-workspace.css:116-232), with
-   its phone overrides resolved. This client has no tab bar yet, so the page
-   takes the whole height inside the safe area. */
+   its phone overrides resolved. The page takes the whole height inside the
+   safe area; its tab bar (tab-bar.css) sits under the header, inside it. The
+   Needs-you page uses the same frame. */
 
 .session-list-page.conversation-library {
   --bg: var(--workspace-bg);

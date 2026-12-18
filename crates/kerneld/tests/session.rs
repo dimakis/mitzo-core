@@ -51,8 +51,8 @@ mod mac {
         SessionConfig,
     };
     use mitzo_containment::macos::self_is_sandboxed;
+    use mitzo_crypto_provider::digest::sha256 as digest;
     use mitzo_session_harness::{STUB_CREDENTIAL, StubUpstream, messages_responder};
-    use ring::digest::{SHA256, digest};
 
     const BIN: &str = env!("CARGO_BIN_EXE_mitzo-kerneld");
     const OWNER: &str = "owner";
@@ -90,11 +90,7 @@ mod mac {
 
     fn sha256(path: &Path) -> Result<String, String> {
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let hex: String = digest(&SHA256, &bytes)
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let hex: String = digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
         Ok(format!("sha256:{hex}"))
     }
 
@@ -532,6 +528,27 @@ mod mac {
         }
 
         // 7. The credential's value is nowhere but the custodian's store.
+        //
+        // A hand run only: with Claude Code itself (`MITZO_CLAUDE_BIN`), both
+        // turns reached the model only through the session's relay, each
+        // request with the enrolled credential alone and never the stand-in.
+        // CI runs `mitzo-fake-claude`, which answers without a model, so
+        // there CI has no upstream request to check; `tests/model_path.rs`
+        // covers the relay path in CI.
+        let upstream = stub.requests();
+        if std::env::var_os("MITZO_CLAUDE_BIN").is_some() {
+            if upstream.is_empty() {
+                return Err("no turn reached the upstream".into());
+            }
+            if let Some(r) = upstream.iter().find(|r| {
+                r.header("x-api-key") != [STUB_CREDENTIAL] || !r.header("authorization").is_empty()
+            }) {
+                return Err(format!(
+                    "an upstream request did not carry the enrolled credential alone: {:?}",
+                    r.headers.iter().map(|(k, _)| k).collect::<Vec<_>>()
+                ));
+            }
+        }
         let all = owner.read_all(After::Start)?;
         let text = serde_json::to_string(&all).map_err(|e| e.to_string())?;
         if text.contains(STUB_CREDENTIAL) {
