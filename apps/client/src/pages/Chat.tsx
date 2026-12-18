@@ -1,0 +1,74 @@
+// One chat, the phone shell. Everything it shows comes from the chat
+// controller (data/chat/store.ts); a desktop shell would sit over the same
+// controller (FE-01, FE-20).
+
+import { useEffect, useMemo } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ApprovalCard } from '../components/chat/ApprovalCard';
+import { Composer } from '../components/chat/Composer';
+import { Icon } from '../components/chat/Icon';
+import { Transcript } from '../components/chat/Transcript';
+import { chatStateText, streamText } from '../data/chat/describe';
+import { chatName, pendingApprovals, type Mode } from '../data/chat/model';
+import { useChat } from '../data/chat/store';
+import { useOpen } from '../data/open/store';
+import '../styles/chat-shared.css';
+import '../styles/chat.css';
+
+const MODE_NAMES: Record<Mode, string> = { ask: 'Ask', agent: 'Agent', auto: 'Auto' };
+
+export function Chat() {
+  const { session = '' } = useParams();
+  const openChat = useChat((s) => s.openChat);
+  // The chat's own events, from the start of the log, while it is shown.
+  useEffect(() => openChat(session), [openChat, session]);
+  // The list's copy names the chat (the gateway's name); the transcript has its rows.
+  const listed = useChat((s) => s.sessions[session]);
+  const transcript = useChat((s) => s.transcripts[session]?.chats.sessions[session]);
+  const transcriptStream = useChat((s) => s.transcripts[session]?.stream);
+  const chat = transcript ?? listed;
+  const approvals = useMemo(() => (transcript ? pendingApprovals(transcript) : []), [transcript]);
+  const stopped = transcriptStream ? streamText(transcriptStream) : null;
+  const name = listed ? chatName(listed) : transcript ? chatName(transcript) : `Chat ${session}`;
+  // The admitted manifests say what this chat's harness can do; read once.
+  useEffect(() => {
+    const open = useOpen.getState();
+    if (open.manifests.state === 'idle') void open.load();
+  }, []);
+
+  return (
+    <div className="chat-page workspace-chat">
+      <div className="chat-mobile-topbar">
+        <div className="workspace-controls-heading">
+          <Link className="chat-top-action header-action" aria-label="Back to chats" to="/">
+            <Icon name="back" />
+          </Link>
+          <div className="workspace-controls-context">
+            <h1 className="sr-only">Conversation</h1>
+            <strong className="workspace-controls-profile">{name}</strong>
+            {chat && (
+              <span>
+                {chatStateText(chat)} · {MODE_NAMES[chat.view.mode]}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+      {stopped && (
+        <p className="chat-status-message" role="status">
+          {stopped}
+        </p>
+      )}
+      {transcript ? (
+        <Transcript session={session} items={transcript.items} />
+      ) : (
+        <p className="chat-empty" role="status">
+          {chat ? 'Loading this chat…' : 'Loading this chat, or it does not exist…'}
+        </p>
+      )}
+      {approvals[0] && <ApprovalCard session={session} op={approvals[0]} count={approvals.length} />}
+      {chat && <Composer session={session} />}
+    </div>
+  );
+}
+
