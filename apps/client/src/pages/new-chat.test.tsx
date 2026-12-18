@@ -52,6 +52,10 @@ beforeEach(() => {
         case '/api/command':
           return commandAnswer();
         default:
+          // Every signed-in screen reads the Needs-you list (with `?after=`).
+          if (url.startsWith('/api/needs-you')) {
+            return json(200, { needs_you: { sources: [], items: [] } });
+          }
           return json(404, {});
       }
     }),
@@ -232,7 +236,9 @@ describe('the new-chat sheet', () => {
           })
         : String(url) === '/api/manifests'
           ? json(503, { refused: { code: 'read_failed' } })
-          : json(200, { result: { cursor: 'start', accounts: ACCOUNTS }, repositories: [] }),
+          : String(url).startsWith('/api/needs-you')
+            ? json(200, { needs_you: { sources: [], items: [] } })
+            : json(200, { result: { cursor: 'start', accounts: ACCOUNTS }, repositories: [] }),
     );
     const form = await sheet();
     const alert = await within(form).findByRole('alert');

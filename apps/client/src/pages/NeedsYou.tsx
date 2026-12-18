@@ -1,0 +1,161 @@
+// Needs you (docs/app.md section 4.2): everything waiting on the owner, in
+// two groups, blocking an agent first. Each source says when it could not be
+// checked, and its items are then the last it gave. Each item names its
+// chat, why it waits, for how long, and the commands that resolve it.
+
+import { memo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ActionOutcome } from '../components/chat/ActionOutcome';
+import { MitzoBrand } from '../components/shell';
+import { TabBar } from '../components/TabBar';
+import { relativeTime } from '../data/chat/describe';
+import { chatName } from '../data/chat/model';
+import { actionKey, useChat } from '../data/chat/store';
+import type { NeedsYouItem, Resolve } from '../data/gateway';
+import { itemSentence, kindTitle, resolveLabel, sourceText } from '../data/needs-you/describe';
+import { useNeedsYou } from '../data/needs-you/store';
+import { describeRefusal } from '../data/refusals';
+import '../styles/chat-shared.css';
+import '../styles/chat-list.css';
+import '../styles/needs-you.css';
+
+/** The action key an item's command goes under: an approval shares its chat card's. */
+export function itemKey(item: NeedsYouItem): string {
+  const op = item.detail.op;
+  if (item.kind === 'approval_waiting' && item.session && typeof op === 'string') {
+    return actionKey.op(item.session, op);
+  }
+  return actionKey.needs(item.id);
+}
+
+function CommandButton({ item, r }: { item: NeedsYouItem; r: Extract<Resolve, { by: 'command' }> }) {
+  const command = useChat((s) => s.command);
+  const key = itemKey(item);
+  const sending = useChat((s) => s.actions[key]?.state === 'sending');
+  const needs = r.needs ?? [];
+  const [value, setValue] = useState('');
+  const label = resolveLabel(r);
+  const send = () => {
+    const body: Record<string, unknown> = { ...r.command };
+    for (const n of needs) body[n] = Number(value);
+    void command(key, body as Parameters<typeof command>[1]);
+  };
+  if (needs.length === 0) {
+    return (
+      <button type="button" className="needs-you-action" disabled={sending} onClick={send}>
+        {label}
+      </button>
+    );
+  }
+  const valid = /^[0-9]+$/.test(value);
+  return (
+    <span className="needs-you-value">
+      <input
+        type="number"
+        inputMode="numeric"
+        min={0}
+        aria-label={`${label}: requests`}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+      />
+      <button type="button" className="needs-you-action" disabled={sending || !valid} onClick={send}>
+        {label}
+      </button>
+    </span>
+  );
+}
+
+const Item = memo(function Item({ item, now }: { item: NeedsYouItem; now: number }) {
+  const session = useChat((s) => (item.session ? s.sessions[item.session] : undefined));
+  const where = item.session ? (session ? chatName(session) : `Chat ${item.session}`) : 'Mitzo';
+  return (
+    <li className="needs-you-item" id={item.id} data-kind={item.kind}>
+      <div className="needs-you-item-head">
+        <span className="needs-you-kind">{kindTitle(item.kind)}</span>
+        <time dateTime={new Date(item.since).toISOString()}>{relativeTime(item.since, now)}</time>
+      </div>
+      {item.session ? (
+        <Link className="needs-you-where" to={`/chats/${encodeURIComponent(item.session)}`}>
+          {where}
+        </Link>
+      ) : (
+        <span className="needs-you-where">{where}</span>
+      )}
+      <p className="needs-you-sentence">{itemSentence(item)}</p>
+      <div className="needs-you-actions">
+        {item.resolve.map((r, i) =>
+          r.by === 'command' ? (
+            <CommandButton key={i} item={item} r={r} />
+          ) : r.by === 'outside' ? (
+            <p key={i} className="needs-you-outside">
+              {resolveLabel(r)}
+            </p>
+          ) : null,
+        )}
+      </div>
+      <ActionOutcome actionKey={itemKey(item)} className="chat-status-message" />
+    </li>
+  );
+});
+
+export function NeedsYou() {
+  const view = useNeedsYou((s) => s.view);
+  const failure = useNeedsYou((s) => s.failure);
+  const items = view?.items ?? [];
+  const blocking = items.filter((i) => i.group === 'blocking');
+  const decisions = items.filter((i) => i.group === 'decision');
+  // Times are as of this render; nothing ticks (FE-12).
+  const now = Date.now();
+  return (
+    // The chat list's frame: full height inside the safe area, with its gutter.
+    <div className="session-list-page workspace-page conversation-library">
+      <header className="session-list-header">
+        <div className="session-list-header-title">
+          <MitzoBrand />
+          <h1>Needs you</h1>
+        </div>
+      </header>
+      <TabBar />
+      <div className="session-list-scroll">
+        {failure && (
+          <p className="chat-status-message chat-status-message--error" role="alert">
+            Couldn’t check the gateway: {describeRefusal(failure).text}{' '}
+            {view
+              ? 'Showing the last list.'
+              : 'There is no list to show yet; it is read again when the connection moves on.'}
+          </p>
+        )}
+        {view?.sources.map((s) => {
+          const text = sourceText(s);
+          return text ? (
+            <p key={s.source} className="chat-status-message" role="status">
+              {text}
+            </p>
+          ) : null;
+        })}
+        {blocking.length > 0 && (
+          <section aria-label="Blocking an agent">
+            <p className="conversation-list-caption">Blocking an agent</p>
+            <ul className="needs-you-list">
+              {blocking.map((i) => (
+                <Item key={i.id} item={i} now={now} />
+              ))}
+            </ul>
+          </section>
+        )}
+        {decisions.length > 0 && (
+          <section aria-label="Your decision, nothing blocked">
+            <p className="conversation-list-caption">Your decision, nothing blocked</p>
+            <ul className="needs-you-list">
+              {decisions.map((i) => (
+                <Item key={i.id} item={i} now={now} />
+              ))}
+            </ul>
+          </section>
+        )}
+        {view && items.length === 0 && <p className="session-list-empty">Nothing needs you.</p>}
+        {!view && !failure && <p className="session-list-empty">Checking…</p>}
+      </div>
+    </div>
+  );
+}
