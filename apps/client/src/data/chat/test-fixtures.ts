@@ -441,8 +441,11 @@ export class FakeOutbox {
   fetch = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     if (this.offline) throw new TypeError('fetch failed');
     // Held open before the listing answers, so a test can interleave an
-    // event with a listing that started before it.
-    if (String(url) === '/api/messages' && init?.method !== 'POST') await this.beforeList?.();
+    // event with a listing that started before it. Only when set: the
+    // hook must not add a turn of its own to every listing's timing.
+    if (this.beforeList && String(url) === '/api/messages' && init?.method !== 'POST') {
+      await this.beforeList();
+    }
     const a = this.route(String(url), init);
     if (!a) return new Response('{}', { status: 404 });
     return new Response(JSON.stringify(a.body), {

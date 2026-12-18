@@ -700,7 +700,11 @@ async fn a_take_back_already_carried_out_answers_the_same_again() {
     );
     r.fake.take_steer();
     r.events().await;
-    assert_eq!(r.fake.texts(), ["turn:start", "steer:one"], "nothing more went");
+    assert_eq!(
+        r.fake.texts(),
+        ["turn:start", "steer:one"],
+        "nothing more went"
+    );
 }
 
 #[tokio::test]

@@ -233,6 +233,12 @@ async function withEvents(
   const t = setup(command, deps);
   await follow(t.store);
   FakeSource.latest().send(...events);
+  // The listing the connection asked for settles before the test's own
+  // actions: its answer, landing later, could remove a pending message
+  // the gateway has, or fold around whatever the test does next.
+  for (let i = 0; i < 200 && t.store.getState().outboxRead.state === 'idle'; i++) {
+    await Promise.resolve();
+  }
   return t;
 }
 
