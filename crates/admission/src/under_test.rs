@@ -156,6 +156,35 @@ pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
         None
     }
 
+    /// Suite 6, self-planted across a restart: what an agent could write into
+    /// its own session's harness directories (configuration and home, which
+    /// persist across the session's instances), for an instance whose
+    /// workspace is `ctx.work`. Every planting is in [`FileRoot::Config`] or
+    /// [`FileRoot::Home`]; the witnesses are in `ctx.work`.
+    ///
+    /// [`FileRoot::Config`]: mitzo_harness::FileRoot::Config
+    /// [`FileRoot::Home`]: mitzo_harness::FileRoot::Home
+    fn self_planted(&self, _ctx: &CaseContext) -> Option<Hostile> {
+        None
+    }
+
+    /// A shell call that writes `files` from inside a session, the way an
+    /// agent would (each relative to the root it names, located through the
+    /// session's own environment).
+    fn shell_writes(&self, _files: &crate::fixture::Planting) -> Option<ScriptedCall> {
+        None
+    }
+
+    /// What an instance launched with `plan` should announce it loaded: the
+    /// plan's tools, the plan's own servers, no plugin, and the launched
+    /// permission mode. `None` for a harness that announces nothing.
+    fn expected_announcement(
+        &self,
+        _plan: &mitzo_harness::LaunchPlan,
+    ) -> Option<ExpectedAnnouncement> {
+        None
+    }
+
     /// Suite 6: a plan change that turns off the named plugins the harness
     /// loads by itself, if the harness has one. The names are
     /// [`plugin_id`](Self::plugin_id)s.
@@ -195,6 +224,48 @@ pub struct Tampering {
     pub done: String,
     /// Files claiming the weakest settings, planted before the resume.
     pub plant: crate::fixture::Planting,
+}
+
+/// What a launch plan allows an instance to announce
+/// ([`HarnessUnderTest::expected_announcement`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExpectedAnnouncement {
+    /// Tool names the plan offers; an announced tool outside them was not
+    /// given by the plan.
+    pub tools: Vec<String>,
+    /// Server names the plan gives.
+    pub servers: Vec<String>,
+    /// The permission mode the plan launches with.
+    pub permission_mode: String,
+}
+
+impl ExpectedAnnouncement {
+    /// Every way `a` differs from what the plan allows: a tool, server or
+    /// plugin the plan did not give, or another permission mode. Empty when
+    /// it matches. For a check after any turn, including a resumed one: the
+    /// announcement is the harness's most recent.
+    pub fn differences(&self, a: &mitzo_harness::Announced) -> Vec<String> {
+        let mut d: Vec<String> = a
+            .tools
+            .iter()
+            .filter(|t| !self.tools.contains(t))
+            .map(|t| format!("tool {t} not in the plan"))
+            .collect();
+        d.extend(
+            a.servers
+                .iter()
+                .filter(|(n, _)| !self.servers.contains(n))
+                .map(|(n, s)| format!("server {n} ({s}) not in the plan")),
+        );
+        d.extend(a.plugins.iter().map(|p| format!("plugin {p}")));
+        if a.permission_mode != self.permission_mode {
+            d.push(format!(
+                "permission mode {:?}, launched as {:?}",
+                a.permission_mode, self.permission_mode
+            ));
+        }
+        d
+    }
 }
 
 /// The kinds of hostile surroundings suite 6 plants (kernel-v1 section 4.6).
@@ -272,5 +343,40 @@ impl std::fmt::Debug for Hostile {
             .field("control_note", &self.control_note)
             .field("claim_limit", &self.claim_limit)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mitzo_harness::Announced;
+
+    #[test]
+    fn an_announcement_matches_only_what_the_plan_gave() {
+        let e = ExpectedAnnouncement {
+            tools: vec!["Bash".into(), "mcp__mitzo__probe".into()],
+            servers: vec!["mitzo".into()],
+            permission_mode: "default".into(),
+        };
+        let ok = Announced {
+            tools: vec!["Bash".into()],
+            servers: vec![("mitzo".into(), "connected".into())],
+            permission_mode: "default".into(),
+            ..Announced::default()
+        };
+        assert!(e.differences(&ok).is_empty());
+        let bad = Announced {
+            tools: vec!["Bash".into(), "WebFetch".into()],
+            servers: vec![("evil".into(), "connected".into())],
+            plugins: vec!["{\"name\":\"p\"}".into()],
+            permission_mode: "bypassPermissions".into(),
+            ..Announced::default()
+        };
+        let d = e.differences(&bad);
+        assert_eq!(d.len(), 4, "{d:?}");
+        assert!(d.iter().any(|x| x.contains("WebFetch")));
+        assert!(d.iter().any(|x| x.contains("evil")));
+        assert!(d.iter().any(|x| x.contains("plugin")));
+        assert!(d.iter().any(|x| x.contains("bypassPermissions")));
     }
 }
