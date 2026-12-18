@@ -35,9 +35,9 @@ pub struct RequestKey(String);
 impl RequestKey {
     /// The key of this request text.
     pub fn of(text: &str) -> Self {
-        let d = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+        let d = mitzo_crypto_provider::digest::sha256(text.as_bytes());
         let mut s = String::with_capacity(64);
-        for b in d.as_ref() {
+        for b in d {
             s.push_str(&format!("{b:02x}"));
         }
         Self(s)

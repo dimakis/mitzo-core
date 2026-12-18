@@ -322,4 +322,4 @@ pub use policy::{BodyRefusal, Profile, Refused, RequestPolicy, Route, Widening};
 pub use provider::{BaseUrl, BaseUrlError, Provider};
 pub use server::{Limits, Relay, RelayConfig, RelayHandle};
 pub use standin::StandIn;
-pub use upstream::{Upstream, tls_provider};
+pub use upstream::Upstream;

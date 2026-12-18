@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use mitzo_crypto_provider::rcgen;
 use mitzo_relay::Upstream;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
@@ -208,7 +209,7 @@ impl StubUpstream {
         roots
             .add(CertificateDer::from(ca.der().to_vec()))
             .map_err(StubError::Tls)?;
-        let provider = mitzo_relay::tls_provider();
+        let provider = mitzo_crypto_provider::tls_provider();
         let server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
             .with_safe_default_protocol_versions()
             .map_err(StubError::Tls)?

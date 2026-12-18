@@ -51,8 +51,8 @@ mod mac {
         SessionConfig,
     };
     use mitzo_containment::macos::self_is_sandboxed;
+    use mitzo_crypto_provider::digest::sha256 as digest;
     use mitzo_session_harness::{STUB_CREDENTIAL, StubUpstream, messages_responder};
-    use ring::digest::{SHA256, digest};
 
     const BIN: &str = env!("CARGO_BIN_EXE_mitzo-kerneld");
     const OWNER: &str = "owner";
@@ -90,11 +90,7 @@ mod mac {
 
     fn sha256(path: &Path) -> Result<String, String> {
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let hex: String = digest(&SHA256, &bytes)
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let hex: String = digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
         Ok(format!("sha256:{hex}"))
     }
 

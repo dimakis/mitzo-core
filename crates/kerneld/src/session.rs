@@ -42,6 +42,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use mitzo_admission::claude::{ClaudeCode, DESCRIPTOR};
+use mitzo_crypto_provider::digest::sha256;
 use mitzo_harness::{
     HarnessLauncher, LaunchInputs, LaunchPlan, LoginMode, RelayEndpoint, SessionDirs, ToolFunction,
 };
@@ -51,7 +52,6 @@ use mitzo_kernel::ports::{Capabilities, CredentialBlock, CredentialProfile, Mani
 use mitzo_kernel::record::Digest;
 use mitzo_launcher::{Program, RESERVED_ENV, RelaySetup};
 use mitzo_relay::{BaseUrl, Credential, CredentialKind, RelayConfig, RequestPolicy, Upstream};
-use ring::digest::{SHA256, digest};
 use serde::Deserialize;
 
 /// The harness kind an open names for Claude Code (section 4.6).
@@ -158,11 +158,7 @@ impl std::fmt::Debug for Prepared {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    digest(&SHA256, bytes)
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Checks the binary at `program` is the build `expected` names.

@@ -9,8 +9,7 @@ use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ring::digest::{SHA256, digest};
-use ring::rand::{SecureRandom, SystemRandom};
+use mitzo_crypto_provider::digest::sha256;
 use tokio_postgres::NoTls;
 
 use crate::{Diagnostic, DiagnosticSink};
@@ -89,8 +88,7 @@ impl std::fmt::Debug for Logins {
 
 fn new_token() -> Result<(String, [u8; 32]), StoreError> {
     let mut raw = [0u8; 32];
-    SystemRandom::new()
-        .fill(&mut raw)
+    mitzo_crypto_provider::rand::fill(&mut raw)
         .map_err(|_| StoreError("the system's random source failed".into()))?;
     let token = URL_SAFE_NO_PAD.encode(raw);
     Ok((token.clone(), token_digest(&token)))
@@ -98,10 +96,7 @@ fn new_token() -> Result<(String, [u8; 32]), StoreError> {
 
 /// The stored form of a token.
 pub fn token_digest(token: &str) -> [u8; 32] {
-    let d = digest(&SHA256, token.as_bytes());
-    let mut out = [0u8; 32];
-    out.copy_from_slice(d.as_ref());
-    out
+    sha256(token.as_bytes())
 }
 
 impl Logins {
