@@ -663,6 +663,9 @@ dependencies = [
  "axum",
  "axum-server",
  "base64 0.22.1",
+ "bytes",
+ "h2",
+ "http",
  "http-body-util",
  "mitzo-client-events",
  "mitzo-client-transport",
@@ -673,8 +676,10 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "tokio-stream",
  "tower",
+ "webpki-roots",
 ]
 
 [[package]]
