@@ -143,26 +143,34 @@ function answerOf(v: unknown): string | undefined {
 }
 
 /** The standard turn "Ask again" submits (docs/app.md section 4.3). */
-export function askAgainPrompt(tool: string): string {
+export function askAgainPrompt(tool: string, op: string): string {
   return (
-    `Your request to use ${tool} was denied because its approval expired before I answered. ` +
-    'If it is still needed, ask for it again.'
+    `Your request to use ${tool} (operation ${op}) was denied because its approval expired ` +
+    'before I answered. If it is still needed, ask for it again.'
   );
 }
 
+/** Each transcript's owner inputs, read once per transcript (items change by identity). */
+const ownerInputs = new WeakMap<ChatSession['items'], Set<string>>();
+
 /**
  * Whether the log already holds this device's or another's "Ask again" for an
- * expired operation: an owner's input with the standard prompt after the
- * operation. So the offer is once per operation across reloads and devices,
- * not only in this page's memory.
+ * expired operation: an owner's input with its standard prompt, which names
+ * the operation, so two expired calls of one tool are told apart. So the offer
+ * is once per operation across reloads and devices, not only in this page's
+ * memory.
  */
 export function wasAskedAgain(chat: ChatSession, op: string, tool: string): boolean {
-  const at = chat.opRows[op];
-  if (at === undefined) return false;
-  const prompt = askAgainPrompt(tool);
-  return chat.items
-    .slice(at + 1)
-    .some((i) => i.kind === 'input' && i.origin === 'owner' && i.text === prompt);
+  let inputs = ownerInputs.get(chat.items);
+  if (!inputs) {
+    inputs = new Set(
+      chat.items.flatMap((i) =>
+        i.kind === 'input' && i.origin === 'owner' && i.text !== undefined ? [i.text] : [],
+      ),
+    );
+    ownerInputs.set(chat.items, inputs);
+  }
+  return inputs.has(askAgainPrompt(tool, op));
 }
 
 export function createChatStore(deps: ChatDeps = {}) {
@@ -469,7 +477,7 @@ export function createChatStore(deps: ChatDeps = {}) {
           method: 'turn.submit',
           session,
           expect: v.session_revision,
-          prompt: askAgainPrompt(tool),
+          prompt: askAgainPrompt(tool, op),
         });
         if (ok) set((st) => ({ askedAgain: { ...st.askedAgain, [key]: true } }));
         return ok;
