@@ -1531,7 +1531,13 @@ impl Model {
                 && matches!(m.ops[op].state, OpState::Unknown | OpState::Acknowledged)
                 && !(m.has(Fault::NativeUnknownReconciled) && m.ops[op].kind == Kind::N)
             {
-                m.count("late_result");
+                // A Mitzo tool's result is never late evidence: the same
+                // counter as the branch below (section 3.2, notes).
+                m.count(if m.ops[op].kind == Kind::K {
+                    "harness_result_for_mitzo_tool"
+                } else {
+                    "late_result"
+                });
                 return None;
             }
             if m.attached(s, instance).is_none() {
@@ -1546,6 +1552,10 @@ impl Model {
                 // A Mitzo tool's result comes from its provider, never from
                 // the harness: the harness's report of it is dropped and
                 // counted, in every state (section 3.2, notes).
+                if m.has(Fault::HarnessResultForMitzoToolIsViolation) {
+                    m.harness_violation_inner(s);
+                    return None;
+                }
                 m.count("harness_result_for_mitzo_tool");
                 return None;
             }

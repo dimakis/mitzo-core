@@ -70,6 +70,9 @@ faults! {
     /// cancelled operation gets a violation record, and its connection is
     /// kept.
     ViolationKeepsProviderConnected,
+    /// Section 3.2, notes: the harness's report of a Mitzo tool's result is
+    /// treated as the harness's violation instead of dropped and counted.
+    HarnessResultForMitzoToolIsViolation,
     /// Row 20a: the harness's expected echo of a refusal stops the session.
     DenyEchoIsViolation,
     /// Row 22: a lost harness leaves its native operation `dispatching`.

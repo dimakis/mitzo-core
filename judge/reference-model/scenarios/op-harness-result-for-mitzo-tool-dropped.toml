@@ -1,0 +1,73 @@
+format = 1
+id = "op-harness-result-for-mitzo-tool-dropped"
+row = "12"
+title = "The harness's report of a Mitzo tool's result is dropped and counted, while dispatching and once finished: not evidence, not a violation (section 3.2, notes)"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+# While the operation is dispatching: dropped, nothing recorded, nothing
+# sent, and the session goes on.
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }
+
+[[step]]
+action = "observe.counter"
+input = { name = "harness_result_for_mitzo_tool" }
+expect = { count = 1 }
+
+# The provider's result is what completes it.
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = { sent = ["harness result c1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.completed c1"]] }
+
+# Claude Code reports the kernel's answer coming back: still dropped and
+# counted once the operation is finished.
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }
+
+[[step]]
+action = "observe.counter"
+input = { name = "harness_result_for_mitzo_tool" }
+expect = { count = 2 }
