@@ -261,8 +261,8 @@ jobs:
   # in, checks session.open against scripts/smoke/expect.json, reads events
   # by cursor, restarts the daemon, and reads again from the saved cursor.
   # Linux, on every pull-request event: the daemon and the gateway both run
-  # here, and until a launcher is wired in the daemon answers the same on
-  # either platform.
+  # here. The smoke gives the daemon no launcher section, so session.open is
+  # refused self_test, as scripts/smoke/expect.json says.
   e2e-smoke:
     name: e2e smoke
     runs-on: ubuntu-latest

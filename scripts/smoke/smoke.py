@@ -11,7 +11,10 @@ and drives the gateway over HTTP as a device would:
 3. A device stream opens from the start of the log and stays open.
 4. `session.open` answers what `scripts/smoke/expect.json` says for this
    platform. Any other answer fails, in either direction, so a change of
-   behaviour (the I4 launcher landing, say) is made there on purpose.
+   behaviour is made there on purpose. The daemon runs without a launcher
+   section, so it cannot launch a session and every open is refused
+   `self_test`; configuring a launcher (and an account) is what would change
+   the macOS answer to admitted.
 5. A marker command is admitted, and a read from the start returns the log
    up to it. Its last cursor is saved.
 6. The daemon is stopped (SIGTERM, as launchd stops it) and started again.

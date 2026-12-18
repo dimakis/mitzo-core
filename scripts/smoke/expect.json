@@ -1,5 +1,5 @@
 {
-  "comment": "What session.open answers through the gateway, per platform. The smoke test fails when the real answer differs, in either direction, so a change of behaviour is made here on purpose and reviewed. Until the I4 launcher is wired into mitzo-kerneld, the daemon's self-test does not pass and every open is refused self_test. The pull request that wires it in changes macos to {\"answer\": \"admitted\"}; Linux has no containment in version 1.",
+  "comment": "What session.open answers through the gateway, per platform. The smoke test fails when the real answer differs, in either direction, so a change of behaviour is made here on purpose and reviewed. The smoke runs mitzo-kerneld without a launcher section in kerneld.json, so the daemon has no way to launch a session: its self-test does not pass and every open is refused self_test, on either platform. Admitting an open on macOS needs a launcher section (the containment gate and a harness program with its digest), an enrolled account, and macos changed to {\"answer\": \"admitted\"} here; Linux has no containment in version 1.",
   "session_open": {
     "linux": { "answer": "refused", "code": "self_test" },
     "macos": { "answer": "refused", "code": "self_test" }
