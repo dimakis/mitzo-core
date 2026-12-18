@@ -43,7 +43,12 @@ installed_home() {
   cat >"$b/mitzo-kerneld" <<'EOF'
 #!/usr/bin/env bash
 case "$1 ${2:-}" in
-  "credential add") printf 'credential 1 for %s\nstub-secret-%s\n' "$3" "$RANDOM"; echo "Shown once." >&2 ;;
+  "credential add")
+    # With fail-second-credential present, the second add fails.
+    n=$(( $(cat "$HOME/credential-adds" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" >"$HOME/credential-adds"
+    if [ -e "$HOME/fail-second-credential" ] && [ "$n" = 2 ]; then echo "store locked" >&2; exit 1; fi
+    printf 'credential %s for %s\nstub-secret-%s\n' "$n" "$3" "$RANDOM"; echo "Shown once." >&2 ;;
   "credential list") printf '1\towner\n2\towner\n' ;;
   "account enrol") cat >"$HOME/enrolled-value"; echo "enrolled $3 ($5)" ;;
   *) exit 64 ;;
@@ -73,8 +78,29 @@ cat >"$STUBS" <<'EOF'
       printf '%s\n' "$HARNESS/claude-2.1.322"
     }
     check_socket_path() { :; }
-    tailnet_name() { echo "mac.example-tailnet.ts.net"; }
-    tailnet_ip() { echo "100.101.102.103"; }
+    developer_bin() { :; }
+    tailnet_name() { echo "${TAILNET_NAME:-mac.example-tailnet.ts.net}"; }
+    tailnet_ip() { echo "${TAILNET_IP:-100.101.102.103}"; }
+    # Builds that make the files a real build would.
+    build_binaries() {
+      mkdir -p "$HOME/target/release"
+      for b in mitzo-kerneld mitzo-gateway mitzo-containment-gate; do
+        printf '#!/bin/sh\necho %s %s\n' "$b" "${BUILD_MARK:-1}" >"$HOME/target/release/$b"
+      done
+      printf '%s\n' "$HOME/target"
+    }
+    build_client() {
+      mkdir -p "$HOME/dist"
+      printf '<!doctype html><p>%s</p>\n' "${BUILD_MARK:-1}" >"$HOME/dist/index.html"
+      printf '%s\n' "$HOME/dist"
+    }
+    # A clock that moves one second on each call.
+    date() {
+      local n
+      n=$(( $(cat "$HOME/clock" 2>/dev/null || echo 0) + 1 ))
+      echo "$n" >"$HOME/clock"
+      printf '20261218-%06d\n' "$n"
+    }
     pg_ready() { [ "${FAIL:-}" != postgres ]; }
     kernel_listening() { [ "${FAIL:-}" != kernel ]; }
     gateway_answers() { [ "${FAIL:-}" != gateway ]; }
@@ -214,6 +240,24 @@ h2="$(installed_home)"
 expect_refused "kerneld refuses a model that is not a Claude id" "--model" run "$h2" kerneld --model 'x;y'
 expect_refused "kerneld refuses a relative exec root" "--exec-root" run "$h2" kerneld --exec-root bin
 
+# A credential step that fails leaves no kerneld.json, so the step can be run
+# again; the credential already kept is not made twice.
+h4="$(installed_home)"
+touch "$h4/fail-second-credential"
+expect_refused "kerneld stops when a credential cannot be made" "Run kerneld again" run "$h4" kerneld
+[ ! -e "$h4/.mitzo-app/kerneld/kerneld.json" ] && pass "no kerneld.json after a failed credential" ||
+  fail "kerneld.json written although a credential failed"
+expect_refused "the gateway waits for a configured kernel" "the kernel is not configured" run "$h4" gateway
+first="$(cat "$h4/.mitzo-app/secrets/gateway-owner")"
+mv "$h4/fail-second-credential" "$WORK/fail-second-credential.done"
+expect_ok "kerneld run again completes" run "$h4" kerneld
+if [ "$(cat "$h4/.mitzo-app/secrets/gateway-owner")" = "$first" ] && [ -s "$h4/.mitzo-app/secrets/cli-owner" ] &&
+  [ -e "$h4/.mitzo-app/kerneld/kerneld.json" ] && [ "$(cat "$h4/credential-adds")" = 3 ]; then
+  pass "the kept credential is reused; only the missing one is made"
+else
+  fail "retry: adds=$(cat "$h4/credential-adds") $(ls "$h4/.mitzo-app/secrets" "$h4/.mitzo-app/kerneld")"
+fi
+
 # --- tls (real openssl) ------------------------------------------------------
 
 if command -v openssl >/dev/null; then
@@ -240,6 +284,25 @@ if command -v openssl >/dev/null; then
   [ "$before" != "$(openssl x509 -in "$t/gateway.crt" -noout -serial)" ] &&
     openssl verify -CAfile "$t/ca.crt" "$t/gateway.crt" >/dev/null 2>&1 &&
     pass "the renewed certificate is new and verifies" || fail "renewal"
+  # A changed address: the CA cannot sign for it, so renewing refuses and the
+  # certificate in use stays as it was.
+  h5="$(installed_home)"
+  expect_ok "tls for a second home" run "$h5" tls
+  t5="$h5/.mitzo-app/tls"
+  serial="$(openssl x509 -in "$t5/gateway.crt" -noout -serial)"
+  TAILNET_IP=100.64.0.9 expect_refused "tls --renew refuses a changed address" "tls --new-ca" run "$h5" tls --renew
+  [ "$serial" = "$(openssl x509 -in "$t5/gateway.crt" -noout -serial)" ] &&
+    grep -qx "ip=100.101.102.103" "$t5/for" &&
+    pass "the certificate in use is unchanged after a refused renewal" || fail "a refused renewal changed the certificate"
+  TAILNET_NAME=other.example-tailnet.ts.net expect_refused "tls --renew refuses a changed name" "tls --new-ca" run "$h5" tls --renew
+  TAILNET_IP=100.64.0.9 expect_ok "tls --new-ca makes a CA for the new address" run "$h5" tls --new-ca
+  if grep -qx "ip=100.64.0.9" "$t5/ca-for" && openssl verify -CAfile "$t5/ca.crt" "$t5/gateway.crt" >/dev/null 2>&1 &&
+    [[ "$(openssl x509 -in "$t5/gateway.crt" -noout -text)" == *"IP Address:100.64.0.9"* ]] &&
+    ls -d "$h5/.Trash"/mitzo-app-tls-* >/dev/null 2>&1; then
+    pass "the new CA and certificate cover the new address; the old ones are in the Trash"
+  else
+    fail "--new-ca: $(cat "$t5/ca-for" 2>&1) $(ls "$h5/.Trash")"
+  fi
 else
   fail "openssl is not installed"
 fi
@@ -254,7 +317,8 @@ if [ "$(json_field "$gj" 'd["listen"]')" = "100.101.102.103:8643" ] &&
   [ "$(json_field "$gj" 'd["tls"]["cert"]')" = "$h/.mitzo-app/tls/gateway.crt" ] &&
   [ "$(json_field "$gj" 'd["database"]')" = "host=$h/.mitzo-app/postgres/run port=5433 dbname=mitzo_app user=mitzo_gateway" ] &&
   [ "$(json_field "$gj" 'd["client_dir"]')" = "$h/.mitzo-app/client/current" ] &&
-  [ "$(json_field "$gj" 'd["working_copies"]["repositories"]["mitzo-core"]')" = "$repo" ]; then
+  [ "$(json_field "$gj" 'd["working_copies"]["repositories"]["mitzo-core"]')" = "$repo" ] &&
+  [ "$(json_field "$gj" 'd["passphrase_hash"]')" = 'pbkdf2-sha256$1$stub$stub' ]; then
   pass "gateway.json: the tailnet address with TLS, the root's database socket, the client, a repository"
 else
   fail "gateway.json: $(cat "$gj")"
@@ -303,6 +367,42 @@ LOADED="postgres kerneld gateway" expect_ok "stop unloads gateway, kerneld, post
 order="$(grep -o 'bootout gui/[0-9]*/[^ ]*' "$h/calls" | sed 's/.*dev\.mitzo\.app\.//' | tr '\n' ' ')"
 [ "$order" = "gateway kerneld postgres " ] && pass "stop order: $order" || fail "stop order: $order"
 expect_refused "restart refuses an unknown job" "JOB is" run "$h" restart everything
+: >"$h/calls"
+LOADED="gateway" expect_ok "restart gateway restarts a loaded gateway" run "$h" restart gateway
+grep -q "kickstart -k gui/[0-9]*/dev.mitzo.app.gateway" "$h/calls" && pass "restart kickstarts the job" ||
+  fail "restart calls: $(cat "$h/calls")"
+LOADED="gateway" expect_refused "restart of all refuses while one is not loaded" "is not loaded" run "$h" restart
+
+# --- status ------------------------------------------------------------------
+
+LOADED="postgres kerneld gateway" expect_ok "status: everything up" run "$h" status
+[[ "$LAST" == *"mitzo-gateway answers at https://mac.example-tailnet.ts.net:8643/"* && "$LAST" == *"notAfter="* ]] &&
+  pass "status names the phone's URL and the certificate's end" || fail "status: $LAST"
+FAIL=kernel LOADED="postgres kerneld gateway" expect_refused "status: a kernel that is down" "DOWN mitzo-kerneld" run "$h" status
+LOADED="postgres kerneld" expect_refused "status: an agent that is not loaded" "DOWN dev.mitzo.app.gateway" run "$h" status
+
+# --- install -----------------------------------------------------------------
+
+hi="$(new_home)"
+BUILD_MARK=one expect_ok "install copies the binaries and the client" run "$hi" install
+first_link="$(readlink "$hi/.mitzo-app/client/current")"
+if [ -x "$hi/.mitzo-app/bin/mitzo-gateway" ] && grep -q "one" "$hi/.mitzo-app/bin/mitzo-gateway" &&
+  grep -q "one" "$hi/.mitzo-app/client/current/index.html" &&
+  [ "$(cat "$hi/.mitzo-app/REVISION")" = "$(git -C "$HERE/../.." rev-parse HEAD)" ] &&
+  grep -qx 'mitzo-app-root v1' "$hi/.mitzo-app/.mitzo-app-root"; then
+  pass "install: binaries, the client, the revision and the root's marker"
+else
+  fail "install: $(ls -la "$hi/.mitzo-app" "$hi/.mitzo-app/client")"
+fi
+BUILD_MARK=two expect_ok "install again replaces them" run "$hi" install
+second_link="$(readlink "$hi/.mitzo-app/client/current")"
+if [ "$first_link" != "$second_link" ] && grep -q "two" "$hi/.mitzo-app/client/current/index.html" &&
+  grep -q "one" "$hi/.mitzo-app/client/$first_link/index.html" && grep -q "two" "$hi/.mitzo-app/bin/mitzo-gateway" &&
+  [ ! -e "$hi/.mitzo-app/client/current.new" ] && [ ! -e "$hi/.mitzo-app/bin/mitzo-gateway.new" ]; then
+  pass "install again: current names the new client, the old one is kept, binaries are new"
+else
+  fail "install again: $first_link -> $second_link; $(ls -la "$hi/.mitzo-app/client")"
+fi
 
 # --- uninstall ---------------------------------------------------------------
 

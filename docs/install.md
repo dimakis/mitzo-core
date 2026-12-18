@@ -2,7 +2,7 @@
 
 This is the runbook for MVP 1's installation (`docs/app.md` section 8.2): the
 application running every day on the owner's Mac, beside today's app, and
-reached from his phone. It installs four things, each kept up by launchd:
+reached from his phone. It installs three launchd agents:
 
 | Agent | What | Where |
 |---|---|---|
@@ -106,14 +106,17 @@ S kerneld
 Options: `--model ID` (default `claude-opus-5-5`; every chat of this
 installation runs it) and `--exec-root DIR`, repeatable, for a directory a
 chat's commands may run programs from, beyond `/bin`, `/usr/bin` and the
-Command Line Tools' `usr/bin` (which holds the `git` that `/usr/bin/git`
+developer tools' `usr/bin` (the directory `xcode-select -p` names, the
+Command Line Tools' or Xcode's, which holds the `git` that `/usr/bin/git`
 runs).
 
 This copies the pinned Claude Code into `~/.mitzo-app/harness`, so that an
 update of your own Claude Code never changes what the kernel runs, and
-records its SHA-256. It writes `kerneld.json` (tools: read, write, edit and
-shell, in each chat's own working copy) and two owner credentials, each kept
-in a file only you can read and never printed.
+records its SHA-256. It makes two owner credentials, each kept in a file only
+you can read and never printed, then writes `kerneld.json` (tools: read,
+write, edit and shell, in each chat's own working copy). If a step fails, run
+`S kerneld` again: credentials already kept are not made twice, and
+`kerneld.json` is only written once everything before it worked.
 
 ```
 ok   kerneld data dir …/.mitzo-app/kerneld (harness …/.mitzo-app/harness/claude-2.1.322, model claude-opus-5-5)
@@ -161,7 +164,10 @@ On the phone:
    full trust for it.
 
 Every 397 days (the longest a phone accepts), `S tls --renew` and then
-`S restart gateway`. `S status` prints the certificate's end date.
+`S restart gateway`. `S status` prints the certificate's end date. A new
+certificate is checked against the CA before it replaces the one in use. If
+the Mac's tailnet name or address has changed, see
+[below](#if-the-tailnet-name-or-address-changes).
 
 ## 6. The gateway
 
@@ -170,8 +176,8 @@ S gateway
 ```
 
 Optional: `--repo NAME=/path/to/checkout`, repeatable, the repositories a chat
-can have a working copy of (slice 13). It needs a gateway built with the
-`working_copies` setting; leave it out until that has merged.
+can have a working copy of (slice 13, the gateway's `working_copies`).
+Copies are made under `~/.mitzo-app/copies`.
 
 It asks for the passphrase you will type on the phone, and writes
 `gateway.json`: the tailnet address with TLS, the kernel's socket and
@@ -234,10 +240,21 @@ off, or the phone is not on the tailnet.
 | `S restart [postgres\|kerneld\|gateway]` | Restart one agent, or all three (after an upgrade) |
 | `S stop` / `S start` | Unload, or load, all three. Stopping the kernel ends no session's record: sessions resume from the log |
 
-The tailnet address is stable for a machine. If it changes (the Mac was
-removed from the tailnet and added again): `S tls --renew`, then move
-`~/.mitzo-app/gateway/gateway.json` to the Trash, run `S gateway` again and
-`S restart gateway`.
+### If the tailnet name or address changes
+
+The tailnet name and address are stable for a machine. They change if the
+Mac is renamed, or removed from the tailnet and added again. The local CA can
+sign only for the name and address it was made for, so `S tls --renew` then
+refuses and says so; the certificate in use is left unchanged. Instead:
+
+1. `S tls --new-ca`: moves the old certificates to the Trash and makes a new
+   CA and gateway certificate for the new name and address.
+2. On the phone, remove the old **Mitzo app local CA** profile and install
+   and trust the new `~/.mitzo-app/tls/ca.crt` (step 5).
+3. If the address changed, the gateway must listen on the new one: move
+   `~/.mitzo-app/gateway/gateway.json` to the Trash and run `S gateway` again
+   (it asks for the passphrase again).
+4. `S restart gateway`.
 
 ## Uninstall
 

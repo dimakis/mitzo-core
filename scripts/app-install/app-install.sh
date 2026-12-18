@@ -8,7 +8,7 @@
 #   app-install.sh postgres                a PostgreSQL cluster of the application's own
 #   app-install.sh kerneld [--model M] [--exec-root DIR]...
 #                                          kerneld.json, the pinned harness, caller credentials
-#   app-install.sh tls [--renew]           a local CA for the tailnet name, and the gateway's certificate
+#   app-install.sh tls [--renew|--new-ca]  a local CA for the tailnet name, and the gateway's certificate
 #   app-install.sh gateway [--repo NAME=PATH]...
 #                                          the passphrase and gateway.json
 #   app-install.sh enrol LABEL [--kind K]  enrol a model account (the value is typed, never echoed)
@@ -121,13 +121,19 @@ secret_file() {
   [ -s "$path" ] || die "$path is empty"
 }
 
-# Writes JSON from Python to a new file only its owner can read. Refuses an
-# existing file.
+# Writes standard input to a new file only its owner can read, through a
+# temporary name and a rename, so the file appears whole or not at all.
+# Refuses an existing file.
 new_private_file() {
   python3 -c 'import os,sys
-fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+path = sys.argv[1]
+if os.path.exists(path):
+    sys.exit(f"{path} exists")
+tmp = path + ".new"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
-    f.write(sys.stdin.read())' "$1"
+    f.write(sys.stdin.read())
+os.replace(tmp, path)' "$1"
 }
 
 need() { [ -x "$BIN/$1" ] || die "$BIN/$1 is not installed; run: $0 install"; }
@@ -144,25 +150,40 @@ replace_file() {
 
 # --- install -----------------------------------------------------------------
 
-cmd_install() {
+# Builds the binaries and prints cargo's target directory.
+build_binaries() {
   command -v cargo >/dev/null || die "cargo is not on PATH (rustup installs the pinned toolchain)"
+  local args=() p
+  for p in "${PACKAGES[@]}"; do args+=(-p "$p"); done
+  (cd "$REPO" && cargo build --release --locked "${args[@]}") >&2 || die "install: cargo build failed"
+  (cd "$REPO" && cargo metadata --format-version 1 --no-deps |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])') ||
+    die "install: cargo metadata failed"
+}
+
+# Builds the client and prints its output directory.
+build_client() {
   command -v npm >/dev/null || die "npm is not on PATH (the client's Node version is apps/client/.nvmrc)"
+  (cd "$REPO/apps/client" && npm ci --ignore-scripts --no-audit --no-fund && npm run build) >&2 ||
+    die "install: the client build failed"
+  printf '%s\n' "$REPO/apps/client/dist"
+}
+
+cmd_install() {
   init_root
-  local rev short args=() p b target stamp dest
+  local rev short b target dist stamp dest
   rev="$(git -C "$REPO" rev-parse HEAD)" || die "install: $REPO is not a Git checkout"
   short="$(git -C "$REPO" rev-parse --short HEAD)"
   [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] ||
     say "note: the checkout has uncommitted changes; the recorded revision is $short plus those"
   say "Building ${PACKAGES[*]} (release, --locked) at $short"
-  for p in "${PACKAGES[@]}"; do args+=(-p "$p"); done
-  (cd "$REPO" && cargo build --release --locked "${args[@]}") || die "install: cargo build failed"
-  target="$(cd "$REPO" && cargo metadata --format-version 1 --no-deps |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')" ||
-    die "install: cargo metadata failed"
+  target="$(build_binaries)" || exit 1
   say "Building the client (npm ci, npm run build)"
-  (cd "$REPO/apps/client" && npm ci --ignore-scripts --no-audit --no-fund && npm run build) ||
-    die "install: the client build failed"
-  [ -f "$REPO/apps/client/dist/index.html" ] || die "install: the client build made no dist/index.html"
+  dist="$(build_client)" || exit 1
+  [ -f "$dist/index.html" ] || die "install: the client build made no $dist/index.html"
+  for b in "${BINARIES[@]}"; do
+    [ -f "$target/release/$b" ] || die "install: the build made no $target/release/$b"
+  done
   private_dir "$BIN"
   for b in "${BINARIES[@]}"; do
     replace_file "$target/release/$b" "$BIN/$b" 0755
@@ -173,7 +194,7 @@ cmd_install() {
   mkdir -p "$CLIENT"
   [ ! -e "$dest" ] || die "install: $dest exists; try again in a second"
   mkdir "$dest"
-  cp -R "$REPO/apps/client/dist/." "$dest/"
+  cp -R "$dist/." "$dest/"
   ln -sfn "$stamp" "$CLIENT/current.new"
   mv -fh "$CLIENT/current.new" "$CLIENT/current" 2>/dev/null ||
     mv -fT "$CLIENT/current.new" "$CLIENT/current"
@@ -289,12 +310,21 @@ check_socket_path() {
   [ "${#sock}" -lt 100 ] || die "the home directory is too long for a Unix socket path: $sock"
 }
 
+# The developer tools' programs directory, which holds the git that the
+# /usr/bin/git shim runs: the Command Line Tools' or a full Xcode's, whichever
+# `xcode-select -p` names. Empty if neither is installed.
+developer_bin() {
+  local dev
+  dev="$(xcode-select -p 2>/dev/null || true)"
+  if [ -n "$dev" ] && [ -d "$dev/usr/bin" ]; then printf '%s\n' "$dev/usr/bin"; fi
+}
+
 cmd_kerneld() {
-  local model="$DEFAULT_MODEL" exec_roots=(/bin /usr/bin) harness digest
-  # /usr/bin/git is Xcode's shim, which runs the Command Line Tools' git: a
-  # chat's local commits need that directory too.
-  local clt=/Library/Developer/CommandLineTools/usr/bin
-  if [ -d "$clt" ]; then exec_roots+=("$clt"); fi
+  local model="$DEFAULT_MODEL" exec_roots=(/bin /usr/bin) harness digest dev
+  # A chat's local commits run git through the /usr/bin/git shim, which
+  # executes the developer tools' git: that directory too.
+  dev="$(developer_bin)"
+  if [ -n "$dev" ]; then exec_roots+=("$dev"); fi
   while [ $# -gt 0 ]; do
     case "$1" in
       --model) model="${2:-}"; shift 2 ;;
@@ -316,6 +346,23 @@ cmd_kerneld() {
   harness="$(pinned_claude)" || exit 1
   digest="sha256:$(shasum -a 256 "$harness" | cut -d' ' -f1)" || die "kerneld: cannot hash $harness"
   [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "kerneld: no digest for $harness"
+  # Caller credentials first: printed once by the daemon's own command, kept
+  # only in files the owner alone can read (the secret is the second line).
+  # One already kept is not made again, so a run that stopped part-way can be
+  # run again. kerneld.json is written last: while it is missing, this step
+  # is not done.
+  local pair caller file
+  for pair in "owner:gateway-owner" "owner:cli-owner"; do
+    caller="${pair%%:*}"
+    file="${pair#*:}"
+    if [ -s "$SECRETS/$file" ]; then
+      ok "credential $file already kept"
+      continue
+    fi
+    "$BIN/mitzo-kerneld" credential add "$caller" --data-dir "$KD" 2>>"$LOG" |
+      sed -n 2p | secret_file "$SECRETS/$file" ||
+      die "credential add $caller failed: $(tail -3 "$LOG"). Run kerneld again to retry."
+  done
   python3 - "$LAUNCHER" "$BIN/mitzo-containment-gate" "$harness" "$digest" "$model" \
     "${exec_roots[@]}" <<'PY' | new_private_file "$KD/kerneld.json"
 import json, sys
@@ -341,16 +388,6 @@ config = {
 }
 print(json.dumps(config, indent=2))
 PY
-  # Caller credentials: printed once by the daemon's own command, kept only
-  # in files the owner alone can read. The secret is the second line.
-  local pair caller file
-  for pair in "owner:gateway-owner" "owner:cli-owner"; do
-    caller="${pair%%:*}"
-    file="${pair#*:}"
-    "$BIN/mitzo-kerneld" credential add "$caller" --data-dir "$KD" 2>>"$LOG" |
-      sed -n 2p | secret_file "$SECRETS/$file" ||
-      die "credential add $caller failed: $(tail -3 "$LOG")"
-  done
   ok "kerneld data dir $KD (harness $harness, model $model)"
   "$BIN/mitzo-kerneld" credential list --data-dir "$KD"
 }
@@ -422,19 +459,45 @@ EOF
   openssl x509 -req -in "$TLS/gateway.csr" -CA "$TLS/ca.crt" -CAkey "$TLS/ca.key" \
     -CAcreateserial -days 397 -sha256 -extfile "$ext" -out "$TLS/gateway.crt.new" 2>>"$LOG" ||
     die "tls: signing failed"
+  # Checked before it replaces the certificate in use: a certificate that
+  # does not verify never reaches the gateway.
+  openssl verify -CAfile "$TLS/ca.crt" "$TLS/gateway.crt.new" >/dev/null 2>>"$LOG" ||
+    die "tls: the new certificate does not verify against the CA; the one in use is unchanged"
   mv -f "$TLS/gateway.key.new" "$TLS/gateway.key"
   mv -f "$TLS/gateway.crt.new" "$TLS/gateway.crt"
   printf 'name=%s\nip=%s\n' "$name" "$ip" >"$TLS/for"
 }
 
+# Moves the certificates to the Trash, so a new CA can be made.
+retire_tls() {
+  local trash
+  [ -d "$TLS" ] || return 0
+  [ -d "$HOME/.Trash" ] || die "$HOME/.Trash does not exist"
+  trash="$HOME/.Trash/mitzo-app-tls-$(date +%Y%m%d-%H%M%S)"
+  [ ! -e "$trash" ] || die "$trash exists; try again in a second"
+  mv "$TLS" "$trash" || die "tls: cannot move $TLS to $trash"
+  ok "moved the old certificates to $trash"
+}
+
 cmd_tls() {
   check_root 1
-  local renew=0 name ip
-  [ "${1:-}" = "--renew" ] && renew=1
+  local mode="${1:-new}" name ip
+  case "$mode" in new | --renew | --new-ca) ;; *) die "tls: [--renew | --new-ca]" ;; esac
   name="$(tailnet_name)" || exit 1
   ip="$(tailnet_ip)" || exit 1
   [[ "$name" =~ ^[a-z0-9.-]+\.ts\.net$ ]] || die "the tailnet name '$name' is not a .ts.net name"
-  if [ "$renew" = 0 ]; then
+  if [ "$mode" = --renew ]; then
+    [ -e "$TLS/ca.crt" ] || die "no CA yet; run: $0 tls"
+    # The CA signs only for the name and address it was made for.
+    local ca_name ca_ip
+    ca_name="$(sed -n 's/^name=//p' "$TLS/ca-for" 2>/dev/null)"
+    ca_ip="$(sed -n 's/^ip=//p' "$TLS/ca-for" 2>/dev/null)"
+    if [ "$ca_name" != "$name" ] || [ "$ca_ip" != "$ip" ]; then
+      die "the CA covers ${ca_name:-?} and ${ca_ip:-?}, but this Mac is now $name and $ip.
+A new CA is needed, and the phone must trust it again: $0 tls --new-ca (docs/install.md, 'If the tailnet name or address changes')"
+    fi
+  else
+    if [ "$mode" = --new-ca ]; then retire_tls; fi
     [ -e "$TLS/ca.crt" ] && die "$TLS/ca.crt exists; to issue a new gateway certificate: $0 tls --renew"
     private_dir "$TLS"
     (umask 077 && openssl ecparam -name prime256v1 -genkey -noout -out "$TLS/ca.key") 2>>"$LOG" ||
@@ -450,19 +513,15 @@ EOF
     openssl req -x509 -new -key "$TLS/ca.key" -subj "/CN=Mitzo app local CA ($name)" \
       -days 3650 -sha256 -extensions v3_ca -config <(printf '[req]\ndistinguished_name=dn\n[dn]\n[v3_ca]\n'; cat "$TLS/ca.ext") \
       -out "$TLS/ca.crt" 2>>"$LOG" || die "tls: CA certificate failed"
+    printf 'name=%s\nip=%s\n' "$name" "$ip" >"$TLS/ca-for"
     ok "local CA $TLS/ca.crt, limited to $name and $ip"
-  else
-    [ -e "$TLS/ca.crt" ] || die "no CA yet; run: $0 tls"
   fi
   issue_leaf "$name" "$ip"
-  openssl verify -CAfile "$TLS/ca.crt" "$TLS/gateway.crt" >/dev/null 2>>"$LOG" ||
-    die "tls: the new certificate does not verify against the CA"
   ok "gateway certificate for $name and $ip, valid 397 days"
-  if [ "$renew" = 1 ]; then
-    say "restart the gateway to serve it: $0 restart gateway"
-  else
-    say "install $TLS/ca.crt on the phone and turn on full trust for it (docs/install.md, step 5)"
-  fi
+  case "$mode" in
+    --renew) say "restart the gateway to serve it: $0 restart gateway" ;;
+    *) say "install $TLS/ca.crt on the phone and turn on full trust for it (docs/install.md, step 5)" ;;
+  esac
 }
 
 # --- gateway -----------------------------------------------------------------
@@ -481,7 +540,8 @@ cmd_gateway() {
   done
   need mitzo-gateway
   check_root 1
-  [ -e "$KD/kerneld.json" ] || die "the kernel is not configured; run: $0 kerneld"
+  [ -e "$KD/kerneld.json" ] && [ -s "$SECRETS/gateway-owner" ] ||
+    die "the kernel is not configured; run: $0 kerneld"
   [ -s "$TLS/gateway.crt" ] || die "no gateway certificate; run: $0 tls"
   [ -e "$CLIENT/current/index.html" ] || die "no client installed; run: $0 install"
   [ -e "$GW/gateway.json" ] && die "$GW/gateway.json exists; the gateway is already configured"
@@ -493,11 +553,15 @@ cmd_gateway() {
   say "Choose the passphrase you will type on the phone to sign in."
   hash="$("$BIN/mitzo-gateway" passphrase)" || die "gateway: passphrase failed"
   [ -n "$hash" ] || die "gateway: no passphrase hash"
-  python3 - "$ip:$GATEWAY_PORT" "$TLS/gateway.crt" "$TLS/gateway.key" "$KD/kernel.sock" \
-    "$SECRETS/gateway-owner" "host=$PGRUN port=$PGPORT dbname=$DATABASE user=mitzo_gateway" \
-    "$hash" "$CLIENT/current" "$COPIES" ${repos[@]+"${repos[@]}"} <<'PY' | new_private_file "$GW/gateway.json"
-import json, sys
-listen, cert, key, ksock, kcred, database, phash, client, copies, *repos = sys.argv[1:]
+  # The hash goes through the environment, not the command line, where other
+  # local users could read it.
+  MITZO_PASSPHRASE_HASH="$hash" python3 - "$ip:$GATEWAY_PORT" "$TLS/gateway.crt" \
+    "$TLS/gateway.key" "$KD/kernel.sock" "$SECRETS/gateway-owner" \
+    "host=$PGRUN port=$PGPORT dbname=$DATABASE user=mitzo_gateway" \
+    "$CLIENT/current" "$COPIES" ${repos[@]+"${repos[@]}"} <<'PY' | new_private_file "$GW/gateway.json"
+import json, os, sys
+listen, cert, key, ksock, kcred, database, client, copies, *repos = sys.argv[1:]
+phash = os.environ["MITZO_PASSPHRASE_HASH"]
 config = {
     "listen": listen,
     "tls": {"cert": cert, "key": key},
@@ -626,6 +690,8 @@ bootstrap() {
 
 cmd_start() {
   check_root 1
+  # Resolved once here, not in each wait's subshell.
+  PGBIN="$(pg_bin)" || exit 1
   bootstrap postgres
   wait_for "PostgreSQL" "$PG/postgres.log" pg_ready
   ok "PostgreSQL accepts connections on $PGRUN"
@@ -671,6 +737,7 @@ phone_url() {
 
 cmd_status() {
   check_root 1
+  PGBIN="$(pg_bin)" || exit 1
   local j rc=0
   say "revision $(cat "$ROOT/REVISION" 2>/dev/null || echo '?')"
   for j in "${JOBS[@]}"; do
