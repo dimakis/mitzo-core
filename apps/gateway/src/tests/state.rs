@@ -5,6 +5,7 @@
 //! login reaches nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
 
 use mitzo_client_events::event::{InputContent, TurnStarted};
 use mitzo_client_events::{Cursor, LoggedEvent, Name, Origin, Position, TurnId};
@@ -681,6 +682,44 @@ async fn an_unreadable_index_is_not_written_over() {
         written.chats.name(&EvSessionId::new("2").unwrap()).0,
         "Second"
     );
+}
+
+/// A stored index that cannot be decoded will not change, so it is not
+/// waited for: the chats are kept if they decode, and the index is rebuilt
+/// from the log and written over it. A row that is not even JSON is rebuilt
+/// the same way.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undecodable_index_is_rebuilt_keeping_what_decodes() {
+    let rig = Rig::new();
+    let one = EvSessionId::new("1").unwrap();
+    let nine = EvSessionId::new("9").unwrap();
+    let memory = |text: String| {
+        Arc::new(IndexStore::Memory(
+            Mutex::new(Some(text)),
+            AtomicBool::new(false),
+        ))
+    };
+    let bad_fold = json!({
+        "cursor": "start",
+        "fold": 42,
+        "chats": {"sessions": {"9": {"first_input": "Kept from before"}}}
+    });
+    let store = memory(bad_fold.to_string());
+    let index = Arc::new(NeedsYou::new());
+    let _f = follow_index(&rig, index.clone(), store.clone());
+    rig.open_session("1");
+    let first = input(&rig, "1", Origin::Owner, "First");
+    caught_up_to(&index, &first).await;
+    let written = store.load().await.unwrap().expect("written over");
+    assert_eq!(written.chats.name(&nine).0, "Kept from before");
+    assert_eq!(written.chats.name(&one).0, "First");
+
+    let store = memory("not json".into());
+    let index = Arc::new(NeedsYou::new());
+    let _g = follow_index(&rig, index.clone(), store.clone());
+    caught_up_to(&index, &first).await;
+    let written = store.load().await.unwrap().expect("written over");
+    assert_eq!(written.chats.name(&one).0, "First");
 }
 
 /// A rotation takes a chat's first input out of the log; the index keeps

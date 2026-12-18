@@ -453,6 +453,25 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+/// Why the stored index could not be loaded.
+#[derive(Debug)]
+pub enum LoadError {
+    /// The store could not be read (for a while: try again).
+    Read(StoreError),
+    /// What is stored cannot be decoded (for good: it will not change).
+    Decode(StoreError),
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read(e) | Self::Decode(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
 /// The stored index: the fold and its cursor, written together, with each
 /// chat's name and last owner input ([`Chats`]) applied to the same events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -503,13 +522,17 @@ impl IndexStore {
     }
 
     /// The stored index, if there is one in this format.
-    pub async fn load(&self) -> Result<Option<Stored>, StoreError> {
+    pub async fn load(&self) -> Result<Option<Stored>, LoadError> {
         let text = match self {
-            Self::Postgres(p) => p.load().await?,
-            Self::Memory(m, u) => Self::memory_text(m, u)?,
-        };
-        text.map(|t| serde_json::from_str(&t).map_err(|e| StoreError(format!("decode: {e}"))))
-            .transpose()
+            Self::Postgres(p) => p.load().await,
+            Self::Memory(m, u) => Self::memory_text(m, u),
+        }
+        .map_err(LoadError::Read)?;
+        text.map(|t| {
+            serde_json::from_str(&t)
+                .map_err(|e| LoadError::Decode(StoreError(format!("decode: {e}"))))
+        })
+        .transpose()
     }
 
     /// Writes the fold and its cursor, replacing what was there.
@@ -527,21 +550,22 @@ impl IndexStore {
     /// The stored chats, whatever the fold's format: a new format of the
     /// fold drops the fold, and the names are carried over. `None` when
     /// nothing is stored or it holds no chats.
-    pub async fn carried_chats(&self) -> Result<Option<Chats>, StoreError> {
+    pub async fn carried_chats(&self) -> Result<Option<Chats>, LoadError> {
         let text = match self {
-            Self::Postgres(p) => p.load_any_format().await?,
-            Self::Memory(m, u) => Self::memory_text(m, u)?,
-        };
+            Self::Postgres(p) => p.load_any_format().await,
+            Self::Memory(m, u) => Self::memory_text(m, u),
+        }
+        .map_err(LoadError::Read)?;
         let Some(text) = text else {
             return Ok(None);
         };
-        let value: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| StoreError(format!("decode: {e}")))?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| LoadError::Decode(StoreError(format!("decode: {e}"))))?;
         match value.get("chats") {
             None => Ok(None),
             Some(c) => serde_json::from_value(c.clone())
                 .map(Some)
-                .map_err(|e| StoreError(format!("decode chats: {e}"))),
+                .map_err(|e| LoadError::Decode(StoreError(format!("decode chats: {e}")))),
         }
     }
 
@@ -734,6 +758,14 @@ pub async fn load_dismissals(index: Arc<NeedsYou>, store: Arc<DismissStore>, dia
     }
 }
 
+/// What the follower could use of the stored index.
+enum Found {
+    /// The index, in this format.
+    Index(Box<Stored>),
+    /// No usable index; the chats it carried, if any could be decoded.
+    Chats(Option<Chats>),
+}
+
 /// The follower's working state.
 struct Follower {
     index: Arc<NeedsYou>,
@@ -866,35 +898,69 @@ impl Follower {
         self.index.publish(self.cursor, &self.fold, health, code);
     }
 
-    /// Reads what is stored at the start: the fold and its chats, or, in
-    /// another format, the chats alone. `false` if it could not be read.
-    async fn load_stored(&mut self) -> bool {
+    /// What is stored, as far as it can be used: the index in this format,
+    /// or only the chats (none when there are none, or they cannot be
+    /// decoded and are lost). `None` when the store cannot be read now,
+    /// which may pass. A row that cannot be decoded will not change, so it
+    /// is not waited for: its chats are taken if they decode, and the rest is
+    /// rebuilt from the log and written over it. Reported when `report`.
+    async fn read_stored(&mut self, report: bool) -> Option<Found> {
         match self.store.load().await {
-            Ok(Some(s)) => {
-                self.cursor = s.cursor;
-                self.fold = s.fold;
-                self.chats = Arc::new(s.chats);
+            Ok(Some(s)) => return Some(Found::Index(Box::new(s))),
+            Ok(None) => {}
+            Err(e @ LoadError::Decode(_)) => {
+                if report {
+                    self.report("needs_you_load", "index_undecodable", e.to_string());
+                }
+            }
+            Err(e @ LoadError::Read(_)) => {
+                if report {
+                    self.report("needs_you_load", "index_unreadable", e.to_string());
+                }
+                return None;
+            }
+        }
+        // Nothing usable in this format: a stored index of another format,
+        // or one that cannot be decoded, may still carry the chats, which
+        // the fold's new start applies again over.
+        match self.store.carried_chats().await {
+            Ok(chats) => Some(Found::Chats(chats)),
+            Err(e @ LoadError::Decode(_)) => {
+                if report {
+                    self.report("needs_you_load", "chats_undecodable", e.to_string());
+                }
+                Some(Found::Chats(None))
+            }
+            Err(e @ LoadError::Read(_)) => {
+                if report {
+                    self.report("needs_you_load", "chats_unreadable", e.to_string());
+                }
+                None
+            }
+        }
+    }
+
+    /// Reads what is stored at the start. `false` if it could not be read.
+    async fn load_stored(&mut self) -> bool {
+        match self.read_stored(true).await {
+            Some(Found::Index(s)) => {
+                let Stored {
+                    cursor,
+                    fold,
+                    chats,
+                } = *s;
+                self.cursor = cursor;
+                self.fold = fold;
+                self.chats = Arc::new(chats);
                 true
             }
-            // Nothing in this format: a stored index of another format
-            // still carries the chats, which the fold's new start applies
-            // again over.
-            Ok(None) => match self.store.carried_chats().await {
-                Ok(chats) => {
-                    if let Some(chats) = chats {
-                        self.chats = Arc::new(chats);
-                    }
-                    true
+            Some(Found::Chats(chats)) => {
+                if let Some(chats) = chats {
+                    self.chats = Arc::new(chats);
                 }
-                Err(e) => {
-                    self.report("needs_you_load", "chats_unreadable", e.to_string());
-                    false
-                }
-            },
-            Err(e) => {
-                self.report("needs_you_load", "index_unreadable", e.to_string());
-                false
+                true
             }
+            None => false,
         }
     }
 
@@ -902,15 +968,12 @@ impl Follower {
     /// in what they knew. The fold goes on from where it is. `false` if they
     /// still cannot be read.
     async fn reload_chats(&mut self) -> bool {
-        let stored = match self.store.load().await {
-            Ok(Some(s)) => Some(s.chats),
-            Ok(None) => match self.store.carried_chats().await {
-                Ok(c) => c,
-                Err(_) => return false,
-            },
-            Err(_) => return false,
+        let older = match self.read_stored(false).await {
+            Some(Found::Index(s)) => Some((*s).chats),
+            Some(Found::Chats(chats)) => chats,
+            None => return false,
         };
-        if let Some(older) = stored {
+        if let Some(older) = older {
             Arc::make_mut(&mut self.chats).absorb(older);
         }
         true
