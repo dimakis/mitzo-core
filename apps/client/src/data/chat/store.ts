@@ -548,6 +548,8 @@ export function createChatStore(deps: ChatDeps = {}) {
 
     let stopFollowing: (() => void) | null = null;
     const stopTranscript = new Map<string, () => void>();
+    /** How many callers keep each chat's stream open (openChat's count). */
+    const transcriptOpens = new Map<string, number>();
 
     /** Reads the list once: the sessions, and the cursor to follow from. */
     async function readList(isStopped: () => boolean): Promise<Refusal | null> {
@@ -617,7 +619,6 @@ export function createChatStore(deps: ChatDeps = {}) {
       },
 
       openChat(session) {
-        stopTranscript.get(session)?.();
         const setTranscript = (t: Partial<Transcript>) =>
           set((s) => {
             const prev = s.transcripts[session] ?? {
@@ -627,21 +628,42 @@ export function createChatStore(deps: ChatDeps = {}) {
             return { transcripts: { ...s.transcripts, [session]: { ...prev, ...t } } };
           });
         if (!get().transcripts[session]) setTranscript({});
-        const stop = follower({
-          session,
-          cursor: () => get().transcripts[session]?.chats.cursor ?? 'start',
-          setStream: (stream) => setTranscript({ stream }),
-          fold(events) {
-            const prev = get().transcripts[session]?.chats ?? { sessions: {}, cursor: 'start' };
-            setTranscript({ chats: applyEvents(prev, events) });
-          },
-        });
-        const stopThis = () => {
-          stop();
-          if (stopTranscript.get(session) === stopThis) stopTranscript.delete(session);
+        // Every caller keeps the chat's stream open, and the last one gone
+        // closes it: two Needs-you items of one chat do not replace each
+        // other's follower (Centaur CEN-1708646A91D8).
+        const opens = (transcriptOpens.get(session) ?? 0) + 1;
+        transcriptOpens.set(session, opens);
+        if (opens === 1) {
+          const stop = follower({
+            session,
+            cursor: () => get().transcripts[session]?.chats.cursor ?? 'start',
+            setStream: (stream) => setTranscript({ stream }),
+            fold(events) {
+              const prev = get().transcripts[session]?.chats ?? { sessions: {}, cursor: 'start' };
+              setTranscript({ chats: applyEvents(prev, events) });
+            },
+          });
+          stopTranscript.set(session, () => {
+            stop();
+            transcriptOpens.delete(session);
+            // Nothing follows the chat any more: its log stays as folded,
+            // and the stream says so instead of pretending to be live.
+            setTranscript({ stream: { state: 'idle' } });
+          });
+        }
+        let stopped = false;
+        return () => {
+          if (stopped) return;
+          stopped = true;
+          const left = (transcriptOpens.get(session) ?? 0) - 1;
+          if (left > 0) {
+            transcriptOpens.set(session, left);
+            return;
+          }
+          const close = stopTranscript.get(session);
+          stopTranscript.delete(session);
+          close?.();
         };
-        stopTranscript.set(session, stopThis);
-        return stopThis;
       },
 
 
