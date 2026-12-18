@@ -104,6 +104,8 @@ describe("what became of the owner's messages", () => {
     [{ state: 'sent', outcome: 'taken' }, 'Read during this turn'],
     [{ state: 'sent', outcome: 'became_turn' }, 'Read. It is now the next turn.'],
     [{ state: 'sent', outcome: 'not_followed' }, 'Sent. The chat shows what became of it.'],
+    [{ state: 'sent', outcome: 'discarded' }, 'Not read: the agent was restarted.'],
+    [{ state: 'sent', outcome: 'delivery_unknown' }, 'The kernel restarted while sending.'],
     [
       { state: 'kept' },
       'Kept back by your stop. Send it, or take it back.',

@@ -108,6 +108,8 @@ export interface PendingMessage {
    * gateway, so that it cannot be both in the composer and sent.
    */
   maybeStored: boolean;
+  /** Whether a post of it is out now: its answer decides before a take-back. */
+  inFlight?: boolean;
 }
 
 export interface Outbox {
@@ -314,6 +316,18 @@ export function sendAgainId(session: string, steer: string): string {
   return `again.${session}.${fnv(steer)}.${fnv(`${steer}.${session}`)}`;
 }
 
+/**
+ * The IDs a steer's text is sent again under, in order. The first is the
+ * same for every tap and every device, so the gateway stores it once; one
+ * taken back spends its ID (the gateway keeps its record), and the next ask
+ * goes under the next, until one is unused.
+ */
+export function* sendAgainIds(session: string, steer: string): Generator<string> {
+  const base = sendAgainId(session, steer);
+  yield base;
+  for (let n = 2; `${base}.${n}`.length <= MESSAGE_ID_MAX; n++) yield `${base}.${n}`;
+}
+
 /** Whether the owner can take a message back into the composer: it was certainly never sent. */
 export function canTakeBack(m: OutboxMessage): boolean {
   return (m.state === 'waiting' || m.state === 'kept' || m.state === 'refused') && !m.unsettled;
@@ -381,7 +395,9 @@ export type Unsent =
  * The session's messages to show below its transcript, in order: this
  * device's unsent ones, and the gateway's that wait, are kept back or
  * refused, or whose latest command the transcript has no row for yet. One
- * the kernel has a row for is shown by that row.
+ * the kernel has a row for is shown by that row — including one already
+ * `sent`, which stays here until that row arrives, so it never disappears
+ * between the two streams.
  */
 export function unsentFor(
   o: Outbox,
@@ -392,7 +408,7 @@ export function unsentFor(
     .filter((m) => m.session === session)
     .filter((m) => {
       if (m.state === 'waiting' || m.state === 'kept' || m.state === 'refused') return true;
-      if (m.state === 'sending' || m.state === 'steered') {
+      if (m.state === 'sending' || m.state === 'steered' || m.state === 'sent') {
         return !(m.attempt && Object.hasOwn(commandRows, m.attempt));
       }
       return false;

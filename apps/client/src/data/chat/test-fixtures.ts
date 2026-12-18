@@ -235,6 +235,8 @@ export const stopAdmitted = (): Json => ({
 export class FakeOutbox {
   messages = new Map<string, Json>();
   holds = new Map<string, Json>();
+  /** Every stop the gateway has a record of, by its ID, kept after its hold lifts. */
+  stops = new Map<string, Json>();
   /** Every request, in order: `post`, `take_back`, `send`, `stop`, `lift`, `list`. */
   requests: { kind: string; body?: unknown; id?: string }[] = [];
   /** Answers a request instead, when it returns one (a lost answer, a refusal). */
@@ -317,24 +319,50 @@ export class FakeOutbox {
     if (!m) return gatewayRefusal(404, 'unknown_message');
     if (m.state !== 'kept' && m.state !== 'refused') return gatewayRefusal(409, 'not_waiting');
     this.holds.delete(m.session as string);
+    // One kept while its command's answer was lost goes back to sending that
+    // same command, which the kernel answers once; any other waits again
+    // (deliver.rs `send_again`).
+    const again = m.unsettled === true && m.attempt !== undefined;
     return ok(
-      this.set(id, { state: 'waiting', behind: { reason: 'queued' }, seq: ++this.seq, unsettled: false }),
+      this.set(
+        id,
+        again
+          ? { state: 'sending', seq: ++this.seq, unsettled: false }
+          : { state: 'waiting', behind: { reason: 'queued' }, seq: ++this.seq, unsettled: false },
+      ),
     );
   }
 
   stop(body: { id: string; session: string; commands: Json[] }): FakeAnswer {
     const early = this.answer('stop', body);
     if (early) return early;
+    // The same request twice has one effect: the commands must match, or the
+    // stop's ID was reused.
+    const same = (h: Json) =>
+      h.session === body.session &&
+      (h.commands as Json[]).length === body.commands.length &&
+      (h.commands as Json[]).every(
+        (c, i) => JSON.stringify(c.params) === JSON.stringify(body.commands[i]),
+      );
     const have = this.holds.get(body.session);
-    // The same stop again sends only its commands without an answer.
-    const commands =
-      have && have.stop === body.id
-        ? (have.commands as Json[]).map((c) =>
-            c.answer === 'none' || c.answer === 'gateway'
-              ? { params: c.params, ...this.stopAnswer(c.params as Json) }
-              : c,
-          )
-        : body.commands.map((params) => ({ params, ...this.stopAnswer(params) }));
+    if (have && have.stop === body.id) {
+      // The same stop again sends only its commands without an answer.
+      if (!same(have)) return gatewayRefusal(409, 'id_reused');
+      const commands = (have.commands as Json[]).map((c) =>
+        c.answer === 'none' || c.answer === 'gateway'
+          ? { params: c.params, ...this.stopAnswer(c.params as Json) }
+          : c,
+      );
+      const hold = { ...have, commands };
+      this.holds.set(body.session, hold);
+      this.stops.set(body.id, hold);
+      return ok({ hold });
+    }
+    // A stop already made, whose hold has lifted or been replaced: answered
+    // from its record. No hold is placed again and nothing is forwarded.
+    const record = this.stops.get(body.id);
+    if (record) return same(record) ? ok({ hold: record }) : gatewayRefusal(409, 'id_reused');
+    const commands = body.commands.map((params) => ({ params, ...this.stopAnswer(params) }));
     const hold: Json = {
       session: body.session,
       stop: body.id,
@@ -343,8 +371,13 @@ export class FakeOutbox {
       recorded: this.recorded,
     };
     this.holds.set(body.session, hold);
+    this.stops.set(body.id, hold);
+    // A stop keeps back the session's waiting messages; one whose command's
+    // answer was lost is kept unsettled (deliver.rs `settle`).
     for (const [id, m] of this.messages) {
-      if (m.session === body.session && m.state === 'waiting') this.set(id, { state: 'kept' });
+      if (m.session !== body.session) continue;
+      if (m.state === 'waiting') this.set(id, { state: 'kept' });
+      else if (m.state === 'sending') this.set(id, { state: 'kept', unsettled: true });
     }
     return ok({ hold });
   }

@@ -350,6 +350,138 @@ describe("the owner's messages and stops", () => {
     expect(store.getState().outbox.messages['x1'].state).toBe('waiting');
   });
 
+  it('a pending message the gateway refused to store is taken back at once, without asking it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'post' ? { status: 400, body: { gateway: { code: 'bad_request' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(store.getState().outbox.pending['x1']).toMatchObject({ retries: false, maybeStored: false });
+    expect(await store.getState().takeBack('x1')).toBe(true);
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+    expect(outbox.of('take_back')).toEqual([]);
+  });
+
+  it('a pending message whose post was lost, taken back through a gateway that never stored it, comes back at once', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'post' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(store.getState().outbox.pending['x1']).toMatchObject({ maybeStored: true });
+    outbox.intercept = () => undefined;
+    expect(await store.getState().takeBack('x1')).toBe(true);
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+    expect(store.getState().actions[actionKey.message('x1')]).toBeUndefined();
+  });
+
+  it('a take-back of a pending message whose answer was lost blocks its post until the device learns what became of it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'post' || kind === 'take_back'
+        ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } }
+        : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(store.getState().outbox.pending['x1']).toMatchObject({ maybeStored: true });
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    expect(store.getState().actions[actionKey.message('x1')]).toMatchObject({
+      state: 'uncertain',
+      request: { kind: 'take_back', id: 'x1' },
+    });
+    // No post of it goes out meanwhile, not even when the connection returns.
+    expect(store.getState().outbox.pending['x1']).toMatchObject({ retries: false });
+    outbox.intercept = () => undefined;
+    await act(async () => {
+      FakeSource.list().reconnect();
+      await settle();
+    });
+    expect(outbox.of('post')).toHaveLength(1);
+    expect(store.getState().outbox.pending['x1']).toBeDefined();
+    // The gateway says at last, as an event, that it was taken back: the
+    // text returns to the composer however late the news arrives.
+    FakeSource.list().outbox({
+      message: {
+        id: 'x1',
+        session: '1',
+        text: 'hello',
+        seq: 1,
+        rev: 2,
+        state: 'taken_back',
+        as_turn: false,
+        unsettled: false,
+      },
+    });
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+  });
+
+  it('a take-back whose answer was lost returns the text when it is taken back again', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'take_back' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    await store.getState().send('1', 'hello');
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    const key = actionKey.message('x1');
+    expect(store.getState().actions[key]).toMatchObject({
+      state: 'uncertain',
+      request: { kind: 'take_back', id: 'x1' },
+    });
+    expect(store.getState().drafts['1']).toBeUndefined();
+    outbox.intercept = () => undefined;
+    expect(await store.getState().retry(key)).toBe(true);
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().actions[key]).toBeUndefined();
+    expect(store.getState().outbox.messages['x1'].state).toBe('taken_back');
+  });
+
+  it('a take-back tried again that the gateway now refuses, because the message is going, returns nothing to the composer', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'take_back' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    await store.getState().send('1', 'hello');
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    // The message is being sent, so the gateway refuses the retry outright.
+    outbox.intercept = () => undefined;
+    FakeSource.list().outbox(outbox.set('x1', { state: 'sending' }));
+    const key = actionKey.message('x1');
+    expect(await store.getState().retry(key)).toBe(false);
+    expect(store.getState().actions[key]).toMatchObject({
+      state: 'refused',
+      refusal: { source: 'gateway', code: 'not_waiting' },
+    });
+    expect(store.getState().drafts['1']).toBeUndefined();
+  });
+
+  it('a take-back tried again of a message the gateway never stored comes back at once', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'post' || kind === 'take_back'
+        ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } }
+        : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    const key = actionKey.message('x1');
+    expect(store.getState().actions[key]).toMatchObject({ state: 'uncertain' });
+    // The gateway never stored the post, so it knows no such message.
+    outbox.intercept = () => undefined;
+    expect(await store.getState().retry(key)).toBe(false);
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+    expect(store.getState().actions[key]).toBeUndefined();
+  });
+
   it('a message kept back by a stop is sent again when the owner asks', async () => {
     const { store, outbox } = await withEvents(waitingSession());
     await store.getState().send('1', 'hello');
@@ -504,6 +636,94 @@ describe("the owner's messages and stops", () => {
     // Asked again: the gateway has it once, so nothing more is posted.
     expect(await store.getState().sendAgain('1', STEER_1)).toBe(false);
     expect(outbox.of('post')).toHaveLength(1);
+  });
+
+  it('a steer whose delivery stayed unknown goes again as a new message when the owner asks', async () => {
+    const s = script();
+    const { store, outbox } = await withEvents([
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+      s.ev('turn.steer', {
+        steer: STEER_1,
+        turn: TURN_1,
+        origin: 'owner',
+        content_digest: 'x',
+        content: { text: 'more' },
+      }),
+      s.ev('steer.delivery_unknown', { steer: STEER_1, turn: TURN_1 }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }),
+    ]);
+    expect(await store.getState().sendAgain('1', STEER_1)).toBe(true);
+    expect(outbox.of('post')).toEqual([
+      { kind: 'post', body: { id: sendAgainId('1', STEER_1), session: '1', text: 'more' } },
+    ]);
+  });
+
+  it('a steer sent again and then taken back goes again under a fresh ID, and once', async () => {
+    const s = script();
+    const { store, outbox } = await withEvents([
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+      s.ev('turn.steer', {
+        steer: STEER_1,
+        turn: TURN_1,
+        origin: 'owner',
+        content_digest: 'x',
+        content: { text: 'more' },
+      }),
+      s.ev('steer.discarded', { steer: STEER_1, turn: TURN_1, cause: 'stopped' }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }),
+    ]);
+    expect(await store.getState().sendAgain('1', STEER_1)).toBe(true);
+    // The resend was taken back: its ID is spent.
+    FakeSource.list().outbox(outbox.set(sendAgainId('1', STEER_1), { state: 'taken_back' }));
+    // Asked again: a fresh ID, not the spent one.
+    expect(await store.getState().sendAgain('1', STEER_1)).toBe(true);
+    expect(outbox.of('post')).toHaveLength(2);
+    expect((outbox.of('post')[1].body as { id: string }).id).toBe(`${sendAgainId('1', STEER_1)}.2`);
+    // And once under that one: the gateway has it, so nothing more is posted.
+    expect(await store.getState().sendAgain('1', STEER_1)).toBe(false);
+    expect(outbox.of('post')).toHaveLength(2);
+  });
+
+  it('a post whose ID the gateway already used for other text is refused, and the message comes back to the composer', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    // Another device used this ID for other text while this one was away.
+    outbox.post({ id: 'x1', session: '1', text: 'different' });
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(store.getState().outbox.pending['x1']).toMatchObject({
+      retries: false,
+      maybeStored: false,
+      refusal: { source: 'gateway', code: 'id_reused' },
+    });
+    // It is this device's alone, so it comes back at once.
+    expect(await store.getState().takeBack('x1')).toBe(true);
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+  });
+
+  it('a message kept back while its command’s answer was unknown is sent that same command again', async () => {
+    const { store, outbox } = await withEvents(waitingSession());
+    await store.getState().send('1', 'hello');
+    // The gateway made a command for it and is sending it.
+    FakeSource.list().outbox(
+      outbox.set('x1', { state: 'sending', attempt: { params: { id: 'gw.x1.1' } } }),
+    );
+    await store.getState().stop('1');
+    // The stop keeps it back, unsettled: it may already have been sent.
+    FakeSource.list().outbox({ message: outbox.messages.get('x1')! });
+    expect(store.getState().outbox.messages['x1']).toMatchObject({ state: 'kept', unsettled: true });
+    // It cannot be taken back while it may already be on its way.
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    expect(await store.getState().sendKept('x1')).toBe(true);
+    const m = store.getState().outbox.messages['x1'];
+    expect(m).toMatchObject({ state: 'sending', attempt: 'gw.x1.1', unsettled: false });
+    expect(m.state === 'sending' && m.lost).toBeUndefined();
+    expect('behind' in m).toBe(false);
   });
 
   it('a steer not delivered is left to the gateway, which sends it as the next turn', async () => {

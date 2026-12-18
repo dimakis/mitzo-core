@@ -28,7 +28,8 @@ import {
   applyUpdate,
   canTakeBack,
   EMPTY_OUTBOX,
-  sendAgainId,
+  finished,
+  sendAgainIds,
   type Hold,
   type Outbox,
   type OutboxMessage,
@@ -148,10 +149,15 @@ export interface ChatState extends Chats {
   /**
    * Sends the text of a steer the kernel discarded, or whose delivery is
    * unknown, again as a new message: the owner decides. Under one ID per
-   * steer, so it is stored and sent once however often it is asked.
+   * steer, so it is stored and sent once however often it is asked; one
+   * taken back spends its ID, and the next ask goes under a fresh one.
    */
   sendAgain(session: string, steer: string): Promise<boolean>;
-  /** Takes a message that was certainly not sent back into the composer. */
+  /**
+   * Takes a message that was certainly not sent back into the composer. Its
+   * text returns however the device learns it was taken back, so a lost
+   * answer cannot lose it.
+   */
   takeBack(id: string): Promise<boolean>;
   /** Sends a message kept back by a stop, or refused, again. */
   sendKept(id: string): Promise<boolean>;
@@ -551,16 +557,55 @@ export function createChatStore(deps: ChatDeps = {}) {
     /**
      * Which messages and holds an `outbox` event changed, and when (a count of
      * events), so a listing requested before that change does not undo it.
+     * A mark whose message or hold is gone, or whose message is finished, is
+     * forgotten: it can protect nothing.
      */
     let outboxEvents = 0;
     const messageChanged = new Map<string, number>();
     const holdChanged = new Map<string, number>();
+
+    function pruneChanged() {
+      const o = get().outbox;
+      for (const [id, _n] of messageChanged) {
+        const m = o.messages[id];
+        if (!m || finished(m)) messageChanged.delete(id);
+      }
+      for (const s of holdChanged.keys()) if (!o.holds[s]) holdChanged.delete(s);
+    }
+
+    /**
+     * The take-backs this device has asked the gateway for, by message: the
+     * text returns to the composer however the device learns the message was
+     * taken back — the request's answer, an `outbox` event, the next listing,
+     * or a retry — so a lost answer cannot lose it.
+     */
+    const takeBacks = new Map<string, { session: string; text: string }>();
+    /**
+     * The pending messages whose take-back is unresolved: no post of them
+     * goes out meanwhile, so a message cannot be both taken back and sent.
+     */
+    const takeBacking = new Set<string>();
+
+    /** Returns the text of every asked-for take-back that has happened, to the composer. */
+    function settleTakeBacks() {
+      for (const [id, t] of takeBacks) {
+        if (get().outbox.messages[id]?.state === 'taken_back') {
+          takeBacks.delete(id);
+          toComposer(t.session, t.text);
+        }
+      }
+      // A take-back of a pending message ends when the message is the
+      // gateway's (its pending entry goes) or it is back in the composer.
+      for (const id of takeBacking) if (!get().outbox.pending[id]) takeBacking.delete(id);
+    }
 
     function applyChange(u: OutboxUpdate) {
       outboxEvents += 1;
       if (u.kind === 'message') messageChanged.set(u.message.id, outboxEvents);
       else holdChanged.set(u.session, outboxEvents);
       setOutbox((o) => applyUpdate(o, u));
+      settleTakeBacks();
+      pruneChanged();
     }
 
     /** A message as an answer gave it: the same as an event, which may also arrive. */
@@ -588,6 +633,18 @@ export function createChatStore(deps: ChatDeps = {}) {
           new Set([...m].filter(([, n]) => n > from).map(([k]) => k));
         const changed = { messages: since(messageChanged), holds: since(holdChanged) };
         setOutbox((o) => applyListing(o, r.value, changed));
+        pruneChanged();
+        // A message this device asked to take back that the listing no
+        // longer has, and that no event showed, left the gateway's list
+        // only finished — and the take-back was the way it did. The text
+        // returns rather than being lost.
+        for (const [id, t] of takeBacks) {
+          const o = get().outbox;
+          if (!o.messages[id] && !o.pending[id]) {
+            takeBacks.delete(id);
+            toComposer(t.session, t.text);
+          }
+        }
         set({ outboxRead: { state: 'read' } });
       } else {
         console.warn('[mitzo] messages read failed', {
@@ -617,10 +674,20 @@ export function createChatStore(deps: ChatDeps = {}) {
     /** Posts one of this device's unsent messages, under its own ID. */
     async function post(id: string): Promise<boolean> {
       const p = get().outbox.pending[id];
-      if (!p || posting.has(id)) return false;
+      if (!p || posting.has(id) || takeBacking.has(id)) return false;
       posting.add(id);
+      setOutbox((o) =>
+        o.pending[id]
+          ? { ...o, pending: { ...o.pending, [id]: { ...o.pending[id], inFlight: true } } }
+          : o,
+      );
       const r = await gateway.postMessage(p.id, p.session, p.text);
       posting.delete(id);
+      setOutbox((o) =>
+        o.pending[id]
+          ? { ...o, pending: { ...o.pending, [id]: { ...o.pending[id], inFlight: false } } }
+          : o,
+      );
       if (r.ok) {
         applyMessage(r.value);
         return true;
@@ -897,21 +964,31 @@ export function createChatStore(deps: ChatDeps = {}) {
         if (row?.kind !== 'steer' || row.text === undefined || !steerNeedsOwner(row.status)) {
           return false;
         }
-        const id = sendAgainId(session, steer);
-        const { messages, pending } = get().outbox;
-        // Asked already, here or on another device: the gateway has it once.
-        if (messages[id] || pending[id]) return false;
-        return write(id, session, row.text);
+        const outbox = get().outbox;
+        for (const id of sendAgainIds(session, steer)) {
+          // Asked already, here or on another device: the gateway has it
+          // once. One taken back spent its ID; the next ask is a new
+          // message under the next.
+          if (outbox.pending[id]) return false;
+          const m = outbox.messages[id];
+          if (m) {
+            if (m.state !== 'taken_back') return false;
+            continue;
+          }
+          return write(id, session, row.text);
+        }
+        return false;
       },
 
       async takeBack(id) {
         const { messages, pending } = get().outbox;
         const p = pending[id];
-        // A post of it is out: its answer decides first.
-        if (posting.has(id)) return false;
+        // A post of it is out, or its take-back is unresolved: its answer
+        // decides first.
+        if (posting.has(id) || takeBacking.has(id)) return false;
         // Every post of it was refused by the gateway with nothing stored:
         // it is this device's alone, and comes back at once.
-        if (p && !posting.has(id) && !p.maybeStored) {
+        if (p && !p.maybeStored) {
           setOutbox((o) => {
             const { [id]: _taken, ...rest } = o.pending;
             return { ...o, pending: rest };
@@ -921,14 +998,23 @@ export function createChatStore(deps: ChatDeps = {}) {
         }
         const m = messages[id];
         if (!p && (!m || !canTakeBack(m))) return false;
-        const key = actionKey.message(id);
-        const ok = await request(key, { kind: 'take_back', id });
         const session = m?.session ?? p?.session;
         const text = m?.text ?? p?.text;
-        if (ok) {
-          if (session !== undefined && text !== undefined) toComposer(session, text);
-          return true;
+        if (session === undefined || text === undefined) return false;
+        // While its take-back is unresolved no post of it goes out, so it
+        // cannot be both taken back and sent; and the text returns to the
+        // composer however the device learns it was taken back.
+        if (p) {
+          takeBacking.add(id);
+          setOutbox((o) =>
+            o.pending[id]
+              ? { ...o, pending: { ...o.pending, [id]: { ...o.pending[id], retries: false } } }
+              : o,
+          );
         }
+        takeBacks.set(id, { session, text });
+        const key = actionKey.message(id);
+        const ok = await request(key, { kind: 'take_back', id });
         const a = get().actions[key];
         // A post whose answer was lost, which the gateway never stored.
         if (p && a?.state === 'refused' && a.refusal.source === 'gateway' && a.refusal.code === 'unknown_message') {
@@ -937,10 +1023,17 @@ export function createChatStore(deps: ChatDeps = {}) {
             const { [id]: _taken, ...rest } = o.pending;
             return { ...o, pending: rest };
           });
+          takeBacking.delete(id);
+          takeBacks.delete(id);
           toComposer(p.session, p.text);
           return true;
         }
-        return false;
+        if (!ok && a?.state === 'refused') {
+          // The gateway refused outright: nothing was taken back.
+          takeBacks.delete(id);
+          if (p) takeBacking.delete(id);
+        }
+        return ok;
       },
 
       async sendKept(id) {
@@ -950,7 +1043,36 @@ export function createChatStore(deps: ChatDeps = {}) {
       async retry(key) {
         const a = get().actions[key];
         if (a?.state !== 'uncertain') return false;
-        if (a.request) return request(key, a.request);
+        if (a.request) {
+          const req = a.request;
+          const ok = await request(key, req);
+          if (req.kind === 'take_back' && !ok) {
+            const next = get().actions[key];
+            if (next?.state === 'refused') {
+              const p = get().outbox.pending[req.id];
+              // A post whose answer was lost, which the gateway never
+              // stored: it is this device's alone, and comes back at once.
+              if (
+                p &&
+                next.refusal.source === 'gateway' &&
+                next.refusal.code === 'unknown_message'
+              ) {
+                setAction(key, null);
+                setOutbox((o) => {
+                  const { [req.id]: _taken, ...rest } = o.pending;
+                  return { ...o, pending: rest };
+                });
+                toComposer(p.session, p.text);
+              } else {
+                // The gateway refused outright: nothing was taken back,
+                // and the message may be posted again.
+                takeBacks.delete(req.id);
+              }
+              takeBacking.delete(req.id);
+            }
+          }
+          return ok;
+        }
         return a.envelope ? dispatch(key, a.envelope) : false;
       },
 

@@ -3,7 +3,7 @@
 // identity, so a new event renders only its own row (FE-05).
 
 import { memo, useId, useLayoutEffect, useRef, useState } from 'react';
-import { messageOfCommand, sendAgainId } from '../../data/chat/outbox';
+import { messageOfCommand, sendAgainId, sendAgainIds } from '../../data/chat/outbox';
 import { selectChat, useChat } from '../../data/chat/store';
 import {
   noticeText,
@@ -86,19 +86,32 @@ function InputRow({ item }: { item: Item<'input'> }) {
 }
 
 /**
- * What became of a steer the owner sent again: its message, by the one ID a
- * steer is sent again under, from this device's outbox, the gateway's, or the
- * transcript's row for it.
+ * What became of a steer the owner sent again: its message, by the IDs a
+ * steer is sent again under, from this device's outbox, the gateway's, or
+ * the transcript's row for it. A resend taken back is spent: only when
+ * every ask was taken back does it say so.
  */
 function useSentAgain(session: string, steer: string, asked: boolean): 'no' | 'sent' | 'taken_back' {
   return useChat((s) => {
     if (!asked) return 'no';
-    const id = sendAgainId(session, steer);
-    const m = s.outbox.messages[id];
-    if (m) return m.state === 'taken_back' ? 'taken_back' : 'sent';
-    if (s.outbox.pending[id]) return 'sent';
+    const base = sendAgainId(session, steer);
+    let takenBack = false;
+    for (const id of sendAgainIds(session, steer)) {
+      if (s.outbox.pending[id]) return 'sent';
+      const m = s.outbox.messages[id];
+      if (m) {
+        if (m.state !== 'taken_back') return 'sent';
+        takenBack = true;
+      } else break;
+    }
+    if (takenBack) return 'taken_back';
     const rows = selectChat(s, session)?.commandRows ?? {};
-    return Object.keys(rows).some((c) => messageOfCommand(c) === id) ? 'sent' : 'no';
+    return Object.keys(rows).some((c) => {
+      const of = messageOfCommand(c);
+      return of !== undefined && (of === base || of.startsWith(`${base}.`));
+    })
+      ? 'sent'
+      : 'no';
   });
 }
 
@@ -114,14 +127,14 @@ function SteerRow({ session, item }: { session: string; item: Item<'steer'> }) {
       <div
         className="chat-command-meta"
         role="status"
-        data-tone={ownerDecides && again === 'no' ? 'warning' : undefined}
+        data-tone={ownerDecides && again !== 'sent' ? 'warning' : undefined}
       >
         <span>
           Steer: {steerSentence(item.status, item.cause)}
           {again === 'sent' && ' Sent again as a new message.'}
           {again === 'taken_back' && ' Sent again as a new message, then taken back.'}
         </span>
-        {ownerDecides && again === 'no' && (
+        {ownerDecides && again !== 'sent' && (
           <button type="button" onClick={() => void sendAgain(session, item.steer)}>
             Send again
           </button>

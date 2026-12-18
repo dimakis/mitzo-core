@@ -64,7 +64,8 @@ const UnsentRow = memo(function UnsentRow({ session, entry }: { session: string;
     waits = m.state === 'waiting';
   } else {
     sentence = pendingSentence(entry.pending);
-    mayTakeBack = true;
+    // While its post is out its answer decides first.
+    mayTakeBack = !entry.pending.inFlight;
   }
   const flight = waits ? inFlightText(chat, now) : null;
   const turn = chat?.view.turn;

@@ -67,11 +67,16 @@ stream connection, an event newer than the listing winning.
   again, with the same ID, when the connection returns, so it is stored once.
   A message waiting, kept back by a stop, or refused is shown below the
   transcript with what became of it, and can be taken back into the composer
-  (if it was certainly never sent) or sent again.
+  (if it was certainly never sent) or sent again. A take-back returns the text
+  to the composer however the device learns it happened — the answer, an
+  event, the next listing, or a retry — so a lost answer cannot lose it; while
+  a take-back of a not-yet-stored message is unresolved, no post of it goes
+  out, so it cannot be both taken back and sent.
 - A steer not delivered goes as the next turn by itself; one discarded, or
   whose delivery is unknown, goes again as a new message only when the owner
   asks, under an ID made from the steer (`again.<session>.<steer>`), the same
-  on every device.
+  on every device. A resend taken back spends its ID: the next ask goes under
+  the next (`...` `.2`, `.3`, ...), until one is unused.
 - Stop is a request to the gateway (`POST /api/stop`) that holds the session
   and cancels the running turn (or restarts the instance for "Stop
   everything"). The hold and its commands' answers are shown in words, with

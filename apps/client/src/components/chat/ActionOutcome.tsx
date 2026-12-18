@@ -40,7 +40,7 @@ export function ActionOutcome({
       {text}{' '}
       {action.state === 'uncertain' ? (
         <button type="button" onClick={() => void retry(actionKey)}>
-          Send again
+          {action.request?.kind === 'take_back' ? 'Take back again' : 'Send again'}
         </button>
       ) : (
         <>
