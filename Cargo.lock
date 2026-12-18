@@ -36,7 +36,6 @@ dependencies = [
  "time",
 ]
 
-
 [[package]]
 name = "asn1-rs-derive"
 version = "0.6.0"
@@ -49,7 +48,6 @@ dependencies = [
  "synstructure",
 ]
 
-
 [[package]]
 name = "asn1-rs-impl"
 version = "0.2.0"
@@ -60,7 +58,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
-
 
 [[package]]
 name = "async-trait"
@@ -107,6 +104,7 @@ checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
 dependencies = [
  "aws-lc-fips-sys",
  "aws-lc-sys",
+ "untrusted 0.7.1",
  "zeroize",
 ]
 
@@ -370,7 +368,6 @@ version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
-
 [[package]]
 name = "der-parser"
 version = "10.0.0"
@@ -384,7 +381,6 @@ dependencies = [
  "num-traits",
  "rusticata-macros",
 ]
-
 
 [[package]]
 name = "deranged"
@@ -414,7 +410,6 @@ dependencies = [
  "quote",
  "syn 3.0.5",
 ]
-
 
 [[package]]
 name = "dunce"
@@ -718,7 +713,6 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
-
 
 [[package]]
 name = "libc"
@@ -1071,7 +1065,6 @@ dependencies = [
  "num-traits",
 ]
 
-
 [[package]]
 name = "num-conv"
 version = "0.2.2"
@@ -1087,7 +1080,6 @@ dependencies = [
  "num-traits",
 ]
 
-
 [[package]]
 name = "num-traits"
 version = "0.2.19"
@@ -1096,7 +1088,6 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
 ]
-
 
 [[package]]
 name = "objc2-core-foundation"
@@ -1124,7 +1115,6 @@ checksum = "12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7"
 dependencies = [
  "asn1-rs",
 ]
-
 
 [[package]]
 name = "once_cell"
@@ -1350,7 +1340,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted",
+ "untrusted 0.9.0",
  "windows-sys 0.52.0",
 ]
 
@@ -1368,7 +1358,6 @@ checksum = "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632"
 dependencies = [
  "nom",
 ]
-
 
 [[package]]
 name = "rustix"
@@ -1424,7 +1413,7 @@ dependencies = [
  "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted",
+ "untrusted 0.9.0",
 ]
 
 [[package]]
@@ -1594,7 +1583,6 @@ dependencies = [
  "unicode-ident",
 ]
 
-
 [[package]]
 name = "syn"
 version = "3.0.5"
@@ -1623,7 +1611,6 @@ dependencies = [
  "syn 2.0.119",
 ]
 
-
 [[package]]
 name = "tempfile"
 version = "3.27.0"
@@ -1646,7 +1633,6 @@ dependencies = [
  "thiserror-impl",
 ]
 
-
 [[package]]
 name = "thiserror-impl"
 version = "2.0.21"
@@ -1657,7 +1643,6 @@ dependencies = [
  "quote",
  "syn 3.0.5",
 ]
-
 
 [[package]]
 name = "time"
@@ -1864,6 +1849,12 @@ name = "unicode-properties"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
+
+[[package]]
+name = "untrusted"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
 
 [[package]]
 name = "untrusted"
@@ -2100,7 +2091,6 @@ dependencies = [
  "thiserror",
  "time",
 ]
-
 
 [[package]]
 name = "yasna"
