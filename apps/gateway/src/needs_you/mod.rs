@@ -969,7 +969,7 @@ impl Follower {
     /// still cannot be read.
     async fn reload_chats(&mut self) -> bool {
         let older = match self.read_stored(false).await {
-            Some(Found::Index(s)) => Some((*s).chats),
+            Some(Found::Index(s)) => Some(s.chats),
             Some(Found::Chats(chats)) => chats,
             None => return false,
         };
