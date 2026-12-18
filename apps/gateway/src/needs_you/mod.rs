@@ -278,9 +278,14 @@ impl NeedsYou {
     }
 
     /// Pushes the list's count if it changed since the last push.
+    ///
+    /// The count is read under the badge lock: every view update calls this
+    /// after it publishes, so whichever caller takes the lock last reads the
+    /// latest view, and a caller holding an older one cannot push after it
+    /// (Centaur CEN-17D7C298E5A8).
     fn push_badge(&self) {
-        let count = u32::try_from(self.view().items.len()).unwrap_or(u32::MAX);
         let mut b = self.badge.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = u32::try_from(self.view().items.len()).unwrap_or(u32::MAX);
         if !b.caught_up || b.last == Some(count) {
             return;
         }

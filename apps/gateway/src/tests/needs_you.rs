@@ -718,7 +718,23 @@ async fn the_count_follows_a_dismissal() {
     rig.approval_waiting();
     let at = rig.expire();
     caught_up(&rig.app.needs_you, at).await;
-    let (_, badge) = calls_until(&push, |c, b| !c.is_empty() && b == Some(1)).await;
+    // Settled before the dismissal (Centaur CEN-E0BC33E9368C). Whether the
+    // follower read both events in one batch (nothing notified) or apart
+    // (notified, then withdrawn just after the publish `caught_up` saw),
+    // every notice is withdrawn and the count is the expired item's.
+    let settled = |c: &[Recorded]| {
+        let notified = c
+            .iter()
+            .filter(|r| matches!(r, Recorded::Notify(_)))
+            .count();
+        let withdrawn = c
+            .iter()
+            .filter(|r| matches!(r, Recorded::Withdraw(..)))
+            .count();
+        notified == withdrawn
+    };
+    let (calls, badge) = calls_until(&push, |c, b| settled(c) && b == Some(1)).await;
+    assert!(settled(&calls), "every notice withdrawn: {calls:?}");
     assert_eq!(badge, Some(1));
     assert_eq!(rig.dismiss(&cookie, EXPIRED).await.0, StatusCode::OK);
     let (calls, badge) = calls_until(&push, |_, b| b.is_some()).await;
