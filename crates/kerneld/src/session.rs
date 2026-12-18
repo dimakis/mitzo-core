@@ -21,7 +21,16 @@
 //!   binary that is not the configured build is refused at start.
 //! - **The launch manifest** `claude-code`: its accounts map, its
 //!   capabilities from the harness descriptor, and its tool table from the
-//!   plan's tools. Its digest covers all of it.
+//!   plan's tools. Its digest covers all of it, with the two marks below.
+//! - **A prototype, admitted on suite 4's hold.** Section 4.6 (decision D3)
+//!   lets a prototype carry the owner's own sessions before the release
+//!   gate: every suite but suite 3 passed, no network but the model relay,
+//!   and marked a prototype so that no release is tied to it. Suite 3 does
+//!   not exist and this build starts no network port, so every manifest it
+//!   makes is marked a prototype; nothing in `kerneld.json` unmarks it. Its
+//!   admitted hold is suite 4's default hold, so the kernel caps every
+//!   approval expiry at it, whatever the configured value. Claude Code's
+//!   in-band call timeout is set above that hold plus the provider deadline.
 //!
 //! ## One model per installation
 //!
@@ -41,6 +50,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use mitzo_admission::Timing;
 use mitzo_admission::claude::{ClaudeCode, DESCRIPTOR};
 use mitzo_crypto_provider::digest::sha256;
 use mitzo_harness::{
@@ -51,7 +61,9 @@ use mitzo_kernel::policy::{ToolSpec, ToolTable};
 use mitzo_kernel::ports::{Capabilities, CredentialBlock, CredentialProfile, Manifest};
 use mitzo_kernel::record::Digest;
 use mitzo_launcher::{Program, RESERVED_ENV, RelaySetup};
-use mitzo_relay::{BaseUrl, Credential, CredentialKind, RelayConfig, RequestPolicy, Upstream};
+use mitzo_relay::{
+    BaseUrl, Credential, CredentialKind, EnrolError, RelayConfig, RequestPolicy, Upstream,
+};
 use serde::Deserialize;
 
 /// The harness kind an open names for Claude Code (section 4.6).
@@ -177,7 +189,7 @@ pub fn check_digest(program: &Path, expected: &str) -> Result<(), String> {
 }
 
 /// The plan, with placeholder directories and relay.
-pub fn plan(h: &HarnessSection) -> Result<LaunchPlan, String> {
+pub fn plan(h: &HarnessSection, provider_deadline_ms: u64) -> Result<LaunchPlan, String> {
     let cc = ClaudeCode::new(h.digest.clone())?;
     let at = |d: &str| PathBuf::from(format!("{PLACEHOLDER}/{d}"));
     let inputs = LaunchInputs {
@@ -196,7 +208,7 @@ pub fn plan(h: &HarnessSection) -> Result<LaunchPlan, String> {
         model: h.model.clone(),
         tools: h.tools.clone(),
         in_band: Vec::new(),
-        in_band_timeout: Duration::from_secs(120),
+        in_band_timeout: in_band_timeout(provider_deadline_ms),
         instructions: h.instructions.clone(),
         login_mode: LoginMode::Key,
     };
@@ -278,7 +290,30 @@ pub fn manifest(plan: &LaunchPlan, h: &HarnessSection) -> Result<Manifest, Strin
         accounts,
         capabilities,
         tool_table(plan)?,
-    ))
+        admitted_hold_ms(),
+    )
+    .prototype())
+}
+
+/// The hold suite 4 runs by default (`4.hold.gate`, `4.hold.inband`): the
+/// longest approval expiry this manifest's admission can have shown to work
+/// (sections 3.8 and 4.6). A longer configured expiry is capped at it.
+pub fn admitted_hold_ms() -> u64 {
+    u64::try_from(Timing::default().hold.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Claude Code's timeout for an in-band (Mitzo tool) call, which section
+/// 4.6 requires to be above the approval expiry plus the provider deadline:
+/// the call stays open while the owner is asked, then while the provider
+/// works. The approval expiry is at most [`admitted_hold_ms`]; the margin
+/// covers the kernel's own steps around the two.
+pub fn in_band_timeout(provider_deadline_ms: u64) -> Duration {
+    const MARGIN_MS: u64 = 30_000;
+    Duration::from_millis(
+        admitted_hold_ms()
+            .saturating_add(provider_deadline_ms)
+            .saturating_add(MARGIN_MS),
+    )
 }
 
 /// The relay's credential for one launch, from the blocks the custodian
@@ -296,13 +331,25 @@ pub fn model_credential(blocks: &[CredentialBlock], now: SystemTime) -> Result<C
     if model.next().is_some() {
         return Err("more than one credential was issued for the model profile".into());
     }
-    let kind = CredentialKind::parse(&block.kind)
-        .map_err(|e| format!("credential kind {:?}: {}", block.kind, e.code()))?;
-    let expiry = block
-        .expiry
-        .map(|ms| SystemTime::UNIX_EPOCH + Duration::from_millis(ms));
-    Credential::enrol(kind, block.value.expose().as_bytes(), expiry, now)
-        .map_err(|e| format!("credential refused by the relay: {}", e.code()))
+    model_value(&block.kind, block.value.expose(), block.expiry, now).map_err(|e| match e {
+        EnrolError::UnknownKind => format!("credential kind {:?}: {}", block.kind, e.code()),
+        e => format!("credential refused by the relay: {}", e.code()),
+    })
+}
+
+/// A model credential as the relay takes it: `kind` in the relay's
+/// spelling, `value`, and its expiry in milliseconds since the epoch. Both
+/// the launch ([`model_credential`]) and the owner's `account enrol` use
+/// this one check, so enrolment refuses exactly what every launch would.
+pub fn model_value(
+    kind: &str,
+    value: &str,
+    expiry_ms: Option<u64>,
+    now: SystemTime,
+) -> Result<Credential, EnrolError> {
+    let kind = CredentialKind::parse(kind)?;
+    let expiry = expiry_ms.map(|ms| SystemTime::UNIX_EPOCH + Duration::from_millis(ms));
+    Credential::enrol(kind, value.as_bytes(), expiry, now)
 }
 
 /// The upstream the relays forward to.
@@ -389,7 +436,11 @@ fn resolve_existing(path: &Path) -> Result<PathBuf, String> {
 }
 
 /// Builds everything the section names, checking the harness's digest.
-pub fn prepare(s: &LauncherSection, data_dir: &Path) -> Result<Prepared, String> {
+pub fn prepare(
+    s: &LauncherSection,
+    data_dir: &Path,
+    provider_deadline_ms: u64,
+) -> Result<Prepared, String> {
     if !s.harness.program.is_absolute() {
         return Err("launcher.harness.program must be absolute".into());
     }
@@ -414,7 +465,7 @@ pub fn prepare(s: &LauncherSection, data_dir: &Path) -> Result<Prepared, String>
         ));
     }
     check_digest(&s.harness.program, &s.harness.digest)?;
-    let plan = plan(&s.harness)?;
+    let plan = plan(&s.harness, provider_deadline_ms)?;
     Ok(Prepared {
         program: program(&plan, &s.harness)?,
         manifest: manifest(&plan, &s.harness)?,
@@ -643,6 +694,8 @@ mod tests {
     use super::*;
     use mitzo_kernel::ports::Secret;
 
+    const PROVIDER_DEADLINE_MS: u64 = 60_000;
+
     fn harness(program: &Path, digest: &str) -> HarnessSection {
         HarnessSection {
             program: program.to_owned(),
@@ -667,7 +720,7 @@ mod tests {
     fn the_program_is_the_admitted_plan_without_per_launch_values() {
         let (_dir, p, d) = fake_program();
         let h = harness(&p, &d);
-        let plan = plan(&h).unwrap();
+        let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
         let prog = program(&plan, &h).unwrap();
         assert_eq!(prog.argv, plan.argv);
         assert!(
@@ -686,7 +739,7 @@ mod tests {
     fn the_manifest_lists_only_the_installations_model() {
         let (_dir, p, d) = fake_program();
         let h = harness(&p, &d);
-        let plan = plan(&h).unwrap();
+        let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
         let m = manifest(&plan, &h).unwrap();
         let only = BTreeSet::from(["claude-haiku-5-5".to_owned()]);
         assert_eq!(m.accounts().len(), ANTHROPIC_KINDS.len());
@@ -707,8 +760,44 @@ mod tests {
         // The digest covers the model.
         let mut other = h.clone();
         other.model = "claude-sonnet-5-5".into();
-        let m2 = manifest(&super::plan(&other).unwrap(), &other).unwrap();
+        let m2 = manifest(&super::plan(&other, PROVIDER_DEADLINE_MS).unwrap(), &other).unwrap();
         assert_ne!(m.digest(), m2.digest());
+    }
+
+    /// Section 4.6, decision D3: no manifest this build makes can pass
+    /// suite 3, which does not exist, so every one is a prototype, and its
+    /// sessions' approvals last no longer than suite 4's hold.
+    #[test]
+    fn the_manifest_is_a_prototype_admitted_on_suite_4s_hold() {
+        let (_dir, p, d) = fake_program();
+        let h = harness(&p, &d);
+        let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
+        let m = manifest(&plan, &h).unwrap();
+        assert!(m.is_prototype());
+        assert_eq!(m.approval_hold_ms(), 150_000);
+        assert_eq!(
+            Duration::from_millis(m.approval_hold_ms()),
+            Timing::default().hold
+        );
+    }
+
+    /// Section 4.6, "Timeouts": Claude Code's timeout for an in-band call is
+    /// above the longest approval expiry plus the provider deadline.
+    #[test]
+    fn the_in_band_timeout_is_above_the_hold_and_the_provider_deadline() {
+        let (_dir, p, d) = fake_program();
+        let h = harness(&p, &d);
+        let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
+        let timeout: u64 = plan
+            .env
+            .iter()
+            .find(|(k, _)| k == "MCP_TOOL_TIMEOUT")
+            .map(|(_, v)| v.parse().unwrap())
+            .unwrap();
+        assert!(
+            timeout > admitted_hold_ms() + PROVIDER_DEADLINE_MS,
+            "{timeout}"
+        );
     }
 
     #[test]
@@ -798,7 +887,7 @@ mod tests {
             stderr_limit: 1,
         };
         assert!(
-            prepare(&section, data.path())
+            prepare(&section, data.path(), PROVIDER_DEADLINE_MS)
                 .unwrap_err()
                 .contains("outside")
         );
@@ -810,16 +899,16 @@ mod tests {
         std::os::unix::fs::symlink(data.path(), &link).unwrap();
         let mut through_link = section.clone();
         through_link.root = link.join("launcher").join("not-yet");
-        let refused = prepare(&through_link, data.path()).unwrap_err();
+        let refused = prepare(&through_link, data.path(), PROVIDER_DEADLINE_MS).unwrap_err();
         assert!(refused.contains("outside"), "{refused}");
-        let refused = prepare(&section, &link).unwrap_err();
+        let refused = prepare(&section, &link, PROVIDER_DEADLINE_MS).unwrap_err();
         assert!(refused.contains("outside"), "{refused}");
 
         // In a shared temporary directory, where containment lets no
         // session write.
         let mut in_tmp = section.clone();
         in_tmp.root = PathBuf::from(mitzo_containment::profile::SHARED_TMP[0]).join("x-launcher");
-        let refused = prepare(&in_tmp, data.path()).unwrap_err();
+        let refused = prepare(&in_tmp, data.path(), PROVIDER_DEADLINE_MS).unwrap_err();
         assert!(refused.contains("shared temporary"), "{refused}");
     }
 
