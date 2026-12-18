@@ -37,6 +37,9 @@ export type StreamState =
 
 /** The longest wait before reopening a closed stream. */
 export const MAX_REOPEN_MS = 30_000;
+/** How often, and after how long, a failed one-session read is tried again. */
+const SESSION_READ_ATTEMPTS = 3;
+const SESSION_READ_RETRY_MS = 1_000;
 const FIRST_REOPEN_MS = 1_000;
 
 /** One command as sent: kept so that an uncertain one is sent again unchanged. */
@@ -296,7 +299,14 @@ export function createChatStore(deps: ChatDeps = {}) {
           source: r.refusal.source,
           code: r.refusal.code,
           session: id,
+          attempt,
         });
+        // The gateway's index not caught up yet (`index_behind`), or the
+        // gateway or kernel unreachable: try again shortly, a bounded number
+        // of times. The list keeps the last state read until then.
+        if (transient(r.refusal) && attempt < SESSION_READ_ATTEMPTS) {
+          setTimeout(() => void readSession(id, attempt + 1), SESSION_READ_RETRY_MS * attempt);
+        }
         return;
       }
       const read = parseSessionRead(r.value.value);

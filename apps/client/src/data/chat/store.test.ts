@@ -10,6 +10,7 @@ import {
   script,
   STEER_1,
   TURN_1,
+  TURN_2,
   waitingSession,
   wireView,
 } from './test-fixtures';
@@ -592,6 +593,51 @@ describe('the list from sessions.list', () => {
     FakeSource.latest().send(s.ev('turn.started', prompt(TURN_1, 'Write the tests\nplease')));
     await settle();
     expect(asked).toEqual(['9']);
+  });
+});
+
+describe('reading one session again', () => {
+  it("a read the gateway's index is not ready for is tried again shortly", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = script('9', 40, 0);
+    const { store, asked } = listed([], 'c1.40.0', {
+      '9': [
+        { ok: false, refusal: { source: 'gateway', code: 'index_behind' } },
+        readOf('c1.42.0', wireView('9', { name: 'Ship it', name_source: 'first_input' })),
+      ],
+    });
+    await follow(store);
+    FakeSource.latest().send(
+      s.ev('session.opening', opening()),
+      s.ev('turn.waiting', prompt(TURN_1, 'Ship it')),
+    );
+    await settle();
+    expect(asked).toEqual(['9']);
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await settle();
+    });
+    expect(asked).toEqual(['9', '9']);
+    expect(store.getState().sessions['9'].name).toBe('Ship it');
+  });
+
+  it('a first input with no text on any line does not use up the ask for a name', async () => {
+    const s = script('9', 40, 0);
+    const { store, asked } = listed([], 'c1.40.0', {
+      '9': [readOf('c1.43.0', wireView('9', { name: 'Real words', name_source: 'first_input' }))],
+    });
+    await follow(store);
+    FakeSource.latest().send(
+      s.ev('session.opening', opening()),
+      s.ev('turn.waiting', prompt(TURN_1, '  \n\n ')),
+    );
+    await settle();
+    expect(asked).toEqual([]);
+    FakeSource.latest().send(s.ev('turn.waiting', prompt(TURN_2, 'Real words')));
+    await settle();
+    expect(asked).toEqual(['9']);
+    expect(store.getState().sessions['9'].name).toBe('Real words');
   });
 });
 

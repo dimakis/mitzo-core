@@ -372,9 +372,14 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
       if (origin === 'owner') s.lastOwnerInputAt = at;
       if (s.firstLine === undefined) s.firstLine = firstLineOf(text);
       // A session named only by its number may now have a name: the gateway
-      // names it, so read it again (section 4.4: one naming function). Once
-      // per session: "number" can be permanent, after a rebuilt index.
-      if ((s.nameSource === undefined || s.nameSource === 'number') && !s.nameAsked) {
+      // names it from the first input with a non-empty line, so read it
+      // again (section 4.4: one naming function). Once per session: "number"
+      // can be permanent, after a rebuilt index.
+      if (
+        (s.nameSource === undefined || s.nameSource === 'number') &&
+        !s.nameAsked &&
+        firstLineOf(text) !== undefined
+      ) {
         s.nameAsked = true;
         d.needsRead = true;
       }
