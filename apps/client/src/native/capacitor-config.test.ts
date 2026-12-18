@@ -31,13 +31,25 @@ describe('the Capacitor config', () => {
 
   it('loads the client from the gateway, with the default or given bundle ID', async () => {
     vi.stubEnv('MITZO_GATEWAY_URL', 'https://mac.example-tailnet.ts.net:8643/');
+    // Whatever the shell running the tests has exported, start from unset.
+    vi.stubEnv('MITZO_BUNDLE_ID', undefined);
     const config = (await load()).default;
     expect(config.server).toEqual({
       url: 'https://mac.example-tailnet.ts.net:8643',
       cleartext: false,
     });
     expect(config.appId).toBe('dev.mitzo.core');
+    vi.stubEnv('MITZO_BUNDLE_ID', '');
+    expect((await load()).default.appId).toBe('dev.mitzo.core');
     vi.stubEnv('MITZO_BUNDLE_ID', 'org.example.mitzo');
     expect((await load()).default.appId).toBe('org.example.mitzo');
+  });
+
+  it('refuses a bundle ID that is not one', async () => {
+    vi.stubEnv('MITZO_GATEWAY_URL', 'https://mac.example-tailnet.ts.net:8643');
+    for (const bad of ['mitzo', 'dev..mitzo', 'dev.mitzo core', 'dev/mitzo']) {
+      vi.stubEnv('MITZO_BUNDLE_ID', bad);
+      await expect(load()).rejects.toThrow(/MITZO_BUNDLE_ID is not a bundle ID/);
+    }
   });
 });

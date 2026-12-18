@@ -37,8 +37,17 @@ export function gatewayUrl(value: string | undefined): string {
   return url.origin;
 }
 
+/** The bundle ID from the environment; unset or empty gives the default. */
+export function bundleId(value: string | undefined): string {
+  if (!value) return 'dev.mitzo.core';
+  if (!/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(value)) {
+    throw new Error(`MITZO_BUNDLE_ID is not a bundle ID such as dev.mitzo.core: ${value}`);
+  }
+  return value;
+}
+
 const config: CapacitorConfig = {
-  appId: process.env.MITZO_BUNDLE_ID ?? 'dev.mitzo.core',
+  appId: bundleId(process.env.MITZO_BUNDLE_ID),
   appName: 'Mitzo Core',
   webDir: 'dist',
   ios: {
