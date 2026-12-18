@@ -70,7 +70,10 @@ See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`
 `POST /api/working-copies`, and the kernel's current-state reads:
 `GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
 `GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
-`cursor` is where to start the event stream to miss nothing since it.
+`cursor` is where to start the event stream to miss nothing since it. Each
+session in the two sessions reads also carries its `name`, `name_source` and,
+once the owner has written in it, `last_input_at`, from the gateway's index
+(the `chats` module).
 And `POST /api/work/{operation}`, the owner's reads and edits of work items
 passed through to the work-item service (the `work_items` module: a closed
 list of operations, the body and the service's answer unchanged, nothing
