@@ -22,6 +22,7 @@ export const GATEWAY_CODES = [
   'not_waiting',
   'unknown_repository',
   'working_copy_failed',
+  'index_behind',
 ] as const;
 
 export type GatewayCode = (typeof GATEWAY_CODES)[number];

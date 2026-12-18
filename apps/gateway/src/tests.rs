@@ -60,6 +60,8 @@ struct FakeService {
     hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// Every current-state read it was asked, with its caller.
     state_reads: Mutex<Vec<(CallerName, StateRequest)>>,
+    /// The cursor its current-state answers are as of: `start` if unset.
+    state_cursor: Mutex<Option<mitzo_client_events::Cursor>>,
 }
 
 impl FakeService {
@@ -79,7 +81,14 @@ impl Service for FakeService {
             .lock()
             .unwrap()
             .push((caller.clone(), request.clone()));
-        state::answer(caller, request)
+        state::answer(
+            caller,
+            request,
+            self.state_cursor
+                .lock()
+                .unwrap()
+                .unwrap_or(mitzo_client_events::Cursor::Start),
+        )
     }
 
     fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
@@ -204,6 +213,7 @@ impl Rig {
         );
         app.recheck = Duration::from_millis(50);
         app.deliverer = deliverer;
+        app.index_wait = Duration::from_millis(500);
         Self {
             server,
             service,
