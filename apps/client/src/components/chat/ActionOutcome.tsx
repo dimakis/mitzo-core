@@ -7,10 +7,10 @@ import { describeRefusal } from '../../data/refusals';
 import { useChat } from '../../data/chat/store';
 
 const NO_EFFECT: Record<string, string> = {
-  compose: 'Nothing changed: the kernel had nothing to do.',
-  cancel: 'Nothing to stop: the turn had already ended.',
   op: 'Nothing changed: it was already answered.',
+  needs: 'Nothing changed: the kernel had nothing to do.',
 };
+const NO_EFFECT_DEFAULT = 'Nothing changed: the kernel had nothing to do.';
 
 export function ActionOutcome({
   actionKey,
@@ -27,7 +27,7 @@ export function ActionOutcome({
     const kind = actionKey.slice(0, actionKey.indexOf(':'));
     return (
       <p className={className} role="status">
-        {NO_EFFECT[kind] ?? NO_EFFECT.compose}{' '}
+        {NO_EFFECT[kind] ?? NO_EFFECT_DEFAULT}{' '}
         <button type="button" onClick={() => dismiss(actionKey)}>
           OK
         </button>

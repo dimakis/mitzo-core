@@ -10,6 +10,8 @@ import { EMPTY_CHATS } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
 import {
   assistant,
+  CHAT_RESET,
+  FakeOutbox,
   FakeSource,
   opening,
   prompt,
@@ -43,11 +45,15 @@ let answer: (e: Envelope) => Response;
 let views: ReturnType<typeof wireView>[];
 let listCursor: string;
 
+/** The gateway's outbox and holds. */
+let outbox: FakeOutbox;
+
 beforeEach(() => {
   commands = [];
   answer = admitted;
   views = [wireView('1', { name: 'List the files', name_source: 'first_input' })];
   listCursor = 'start';
+  outbox = new FakeOutbox();
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -77,6 +83,8 @@ beforeEach(() => {
       if (url.startsWith('/api/needs-you')) {
         return json(200, { needs_you: { sources: [], items: [] } });
       }
+      const routed = outbox.route(url, init);
+      if (routed) return json(routed.status, routed.body);
       return json(404, {});
     }),
   );
@@ -95,11 +103,7 @@ afterEach(() => {
   FakeSource.opened = [];
   useChat.setState({
     ...EMPTY_CHATS,
-    listed: false,
-    stream: { state: 'idle' },
-    transcripts: {},
-    actions: {},
-    resentSteers: {},
+    ...CHAT_RESET,
   });
   useSession.setState({ auth: { state: 'checking' }, kernel: null });
   window.history.pushState({}, '', '/');

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { openEventStream, parseKernelEvent, type EventSourceLike } from './events';
 import { createGateway } from './gateway';
 import { createSessionStore } from './store';
+import { FakeOutbox } from './chat/test-fixtures';
 
 function response(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -126,6 +127,7 @@ describe('the store', () => {
       session: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
       registerPush: async () => ({ ok: true, value: null }),
       needsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
+      ...new FakeOutbox().gateway(),
     });
     await store.getState().check();
     expect(store.getState().auth.state).toBe('signed_out');
