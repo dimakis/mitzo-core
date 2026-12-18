@@ -1761,8 +1761,8 @@ count of section 8.4.2 with it.
 |---|---|---|---|---|---|---|
 | Use 1 | 26 | 1 | 16 | 8 | 1 | 0 |
 | Use 2 | 19 | 9 | 6 | 4 | 0 | 0 |
-| Use 3 | 14 | 8 | 4 | 2 | 0 | 0 |
-| **All** | **59** | **18** | **26** | **14** | **1** | **0** |
+| Use 3 | 14 | 7 | 4 | 3 | 0 | 0 |
+| **All** | **59** | **17** | **26** | **15** | **1** | **0** |
 
 The one merged row is signing in and out. Of the 26 functions used several
 times a day, 25 are designed or further and 1 is not designed at all: the
@@ -1804,7 +1804,7 @@ no row below is smoke-tested until this thread runs end to end.
 | 6 | After a restart: what was in flight, and nothing re-run | 3 | The restart line, and Acknowledge | Section 4.5; the build brief's I5 | built | Kernel recovery merged (43, 38); I5 |
 | 7 | A chat on Codex | 2 | The same chat, with controls by the harness's capabilities | Section 4.9; the harness proposal; the kernel's admission of that manifest | built | 51; that manifest's admission suites |
 | 8 | Chats on the hosted sandbox backend (OpenShell) | 3 | Not in version 1 of the kernel | **Required for the switch, to slice** (section 4.9) | none | None |
-| 9 | Agent loops on other providers' interfaces, OpenAI's especially | 3 | Not in version 1 of the kernel | **Required for the switch, to slice** (section 4.9) | none | The relay's OpenAI upstream is merged (37); the loop: none |
+| 9 | Agent loops on other providers' interfaces, OpenAI's especially | 3 | Not in version 1 of the kernel | **Required for the switch, to slice** (section 4.9) | built | The relay's OpenAI upstream is merged (37); the loop: none |
 | 10 | Every kind of model account, for every engine above | 2 | Accounts and models | Section 4.9: version 1's four kinds in the harness proposal; beyond them **required, to slice** | built | 82; beyond the four kinds: none |
 | 11 | Several model accounts, the picker, usage | 1 | Accounts and models | Section 4.9; slices 13 and 24 | designed | Slices 13 and 24 |
 | 12 | Model credentials held outside today's app | 3 | Enrolled with the kernel; the relay holds them | Section 10; the kernel note's enrolment | built | 82 |
