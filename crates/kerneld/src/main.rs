@@ -8,8 +8,10 @@
 //! mitzo-kerneld store rotate --data-dir DIR
 //! ```
 //!
-//! `serve` reads `DIR/kerneld.json` (`{"owner": "...", "capacity": BYTES}`),
-//! starts the kernel on `DIR/journal`, and listens on `DIR/kernel.sock`.
+//! `serve` reads `DIR/kerneld.json` (`{"owner": "...", "capacity": BYTES}`,
+//! and optionally `"services": ["name", ...]`, the configured service names
+//! the owner may grant in a session), starts the kernel on `DIR/journal`, and
+//! listens on `DIR/kernel.sock`.
 //! launchd restarts it; a restart is a kernel restart (section 3.3).
 //!
 //! `credential` is the owner's local command for callers' credentials
@@ -18,8 +20,10 @@
 //! that used it. A caller is `owner`, `service:<name>` or `provider:<name>`.
 //!
 //! `account` is the owner's local enrolment interface for model credentials
-//! (section 4.3): `enrol` reads the value from standard input and stores it
-//! under `DIR/accounts`, readable by the owner alone; a running daemon
+//! (section 4.3): `enrol` reads the value from standard input, refuses one
+//! the relay would refuse at launch (a shape that contradicts its kind, a
+//! bad length, an expiry already passed), and stores it under
+//! `DIR/accounts`, readable by the owner alone; a running daemon
 //! refreshes its view of that label (R6). Kinds are the relay's spellings:
 //! `anthropic-api-key`, `anthropic-oauth`, `openai-api-key`.
 //!
@@ -30,23 +34,23 @@
 //! with the daemon stopped, needs every session closed or abandoned, and is
 //! never on the client wire.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mitzo_client_events::HubConfig;
+use mitzo_client_events::{HubConfig, Name};
 use mitzo_client_transport::ServerConfig;
 use mitzo_journal::FailStop;
 use mitzo_kernel::Config;
-use mitzo_kernel::ids::OwnerId;
+use mitzo_kernel::ids::{OwnerId, ProviderName, SessionId};
 use mitzo_kernel::ports::Secret;
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::admin::{Rotated, rotate};
 use mitzo_kerneld::credentials::Store;
-use mitzo_kerneld::custodian::{AccountStore, Enrolment};
+use mitzo_kerneld::custodian::{AccountError, AccountStore, Enrolment, MODEL_KINDS};
 use mitzo_kerneld::daemon::{
     Daemon, Diagnostic, DiagnosticSink, EffectsFactory, Options, system_clock,
 };
@@ -78,6 +82,13 @@ struct FileConfig {
     /// Section 4.3: the installation's time zone, minutes east of UTC.
     #[serde(default)]
     utc_offset_minutes: i32,
+    /// Section 3.5 (revision 21): the configured service names. A name here
+    /// may be granted `deliver` and `restart` in a session by the owner's
+    /// `serves` on `session.open` or by `session.serve`; a name not here is
+    /// refused `invalid`. Configuration names no sessions: the grants are
+    /// the owner's, recorded in the log.
+    #[serde(default)]
+    services: Vec<String>,
     /// Real sessions (macOS): the launcher, the harness and the relay.
     /// Absent: this daemon launches nothing and its self-test does not pass.
     #[serde(default)]
@@ -88,7 +99,28 @@ fn default_budget_interval() -> u64 {
     100
 }
 
-fn kernel_config(f: &FileConfig, accounts: BTreeSet<String>) -> Config {
+/// The configured service names, each checked as the client wire names it
+/// (`service:<name>`). Each maps to no sessions: revision 21's configuration
+/// grants nothing itself (section 3.5).
+fn service_names(names: &[String]) -> Result<BTreeMap<ProviderName, BTreeSet<SessionId>>, String> {
+    let mut out = BTreeMap::new();
+    for n in names {
+        Name::new(n).map_err(|e| format!("kerneld.json services: {n:?}: {e}"))?;
+        if out
+            .insert(ProviderName::new(n.clone()), BTreeSet::new())
+            .is_some()
+        {
+            return Err(format!("kerneld.json services: {n:?} is named twice"));
+        }
+    }
+    Ok(out)
+}
+
+fn kernel_config(
+    f: &FileConfig,
+    accounts: BTreeSet<String>,
+    services: BTreeMap<ProviderName, BTreeSet<SessionId>>,
+) -> Config {
     Config {
         owner: OwnerId::new(f.owner.clone()),
         capacity: f.capacity,
@@ -97,7 +129,7 @@ fn kernel_config(f: &FileConfig, accounts: BTreeSet<String>) -> Config {
         manifests: Default::default(),
         // R6: the start refreshes the kernel's view of every enrolled label.
         accounts,
-        services: Default::default(),
+        services,
         max_id_draws: 8,
         max_served_names: 16,
         // Section 3.8 (revision 21): the longest an all-sessions grant may
@@ -108,6 +140,9 @@ fn kernel_config(f: &FileConfig, accounts: BTreeSet<String>) -> Config {
         provider_deadline_ms: 60_000,
         native_deadline_ms: 600_000,
         cancel_deadline_ms: 30_000,
+        // Row 9: the policy value. The kernel caps it, for each session, at
+        // the hold its manifest's admission showed to work (sections 3.8
+        // and 4.6): for `claude-code`, `session::admitted_hold_ms`.
         approval_expiry_ms: 3_600_000,
         max_in_flight: 16,
         max_pending_approvals: 8,
@@ -146,7 +181,8 @@ fn load_config(dir: &Path) -> Result<(Config, Option<LauncherSection>), String> 
     let file: FileConfig =
         serde_json::from_slice(&text).map_err(|e| format!("kerneld.json: {e}"))?;
     let accounts = AccountStore::new(dir).labels().map_err(|e| e.to_string())?;
-    let kernel = kernel_config(&file, accounts);
+    let services = service_names(&file.services)?;
+    let kernel = kernel_config(&file, accounts, services);
     Ok((kernel, file.launcher))
 }
 
@@ -167,7 +203,7 @@ fn serve_effects(
     let Some(section) = launcher else {
         return Ok(no_effects());
     };
-    let prepared = session::prepare(&section, dir)?;
+    let prepared = session::prepare(&section, dir, kernel.provider_deadline_ms)?;
     kernel
         .manifests
         .insert(session::HARNESS.to_owned(), prepared.manifest.clone());
@@ -272,6 +308,22 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.get(at + 1).map(String::as_str)
 }
 
+/// Checks a model credential as each session's relay will check it at every
+/// launch (section 4.3): its kind, its shape against that kind, its length
+/// and its expiry. A value that cannot serve is refused here, at the Mac,
+/// rather than enrolled and found out at the first launch. It is the
+/// launch's own check ([`session::model_value`]). An unknown kind is
+/// reported as the store reports it, with the kinds it takes; a refused
+/// value names the relay's code, never the value.
+fn check_model_value(kind: &str, value: &str, expiry_ms: Option<u64>) -> Result<(), String> {
+    if !MODEL_KINDS.contains(&kind) {
+        return Err(AccountError::Kind(kind.to_owned()).to_string());
+    }
+    session::model_value(kind, value, expiry_ms, std::time::SystemTime::now())
+        .map(drop)
+        .map_err(|e| format!("the value is refused ({}); nothing was enrolled", e.code()))
+}
+
 fn account(args: &[String], dir: &Path) -> Result<(), String> {
     if !dir.is_dir() {
         return Err(format!("{} is not a directory", dir.display()));
@@ -311,6 +363,7 @@ fn account(args: &[String], dir: &Path) -> Result<(), String> {
             }
             let value = value.strip_suffix('\n').unwrap_or(&value);
             let value = value.strip_suffix('\r').unwrap_or(value);
+            check_model_value(kind, value, expiry_ms)?;
             let enrolment = Enrolment {
                 kind: kind.to_owned(),
                 models,
@@ -377,5 +430,46 @@ fn main() -> ExitCode {
             eprintln!("mitzo-kerneld: {why}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(n: &[&str]) -> Result<BTreeMap<ProviderName, BTreeSet<SessionId>>, String> {
+        service_names(&n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn configured_service_names_grant_no_session() {
+        let got = names(&["maintenance", "mitzo"]).unwrap();
+        assert_eq!(got.len(), 2);
+        assert!(got.values().all(BTreeSet::is_empty));
+        assert!(got.contains_key(&ProviderName::new("maintenance")));
+        assert!(names(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_bad_or_repeated_service_name_is_refused() {
+        assert!(names(&["maintenance", "maintenance"]).is_err());
+        assert!(names(&[""]).is_err());
+        assert!(names(&["service:maintenance"]).is_err());
+    }
+
+    #[test]
+    fn services_is_optional_and_a_list() {
+        let f: FileConfig = serde_json::from_str(r#"{"owner": "o", "capacity": 1}"#).unwrap();
+        assert!(f.services.is_empty());
+        let f: FileConfig =
+            serde_json::from_str(r#"{"owner": "o", "capacity": 1, "services": ["maintenance"]}"#)
+                .unwrap();
+        assert_eq!(f.services, ["maintenance"]);
+        assert!(
+            serde_json::from_str::<FileConfig>(
+                r#"{"owner": "o", "capacity": 1, "services": "maintenance"}"#
+            )
+            .is_err()
+        );
     }
 }
