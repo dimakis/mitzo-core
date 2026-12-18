@@ -16,6 +16,8 @@ export const GATEWAY_CODES = [
   'kernel_wrong_role',
   'kernel_protocol',
   'outcome_unknown',
+  'unknown_repository',
+  'working_copy_failed',
 ] as const;
 
 export type GatewayCode = (typeof GATEWAY_CODES)[number];
@@ -188,27 +190,39 @@ export function parseNeedsYouView(v: unknown): NeedsYouView | null {
   return { sources: v.sources, items };
 }
 
+/**
+ * One request to the gateway: its body on success, otherwise the refusal it
+ * carries. A kernel refusal (`{"refused": …}`) is a command's unless `read`
+ * says the route is one of the kernel's reads.
+ */
+export async function callGateway(
+  path: string,
+  init: RequestInit,
+  { fetchImpl = (...a) => fetch(...a), base = '', read = false }: { fetchImpl?: Fetch; base?: string; read?: boolean } = {},
+): Promise<Result<unknown>> {
+  let res: Response;
+  try {
+    res = await fetchImpl(base + path, { credentials: 'same-origin', ...init });
+  } catch {
+    return { ok: false, refusal: { source: 'network', code: 'unreachable' } };
+  }
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (res.ok) return { ok: true, value: body };
+  const refusal = refusalOf(body) ?? { source: 'network', code: 'unexpected_answer' };
+  return {
+    ok: false,
+    refusal: read && refusal.source === 'command' ? { ...refusal, source: 'read' } : refusal,
+  };
+}
+
 /** The gateway on this page's origin. `base` is for tests. */
 export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = ''): Gateway {
-  async function call(path: string, init: RequestInit): Promise<Result<unknown>> {
-    let res: Response;
-    try {
-      res = await fetchImpl(base + path, { credentials: 'same-origin', ...init });
-    } catch {
-      return { ok: false, refusal: { source: 'network', code: 'unreachable' } };
-    }
-    let body: unknown = null;
-    try {
-      body = await res.json();
-    } catch {
-      body = null;
-    }
-    if (res.ok) return { ok: true, value: body };
-    return {
-      ok: false,
-      refusal: refusalOf(body) ?? { source: 'network', code: 'unexpected_answer' },
-    };
-  }
+  const call = (path: string, init: RequestInit) => callGateway(path, init, { fetchImpl, base });
 
   function post(path: string, payload?: unknown): Promise<Result<unknown>> {
     return call(path, {

@@ -1,0 +1,61 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "goal_clear_answer": {
+      "id": 5,
+      "result": {
+        "cleared": true
+      }
+    },
+    "goal_set_answer": {
+      "id": 4,
+      "result": {
+        "goal": {
+          "createdAt": 1796989292,
+          "objective": "Say hello once more.",
+          "status": "active",
+          "threadId": "@uuid:2@",
+          "timeUsedSeconds": 0,
+          "tokenBudget": null,
+          "tokensUsed": 0,
+          "updatedAt": 1796989292
+        }
+      }
+    },
+    "turns": {
+      "model_requests": 51,
+      "requested": 1,
+      "started": 51
+    }
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 6,
+      "stdout": 522
+    }
+  ],
+  "scenario": "C11: thread/goal/set on an idle thread",
+  "stderr": [
+    []
+  ]
+}

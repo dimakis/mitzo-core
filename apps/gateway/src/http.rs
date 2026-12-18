@@ -8,13 +8,32 @@
 //! | `GET /api/me` | This device's login and the kernel connection's status |
 //! | `POST /api/command` | A command envelope, forwarded unchanged; the kernel's answer |
 //! | `GET /api/events?after=CURSOR` | The kernel's events after `CURSOR` (`start`, `head` or a cursor), as server-sent events |
+//! | `GET /api/events?after=CURSOR&session=ID` | The same, for session `ID`'s events only |
+//! | `GET /api/sessions` | `sessions.list`: every session's current state and its cursor; `?live_only=true` leaves out closed and abandoned ones |
+//! | `GET /api/sessions/ID` | `session.state`: session `ID`'s current state and its cursor |
+//! | `GET /api/installation` | `installation.state` |
+//! | `GET /api/accounts` | `accounts.list` |
+//! | `GET /api/manifests` | `manifests.list` |
+//! | `GET /api/repositories` | `{repositories: [{name}]}`: the repositories a chat can have a working copy of |
+//! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
+//! | `POST /api/push/device` `{token}` | This device's APNs token: notifications go to it until it signs out |
+//! | `DELETE /api/push/device` | Ends this device's push. Its login is unchanged. |
 //!
 //! Every request but sign-in needs a live login. Answers:
 //!
-//! - `200 {"result": …}`: the kernel's command result, in its own shape.
+//! - `200 {"result": …}`: the kernel's command result, or its current-state
+//!   read's result (`{cursor, …}`), in its own shape.
+//! - `200 {…}`: the other routes' answers, as above.
 //! - `409 {"refused": …}`: the kernel's command refusal, in its own shape.
+//! - `{"refused": …}`: the kernel's refusal of a current-state read, in its
+//!   own shape, with 400 (`invalid`), 403 (`forbidden`), 404
+//!   (`unknown_session`), 503 (`read_failed`), or otherwise 409.
 //! - `{"gateway": {"code": …}}`: the gateway's own refusal (see
-//!   [`GatewayCode`]), with 400, 401, 403, 429 or 503.
+//!   [`GatewayCode`]), with 400, 401, 403, 404, 429 or 503.
+//!
+//! A current-state read's `cursor` is where a device starts its event stream
+//! to miss nothing since the answer: `GET /api/events?after=CURSOR`, with
+//! `&session=ID` for one session.
 //!
 //! The event stream sends `kernel` events (`id` is the event's cursor, `data`
 //! the kernel's event), `status` events (the gateway's connection to the
@@ -30,22 +49,32 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use mitzo_client_events::{After, Cursor, Position};
-use mitzo_client_transport::wire::{CommandParams, ReadParams};
-use serde::Deserialize;
+use mitzo_client_events::{
+    After, Cursor, Filter, LoggedEvent, Position, SessionId as EventSessionId,
+};
+use mitzo_client_transport::ids::SessionId;
+use mitzo_client_transport::state::{
+    AccountsListResult, InstallationStateResult, ManifestsListResult, NoParams, SessionStateParams,
+    SessionStateResult, SessionsListParams, SessionsListResult, method,
+};
+use mitzo_client_transport::wire::{CommandParams, ReadParams, ReadRefusal, ReadRefusalCode};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::client_files::{ClientFiles, security_headers};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
-use crate::logins::{Check, DEVICE_MAX, Login, Logins};
+use crate::logins::{Check, DEVICE_MAX, Login, Logins, is_push_token};
 use crate::passphrase::PassphraseHash;
+use crate::working_copies::{CopyError, WorkingCopies};
 use crate::{Diagnostic, DiagnosticSink};
 
 /// The login cookie's name.
@@ -74,6 +103,10 @@ pub struct App {
     pub diag: DiagnosticSink,
     /// The built client, when the gateway serves it.
     pub client: Option<ClientFiles>,
+    /// The repositories a chat can have a working copy of, when configured.
+    pub working_copies: Option<WorkingCopies>,
+    /// One working copy is made at a time.
+    copying: tokio::sync::Mutex<()>,
     throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
@@ -110,6 +143,8 @@ impl App {
             recheck: Duration::from_secs(30),
             diag,
             client: None,
+            working_copies: None,
+            copying: tokio::sync::Mutex::new(()),
             throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
@@ -132,6 +167,17 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me", get(me))
         .route("/api/command", post(command))
         .route("/api/events", get(events))
+        .route("/api/sessions", get(sessions_list))
+        .route("/api/sessions/{session}", get(session_state))
+        .route("/api/installation", get(installation_state))
+        .route("/api/accounts", get(accounts_list))
+        .route("/api/manifests", get(manifests_list))
+        .route("/api/repositories", get(repositories))
+        .route("/api/working-copies", post(working_copy))
+        .route(
+            "/api/push/device",
+            post(push_register).delete(push_unregister),
+        )
         .fallback(client_file)
         .layer(axum::middleware::map_response(with_security_headers))
         .with_state(app)
@@ -156,6 +202,7 @@ fn status_for(code: GatewayCode) -> StatusCode {
             StatusCode::UNAUTHORIZED
         }
         GatewayCode::BadRequest => StatusCode::BAD_REQUEST,
+        GatewayCode::UnknownRepository => StatusCode::NOT_FOUND,
         GatewayCode::ForbiddenOrigin => StatusCode::FORBIDDEN,
         GatewayCode::SignInThrottled => StatusCode::TOO_MANY_REQUESTS,
         GatewayCode::StoreUnavailable
@@ -163,7 +210,8 @@ fn status_for(code: GatewayCode) -> StatusCode {
         | GatewayCode::KernelCredentialRefused
         | GatewayCode::KernelWrongRole
         | GatewayCode::KernelProtocol
-        | GatewayCode::OutcomeUnknown => StatusCode::SERVICE_UNAVAILABLE,
+        | GatewayCode::OutcomeUnknown
+        | GatewayCode::WorkingCopyFailed => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 
@@ -380,6 +428,58 @@ async fn sign_out(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) -> 
     r
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushDeviceBody {
+    token: String,
+}
+
+async fn push_register(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    let login = match signed_in(&app, &headers).await {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let Some(req) = json_body::<PushDeviceBody>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let token = req.token.to_ascii_lowercase();
+    if !is_push_token(&token) {
+        return refusal(GatewayCode::BadRequest);
+    }
+    match app.logins.register_push(login.id, &token).await {
+        Ok(true) => json_response(StatusCode::OK, json!({})),
+        // Signed out between the login check and the store.
+        Ok(false) => refusal(GatewayCode::NotSignedIn),
+        Err(e) => {
+            app.report("push_register", "store_unavailable", e.to_string());
+            refusal(GatewayCode::StoreUnavailable)
+        }
+    }
+}
+
+async fn push_unregister(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    let login = match signed_in(&app, &headers).await {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    if let Err(e) = app.logins.unregister_push(login.id).await {
+        app.report("push_unregister", "store_unavailable", e.to_string());
+        return refusal(GatewayCode::StoreUnavailable);
+    }
+    json_response(StatusCode::OK, json!({}))
+}
+
 async fn me(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let login = match signed_in(&app, &headers).await {
         Ok(l) => l,
@@ -428,9 +528,118 @@ async fn command(
     }
 }
 
+async fn repositories(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let names: Vec<_> = app
+        .working_copies
+        .iter()
+        .flat_map(WorkingCopies::names)
+        .map(|name| json!({ "name": name }))
+        .collect();
+    json_response(StatusCode::OK, json!({ "repositories": names }))
+}
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyRequest {
+    repository: String,
+    /// The device's identifier for this open: the same again after a lost
+    /// answer gets the same copy.
+    request: String,
+}
+
+/// A working copy for one open. The device names its path in the open's
+/// `write_roots`; nothing here touches the copy again.
+async fn working_copy(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Some(req) = json_body::<CopyRequest>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    if !crate::working_copies::valid_request(&req.request) {
+        return refusal(GatewayCode::BadRequest);
+    }
+    if app.working_copies.is_none() {
+        return refusal(GatewayCode::UnknownRepository);
+    }
+    // The copy is made in a task of its own, which finishes and cleans up
+    // after itself, and reports its failures, even when the device goes
+    // away mid-clone (the lost answer this route is built for). The device's
+    // retry with the same request then finds the finished copy.
+    let task = tokio::spawn(make_copy(app.clone(), req));
+    let made = match task.await {
+        Ok(made) => made,
+        Err(e) => {
+            app.report("working_copy", "working_copy_failed", e.to_string());
+            return refusal(GatewayCode::WorkingCopyFailed);
+        }
+    };
+    match made {
+        Ok((repository, path)) => json_response(
+            StatusCode::OK,
+            json!({ "repository": repository, "path": path }),
+        ),
+        Err(CopyError::UnknownRepository) => refusal(GatewayCode::UnknownRepository),
+        Err(CopyError::BadRequest) => refusal(GatewayCode::BadRequest),
+        Err(CopyError::Failed { .. }) => refusal(GatewayCode::WorkingCopyFailed),
+    }
+}
+
+/// Makes one working copy, one at a time, and reports what went wrong. Its
+/// answer is the repository and the copy's path as text.
+async fn make_copy(app: Arc<App>, req: CopyRequest) -> Result<(String, String), CopyError> {
+    let Some(copies) = &app.working_copies else {
+        return Err(CopyError::UnknownRepository);
+    };
+    let made = {
+        let _one = app.copying.lock().await;
+        copies.make(&req.repository, &req.request).await
+    };
+    match made {
+        Ok(copy) => {
+            if let Some(leftover) = copy.leftover {
+                app.report("working_copy_cleanup", "staging_left", leftover);
+            }
+            match copy.path.to_str() {
+                Some(path) => Ok((copy.repository, path.to_owned())),
+                None => {
+                    let detail = "the copy's path is not UTF-8".to_owned();
+                    app.report("working_copy_place", "working_copy_failed", detail.clone());
+                    Err(CopyError::Failed {
+                        stage: "working_copy_place",
+                        detail,
+                    })
+                }
+            }
+        }
+        Err(CopyError::Failed { stage, detail }) => {
+            app.report(stage, "working_copy_failed", detail.clone());
+            Err(CopyError::Failed { stage, detail })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// `/api/events`'s query. An unknown member is refused rather than ignored:
+/// a misspelled `session` would otherwise give the device every session's
+/// events as if they were one session's.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EventsQuery {
     after: Option<String>,
+    /// Only this session's events.
+    session: Option<String>,
 }
 
 fn parse_after(s: &str) -> Option<After> {
@@ -444,11 +653,16 @@ fn parse_after(s: &str) -> Option<After> {
 async fn events(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
-    Query(q): Query<EventsQuery>,
+    q: Result<Query<EventsQuery>, QueryRejection>,
 ) -> Response {
     let login = match signed_in(&app, &headers).await {
         Ok(l) => l,
         Err(r) => return r,
+    };
+    // After the login, as on every route: a request with none learns
+    // nothing, not even that its query is wrong.
+    let Ok(Query(q)) = q else {
+        return refusal(GatewayCode::BadRequest);
     };
     let resume = headers
         .get("last-event-id")
@@ -457,8 +671,16 @@ async fn events(
     let Some(after) = resume.or(q.after.as_deref()).and_then(parse_after) else {
         return refusal(GatewayCode::BadRequest);
     };
+    let filter = match q.session.as_deref().map(EventSessionId::new) {
+        None => None,
+        Some(Ok(session)) => Some(Filter {
+            session: Some(session),
+            groups: None,
+        }),
+        Some(Err(_)) => return refusal(GatewayCode::BadRequest),
+    };
     let (tx, rx) = mpsc::channel(64);
-    tokio::spawn(relay(app, login, after, tx));
+    tokio::spawn(relay(app, login, after, filter, tx));
     let mut r = Sse::new(ReceiverStream::new(rx))
         .keep_alive(KeepAlive::default())
         .into_response();
@@ -482,10 +704,16 @@ fn is_after(after: &After, p: Position) -> bool {
     }
 }
 
-/// One device's stream: from its cursor through the log, then live. It ends
-/// when the device goes, its login ends, or the kernel refuses its read; and
-/// it changes nothing at the kernel when it ends.
-async fn relay(app: Arc<App>, login: Login, mut after: After, tx: Tx) {
+/// Whether `e` passes the device's filter.
+fn wanted(filter: Option<&Filter>, e: &LoggedEvent) -> bool {
+    filter.is_none_or(|f| f.matches(e))
+}
+
+/// One device's stream: from its cursor through the log, then live, with
+/// only the events `filter` passes when it has one. It ends when the device
+/// goes, its login ends, or the kernel refuses its read; and it changes
+/// nothing at the kernel when it ends.
+async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Filter>, tx: Tx) {
     let mut live = app.kernel.live();
     let mut status = app.kernel.status();
     let status_event = |s: &crate::kernel::Status| {
@@ -508,25 +736,51 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, tx: Tx) {
     'catch_up: loop {
         // From the device's cursor to the head of the log.
         loop {
+            // A filtered catch-up can read many empty pages in a row, and
+            // sends nothing while it does. So before each read, as the live
+            // loop does while it waits: stop for a device that has gone, and
+            // end the stream for a login that has expired or been signed out.
+            if tx.is_closed() {
+                return;
+            }
+            if tokio::time::Instant::now() >= until {
+                let _ = send(&tx, ended(GatewayCode::LoginExpired)).await;
+                return;
+            }
+            tokio::select! {
+                biased;
+                _ = recheck.tick() => {
+                    if let Some(code) = login_ended(&app, login.id).await {
+                        let _ = send(&tx, ended(code)).await;
+                        return;
+                    }
+                }
+                () = std::future::ready(()) => {}
+            }
             let params = ReadParams {
                 after,
-                filter: None,
+                filter: filter.clone(),
                 limit: Some(READ_PAGE),
             };
             let kernel = app.kernel.clone();
             let read = tokio::task::spawn_blocking(move || kernel.read(&params)).await;
             match &read {
                 Ok(Ok(page)) => {
-                    let done = page.next == page.head || page.events.is_empty();
                     for e in &page.events {
                         if !send(&tx, kernel_event(e)).await {
                             return;
                         }
                     }
-                    after = match &page.next {
+                    let next = match &page.next {
                         Cursor::Start => After::Start,
                         Cursor::At(p) => After::Cursor(*p),
                     };
+                    // A filtered page can be empty below the head: the
+                    // kernel examines a bounded number of events per read
+                    // and moves `next` past them. Only a page that reaches
+                    // the head, or moves nowhere, ends the catch-up.
+                    let done = page.next == page.head || (page.events.is_empty() && next == after);
+                    after = next;
                     if done {
                         break;
                     }
@@ -592,8 +846,12 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, tx: Tx) {
                 }
                 msg = live.recv() => match msg {
                     Ok(Live::Events(events)) => {
+                        // The one subscription carries every event; the
+                        // filter is this device's. The cursor moves only
+                        // past events sent: a read from it after a
+                        // resubscription passes over the others again.
                         for e in events.iter() {
-                            if is_after(&after, e.position) {
+                            if is_after(&after, e.position) && wanted(filter.as_ref(), e) {
                                 if !send(&tx, kernel_event(e)).await {
                                     return;
                                 }
@@ -625,7 +883,7 @@ async fn login_ended(app: &App, id: i64) -> Option<GatewayCode> {
     }
 }
 
-fn kernel_event(e: &mitzo_client_events::LoggedEvent) -> SseEvent {
+fn kernel_event(e: &LoggedEvent) -> SseEvent {
     SseEvent::default()
         .event("kernel")
         .id(e.position.to_string())
@@ -639,4 +897,109 @@ fn expiry_instant(expires_at_ms: i64) -> tokio::time::Instant {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     let left = u64::try_from(expires_at_ms.saturating_sub(now_ms)).unwrap_or(0);
     tokio::time::Instant::now() + Duration::from_millis(left)
+}
+
+/// The HTTP status of a current-state read's refusal.
+fn read_refusal_status(code: ReadRefusalCode) -> StatusCode {
+    match code {
+        ReadRefusalCode::Invalid => StatusCode::BAD_REQUEST,
+        ReadRefusalCode::Forbidden => StatusCode::FORBIDDEN,
+        ReadRefusalCode::UnknownSession => StatusCode::NOT_FOUND,
+        ReadRefusalCode::ReadFailed => StatusCode::SERVICE_UNAVAILABLE,
+        // Not refusals a current-state read makes; passed on as a refusal
+        // of the request as it stands.
+        ReadRefusalCode::CursorAhead | ReadRefusalCode::HistoryRotated | ReadRefusalCode::Limit => {
+            StatusCode::CONFLICT
+        }
+    }
+}
+
+/// One current-state read for a device already signed in, made under the
+/// owner's role. `T` is the method's result type: an answer that does not
+/// decode as it is the kernel's protocol fault, and is not passed on.
+async fn state_read<T, P>(app: Arc<App>, method: &'static str, params: P) -> Response
+where
+    T: DeserializeOwned + Serialize + Send + 'static,
+    P: Serialize + Send + 'static,
+{
+    let kernel = app.kernel.clone();
+    let answer = match tokio::task::spawn_blocking(move || kernel.state::<T>(method, &params)).await
+    {
+        Ok(a) => a,
+        Err(e) => {
+            app.report("state_read", "read_task_failed", e.to_string());
+            return refusal(GatewayCode::KernelUnreachable);
+        }
+    };
+    match answer {
+        Ok(result) => json_response(StatusCode::OK, json!({ "result": result })),
+        Err(ReadError::Refused(r)) => refused_read(&r),
+        Err(ReadError::Gateway(code)) => refusal(code),
+    }
+}
+
+fn refused_read(r: &ReadRefusal) -> Response {
+    json_response(read_refusal_status(r.code), json!({ "refused": r }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionsQuery {
+    /// Leave out closed and abandoned sessions.
+    live_only: Option<bool>,
+}
+
+async fn sessions_list(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    q: Result<Query<SessionsQuery>, QueryRejection>,
+) -> Response {
+    // The login first: a request with none learns nothing, not even that
+    // its query is wrong.
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Ok(Query(q)) = q else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let params = SessionsListParams {
+        live_only: q.live_only.unwrap_or(false),
+    };
+    state_read::<SessionsListResult, _>(app, method::SESSIONS_LIST, params).await
+}
+
+async fn session_state(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(session): Path<String>,
+) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Ok(session) = session.parse::<SessionId>() else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let params = SessionStateParams { session };
+    state_read::<SessionStateResult, _>(app, method::SESSION_STATE, params).await
+}
+
+async fn installation_state(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    state_read::<InstallationStateResult, _>(app, method::INSTALLATION_STATE, NoParams {}).await
+}
+
+async fn accounts_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    state_read::<AccountsListResult, _>(app, method::ACCOUNTS_LIST, NoParams {}).await
+}
+
+async fn manifests_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    state_read::<ManifestsListResult, _>(app, method::MANIFESTS_LIST, NoParams {}).await
 }

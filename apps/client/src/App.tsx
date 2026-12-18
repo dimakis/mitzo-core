@@ -9,6 +9,7 @@ import { SignIn } from './pages/SignIn';
 const Chats = lazy(() => import('./pages/Chats').then((m) => ({ default: m.Chats })));
 const Chat = lazy(() => import('./pages/Chat').then((m) => ({ default: m.Chat })));
 const NeedsYou = lazy(() => import('./pages/NeedsYou').then((m) => ({ default: m.NeedsYou })));
+const NewChat = lazy(() => import('./pages/NewChat').then((m) => ({ default: m.NewChat })));
 
 /**
  * The signed-in screens. One event stream serves them all while the device
@@ -43,6 +44,7 @@ export function App() {
           >
             <Route path="/" element={<Chats />} />
             <Route path="/needs-you" element={<NeedsYou />} />
+            <Route path="/new" element={<NewChat />} />
             <Route path="/chats/:session" element={<Chat />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
