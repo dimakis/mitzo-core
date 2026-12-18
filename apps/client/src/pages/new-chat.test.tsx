@@ -51,6 +51,9 @@ beforeEach(() => {
           return json(200, { repository: 'project', path: `/copies/project--${String(body?.request)}` });
         case '/api/command':
           return commandAnswer();
+        case '/api/sessions':
+          // The chat list's read: no sessions yet, followed from the start.
+          return json(200, { result: { cursor: 'start', sessions: [] } });
         default:
           // Every signed-in screen reads the Needs-you list (with `?after=`).
           if (url.startsWith('/api/needs-you')) {
@@ -72,7 +75,14 @@ afterEach(() => {
   vi.restoreAllMocks();
   FakeSource.opened = [];
   localStorage.clear();
-  useChat.setState({ ...EMPTY_CHATS, stream: { state: 'idle' }, actions: {}, resentSteers: {} });
+  useChat.setState({
+    ...EMPTY_CHATS,
+    listed: false,
+    stream: { state: 'idle' },
+    transcripts: {},
+    actions: {},
+    resentSteers: {},
+  });
   useOpen.setState({
     manifests: { state: 'idle' },
     accounts: { state: 'idle' },
@@ -90,9 +100,13 @@ async function sheet() {
   return screen.findByRole('form', { name: 'New chat' });
 }
 
+/** Sends events on the open chat's own stream when there is one, else on the list's. */
 async function stream(...events: Wire[]) {
+  const open = [...FakeSource.opened].reverse().filter((s) => s.readyState !== 2);
+  const target = open.find((s) => s.url.includes('&session=')) ?? open[0];
+  if (!target) throw new Error('no open stream');
   await act(async () => {
-    FakeSource.latest().send(...events);
+    target.send(...events);
     await new Promise((r) => setTimeout(r, 20));
   });
 }
@@ -238,7 +252,9 @@ describe('the new-chat sheet', () => {
           ? json(503, { refused: { code: 'read_failed' } })
           : String(url).startsWith('/api/needs-you')
             ? json(200, { needs_you: { sources: [], items: [] } })
-            : json(200, { result: { cursor: 'start', accounts: ACCOUNTS }, repositories: [] }),
+            : String(url) === '/api/sessions'
+              ? json(200, { result: { cursor: 'start', sessions: [] } })
+              : json(200, { result: { cursor: 'start', accounts: ACCOUNTS }, repositories: [] }),
     );
     const form = await sheet();
     const alert = await within(form).findByRole('alert');
@@ -251,7 +267,13 @@ describe('a chat’s controls follow its harness', () => {
   async function runningChat() {
     window.history.pushState({}, '', '/chats/1');
     render(<App />);
-    await vi.waitFor(() => expect(FakeSource.opened).toHaveLength(1));
+    // The list's stream after its read, and the chat's own from the start.
+    await vi.waitFor(() =>
+      expect(FakeSource.opened.map((o) => o.url).sort()).toEqual([
+        '/api/events?after=start',
+        '/api/events?after=start&session=1',
+      ]),
+    );
     const s = script();
     await stream(
       s.ev('session.opening', opening()),

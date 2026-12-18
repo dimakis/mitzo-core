@@ -22,6 +22,8 @@ function setup(answer: (after?: string) => Promise<Result<NeedsYouView>>) {
     signOut: unreachable,
     me: unreachable,
     command: unreachable,
+    sessions: unreachable,
+    session: unreachable,
     registerPush: unreachable,
     async needsYou(after) {
       asked.push(after);

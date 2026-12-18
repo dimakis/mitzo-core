@@ -20,9 +20,9 @@ export interface Wire {
 }
 
 /** Makes events with increasing cursors; session events carry a growing revision. */
-export function script(session = '1') {
-  let seq = 0;
-  let revision = 0;
+export function script(session = '1', from = 0, fromRevision = 0) {
+  let seq = from;
+  let revision = fromRevision;
   return {
     /** A session event. */
     ev(type: string, data: Record<string, unknown> = {}, s = session): Wire {
@@ -102,6 +102,31 @@ export function waitingSession(s = script()) {
       shown: ['g1.1'],
     }),
   ];
+}
+
+/**
+ * One session as the gateway's `/api/sessions` reads give it: the kernel's
+ * `session_view` with the gateway's `name`, `name_source` and `last_input_at`.
+ */
+export function wireView(session: string, over: Record<string, unknown> = {}) {
+  return {
+    session,
+    state: 'open',
+    session_revision: 5,
+    instance: 1,
+    steer_pending: false,
+    policy_revision: 1,
+    mode: 'agent',
+    budget: 100,
+    spent: 3,
+    powers: [],
+    pending: {},
+    outcome_unknown: false,
+    awaiting_approval: false,
+    name: `Chat ${session}`,
+    name_source: 'number',
+    ...over,
+  };
 }
 
 /** An EventSource the test drives: what the gateway's `/api/events` would send. */
