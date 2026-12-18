@@ -47,6 +47,18 @@ pub(super) fn answer(
         StateRequest::Session(SessionId(4)) => {
             return Err(ReadRefusal::bare(ReadRefusalCode::ReadFailed));
         }
+        StateRequest::Session(SessionId(5)) => {
+            return Err(ReadRefusal::invalid("the kernel's own reason"));
+        }
+        // Not a refusal a current-state read makes: the fallback status.
+        StateRequest::Session(SessionId(6)) => {
+            return Err(ReadRefusal::bare(ReadRefusalCode::Limit));
+        }
+        // An answer that is not `session.state`'s result: a list where one
+        // session belongs. The gateway must not pass it on.
+        StateRequest::Session(SessionId(10)) => {
+            StateAnswer::Sessions(vec![view(10, SessionStateName::Open)])
+        }
         StateRequest::Session(_) => return Err(ReadRefusal::bare(ReadRefusalCode::UnknownSession)),
         StateRequest::Installation => StateAnswer::Installation(InstallationView {
             generation: 1,
@@ -211,6 +223,7 @@ async fn a_refused_read_is_the_kernels_refusal() {
             StatusCode::SERVICE_UNAVAILABLE,
             "read_failed",
         ),
+        ("/api/sessions/6", StatusCode::CONFLICT, "limit"),
     ] {
         let (s, _, b) = rig.call(get(path, Some(&cookie))).await;
         assert_eq!(
@@ -219,6 +232,15 @@ async fn a_refused_read_is_the_kernels_refusal() {
             "{path}"
         );
     }
+    // `invalid` carries the kernel's reason, unchanged.
+    let (s, _, b) = rig.call(get("/api/sessions/5", Some(&cookie))).await;
+    assert_eq!(
+        (s, b),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"refused": {"code": "invalid", "detail": "the kernel's own reason"}})
+        )
+    );
     let asked = rig.state_reads().len();
     for path in [
         "/api/sessions/x",
@@ -234,6 +256,109 @@ async fn a_refused_read_is_the_kernels_refusal() {
         );
     }
     assert_eq!(rig.state_reads().len(), asked, "nothing reached the kernel");
+}
+
+/// An answer that does not decode as the method's result is the kernel's
+/// protocol fault: reported, refused as the gateway's `kernel_protocol`, and
+/// never passed on. The connection stays usable for the next read.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_of_the_wrong_shape_is_not_passed_on() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    let (s, _, b) = rig.call(get("/api/sessions/10", Some(&cookie))).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "kernel_protocol"),
+        "{b}"
+    );
+    assert!(b.get("result").is_none(), "{b}");
+    assert!(
+        rig.diags
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|d| d.stage == "kernel_state" && d.code == "kernel_protocol"),
+        "the fault is reported"
+    );
+    let (s, _, _) = rig.call(get("/api/sessions/1", Some(&cookie))).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+/// `/api/events` refuses a query member it does not know, after the login
+/// check: a misspelled `session` must not give every session's events.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_events_query_member_is_refused() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    rig.open_session("1");
+    for path in [
+        "/api/events?after=start&sesion=1",
+        "/api/events?after=start&session=1&groups=content",
+    ] {
+        let (s, _, b) = rig.call(get(path, Some(&cookie))).await;
+        assert_eq!(
+            (s, gateway_code(&b)),
+            (StatusCode::BAD_REQUEST, "bad_request"),
+            "{path}"
+        );
+        let (s, _, b) = rig.call(get(path, None)).await;
+        assert_eq!(
+            (s, gateway_code(&b)),
+            (StatusCode::UNAUTHORIZED, "not_signed_in"),
+            "{path}"
+        );
+    }
+}
+
+/// A filtered catch-up through a long stretch of other sessions' events
+/// reads many empty pages and sends nothing meanwhile. A sign-out elsewhere
+/// still ends it within the recheck, before it reaches the head, as it ends
+/// a live stream.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_ends_a_long_filtered_catch_up() {
+    let rig = Rig::with_config(
+        OWNER_SECRET,
+        HubConfig {
+            max_scan: 1,
+            ..HubConfig::default()
+        },
+    );
+    let cookie = rig.sign_in().await;
+    rig.open_session("1");
+    let from = rig.source.all().last().unwrap().position.to_string();
+    // One step of many session 2 events, then session 1's next step.
+    let two = EvSessionId::new("2").unwrap();
+    rig.source
+        .commit(
+            &rig.hub,
+            (0..20_000)
+                .map(|_| {
+                    (
+                        Some(two.clone()),
+                        Event::SessionOpen(SessionOpen { instance: 1 }),
+                    )
+                })
+                .collect(),
+        )
+        .unwrap();
+    rig.open_session("1");
+    let mut stream = rig.events_for(&cookie, &from, "1", None).await;
+    assert_eq!(stream.status, StatusCode::OK);
+    let (s, _, _) = rig
+        .call(post("/api/sign-out", Some(&cookie), json!({})))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    // It ends with the login's end, before the catch-up reaches session 1's
+    // next step: no kernel event is sent.
+    let mut last = None;
+    while let Some(e) = stream.next().await {
+        assert_ne!(e.event, "kernel", "the catch-up ran on: {e:?}");
+        last = Some(e);
+    }
+    let end = last.expect("an event before the end");
+    assert_eq!(end.event, "login", "{end:?}");
+    let code: Value = serde_json::from_str(&end.data).unwrap();
+    assert_eq!(code["code"], "not_signed_in");
 }
 
 /// With no login, or a bad query and no login, nothing is read.
