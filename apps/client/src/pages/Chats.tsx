@@ -99,6 +99,9 @@ export function Chats() {
           <h1>Chats</h1>
         </div>
         <div className="conversation-header-actions">
+          <Link to="/new" className="header-action" aria-label="New chat">
+            <Icon name="plus" />
+          </Link>
           <details className="conversation-options">
             <summary aria-label="Options" className="header-action">
               <Icon name="more" />

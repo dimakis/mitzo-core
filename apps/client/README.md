@@ -6,8 +6,9 @@ gateway (`apps/gateway`). The gateway serves the built client from its own
 origin (`client_dir` in its configuration).
 
 It has the app shell, the sign-in screen, and the chat screens on a phone:
-the chat list, and a chat (its transcript, writing and steering, Stop, and
-approvals).
+the chat list, a chat (its transcript, writing and steering, Stop, and
+approvals), and opening a chat (the sheet, the account and model picker, and
+a working copy of its own).
 
 ## Layout
 
@@ -15,6 +16,7 @@ approvals).
 |---|---|
 | `src/data/` | The data layer. No components. `gateway.ts` (plain requests), `events.ts` (the kernel's events by cursor), `refusals.ts` (display text), `store.ts` (sign-in state) |
 | `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's commands, `describe.ts` gives the words for states and reasons |
+| `src/data/open/` | Opening a chat. `picker.ts` turns the kernel's admitted manifests and enrolled accounts into the picker's choices, each unusable account with its reason; `store.ts` reads them, asks the gateway for a working copy, makes the `session.open`, and says which capabilities a chat's harness lacks |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
 | `src/styles/` | `tokens.css` (the design system, unchanged), `base.css` (the shell and sign-in), and one sheet per chat screen plus `chat-shared.css`, each loaded with its screen |
 
@@ -32,7 +34,7 @@ from the events. A command whose answer was lost is sent again unchanged,
 with the same ID, only when the owner asks ("Send again").
 
 Not here yet: the gateway's outbox and holds (messages waiting behind a
-pending steer, Stop's hold, "Stop everything"), opening a new chat, changing
+pending steer, Stop's hold, "Stop everything"), changing
 the mode, paging a long chat backwards, and a desktop shell.
 
 ## Rules for porting a screen

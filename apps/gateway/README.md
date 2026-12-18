@@ -54,12 +54,12 @@ none of it.
 
 See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`,
 `GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`
-(with `&session=ID` for one session's events), and the kernel's current-state
-reads: `GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
+(with `&session=ID` for one session's events), `GET /api/repositories`,
+`POST /api/working-copies`, and the kernel's current-state reads:
+`GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
 `GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
 `cursor` is where to start the event stream to miss nothing since it.
-`GET /api/repositories` and `POST /api/working-copies` make a chat's working
-copy. The owner's messages and stops: `POST /api/messages`, `GET /api/messages`,
+The owner's messages and stops: `POST /api/messages`, `GET /api/messages`,
 `POST /api/messages/ID/take-back`, `POST /api/messages/ID/send`,
 `POST /api/stop` and `POST /api/holds/ID/lift`; their changes arrive on the
 event stream as `outbox` events. Answers are the kernel's own shapes

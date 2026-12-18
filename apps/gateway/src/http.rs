@@ -43,6 +43,10 @@
 //! to miss nothing since the answer: `GET /api/events?after=CURSOR`, with
 //! `&session=ID` for one session.
 //!
+//! A current-state read's `cursor` is where a device starts its event stream
+//! to miss nothing since the answer: `GET /api/events?after=CURSOR`, with
+//! `&session=ID` for one session.
+//!
 //! The event stream sends `kernel` events (`id` is the event's cursor, `data`
 //! the kernel's event), `status` events (the gateway's connection to the
 //! kernel), `outbox` events (`{"message": …}` or `{"hold": {session,
