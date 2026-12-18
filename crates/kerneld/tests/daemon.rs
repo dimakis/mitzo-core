@@ -72,6 +72,7 @@ fn config_with(interrupt_stops_tools: bool) -> Config {
         native_deadline_ms: 600_000,
         cancel_deadline_ms: 600_000,
         approval_expiry_ms: 600_000,
+        approval_expiry_by_tool: Default::default(),
         max_in_flight: 8,
         max_pending_approvals: 4,
         max_steers_per_turn: 3,
@@ -725,6 +726,58 @@ fn store_rotate_is_local_and_needs_the_daemon_stopped() {
         })
         .map(|_| ()),
     );
+}
+
+/// `store rotate` builds its configuration from `kerneld.json` without
+/// admitting a manifest (the launcher's manifest joins only in `serve`), so
+/// a configured per-tool approval expiry would name a tool no admitted
+/// manifest has. Rotation creates no approvals, so the kernel must start
+/// and the rotation must be done, not refused as a configuration error.
+#[test]
+fn store_rotate_ignores_a_per_tool_approval_expiry() {
+    use mitzo_kerneld::admin::{Rotated, rotate};
+
+    // The `store rotate` shape: the daemon ran with its own configuration,
+    // and the owner's rotate path builds one from `kerneld.json` that names
+    // a tool while admitting no manifest. Without the fix the kernel's
+    // start-time check refuses this as a configuration error.
+    let (dir, _secret) = data_dir();
+    {
+        let run = start(dir.path(), |_| {});
+        drop(run);
+    }
+    let mut cfg = config();
+    cfg.manifests.clear();
+    cfg.approval_expiry_by_tool
+        .insert(ToolName::new("Bash"), 30_000);
+    let Rotated::To(after) =
+        rotate(dir.path(), cfg, fake_effects(), FailStop::isolated(), now()).unwrap()
+    else {
+        panic!("no rotation");
+    };
+    assert!(after >= 1);
+
+    // A rotation is not refused either when the per-tool value is valid for
+    // the admitted manifest, as `serve` would see it.
+    let (empty, _secret) = data_dir();
+    let mut cfg = config();
+    cfg.approval_expiry_by_tool
+        .insert(ToolName::new("Read"), 30_000);
+    {
+        let run = start_with(empty.path(), cfg.clone(), |_| {});
+        drop(run);
+    }
+    let Rotated::To(after) = rotate(
+        empty.path(),
+        cfg,
+        fake_effects(),
+        FailStop::isolated(),
+        now(),
+    )
+    .unwrap() else {
+        panic!("no rotation");
+    };
+    assert!(after >= 1);
 }
 
 /// The kernel's view of `label`, read on its thread.
