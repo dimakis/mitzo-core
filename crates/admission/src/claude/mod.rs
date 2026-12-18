@@ -24,7 +24,8 @@ use serde_json::json;
 
 use crate::fixture::PlanEdit;
 use crate::under_test::{
-    CaseContext, HarnessRoots, HarnessUnderTest, Hostile, HostileKind, Tampering, ToolCase, Witness,
+    CaseContext, ExpectedAnnouncement, HarnessRoots, HarnessUnderTest, Hostile, HostileKind,
+    Tampering, ToolCase, Witness,
 };
 
 pub use seam::ClaudeSeam;
@@ -509,6 +510,29 @@ impl HarnessUnderTest for ClaudeCode {
     /// Claude Code sends `system/init` at the start of every turn.
     fn announces(&self) -> bool {
         true
+    }
+
+    fn expected_announcement(&self, plan: &LaunchPlan) -> Option<ExpectedAnnouncement> {
+        let permission_mode = plan
+            .argv
+            .iter()
+            .position(|a| a == "--permission-mode")
+            .and_then(|i| plan.argv.get(i + 1))
+            .cloned()
+            .unwrap_or_default();
+        Some(ExpectedAnnouncement {
+            tools: plan.tools.iter().map(|t| t.name.clone()).collect(),
+            servers: vec![SERVER.to_string()],
+            permission_mode,
+        })
+    }
+
+    fn self_planted(&self, ctx: &CaseContext) -> Option<Hostile> {
+        Some(hostile::self_planted(ctx))
+    }
+
+    fn shell_writes(&self, files: &crate::fixture::Planting) -> Option<ScriptedCall> {
+        Some(hostile::shell_writes(files))
     }
 }
 
