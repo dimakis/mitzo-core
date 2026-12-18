@@ -34,6 +34,10 @@ Cargo.toml            Rust workspace: the kernel's crates under crates/, the
                       application's gateway under apps/
 rust-toolchain.toml   pinned toolchain
 crates/
+  crypto-provider/    the one choice of cryptography: the rustls provider
+                      (hybrid post-quantum key exchange first), SHA-256,
+                      random bytes and PBKDF2 on aws-lc-rs, or its FIPS
+                      module with the `fips` feature
   containment/        per-session process containment (macOS)
   relay/              per-session model relay: loopback, enrolled credential,
                       default-deny request policy, harness profiles; asks its
@@ -138,14 +142,18 @@ conformance.
    Or install the hooks: `pre-commit install --hook-type pre-commit --hook-type commit-msg`.
 4. Keep macOS-only code behind `#[cfg(target_os = "macos")]` so the workspace
    builds and tests on Linux too.
-   Building needs a C compiler besides the Rust toolchain: TLS uses rustls
-   with the aws-lc-rs provider (hybrid post-quantum X25519MLKEM768 key
-   exchange first, classical groups as fallback), and its `aws-lc-sys`
-   compiles AWS-LC from C and assembly. On macOS that is the Xcode command
-   line tools; on Linux, `build-essential` or the equivalent. CMake is
-   needed only for a FIPS build, a no-assembly build or a target without
-   prebuilt sources.
-5. A pull request merges when CI is green, the Judge passes, and the automated
+5. Take cryptography only from `crates/crypto-provider`: it is the one place
+   the backend is chosen (a test fails if another crate depends on ring,
+   aws-lc or rcgen, or picks a rustls backend). The default backend is
+   aws-lc-rs, with hybrid post-quantum X25519MLKEM768 key exchange first and
+   classical groups as fallback; its `aws-lc-sys` compiles AWS-LC from C and
+   assembly, so building needs a C compiler besides the Rust toolchain (the
+   Xcode command line tools on macOS, `build-essential` or the equivalent on
+   Linux). A FIPS build adds `--features mitzo-crypto-provider/fips` and also
+   needs CMake, Go and Perl. See
+   [`docs/crypto-provider.md`](docs/crypto-provider.md), including what a
+   FIPS build does and does not establish.
+6. A pull request merges when CI is green, the Judge passes, and the automated
    reviewer has given a clean final approval for the exact head commit. See
    [`docs/merge-gate.md`](docs/merge-gate.md).
 
