@@ -29,6 +29,7 @@ function setup(command: CommandFn = async () => admitted, deps: Partial<ChatDeps
       sent.push(envelope);
       return command(envelope);
     },
+    registerPush: async () => ({ ok: true, value: null }),
     needsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
   };
   const store = createChatStore({
