@@ -149,6 +149,15 @@ impl Rig {
     }
 
     fn with_config(credential: &str, config: HubConfig) -> Self {
+        Self::build(credential, config, false)
+    }
+
+    /// With the deliverer of the owner's messages, over a store in memory.
+    fn with_deliverer() -> Self {
+        Self::build(OWNER_SECRET, HubConfig::default(), true)
+    }
+
+    fn build(credential: &str, config: HubConfig, deliverer: bool) -> Self {
         let source = Arc::new(FakeSource::new(1, 1_000));
         let hub = Hub::new(source.clone(), ReadRules::default(), config);
         let service = Arc::new(FakeService::default());
@@ -175,6 +184,16 @@ impl Rig {
             diag.clone(),
             TIMING,
         );
+        let deliverer = deliverer.then(|| {
+            crate::deliver::spawn(
+                crate::outbox::Outbox::Memory(Arc::default()),
+                kernel.clone(),
+                crate::outbox::HoldFile::new(None),
+                diag.clone(),
+                Duration::from_millis(50),
+            )
+            .expect("no hold file")
+        });
         let pump = kernel.start_subscription().unwrap();
         let mut app = App::new(
             kernel,
@@ -184,6 +203,7 @@ impl Rig {
             diag,
         );
         app.recheck = Duration::from_millis(50);
+        app.deliverer = deliverer;
         Self {
             server,
             service,
@@ -1118,6 +1138,10 @@ mod feed;
 // ----- The current-state reads and one session's events -----
 
 mod state;
+
+// ----- The owner's messages and stops, through the routes -----
+
+mod outbox;
 // ----- A chat's working copy (slice 13) -----
 
 mod working_copies;

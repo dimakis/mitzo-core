@@ -28,6 +28,11 @@
 //!   `{"socket": "/abs/feed.sock", "services": [{"name": "maintenance",
 //!   "credential_file": "/path", "sessions": ["7"]}]}`. Each credential file
 //!   must be readable by its owner only.
+//! - `state_dir` (optional, recommended) is an absolute directory only its
+//!   owner can open (`chmod 700`). A stop's hold that the database cannot
+//!   take is written there (`holds.json`) and stays in force across a
+//!   restart until it is in the store. Without it, such a hold is kept in
+//!   memory only, and the gateway says so at start-up.
 //! - `working_copies` (optional) names the repositories a chat can have a
 //!   working copy of, and where copies are made (see `working_copies`):
 //!   `{"root": "/abs/copies", "repositories": {"mitzo-core": "/abs/repo"}}`,
@@ -80,6 +85,8 @@ struct FileConfig {
     client_dir: Option<PathBuf>,
     #[serde(default)]
     service_feed: Option<FileFeed>,
+    #[serde(default)]
+    state_dir: Option<PathBuf>,
     #[serde(default)]
     working_copies: Option<FileWorkingCopies>,
     #[serde(default)]
@@ -181,6 +188,9 @@ pub struct Config {
     pub client_dir: Option<PathBuf>,
     /// The service state feed, if any.
     pub service_feed: Option<FeedConfig>,
+    /// The gateway's own directory for what must not wait on the database:
+    /// the file of stops' holds not yet in the store.
+    pub state_dir: Option<PathBuf>,
     /// The repositories chats can have working copies of, if any.
     pub working_copies: Option<WorkingCopies>,
     /// Push through APNs, if configured.
@@ -203,6 +213,9 @@ pub fn load(path: &Path) -> Result<Config, String> {
     }
     let passphrase = PassphraseHash::parse(&f.passphrase_hash).map_err(|e| e.to_string())?;
     let kernel_credential = read_secret(&f.kernel_credential_file)?;
+    if let Some(dir) = &f.state_dir {
+        state_dir(dir)?;
+    }
     Ok(Config {
         listen: f.listen,
         tls: f.tls,
@@ -213,9 +226,30 @@ pub fn load(path: &Path) -> Result<Config, String> {
         login_hours: f.login_hours,
         client_dir: f.client_dir,
         service_feed: f.service_feed.map(feed).transpose()?,
+        state_dir: f.state_dir,
         working_copies: f.working_copies.map(WorkingCopies::load).transpose()?,
         push: f.push.map(push).transpose()?,
     })
+}
+
+/// Checks the state directory: absolute, a directory, and the owner's
+/// alone (a hold in it decides what the gateway sends).
+fn state_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    if !dir.is_absolute() {
+        return Err("state_dir must be an absolute path".into());
+    }
+    let meta = std::fs::metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "{} is open to others; make it the owner's alone (chmod 700)",
+            dir.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Reads a secret file that only its owner may read or write.
