@@ -48,12 +48,14 @@ mod pg_tests {
         let first = Stored {
             cursor: Cursor::At(Position::new(4, 0)),
             fold: Fold::default(),
+            chats: crate::chats::Chats::default(),
         };
         index.save(&first).await.unwrap();
         assert_eq!(index.load().await.unwrap(), Some(first));
         let second = Stored {
             cursor: Cursor::At(Position::new(9, 1)),
             fold: Fold::default(),
+            chats: crate::chats::Chats::default(),
         };
         index.save(&second).await.unwrap();
         assert_eq!(
@@ -63,6 +65,48 @@ mod pg_tests {
         );
         index.drop_index().await.unwrap();
         assert!(index.load().await.unwrap().is_none());
+    }
+
+    /// A row in an earlier format is not loaded as the index, but its chats
+    /// are carried over; a row in an earlier format without chats (before
+    /// they were stored) carries none.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set MITZO_GATEWAY_TEST_DATABASE"]
+    async fn the_chats_are_carried_over_a_new_format() {
+        let _one = SERIAL.lock().await;
+        let logins = store().await;
+        let conn = logins.connection();
+        let index = IndexStore::Postgres(PgIndex::new(conn.clone()));
+        let chats: crate::chats::Chats = serde_json::from_value(serde_json::json!({
+            "sessions": {"7": {"first_input": "Named before", "last_input_at": 42}}
+        }))
+        .unwrap();
+        let older = |text: String| {
+            let conn = conn.clone();
+            async move {
+                conn.client()
+                    .await
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO gateway.needs_you_index (singleton, format, cursor, fold) \
+                         VALUES (true, $1, 'start', $2) \
+                         ON CONFLICT (singleton) DO UPDATE SET format = $1, fold = $2",
+                        &[&(super::FORMAT - 1), &text],
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        older(
+            serde_json::json!({"cursor": "start", "fold": {"an": "older shape"}, "chats": chats})
+                .to_string(),
+        )
+        .await;
+        assert!(index.load().await.unwrap().is_none(), "not this format");
+        assert_eq!(index.carried_chats().await.unwrap(), Some(chats));
+        older(serde_json::json!({"cursor": "start", "fold": {}}).to_string()).await;
+        assert_eq!(index.carried_chats().await.unwrap(), None);
+        index.drop_index().await.unwrap();
     }
 
     #[tokio::test]
@@ -93,6 +137,7 @@ mod pg_tests {
 }
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -101,6 +146,7 @@ use mitzo_client_transport::wire::{ReadParams, ReadRefusalCode};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 
+use crate::chats::Chats;
 use crate::kernel::{Kernel, Live, ReadError, Status, code_str};
 use crate::pg::Lazy;
 use crate::{Diagnostic, DiagnosticSink};
@@ -108,8 +154,11 @@ use crate::{Diagnostic, DiagnosticSink};
 pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
 
 /// The stored fold's format. A stored index in another format is dropped
-/// and rebuilt.
-pub const FORMAT: i32 = 2;
+/// and rebuilt, its chats carried over ([`IndexStore::carried_chats`]).
+/// 3: the stored index carries the chats; a format-2 index, which has none,
+/// is read again from the start so that every chat still in the log is
+/// named.
+pub const FORMAT: i32 = 3;
 
 /// The kernel source's code before the index's first read.
 pub const NOT_STARTED: &str = "not_started";
@@ -200,6 +249,10 @@ struct Parts {
 pub struct NeedsYou {
     view: watch::Sender<Arc<View>>,
     parts: Mutex<Parts>,
+    /// The chats as of the kernel source's cursor or later: set before
+    /// the view moves, so a reader who sees the view at a cursor reads
+    /// chats at least as new.
+    chats: Mutex<Arc<Chats>>,
 }
 
 impl Default for NeedsYou {
@@ -232,6 +285,7 @@ impl NeedsYou {
         Self {
             view,
             parts: Mutex::new(parts),
+            chats: Mutex::new(Arc::new(Chats::default())),
         }
     }
 
@@ -259,6 +313,28 @@ impl NeedsYou {
             Ok(Ok(v)) => v.clone(),
             _ => self.view(),
         }
+    }
+
+    /// The chats as of the kernel source's latest cursor or later.
+    pub fn chats(&self) -> Arc<Chats> {
+        self.chats
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The chats once the kernel source has read past `at`, or `None` if it
+    /// has not by then: it could not be read, or `wait` passed. A reader
+    /// never gets chats older than `at`.
+    pub async fn chats_after(&self, at: Cursor, wait: Duration) -> Option<Arc<Chats>> {
+        let view = self.view_after(at, wait).await;
+        // The chats were set before this view was published.
+        (view.kernel_cursor() >= at).then(|| self.chats())
+    }
+
+    /// Sets the chats as of the next published view.
+    fn set_chats(&self, chats: Arc<Chats>) {
+        *self.chats.lock().unwrap_or_else(PoisonError::into_inner) = chats;
     }
 
     fn update(&self, f: impl FnOnce(&mut Parts)) {
@@ -377,13 +453,38 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-/// The stored index: the fold and its cursor, written together.
+/// Why the stored index could not be loaded.
+#[derive(Debug)]
+pub enum LoadError {
+    /// The store could not be read (for a while: try again).
+    Read(StoreError),
+    /// What is stored cannot be decoded (for good: it will not change).
+    Decode(StoreError),
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read(e) | Self::Decode(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+/// The stored index: the fold and its cursor, written together, with each
+/// chat's name and last owner input ([`Chats`]) applied to the same events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Stored {
     /// What the fold has applied.
     pub cursor: Cursor,
     /// The fold.
     pub fold: Fold,
+    /// The chats' names and last inputs. Kept when the fold starts again
+    /// from the start of the log (applying them again changes nothing), so
+    /// a name whose first input the log no longer holds survives.
+    #[serde(default)]
+    pub chats: Chats,
 }
 
 /// Where the index is kept.
@@ -391,24 +492,47 @@ pub struct Stored {
 pub enum IndexStore {
     /// `gateway.needs_you_index` (`migrations/0003_needs_you_index.sql`).
     Postgres(PgIndex),
-    /// In memory, for tests.
-    Memory(Mutex<Option<String>>),
+    /// In memory, for tests. Its reads fail while the flag is set.
+    Memory(Mutex<Option<String>>, AtomicBool),
 }
 
 impl IndexStore {
     /// An in-memory store, empty.
     pub fn memory() -> Self {
-        Self::Memory(Mutex::new(None))
+        Self::Memory(Mutex::new(None), AtomicBool::new(false))
+    }
+
+    /// An in-memory store's reads fail from now on, or work again. Writes
+    /// still work. For tests; a PostgreSQL store is unchanged.
+    pub fn set_unreadable(&self, unreadable: bool) {
+        if let Self::Memory(_, flag) = self {
+            flag.store(unreadable, Ordering::SeqCst);
+        }
+    }
+
+    /// The stored text, whatever its format, for a memory store.
+    fn memory_text(
+        m: &Mutex<Option<String>>,
+        unreadable: &AtomicBool,
+    ) -> Result<Option<String>, StoreError> {
+        if unreadable.load(Ordering::SeqCst) {
+            return Err(StoreError("load: unreadable (test)".into()));
+        }
+        Ok(m.lock().unwrap_or_else(PoisonError::into_inner).clone())
     }
 
     /// The stored index, if there is one in this format.
-    pub async fn load(&self) -> Result<Option<Stored>, StoreError> {
+    pub async fn load(&self) -> Result<Option<Stored>, LoadError> {
         let text = match self {
-            Self::Postgres(p) => p.load().await?,
-            Self::Memory(m) => m.lock().unwrap_or_else(PoisonError::into_inner).clone(),
-        };
-        text.map(|t| serde_json::from_str(&t).map_err(|e| StoreError(format!("decode: {e}"))))
-            .transpose()
+            Self::Postgres(p) => p.load().await,
+            Self::Memory(m, u) => Self::memory_text(m, u),
+        }
+        .map_err(LoadError::Read)?;
+        text.map(|t| {
+            serde_json::from_str(&t)
+                .map_err(|e| LoadError::Decode(StoreError(format!("decode: {e}"))))
+        })
+        .transpose()
     }
 
     /// Writes the fold and its cursor, replacing what was there.
@@ -416,10 +540,32 @@ impl IndexStore {
         let text = serde_json::to_string(stored).map_err(|e| StoreError(format!("encode: {e}")))?;
         match self {
             Self::Postgres(p) => p.save(&stored.cursor, &text).await,
-            Self::Memory(m) => {
+            Self::Memory(m, _) => {
                 *m.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
                 Ok(())
             }
+        }
+    }
+
+    /// The stored chats, whatever the fold's format: a new format of the
+    /// fold drops the fold, and the names are carried over. `None` when
+    /// nothing is stored or it holds no chats.
+    pub async fn carried_chats(&self) -> Result<Option<Chats>, LoadError> {
+        let text = match self {
+            Self::Postgres(p) => p.load_any_format().await,
+            Self::Memory(m, u) => Self::memory_text(m, u),
+        }
+        .map_err(LoadError::Read)?;
+        let Some(text) = text else {
+            return Ok(None);
+        };
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| LoadError::Decode(StoreError(format!("decode: {e}"))))?;
+        match value.get("chats") {
+            None => Ok(None),
+            Some(c) => serde_json::from_value(c.clone())
+                .map(Some)
+                .map_err(|e| LoadError::Decode(StoreError(format!("decode chats: {e}")))),
         }
     }
 
@@ -427,7 +573,7 @@ impl IndexStore {
     pub async fn drop_index(&self) -> Result<(), StoreError> {
         match self {
             Self::Postgres(p) => p.clear().await,
-            Self::Memory(m) => {
+            Self::Memory(m, _) => {
                 *m.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 Ok(())
             }
@@ -458,6 +604,15 @@ impl PgIndex {
                 "SELECT fold FROM gateway.needs_you_index WHERE format = $1",
                 &[&FORMAT],
             )
+            .await
+            .map_err(|e| StoreError(format!("load: {e}")))?;
+        Ok(row.map(|r| r.get(0)))
+    }
+
+    async fn load_any_format(&self) -> Result<Option<String>, StoreError> {
+        let c = self.client().await?;
+        let row = c
+            .query_opt("SELECT fold FROM gateway.needs_you_index", &[])
             .await
             .map_err(|e| StoreError(format!("load: {e}")))?;
         Ok(row.map(|r| r.get(0)))
@@ -603,6 +758,14 @@ pub async fn load_dismissals(index: Arc<NeedsYou>, store: Arc<DismissStore>, dia
     }
 }
 
+/// What the follower could use of the stored index.
+enum Found {
+    /// The index, in this format.
+    Index(Box<Stored>),
+    /// No usable index; the chats it carried, if any could be decoded.
+    Chats(Option<Chats>),
+}
+
 /// The follower's working state.
 struct Follower {
     index: Arc<NeedsYou>,
@@ -611,6 +774,12 @@ struct Follower {
     diag: DiagnosticSink,
     cursor: Cursor,
     fold: Fold,
+    /// Applied to the same events as the fold; see [`Chats`]. Shared with
+    /// the published index and copied only when an input changes it.
+    chats: Arc<Chats>,
+    /// Whether what was stored has been read. Until it has, nothing is
+    /// written over it: the chats cannot all be rebuilt from the log.
+    loaded: bool,
     store_ok: bool,
     /// The list as last written.
     saved_items: Vec<Item>,
@@ -618,6 +787,9 @@ struct Follower {
     unsaved: u64,
     /// When the fold was last written.
     saved_at: std::time::Instant,
+    /// A chat was named since the last write: written at once, since its
+    /// first input may later be rotated out of the log.
+    names_unsaved: bool,
 }
 
 /// The most events applied between two writes of the index.
@@ -649,6 +821,9 @@ impl Follower {
         for e in events {
             if Cursor::At(e.position) > self.cursor {
                 self.fold.apply(e);
+                if Chats::concerns(e) && Arc::make_mut(&mut self.chats).apply(e) {
+                    self.names_unsaved = true;
+                }
                 self.cursor = Cursor::At(e.position);
                 self.unsaved += 1;
                 moved = true;
@@ -669,12 +844,14 @@ impl Follower {
         }
         let items = self.fold.items();
         let due = items != self.saved_items
+            || self.names_unsaved
             || self.unsaved >= SAVE_EVERY_EVENTS
             || self.saved_at.elapsed() >= SAVE_EVERY;
         if due {
             self.save().await;
             self.saved_items = items;
             self.unsaved = 0;
+            self.names_unsaved = false;
             self.saved_at = std::time::Instant::now();
         }
     }
@@ -683,9 +860,27 @@ impl Follower {
     /// until it works again; the index goes on in memory, and a restart
     /// rebuilds what was not stored.
     async fn save(&mut self) {
+        if !self.loaded {
+            // What is stored could not be read at the start. Read it now,
+            // and keep its chats, before writing over it; if it still
+            // cannot be read, write nothing.
+            if !self.reload_chats().await {
+                if self.store_ok {
+                    self.report(
+                        "needs_you_save",
+                        "store_unreadable",
+                        "the stored index could not be read, so it is not written over".into(),
+                    );
+                }
+                self.store_ok = false;
+                return;
+            }
+            self.loaded = true;
+        }
         let stored = Stored {
             cursor: self.cursor,
             fold: self.fold.clone(),
+            chats: (*self.chats).clone(),
         };
         match self.store.save(&stored).await {
             Ok(()) => self.store_ok = true,
@@ -699,14 +894,105 @@ impl Follower {
     }
 
     fn publish(&self, health: Health, code: Option<&str>) {
+        self.index.set_chats(self.chats.clone());
         self.index.publish(self.cursor, &self.fold, health, code);
     }
 
-    /// Starts again from an empty fold at the start of the log.
-    async fn rebuild(&mut self, why: &str) {
+    /// What is stored, as far as it can be used: the index in this format,
+    /// or only the chats (none when there are none, or they cannot be
+    /// decoded and are lost). `None` when the store cannot be read now,
+    /// which may pass. A row that cannot be decoded will not change, so it
+    /// is not waited for: its chats are taken if they decode, and the rest is
+    /// rebuilt from the log and written over it. Reported when `report`.
+    async fn read_stored(&mut self, report: bool) -> Option<Found> {
+        match self.store.load().await {
+            Ok(Some(s)) => return Some(Found::Index(Box::new(s))),
+            Ok(None) => {}
+            Err(e @ LoadError::Decode(_)) => {
+                if report {
+                    self.report("needs_you_load", "index_undecodable", e.to_string());
+                }
+            }
+            Err(e @ LoadError::Read(_)) => {
+                if report {
+                    self.report("needs_you_load", "index_unreadable", e.to_string());
+                }
+                return None;
+            }
+        }
+        // Nothing usable in this format: a stored index of another format,
+        // or one that cannot be decoded, may still carry the chats, which
+        // the fold's new start applies again over.
+        match self.store.carried_chats().await {
+            Ok(chats) => Some(Found::Chats(chats)),
+            Err(e @ LoadError::Decode(_)) => {
+                if report {
+                    self.report("needs_you_load", "chats_undecodable", e.to_string());
+                }
+                Some(Found::Chats(None))
+            }
+            Err(e @ LoadError::Read(_)) => {
+                if report {
+                    self.report("needs_you_load", "chats_unreadable", e.to_string());
+                }
+                None
+            }
+        }
+    }
+
+    /// Reads what is stored at the start. `false` if it could not be read.
+    async fn load_stored(&mut self) -> bool {
+        match self.read_stored(true).await {
+            Some(Found::Index(s)) => {
+                let Stored {
+                    cursor,
+                    fold,
+                    chats,
+                } = *s;
+                self.cursor = cursor;
+                self.fold = fold;
+                self.chats = Arc::new(chats);
+                true
+            }
+            Some(Found::Chats(chats)) => {
+                if let Some(chats) = chats {
+                    self.chats = Arc::new(chats);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Reads the stored chats again, after a start that could not, and takes
+    /// in what they knew. The fold goes on from where it is. `false` if they
+    /// still cannot be read.
+    async fn reload_chats(&mut self) -> bool {
+        let older = match self.read_stored(false).await {
+            Some(Found::Index(s)) => Some(s.chats),
+            Some(Found::Chats(chats)) => chats,
+            None => return false,
+        };
+        if let Some(older) = older {
+            Arc::make_mut(&mut self.chats).absorb(older);
+        }
+        true
+    }
+
+    /// Starts again from an empty fold at the start of the log. The chats
+    /// are kept when the log is the one they were built from (applying the
+    /// events again changes nothing, and names whose first input the log no
+    /// longer holds survive), and are stored at once with the new cursor.
+    /// Otherwise everything is dropped.
+    async fn rebuild(&mut self, why: &str, keep_chats: bool) {
         self.report("needs_you_rebuild", "index_rebuilt", why.to_owned());
         self.cursor = Cursor::Start;
         self.fold = Fold::default();
+        if keep_chats {
+            self.save().await;
+            return;
+        }
+        self.chats = Arc::new(Chats::default());
         if let Err(e) = self.store.drop_index().await {
             self.report("needs_you_rebuild", "store_unavailable", e.to_string());
         }
@@ -733,19 +1019,15 @@ pub async fn follow(
         diag,
         cursor: Cursor::Start,
         fold: Fold::default(),
+        chats: Arc::new(Chats::default()),
+        loaded: false,
         store_ok: true,
         saved_items: Vec::new(),
         unsaved: 0,
         saved_at: std::time::Instant::now(),
+        names_unsaved: false,
     };
-    match f.store.load().await {
-        Ok(Some(s)) => {
-            f.cursor = s.cursor;
-            f.fold = s.fold;
-        }
-        Ok(None) => {}
-        Err(e) => f.report("needs_you_load", "index_unreadable", e.to_string()),
-    }
+    f.loaded = f.load_stored().await;
     f.saved_items = f.fold.items();
     f.publish(Health::CouldntCheck, Some(NOT_STARTED));
     let mut retry = READ_RETRY;
@@ -776,9 +1058,13 @@ pub async fn follow(
                         ReadRefusalCode::HistoryRotated | ReadRefusalCode::CursorAhead
                     ) && f.cursor != Cursor::Start =>
                 {
-                    // The kernel no longer serves the log from this cursor,
-                    // or the log is not the one the index was built from.
-                    f.rebuild(&format!("read refused: {:?}", r.code)).await;
+                    // The kernel no longer serves the log from this cursor
+                    // (the chats stay: the same log, rotated), or the log is
+                    // not the one the index was built from (they go too:
+                    // its sessions are other sessions).
+                    let keep = r.code == ReadRefusalCode::HistoryRotated;
+                    f.rebuild(&format!("read refused: {:?}", r.code), keep)
+                        .await;
                 }
                 failed => {
                     // The gateway's own code, or the kernel's refusal code.
