@@ -582,10 +582,7 @@ pub fn command_id(key: &RequestKey, attempt: u32, nonce: u64) -> String {
 }
 
 fn fresh_nonce() -> Result<u64, StepError> {
-    use ring::rand::SecureRandom;
-    let mut b = [0u8; 8];
-    ring::rand::SystemRandom::new()
-        .fill(&mut b)
+    let b: [u8; 8] = mitzo_crypto_provider::rand::array()
         .map_err(|_| StepError::Protocol("no random nonce for a command ID".into()))?;
     Ok(u64::from_be_bytes(b))
 }

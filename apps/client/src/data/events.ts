@@ -140,8 +140,11 @@ export function openEventStream(
   after: string,
   handlers: StreamHandlers,
   factory: EventSourceFactory = (url) => new EventSource(url, { withCredentials: true }),
+  /** Only this session's events. */
+  session?: string,
 ): () => void {
-  const source = factory(`/api/events?after=${encodeURIComponent(after)}`);
+  const filter = session === undefined ? '' : `&session=${encodeURIComponent(session)}`;
+  const source = factory(`/api/events?after=${encodeURIComponent(after)}${filter}`);
   let ended = false;
   const end = (e: StreamEnd) => {
     if (ended) return;

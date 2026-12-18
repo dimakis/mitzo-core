@@ -533,25 +533,48 @@ struct ManifestBody {
     accounts: std::collections::BTreeMap<String, BTreeSet<String>>,
     capabilities: Capabilities,
     tools: crate::policy::ToolTable,
+    approval_hold_ms: u64,
+    prototype: bool,
 }
 
 impl Manifest {
     /// A manifest. `document` is the digest of the rest of the manifest
     /// (harness, profile template, roots), which the kernel records and does
     /// not read; `accounts` lists, for each account kind it allows, the
-    /// models it allows; `tools` is its tool table.
+    /// models it allows; `tools` is its tool table; `approval_hold_ms` is
+    /// the hold its admission showed to work (suite 4), which caps the
+    /// approval expiry of its sessions (sections 3.8 and 4.6). It is not
+    /// marked a prototype: see [`prototype`](Self::prototype).
     pub fn new(
         document: crate::record::Digest,
         accounts: std::collections::BTreeMap<String, BTreeSet<String>>,
         capabilities: Capabilities,
         tools: crate::policy::ToolTable,
+        approval_hold_ms: u64,
     ) -> Self {
-        let body = ManifestBody {
+        Self::sealed(ManifestBody {
             document,
             accounts,
             capabilities,
             tools,
-        };
+            approval_hold_ms,
+            prototype: false,
+        })
+    }
+
+    /// The same manifest marked a prototype (section 4.6, decision D3): one
+    /// that may carry the owner's own sessions before the release gate, and
+    /// to which no release is ever tied. The mark is covered by the digest,
+    /// so a prototype and the same manifest unmarked never share one.
+    #[must_use]
+    pub fn prototype(self) -> Self {
+        Self::sealed(ManifestBody {
+            prototype: true,
+            ..self.body
+        })
+    }
+
+    fn sealed(body: ManifestBody) -> Self {
         let bytes =
             serde_json::to_vec(&body).unwrap_or_else(|e| unreachable!("a manifest encodes: {e}"));
         Self {
@@ -579,6 +602,17 @@ impl Manifest {
     /// refused (row 1a, `unknown_tool`).
     pub fn tools(&self) -> &crate::policy::ToolTable {
         &self.body.tools
+    }
+
+    /// The hold its admission showed to work, in milliseconds: the longest
+    /// approval expiry its sessions may have (sections 3.8 and 4.6).
+    pub fn approval_hold_ms(&self) -> u64 {
+        self.body.approval_hold_ms
+    }
+
+    /// Whether it is marked a prototype (section 4.6, decision D3).
+    pub fn is_prototype(&self) -> bool {
+        self.body.prototype
     }
 }
 
@@ -758,7 +792,7 @@ pub trait RandomSource {
 
 /// The operating system's random source.
 #[derive(Debug)]
-pub struct OsRandom(ring::rand::SystemRandom);
+pub struct OsRandom(());
 
 impl Default for OsRandom {
     fn default() -> Self {
@@ -769,16 +803,13 @@ impl Default for OsRandom {
 impl OsRandom {
     /// A source.
     pub fn new() -> Self {
-        Self(ring::rand::SystemRandom::new())
+        Self(())
     }
 }
 
 impl RandomSource for OsRandom {
     fn draw(&mut self) -> Result<[u8; 16], RandomUnavailable> {
-        use ring::rand::SecureRandom;
-        let mut b = [0u8; 16];
-        self.0.fill(&mut b).map_err(|_| RandomUnavailable)?;
-        Ok(b)
+        mitzo_crypto_provider::rand::array().map_err(|_| RandomUnavailable)
     }
 }
 

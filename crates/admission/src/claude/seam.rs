@@ -557,11 +557,8 @@ fn blocks(input: &InputId, frames: Vec<String>) -> Result<MessageContent, SendEr
 
 /// A random version 4 UUID.
 fn new_uuid() -> Result<String, String> {
-    use ring::rand::SecureRandom;
-    let mut b = [0u8; 16];
-    ring::rand::SystemRandom::new()
-        .fill(&mut b)
-        .map_err(|_| "random generation failed".to_string())?;
+    let mut b: [u8; 16] =
+        mitzo_crypto_provider::rand::array().map_err(|_| "random generation failed".to_string())?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();

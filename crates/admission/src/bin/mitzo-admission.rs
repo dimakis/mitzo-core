@@ -109,7 +109,7 @@ fn parse() -> Result<Args, String> {
 /// `sha256:<hex>` of a file.
 fn digest(path: &std::path::Path) -> Result<String, String> {
     let mut f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut ctx = mitzo_crypto_provider::digest::Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let n = f.read(&mut buf).map_err(|e| format!("read: {e}"))?;
@@ -118,12 +118,7 @@ fn digest(path: &std::path::Path) -> Result<String, String> {
         }
         ctx.update(&buf[..n]);
     }
-    let hex: String = ctx
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex: String = ctx.finish().iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("sha256:{hex}"))
 }
 
@@ -167,6 +162,10 @@ fn in_band_tools() -> Vec<InBandTool> {
 }
 
 fn main() -> ExitCode {
+    if let Err(e) = mitzo_crypto_provider::check() {
+        eprintln!("mitzo-admission: {e}");
+        return ExitCode::from(2);
+    }
     let args = match parse() {
         Ok(a) => a,
         Err(e) => return usage(&e),
