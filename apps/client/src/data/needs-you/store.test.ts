@@ -9,6 +9,7 @@ import type { Gateway, NeedsYouView, Result } from '../gateway';
 import { useSession } from '../store';
 import { createNeedsYouStore, needsYouCount } from './store';
 import { approvalItem, storageItem, viewOf } from './test-fixtures';
+import { FakeOutbox } from '../chat/test-fixtures';
 
 const unreachable = async (): Promise<Result<never>> => ({
   ok: false,
@@ -29,6 +30,7 @@ function setup(answer: (after?: string) => Promise<Result<NeedsYouView>>) {
       asked.push(after);
       return answer(after);
     },
+    ...new FakeOutbox().gateway(),
   };
   return { store: createNeedsYouStore({ gateway }), asked };
 }

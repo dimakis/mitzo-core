@@ -3,6 +3,8 @@
 // copied from any real log.
 
 import { parseKernelEvent, type EventSourceLike, type KernelEvent } from '../events';
+import { createGateway, type Gateway } from '../gateway';
+import { EMPTY_OUTBOX } from './outbox';
 
 export const TURN_1 = '1'.repeat(32);
 export const TURN_2 = '2'.repeat(32);
@@ -139,11 +141,31 @@ export class FakeSource implements EventSourceLike {
   constructor(url: string) {
     this.url = url;
     FakeSource.opened.push(this);
+    // Connected, as an EventSource says once its listeners are in place.
+    queueMicrotask(() => {
+      if (this.readyState !== 2) this.emit('open', '');
+    });
   }
   static latest(): FakeSource {
     const s = FakeSource.opened.at(-1);
     if (!s) throw new Error('no stream was opened');
     return s;
+  }
+  /** The open stream of every session's events, which carries the `outbox` events. */
+  static list(): FakeSource {
+    const s = [...FakeSource.opened]
+      .reverse()
+      .find((o) => o.readyState !== 2 && !o.url.includes('&session='));
+    if (!s) throw new Error('no list stream is open');
+    return s;
+  }
+  /** Sends `outbox` events, as the gateway does for each change to a message or hold. */
+  outbox(...updates: unknown[]) {
+    for (const u of updates) this.emit('outbox', JSON.stringify(u));
+  }
+  /** The EventSource reconnecting by itself (after a dropped connection). */
+  reconnect() {
+    this.emit('open', '');
   }
   addEventListener(type: string, l: (e: MessageEvent<string>) => void) {
     this.listeners.set(type, l);
@@ -162,4 +184,226 @@ export class FakeSource implements EventSourceLike {
     this.readyState = 2;
     this.onerror?.(new Event('error'));
   }
+}
+
+type Json = Record<string, unknown>;
+
+/** The gateway client's routes for the owner's messages and stops. */
+export type OutboxRoutes = Pick<
+  Gateway,
+  'postMessage' | 'messages' | 'takeBack' | 'sendMessage' | 'stop' | 'liftHold'
+>;
+
+/** The chat store's state as at start-up, for resetting the app's store between tests. */
+export const CHAT_RESET = {
+  listed: false,
+  stream: { state: 'idle' as const },
+  transcripts: {},
+  actions: {},
+  outbox: EMPTY_OUTBOX,
+  outboxRead: { state: 'idle' as const },
+  drafts: {},
+};
+
+/** An answer of the fake gateway: its status and JSON body. */
+export interface FakeAnswer {
+  status: number;
+  body: unknown;
+}
+
+const ok = (body: unknown): FakeAnswer => ({ status: 200, body });
+const gatewayRefusal = (status: number, code: string): FakeAnswer => ({
+  status,
+  body: { gateway: { code } },
+});
+
+/** The kernel's answer to a stop command: admitted. */
+export const stopAdmitted = (): Json => ({
+  answer: 'result',
+  result: { answer: 'admitted', receipt: { command: 'c', step: 1 } },
+});
+
+/**
+ * The gateway's outbox and holds (apps/gateway `deliver`), as far as a device
+ * sees them: it stores the owner's messages by ID once, takes back and sends
+ * again by the gateway's rules, and records stops. What the gateway would do
+ * next (send a message, record a steer's outcome) the test does with `set`,
+ * and sends as an `outbox` event.
+ */
+export class FakeOutbox {
+  messages = new Map<string, Json>();
+  holds = new Map<string, Json>();
+  /** Every request, in order: `post`, `take_back`, `send`, `stop`, `lift`, `list`. */
+  requests: { kind: string; body?: unknown; id?: string }[] = [];
+  /** Answers a request instead, when it returns one (a lost answer, a refusal). */
+  intercept: (kind: string) => FakeAnswer | undefined = () => undefined;
+  /** What the kernel answers each stop command. */
+  stopAnswer: (params: Json) => Json = stopAdmitted;
+  /** Whether a stop's hold is in the store (`false`: the gateway's local file only). */
+  recorded = true;
+  private seq = 0;
+
+  /** Changes a message as the gateway would, and returns its `outbox` event. */
+  set(id: string, change: Json): { message: Json } {
+    const m = this.messages.get(id);
+    if (!m) throw new Error(`no message ${id}`);
+    const next: Json = { ...m, ...change, rev: (m.rev as number) + 1 };
+    for (const k of ['behind', 'outcome', 'code', 'lost']) if (!(k in change)) delete next[k];
+    this.messages.set(id, next);
+    return { message: next };
+  }
+
+  /** The `outbox` event of a session's hold as it is now. */
+  holdEvent(session: string): { hold: { session: string; hold: Json | null } } {
+    return { hold: { session, hold: this.holds.get(session) ?? null } };
+  }
+
+  /** The requests of one kind, in order. */
+  of(kind: string) {
+    return this.requests.filter((r) => r.kind === kind);
+  }
+
+  private answer(kind: string, body?: unknown, id?: string): FakeAnswer | undefined {
+    this.requests.push({ kind, ...(body !== undefined ? { body } : {}), ...(id ? { id } : {}) });
+    return this.intercept(kind);
+  }
+
+  post(body: { id: string; session: string; text: string }): FakeAnswer {
+    const early = this.answer('post', body);
+    if (early) return early;
+    const have = this.messages.get(body.id);
+    if (have) {
+      return have.session === body.session && have.text === body.text
+        ? ok({ message: have })
+        : gatewayRefusal(409, 'id_reused');
+    }
+    const m: Json = {
+      id: body.id,
+      session: body.session,
+      text: body.text,
+      seq: ++this.seq,
+      rev: 1,
+      state: 'waiting',
+      behind: { reason: 'queued' },
+      as_turn: false,
+      attempts: 0,
+      unsettled: false,
+    };
+    this.messages.set(body.id, m);
+    // The owner writing lifts the session's hold.
+    this.holds.delete(body.session);
+    return ok({ message: m });
+  }
+
+  takeBack(id: string): FakeAnswer {
+    const early = this.answer('take_back', undefined, id);
+    if (early) return early;
+    const m = this.messages.get(id);
+    if (!m) return gatewayRefusal(404, 'unknown_message');
+    if (!['waiting', 'kept', 'refused'].includes(m.state as string) || m.unsettled) {
+      return gatewayRefusal(409, 'not_waiting');
+    }
+    return ok(this.set(id, { state: 'taken_back' }));
+  }
+
+  send(id: string): FakeAnswer {
+    const early = this.answer('send', undefined, id);
+    if (early) return early;
+    const m = this.messages.get(id);
+    if (!m) return gatewayRefusal(404, 'unknown_message');
+    if (m.state !== 'kept' && m.state !== 'refused') return gatewayRefusal(409, 'not_waiting');
+    this.holds.delete(m.session as string);
+    return ok(
+      this.set(id, { state: 'waiting', behind: { reason: 'queued' }, seq: ++this.seq, unsettled: false }),
+    );
+  }
+
+  stop(body: { id: string; session: string; commands: Json[] }): FakeAnswer {
+    const early = this.answer('stop', body);
+    if (early) return early;
+    const have = this.holds.get(body.session);
+    // The same stop again sends only its commands without an answer.
+    const commands =
+      have && have.stop === body.id
+        ? (have.commands as Json[]).map((c) =>
+            c.answer === 'none' || c.answer === 'gateway'
+              ? { params: c.params, ...this.stopAnswer(c.params as Json) }
+              : c,
+          )
+        : body.commands.map((params) => ({ params, ...this.stopAnswer(params) }));
+    const hold: Json = {
+      session: body.session,
+      stop: body.id,
+      placed_at_ms: 1_797_000_000_000,
+      commands,
+      recorded: this.recorded,
+    };
+    this.holds.set(body.session, hold);
+    for (const [id, m] of this.messages) {
+      if (m.session === body.session && m.state === 'waiting') this.set(id, { state: 'kept' });
+    }
+    return ok({ hold });
+  }
+
+  lift(session: string): FakeAnswer {
+    const early = this.answer('lift', undefined, session);
+    if (early) return early;
+    this.holds.delete(session);
+    return ok({});
+  }
+
+  list(): FakeAnswer {
+    const early = this.answer('list');
+    if (early) return early;
+    return ok({
+      messages: [...this.messages.values()]
+        .filter((m) => m.state !== 'sent' && m.state !== 'taken_back')
+        .sort((a, b) => (a.seq as number) - (b.seq as number)),
+      holds: [...this.holds.values()],
+    });
+  }
+
+  /** The gateway's answer to one of the outbox routes, or undefined for another route. */
+  route(url: string, init?: RequestInit): FakeAnswer | undefined {
+    const body = init?.body ? (JSON.parse(String(init.body)) as Json) : undefined;
+    if (url === '/api/messages') {
+      return init?.method === 'POST'
+        ? this.post(body as { id: string; session: string; text: string })
+        : this.list();
+    }
+    const msg = /^\/api\/messages\/([^/]+)\/(take-back|send)$/.exec(url);
+    if (msg) {
+      const id = decodeURIComponent(msg[1]);
+      return msg[2] === 'send' ? this.send(id) : this.takeBack(id);
+    }
+    if (url === '/api/stop') {
+      return this.stop(body as { id: string; session: string; commands: Json[] });
+    }
+    const lift = /^\/api\/holds\/([^/]+)\/lift$/.exec(url);
+    if (lift) return this.lift(decodeURIComponent(lift[1]));
+    return undefined;
+  }
+
+  /** The gateway client's outbox methods, over this fake. */
+  gateway(): OutboxRoutes {
+    const g = createGateway(this.fetch);
+    return {
+      postMessage: g.postMessage,
+      messages: g.messages,
+      takeBack: g.takeBack,
+      sendMessage: g.sendMessage,
+      stop: g.stop,
+      liftHold: g.liftHold,
+    };
+  }
+
+  /** `fetch` for the outbox routes, for `createGateway`. */
+  fetch = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const a = this.route(String(url), init);
+    if (!a) return new Response('{}', { status: 404 });
+    return new Response(JSON.stringify(a.body), {
+      status: a.status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
 }

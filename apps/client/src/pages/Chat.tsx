@@ -7,8 +7,10 @@ import { Link, useParams } from 'react-router-dom';
 import { ApprovalCard } from '../components/chat/ApprovalCard';
 import { Composer } from '../components/chat/Composer';
 import { Icon } from '../components/chat/Icon';
+import { StopStatus } from '../components/chat/StopStatus';
 import { Transcript } from '../components/chat/Transcript';
 import { chatStateText, streamText } from '../data/chat/describe';
+import { describeRefusal } from '../data/refusals';
 import { chatName, pendingApprovals, type Mode } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
 import { useOpen } from '../data/open/store';
@@ -29,6 +31,7 @@ export function Chat() {
   const chat = transcript ?? listed;
   const approvals = useMemo(() => (transcript ? pendingApprovals(transcript) : []), [transcript]);
   const stopped = transcriptStream ? streamText(transcriptStream) : null;
+  const outboxRead = useChat((s) => s.outboxRead);
   const name = listed ? chatName(listed) : transcript ? chatName(transcript) : `Chat ${session}`;
   // The admitted manifests say what this chat's harness can do; read once.
   useEffect(() => {
@@ -67,6 +70,13 @@ export function Chat() {
         </p>
       )}
       {approvals[0] && <ApprovalCard session={session} op={approvals[0]} count={approvals.length} />}
+      {outboxRead.state === 'failed' && (
+        <p className="chat-status-message chat-status-message--error" role="status">
+          Your waiting messages could not be read: {describeRefusal(outboxRead.refusal).text} Those
+          shown may be out of date.
+        </p>
+      )}
+      {chat && <StopStatus session={session} />}
       {chat && <Composer session={session} />}
     </div>
   );
