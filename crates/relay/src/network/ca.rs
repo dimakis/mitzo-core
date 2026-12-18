@@ -5,13 +5,18 @@
 //!   only its certificate is written into the session, for `SSL_CERT_FILE`,
 //!   `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS`.
 //! - Name-constrained to the profiles' domains and limited to path length
-//!   0, so even if the certificate were trusted elsewhere it could vouch for
-//!   nothing else. gh, git and npm all enforce the constraint (E2).
-//! - One leaf for each host the relay ends TLS for, made on first use.
+//!   0: DNS names only within those domains, and every IP address
+//!   excluded, since a constraint binds only the name forms it lists
+//!   (RFC 5280 §4.2.1.10). gh, git and npm all enforce the constraint (E2).
+//!   A client that matched a host against the subject's common name alone
+//!   would not be bound by it; those clients match the subject alternative
+//!   names.
+//! - One leaf for each host the relay ends TLS for, made on first use, and
+//!   never valid past the authority itself.
 
 use mitzo_crypto_provider::rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
-    GeneralSubtree, IsCa, KeyPair, KeyUsagePurpose, NameConstraints,
+    BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, KeyPair, KeyUsagePurpose, NameConstraints,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -53,6 +58,7 @@ pub struct SessionCa {
     pem: String,
     permitted: Vec<String>,
     lifetime: Duration,
+    not_after: time::OffsetDateTime,
     leaves: Mutex<HashMap<String, Arc<rustls::ServerConfig>>>,
 }
 
@@ -74,6 +80,16 @@ fn within(host: &str, domain: &str) -> bool {
             .is_some_and(|rest| rest.ends_with('.'))
 }
 
+/// A leaf made at `now` lasts `lifetime`, but never past the authority's
+/// own `ca_not_after`.
+fn leaf_not_after(
+    now: time::OffsetDateTime,
+    lifetime: Duration,
+    ca_not_after: time::OffsetDateTime,
+) -> time::OffsetDateTime {
+    (now + lifetime).min(ca_not_after)
+}
+
 impl SessionCa {
     /// Make an authority valid for `lifetime` from now, permitted to
     /// vouch only for `domains` and their subdomains.
@@ -91,11 +107,17 @@ impl SessionCa {
                 .iter()
                 .map(|d| GeneralSubtree::DnsName((*d).to_string()))
                 .collect(),
-            excluded_subtrees: Vec::new(),
+            // Every IPv4 and IPv6 address: a constraint that listed only DNS
+            // names would leave a leaf naming an IP address unconstrained.
+            excluded_subtrees: vec![
+                GeneralSubtree::IpAddress(CidrSubnet::V4([0; 4], [0; 4])),
+                GeneralSubtree::IpAddress(CidrSubnet::V6([0; 16], [0; 16])),
+            ],
         });
         let now = time::OffsetDateTime::now_utc();
+        let not_after = now + lifetime;
         params.not_before = now - time::Duration::minutes(5);
-        params.not_after = now + lifetime;
+        params.not_after = not_after;
         let cert = params.self_signed(&key).map_err(|_| CaError::Generate)?;
         let pem = cert.pem();
         Ok(SessionCa {
@@ -104,6 +126,7 @@ impl SessionCa {
             pem,
             permitted: domains.iter().map(|d| d.to_string()).collect(),
             lifetime,
+            not_after,
             leaves: Mutex::new(HashMap::new()),
         })
     }
@@ -136,7 +159,7 @@ impl SessionCa {
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         let now = time::OffsetDateTime::now_utc();
         params.not_before = now - time::Duration::minutes(5);
-        params.not_after = now + self.lifetime;
+        params.not_after = leaf_not_after(now, self.lifetime, self.not_after);
         let leaf = params
             .signed_by(&leaf_key, &self.cert, &self.key)
             .map_err(|_| CaError::Generate)?;
@@ -186,6 +209,85 @@ mod tests {
         let a = ca.server_config("github.com").unwrap();
         let b = ca.server_config("github.com").unwrap();
         assert!(Arc::ptr_eq(&a, &b));
+    }
+
+    /// Verify a leaf the authority signs for `san` the way a client trusting
+    /// only the authority would.
+    fn verify_leaf(
+        ca: &SessionCa,
+        san: mitzo_crypto_provider::rcgen::SanType,
+        name: rustls::pki_types::ServerName<'static>,
+    ) -> Result<(), rustls::Error> {
+        use rustls::client::danger::ServerCertVerifier;
+        let leaf_key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.subject_alt_names = vec![san];
+        let leaf = params.signed_by(&leaf_key, &ca.cert, &ca.key).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca.certificate_der()).unwrap();
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(mitzo_crypto_provider::tls_provider()),
+        )
+        .build()
+        .unwrap();
+        verifier
+            .verify_server_cert(
+                leaf.der(),
+                &[],
+                &name,
+                &[],
+                rustls::pki_types::UnixTime::now(),
+            )
+            .map(|_| ())
+    }
+
+    #[test]
+    fn the_authority_vouches_for_no_ip_address() {
+        use mitzo_crypto_provider::rcgen::SanType;
+        let ca = SessionCa::generate(&["github.com"], Duration::from_secs(3600)).unwrap();
+        // A leaf for a permitted DNS name verifies, so a refusal below is
+        // the name constraint and not the chain.
+        verify_leaf(
+            &ca,
+            SanType::DnsName("github.com".try_into().unwrap()),
+            rustls::pki_types::ServerName::try_from("github.com").unwrap(),
+        )
+        .unwrap();
+        for ip in ["127.0.0.1", "140.82.112.3", "::1", "2001:db8::1"] {
+            let addr: std::net::IpAddr = ip.parse().unwrap();
+            assert!(
+                verify_leaf(
+                    &ca,
+                    SanType::IpAddress(addr),
+                    rustls::pki_types::ServerName::IpAddress(addr.into()),
+                )
+                .is_err(),
+                "{ip}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_leaf_never_outlives_the_authority() {
+        let now = time::OffsetDateTime::now_utc();
+        let ca_end = now + Duration::from_secs(3600);
+        // Made at once: the full lifetime, which ends with the authority.
+        assert_eq!(
+            leaf_not_after(now, Duration::from_secs(3600), ca_end),
+            ca_end
+        );
+        // Made later: cut to the authority's end.
+        let later = now + Duration::from_secs(1800);
+        assert_eq!(
+            leaf_not_after(later, Duration::from_secs(3600), ca_end),
+            ca_end
+        );
+        // A shorter lifetime is kept.
+        assert_eq!(
+            leaf_not_after(later, Duration::from_secs(60), ca_end),
+            later + Duration::from_secs(60)
+        );
     }
 
     #[test]
