@@ -16,7 +16,7 @@
 //! | `GET /api/manifests` | `manifests.list` |
 //! | `POST /api/messages` `{id, session, text}` | The owner's message, sent as a turn or a steer when the session can take it ([`crate::deliver`]); the same `id` again changes nothing |
 //! | `GET /api/messages?session=ID` | The messages not finished, and the holds |
-//! | `POST /api/messages/ID/take-back` | Takes back a message not yet handed over |
+//! | `POST /api/messages/ID/take-back` | Takes back a message certainly not handed over (not one kept as `unsettled`) |
 //! | `POST /api/messages/ID/send` | Sends a message kept back by a stop, or refused |
 //! | `POST /api/stop` `{id, session, commands}` | One recorded stop: the hold, then its cancel or restart, forwarded as made |
 //! | `POST /api/holds/ID/lift` | Lifts session `ID`'s hold |

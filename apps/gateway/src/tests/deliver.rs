@@ -812,6 +812,12 @@ async fn a_command_lost_before_a_stop_is_kept_and_sent_again_only_by_the_owner()
     r.engine.on_tick().await;
     assert_eq!(r.state("m1"), MessageState::Kept);
     assert_eq!(r.fake.texts(), ["turn:after"]);
+    // It may have been admitted, so it cannot be taken back.
+    assert_eq!(
+        r.take_back("m1").await.unwrap_err(),
+        GatewayCode::NotWaiting
+    );
+    assert_eq!(r.state("m1"), MessageState::Kept);
     // The owner sends it: the same command goes first.
     let before = r.fake.m().received.len();
     r.send("m1").await.unwrap();

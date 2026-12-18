@@ -86,7 +86,8 @@ impl MessageState {
         matches!(self, Self::Sent { .. } | Self::TakenBack)
     }
 
-    /// Whether the owner may take it back: it has not been handed over.
+    /// Whether a message in this state was never handed over. A kept
+    /// message may still have been (see [`Message::can_take_back`]).
     pub fn can_take_back(&self) -> bool {
         matches!(
             self,
@@ -209,6 +210,15 @@ pub struct Message {
     /// already admitted is answered with its receipt and is not sent twice.
     #[serde(default)]
     pub unsettled: bool,
+}
+
+impl Message {
+    /// Whether the owner may take it back: it was certainly never admitted.
+    /// An `unsettled` message may have been, so it cannot be taken back; the
+    /// owner sends it, which repeats its command and settles it.
+    pub fn can_take_back(&self) -> bool {
+        self.state.can_take_back() && !self.unsettled
+    }
 }
 
 /// What a stop's command was answered, as recorded.

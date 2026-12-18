@@ -1330,7 +1330,7 @@ impl Engine {
         let Some(m) = self.known(id).await? else {
             return Err(GatewayCode::UnknownMessage);
         };
-        if !m.state.can_take_back() {
+        if !m.can_take_back() {
             return Err(GatewayCode::NotWaiting);
         }
         let mut next = m;
