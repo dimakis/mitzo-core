@@ -386,13 +386,8 @@ mod tests {
     /// A signing key in Apple's `.p8` form.
     fn p8(dir: &Path, mode: u32) -> PathBuf {
         use base64::Engine;
-        use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
-        let der = EcdsaKeyPair::generate_pkcs8(
-            &ECDSA_P256_SHA256_FIXED_SIGNING,
-            &ring::rand::SystemRandom::new(),
-        )
-        .unwrap();
-        let b64 = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+        let der = mitzo_crypto_provider::sign::generate_es256_pkcs8().unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&der);
         let (begin, end) = (crate::apns::PEM_BEGIN, crate::apns::PEM_END);
         let pem = format!("{begin}\n{b64}\n{end}\n");
         write(dir, &format!("key-{mode:o}.p8"), &pem, mode)

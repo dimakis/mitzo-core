@@ -27,7 +27,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 
 /// The configuration block, `working_copies` in `gateway.json`.
@@ -318,13 +317,10 @@ impl WorkingCopies {
 }
 
 fn random_hex() -> Result<String, CopyError> {
-    let mut b = [0u8; 8];
-    SystemRandom::new()
-        .fill(&mut b)
-        .map_err(|_| CopyError::Failed {
-            stage: "working_copy_staging",
-            detail: "no random bytes".into(),
-        })?;
+    let b: [u8; 8] = mitzo_crypto_provider::rand::array().map_err(|_| CopyError::Failed {
+        stage: "working_copy_staging",
+        detail: "no random bytes".into(),
+    })?;
     let mut s = String::with_capacity(2 * b.len());
     for x in b {
         write!(s, "{x:02x}").expect("writing to a String cannot fail");
