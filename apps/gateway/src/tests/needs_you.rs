@@ -420,6 +420,105 @@ async fn dismissals_that_cannot_be_stored_or_read_say_so_and_hide_nothing() {
     loader.abort();
 }
 
+/// Centaur CEN-8CC85B35FCE9: two dismissals at once never move the gateway
+/// source's cursor back, and a load read before a dismissal never drops it.
+#[test]
+fn dismissals_never_move_the_cursor_back_or_drop_one_made_during_a_load() {
+    let index = NeedsYou::new();
+    index.dismissed("approval_expired:1:g1.1", 6);
+    index.dismissed("approval_expired:1:g1.2", 5);
+    assert_eq!(index.view().source(GATEWAY).unwrap().cursor, "d6");
+    // A load whose query ran before "g1.1" was dismissed.
+    index.dismissals_loaded(
+        ["approval_expired:1:g1.2".to_owned()].into_iter().collect(),
+        Some(5),
+    );
+    assert_eq!(index.view().source(GATEWAY).unwrap().cursor, "d6");
+    assert_eq!(
+        index.dismissable("approval_expired:1:g1.1"),
+        needs_you::Dismissable::Already
+    );
+}
+
+/// Centaur CEN-5739BF3E5E65: a read that fails while the kernel stays
+/// connected and quiet is tried again on a timer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_read_is_tried_again_while_the_kernel_stays_connected() {
+    let rig = Rig::new();
+    let at = rig.approval_waiting();
+    rig.source
+        .fail_reads(Some(mitzo_client_events::SourceError {
+            stage: "log_read",
+            detail: "test".into(),
+        }));
+    let index = Arc::new(NeedsYou::new());
+    let _f = rig.follow(index.clone(), Arc::new(IndexStore::memory()));
+    let mut rx = index.watch();
+    tokio::time::timeout(
+        WAIT,
+        rx.wait_for(|v| {
+            v.source(KERNEL).is_some_and(|s| {
+                s.health == Health::CouldntCheck
+                    && s.code.as_deref() != Some(needs_you::NOT_STARTED)
+            })
+        }),
+    )
+    .await
+    .expect("the failure is shown")
+    .unwrap();
+    // Nothing else happens: no status change, no live event.
+    rig.source.fail_reads(None);
+    let v = tokio::time::timeout(
+        WAIT,
+        rx.wait_for(|v| {
+            v.source(KERNEL).unwrap().health == Health::Ok && v.kernel_cursor() == Cursor::At(at)
+        }),
+    )
+    .await
+    .expect("read again on the timer")
+    .unwrap()
+    .clone();
+    assert_eq!(v.items.len(), 1);
+}
+
+/// Centaur CEN-96533EC27E33: a batch that changes nothing listed is not a
+/// write of the whole index; one that changes the list is.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_index_is_written_when_the_list_changes_not_on_every_batch() {
+    let rig = Rig::new();
+    let store = Arc::new(IndexStore::memory());
+    let index = Arc::new(NeedsYou::new());
+    let _f = rig.follow(index.clone(), store.clone());
+    rig.open_session("7");
+    // Caught up first: from here on, events arrive live.
+    caught_up(&index, rig.source.all().last().unwrap().position).await;
+    let mut last = Position::new(0, 0);
+    for _ in 0..5 {
+        last = rig.step(vec![Event::SessionModeChanged(
+            mitzo_client_events::event::SessionModeChanged {
+                mode: Mode::Agent,
+                policy_revision: 2,
+            },
+        )]);
+    }
+    caught_up(&index, last).await;
+    let written = store.load().await.unwrap().map(|s| s.cursor);
+    assert_ne!(
+        written,
+        Some(Cursor::At(last)),
+        "quiet batches are not written"
+    );
+    let at = rig.approval_waiting();
+    caught_up(&index, at).await;
+    tokio::time::timeout(WAIT, async {
+        while store.load().await.unwrap().map(|s| s.cursor) != Some(Cursor::At(at)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a change to the list is written with its cursor");
+}
+
 // ----- Notifications (slice 14) -----
 
 const WAITING: &str = "approval_waiting:7:g1.1";

@@ -110,7 +110,7 @@ pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
 
 /// The stored fold's format. A stored index in another format is dropped
 /// and rebuilt.
-pub const FORMAT: i32 = 1;
+pub const FORMAT: i32 = 2;
 
 /// The kernel source's code before the index's first read.
 pub const NOT_STARTED: &str = "not_started";
@@ -192,6 +192,8 @@ struct Parts {
     items: Vec<Item>,
     gateway: SourceView,
     dismissed: BTreeSet<String>,
+    /// The newest dismissal's `seq` applied: the gateway source's cursor.
+    dismissed_seq: Option<i64>,
 }
 
 /// The published view: the kernel rows less what the owner dismissed.
@@ -245,6 +247,7 @@ impl NeedsYou {
                 Some(NOT_STARTED),
             ),
             dismissed: BTreeSet::new(),
+            dismissed_seq: None,
         };
         let (view, _) = watch::channel(Arc::new(compose(&parts)));
         Self {
@@ -340,10 +343,15 @@ impl NeedsYou {
     }
 
     /// The gateway's dismissals as stored, up to `seq`.
+    ///
+    /// Merged with what is applied already: a dismissal made while the load
+    /// was being read is kept, and the cursor never moves back.
     pub fn dismissals_loaded(&self, dismissed: BTreeSet<String>, seq: Option<i64>) {
         self.update(|p| {
-            p.dismissed = dismissed;
-            p.gateway = SourceView::new(GATEWAY, dismissal_cursor(seq), Health::Ok, None);
+            p.dismissed.extend(dismissed);
+            p.dismissed_seq = p.dismissed_seq.max(seq);
+            p.gateway =
+                SourceView::new(GATEWAY, dismissal_cursor(p.dismissed_seq), Health::Ok, None);
         });
     }
 
@@ -356,10 +364,13 @@ impl NeedsYou {
     }
 
     /// One more dismissal, stored as `seq`.
+    /// Two dismissals at once may be applied in either order; the cursor is
+    /// the newest.
     pub fn dismissed(&self, item: &str, seq: i64) {
         self.update(|p| {
             p.dismissed.insert(item.to_owned());
-            p.gateway.cursor = dismissal_cursor(Some(seq));
+            p.dismissed_seq = p.dismissed_seq.max(Some(seq));
+            p.gateway.cursor = dismissal_cursor(p.dismissed_seq);
         });
     }
 
@@ -437,7 +448,7 @@ pub struct Stored {
 /// Where the index is kept.
 #[derive(Debug)]
 pub enum IndexStore {
-    /// `gateway.needs_you_index` (`migrations/0002_needs_you_index.sql`).
+    /// `gateway.needs_you_index` (`migrations/0003_needs_you_index.sql`).
     Postgres(PgIndex),
     /// In memory, for tests.
     Memory(Mutex<Option<String>>),
@@ -537,7 +548,7 @@ impl PgIndex {
 /// Where the owner's dismissals are kept: owned, in the gateway's store.
 #[derive(Debug)]
 pub enum DismissStore {
-    /// `gateway.needs_you_dismissed` (`migrations/0003_needs_you_dismissed.sql`).
+    /// `gateway.needs_you_dismissed` (`migrations/0004_needs_you_dismissed.sql`).
     Postgres(Arc<Lazy>),
     /// In memory, for tests; `fail` makes every call fail.
     Memory {
@@ -660,6 +671,12 @@ struct Follower {
     cursor: Cursor,
     fold: Fold,
     store_ok: bool,
+    /// The list as last written.
+    saved_items: Vec<Item>,
+    /// Events applied since the last write.
+    unsaved: u64,
+    /// When the fold was last written.
+    saved_at: std::time::Instant,
     push: Arc<dyn Push>,
     /// The approvals notified and not yet withdrawn.
     notified: BTreeSet<String>,
@@ -676,7 +693,7 @@ fn waiting_approvals(items: &[Item]) -> impl Iterator<Item = String> + '_ {
 /// A waiting approval's notice: its kind and its chat, and no content. The
 /// chat is named by its number: the name devices show is the first line of
 /// its first input, which is content.
-fn notice(item: &Item, badge: Option<u32>) -> Notice {
+fn notice(item: &Item) -> Notice {
     Notice {
         key: item.id.clone(),
         kind: item.kind.as_str().to_owned(),
@@ -685,7 +702,8 @@ fn notice(item: &Item, badge: Option<u32>) -> Notice {
             .as_ref()
             .map_or_else(|| "Mitzo".to_owned(), |s| format!("Chat {s}")),
         path: format!("/needs-you?item={}", query_escape(&item.id)),
-        badge,
+        // The icon's count is the index's own push (`NeedsYou::set_push`).
+        badge: None,
     }
 }
 
@@ -701,6 +719,20 @@ fn query_escape(s: &str) -> String {
     }
     out
 }
+
+/// The most events applied between two writes of the index.
+const SAVE_EVERY_EVENTS: u64 = 1_000;
+
+/// The longest the index goes unwritten while events are applied.
+const SAVE_EVERY: Duration = Duration::from_secs(30);
+
+/// The first wait before reading the log again after a failed read; it
+/// doubles up to [`READ_RETRY_MAX`], and the connection changing or a live
+/// event reads again sooner.
+const READ_RETRY: Duration = Duration::from_secs(1);
+
+/// The longest wait between reads after failed reads.
+const READ_RETRY_MAX: Duration = Duration::from_secs(30);
 
 impl Follower {
     fn report(&self, stage: &'static str, code: &'static str, detail: String) {
@@ -718,10 +750,33 @@ impl Follower {
             if Cursor::At(e.position) > self.cursor {
                 self.fold.apply(e);
                 self.cursor = Cursor::At(e.position);
+                self.unsaved += 1;
                 moved = true;
             }
         }
         moved
+    }
+
+    /// Stores the fold if the list changed since the last write, or if
+    /// enough events or time have passed. Most batches (streamed content)
+    /// change nothing listed, and writing the whole fold for each would hold
+    /// the follower behind the database. What is not yet written is replayed
+    /// from the log after a restart: the stored fold and its cursor always
+    /// agree.
+    async fn save_if_due(&mut self) {
+        if self.unsaved == 0 {
+            return;
+        }
+        let items = self.fold.items();
+        let due = items != self.saved_items
+            || self.unsaved >= SAVE_EVERY_EVENTS
+            || self.saved_at.elapsed() >= SAVE_EVERY;
+        if due {
+            self.save().await;
+            self.saved_items = items;
+            self.unsaved = 0;
+            self.saved_at = std::time::Instant::now();
+        }
     }
 
     /// Stores the fold with its cursor. A store that fails is reported once
@@ -743,17 +798,16 @@ impl Follower {
         }
     }
 
-    fn publish(&mut self, health: Health, code: Option<&str>) {
+    fn publish(&self, health: Health, code: Option<&str>) {
         self.index.publish(self.cursor, &self.fold, health, code);
     }
 
     /// Notifies each approval that has started waiting since the last
     /// notify, and withdraws each that has left the list, answered on any
     /// device, expired or cancelled (slice 14). Content-free. Called only
-    /// when the fold is caught up with the log's head, or on live events: a
-    /// catch-up page is a point in the past, and an approval waiting there
-    /// may have been answered long ago. The icon's count is the index's
-    /// own push ([`NeedsYou::set_push`]), so notices carry none.
+    /// when the fold has caught up with the log's head, and on live events:
+    /// a catch-up page is a point in the past, and an approval waiting there
+    /// may have been answered long ago.
     fn notify(&mut self) {
         let view = self.index.view();
         let waiting: BTreeSet<String> = waiting_approvals(&view.items).collect();
@@ -765,7 +819,7 @@ impl Follower {
             .iter()
             .filter(|i| i.kind == ItemKind::ApprovalWaiting && !self.notified.contains(&i.id))
         {
-            self.push.notify(notice(item, None));
+            self.push.notify(notice(item));
         }
         self.notified = waiting;
     }
@@ -803,6 +857,9 @@ pub async fn follow(
         cursor: Cursor::Start,
         fold: Fold::default(),
         store_ok: true,
+        saved_items: Vec::new(),
+        unsaved: 0,
+        saved_at: std::time::Instant::now(),
         push,
         notified: BTreeSet::new(),
     };
@@ -814,11 +871,13 @@ pub async fn follow(
         Ok(None) => {}
         Err(e) => f.report("needs_you_load", "index_unreadable", e.to_string()),
     }
+    f.saved_items = f.fold.items();
     // What the stored index already held was notified before a restart:
     // only approvals that start waiting after it are notified now.
-    f.notified = waiting_approvals(&f.fold.items()).collect();
+    f.notified = waiting_approvals(&f.saved_items).collect();
     f.index.set_push(f.push.clone());
     f.publish(Health::CouldntCheck, Some(NOT_STARTED));
+    let mut retry = READ_RETRY;
     'catch_up: loop {
         // Behind the head: nothing is notified, and the count is not pushed.
         f.index.set_caught_up(false);
@@ -832,11 +891,11 @@ pub async fn follow(
             let read = tokio::task::spawn_blocking(move || kernel.read(&params)).await;
             match read {
                 Ok(Ok(page)) => {
+                    retry = READ_RETRY;
                     let before = f.cursor;
-                    if f.apply(&page.events) {
-                        f.save().await;
-                    }
+                    f.apply(&page.events);
                     let done = page.next == page.head || f.cursor == before;
+                    f.save_if_due().await;
                     f.publish(Health::Ok, None);
                     if done {
                         // At the head: now the list is the present.
@@ -874,11 +933,15 @@ pub async fn follow(
                         _ => {}
                     }
                     f.publish(Health::CouldntCheck, Some(&code));
-                    // Wait for the connection to change, then read again.
+                    // Read again when the connection changes, a live event
+                    // arrives, or the wait runs out: a kernel that stays
+                    // connected and quiet is read again all the same.
                     tokio::select! {
                         changed = status.changed() => if changed.is_err() { return; },
                         msg = live.recv() => if matches!(msg, Err(broadcast::error::RecvError::Closed)) { return; },
+                        () = tokio::time::sleep(retry) => {}
                     }
+                    retry = (retry * 2).min(READ_RETRY_MAX);
                     continue;
                 }
             }
@@ -903,7 +966,7 @@ pub async fn follow(
                 msg = live.recv() => match msg {
                     Ok(Live::Events(events)) => {
                         if f.apply(&events) {
-                            f.save().await;
+                            f.save_if_due().await;
                             f.publish(Health::Ok, None);
                             f.notify();
                         }

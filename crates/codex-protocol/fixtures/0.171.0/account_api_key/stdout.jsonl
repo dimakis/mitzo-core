@@ -1,0 +1,7 @@
+{"id":1,"result":{"userAgent":"mitzo-capture/0.171.0 (Mac OS 27.2.1; arm64) unknown (mitzo-capture; 0)","codexHome":"/fixture/codex-home","platformFamily":"unix","platformOs":"macos"}}
+{"method":"remoteControl/status/changed","params":{"status":"disabled","serverName":"fixture-host","installationId":"@uuid:1@","environmentId":null},"emittedAtMs":1796989290948}
+{"id":2,"result":{"account":null,"userId":null,"requiresOpenaiAuth":false,"workspaceRouting":null}}
+{"id":3,"result":{"type":"apiKey"}}
+{"method":"account/login/completed","params":{"loginId":null,"success":true,"error":null,"onboardingEntrypoint":null},"emittedAtMs":1796989290958}
+{"method":"account/updated","params":{"authMode":"apikey","planType":null,"reason":null},"emittedAtMs":1796989290958}
+{"id":4,"result":{"account":null,"userId":null,"requiresOpenaiAuth":false,"workspaceRouting":null}}

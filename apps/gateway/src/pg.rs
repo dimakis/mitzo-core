@@ -14,14 +14,22 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../migrations/0001_device_logins.sql"),
     ),
     (
-        "0002_needs_you_index",
-        include_str!("../migrations/0002_needs_you_index.sql"),
+        "0002_push_devices",
+        include_str!("../migrations/0002_push_devices.sql"),
+    ),
+    ("0002_owner_messages", crate::outbox::MIGRATION),
+    (
+        "0003_needs_you_index",
+        include_str!("../migrations/0003_needs_you_index.sql"),
     ),
     (
-        "0003_needs_you_dismissed",
-        include_str!("../migrations/0003_needs_you_dismissed.sql"),
+        "0004_needs_you_dismissed",
+        include_str!("../migrations/0004_needs_you_dismissed.sql"),
     ),
 ];
+
+/// The longest a connection attempt may take.
+pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One connection, made on first use and again after it closes.
 pub struct Lazy {
@@ -57,9 +65,15 @@ impl Lazy {
             return Ok(c.clone());
         }
         *slot = None;
-        let (client, connection) = tokio_postgres::connect(&self.config, NoTls)
-            .await
-            .map_err(|e| format!("connect: {e}"))?;
+        // Bounded: a server that does not answer is an error, not a wait that
+        // holds whoever needs the store (the Needs-you follower among them).
+        let (client, connection) = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            tokio_postgres::connect(&self.config, NoTls),
+        )
+        .await
+        .map_err(|_| format!("connect: no answer within {CONNECT_TIMEOUT:?}"))?
+        .map_err(|e| format!("connect: {e}"))?;
         let diag = self.diag.clone();
         tokio::spawn(async move {
             if let Err(e) = connection.await {
