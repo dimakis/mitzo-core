@@ -4,11 +4,38 @@ import type { CapacitorConfig } from '@capacitor/cli';
 // decision 3). The shell loads the client from the gateway, so the phone
 // always runs what the gateway serves; `dist/` is only Capacitor's fallback.
 //
-// `npx cap sync ios` reads two values from the environment, so neither the
-// owner's tailnet name nor his bundle ID is committed:
-//   MITZO_GATEWAY_URL  https://<mac>.<tailnet>.ts.net:8643
-//   MITZO_BUNDLE_ID    the App ID registered for the shell (default below)
-const gateway = process.env.MITZO_GATEWAY_URL;
+// Every `npx cap` command reads two values from the environment, so neither
+// the owner's tailnet name nor his bundle ID is committed:
+//   MITZO_GATEWAY_URL  required: https://<mac>.<tailnet>.ts.net:8643
+//   MITZO_BUNDLE_ID    the App ID registered for the app (default below)
+//
+// Without the gateway's URL the app would load the bundled fallback, where
+// every request and the push registration fail with nothing saying why, so
+// a missing or non-https URL stops the command here instead.
+
+/** The gateway's URL from the environment, or an error saying what is wrong. */
+export function gatewayUrl(value: string | undefined): string {
+  if (!value) {
+    throw new Error(
+      'MITZO_GATEWAY_URL is not set. Set it to the gateway, for example ' +
+        'MITZO_GATEWAY_URL=https://<mac>.<tailnet>.ts.net:8643 npx cap sync ios ' +
+        '(apps/client/README.md, "Installing it").',
+    );
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`MITZO_GATEWAY_URL is not a URL: ${value}`);
+  }
+  if (url.protocol !== 'https:') {
+    throw new Error(`MITZO_GATEWAY_URL must be https://, not ${url.protocol}//: ${value}`);
+  }
+  if (url.pathname !== '/' || url.search || url.hash) {
+    throw new Error(`MITZO_GATEWAY_URL is the gateway's origin only, with no path: ${value}`);
+  }
+  return url.origin;
+}
 
 const config: CapacitorConfig = {
   appId: process.env.MITZO_BUNDLE_ID ?? 'dev.mitzo.core',
@@ -20,7 +47,7 @@ const config: CapacitorConfig = {
   plugins: {
     PushNotifications: { presentationOptions: ['banner', 'list', 'sound', 'badge'] },
   },
-  ...(gateway ? { server: { url: gateway, cleartext: false } } : {}),
+  server: { url: gatewayUrl(process.env.MITZO_GATEWAY_URL), cleartext: false },
 };
 
 export default config;

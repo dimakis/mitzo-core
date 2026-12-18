@@ -151,12 +151,19 @@ reads it.
    ```
    npm ci
    npm run build
-   MITZO_GATEWAY_URL=https://<mac>.<tailnet>.ts.net:8643 npx cap sync ios
+   export MITZO_GATEWAY_URL=https://<mac>.<tailnet>.ts.net:8643
+   export MITZO_BUNDLE_ID=dev.mitzo.core      # your App ID, if not this
+   npx cap sync ios
    npx cap open ios
    ```
 
-   In Xcode, target **App** > Signing & Capabilities: choose your team, and
-   set the bundle identifier to your App ID (it must equal `topic` above).
+   Every `npx cap` command needs `MITZO_GATEWAY_URL`: without it, or with
+   anything but an `https://` origin, the command stops and says why rather
+   than building an app that cannot reach the gateway. `MITZO_BUNDLE_ID` is
+   optional (default `dev.mitzo.core`); the Xcode project's own identifier is
+   the one that signs, so set it too. In Xcode, target **App** > Signing &
+   Capabilities: choose your team, and set the bundle identifier to your App
+   ID (it must equal `topic` above).
    Connect the phone, choose it, and Run. A build run from Xcode uses APNs's
    development environment, hence `"environment": "development"`.
 5. **On the phone.** Allow notifications when asked, and sign in.
