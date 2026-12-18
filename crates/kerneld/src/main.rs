@@ -138,6 +138,9 @@ fn kernel_config(
         provider_deadline_ms: 60_000,
         native_deadline_ms: 600_000,
         cancel_deadline_ms: 30_000,
+        // Row 9: the policy value. The kernel caps it, for each session, at
+        // the hold its manifest's admission showed to work (sections 3.8
+        // and 4.6): for `claude-code`, `session::admitted_hold_ms`.
         approval_expiry_ms: 3_600_000,
         max_in_flight: 16,
         max_pending_approvals: 8,
@@ -198,7 +201,7 @@ fn serve_effects(
     let Some(section) = launcher else {
         return Ok(no_effects());
     };
-    let prepared = session::prepare(&section, dir)?;
+    let prepared = session::prepare(&section, dir, kernel.provider_deadline_ms)?;
     kernel
         .manifests
         .insert(session::HARNESS.to_owned(), prepared.manifest.clone());

@@ -492,6 +492,33 @@ fn read_state_the_manifests_read() {
     assert_eq!(m.len(), 1);
     assert_eq!(m[0].harness, HARNESS);
     assert!(m[0].accounts.contains_key(ACCOUNT_KIND));
+    assert!(!m[0].prototype);
+    assert_eq!(m[0].approval_expiry_ms, common::APPROVAL_EXPIRY);
+}
+
+/// Section 4.6 (decision D3): a prototype is marked, the mark is covered by
+/// the digest, and the read shows it with the capped approval expiry.
+#[test]
+fn read_state_the_manifests_read_shows_a_prototype_and_its_capped_expiry() {
+    let plain = common::test_manifest(true);
+    let marked = plain.clone().prototype();
+    assert!(marked.is_prototype());
+    assert_ne!(plain.digest(), marked.digest());
+    let hold = common::APPROVAL_EXPIRY / 2;
+    let rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        let m = mitzo_kernel::ports::Manifest::new(
+            common::manifest(),
+            plain.accounts().clone(),
+            plain.capabilities(),
+            plain.tools().clone(),
+            hold,
+        )
+        .prototype();
+        c.manifests.insert(HARNESS.to_owned(), m);
+    });
+    let m = rig.kernel.read_manifests(&Caller::Owner).unwrap().value;
+    assert!(m[0].prototype);
+    assert_eq!(m[0].approval_expiry_ms, hold);
 }
 
 #[test]
