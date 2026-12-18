@@ -1185,9 +1185,11 @@ pub async fn follow(
                     f.save_if_due().await;
                     f.publish(Health::Ok, None);
                     if done {
-                        // At the head: now the list is the present.
-                        f.notify();
+                        // At the head: now the list is the present. The
+                        // count is pushed before the notices, as on a live
+                        // event (Centaur CEN-78564805AF9D).
                         f.index.set_caught_up(true);
+                        f.notify();
                         break;
                     }
                 }

@@ -641,7 +641,9 @@ async fn an_expired_approval_withdraws_its_notice() {
         push.clone(),
     );
     caught_up(&rig.app.needs_you, rig.approval_waiting()).await;
-    calls_until(&push, |c, _| !c.is_empty()).await;
+    // The notice and its count both, before the expiry is read: the count
+    // can otherwise land in the next window (Centaur CEN-78564805AF9D).
+    calls_until(&push, |c, b| !c.is_empty() && b == Some(1)).await;
     caught_up(&rig.app.needs_you, rig.expire()).await;
     // The expired item is listed instead: one item, nothing new notified,
     // and the count unchanged.
