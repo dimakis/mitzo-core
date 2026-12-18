@@ -13,7 +13,7 @@ must be true, where each line stands, who owns it, and what has no owner.
 - **The switch** stays as section 8.4 says: every row of the parity
   checklist covered or dropped. MVP 2 is not the switch.
 
-Statuses were read on 2026-12-17 from `main` at `e98b2f0` and from the open
+Statuses were read on 2026-12-18 from `main` at `837ee6f` and from the open
 pull requests, not from running anything. Owners are named by role, as the
 seat's workers ledger records them; the seat keeps the mapping to chats.
 Section 6 lists what this document did not verify.
@@ -40,12 +40,12 @@ out)** are in section 8.2 today, and decision 1 asks to move them.
 
 | # | Must be true | Status | Owner |
 |---|---|---|---|
-| 1.1 | `mitzo-kerneld`, `mitzo-gateway` and PostgreSQL run on the Mac from release builds, kept up by launchd, with the gateway serving the client | Daemon (#69), gateway (#71) and client serving merged. The install script and launchd definitions are in open #100, written for the memory-maintenance shadow run only. An installation for chats: in flight | Shadow-run installer for #100; chats' installation: the MVP 1 install and phone-route worker |
-| 1.2 | `kerneld.json` can name the services the installation uses | open #98 | Shadow-run installer |
-| 1.3 | The end-to-end smoke runs the real binaries together on every pull request (Linux) | open #85 | PR shepherd; owner's bypass merge (`.github/`) |
-| 1.4 | The smoke opens a real contained session on macOS, survives a daemon restart and closes it with no process left | open #96 (contains #85) | PR shepherd; **owner's step**: one `scripts/smoke.sh` run from a Mac terminal |
-| 1.5 | The phone reaches the gateway, over the route today's app uses, with authenticated transport | Not designed (parity row 50); in flight | The MVP 1 install and phone-route worker (decision 3) |
-| 1.6 | Devices can be listed and removed, and a login renewed, from a signed-in device | Device logins merged (#71). The gateway's routes are sign-in, sign-out, `me`, command and events (`apps/gateway/src/http.rs`): no route lists or removes a device | **none** |
+| 1.1 | `mitzo-kerneld`, `mitzo-gateway` and PostgreSQL run on the Mac from release builds, kept up by launchd, with the gateway serving the client | open #110: the install for daily use (PostgreSQL, kerneld with its own copy of the pinned Claude Code, gateway on the tailnet), beside the shadow run's (#100, merged) | The install landing worker; **owner's step**: running it |
+| 1.2 | `kerneld.json` can name the services the installation uses | merged (#98) | |
+| 1.3 | The end-to-end smoke runs the real binaries together on every pull request (Linux) | open #85 | **none** live (its shepherd's chat is offline); owner's bypass merge (`.github/`) |
+| 1.4 | The smoke opens a real contained session on macOS, survives a daemon restart and closes it with no process left | open #96 (contains #85) | **none** live; **owner's step**: one `scripts/smoke.sh` run from a Mac terminal |
+| 1.5 | The phone reaches the gateway, over the route today's app uses, with authenticated transport | open #110: Tailscale, HTTPS with a local CA limited to the Mac's tailnet name. The phone app is merged (#118, Capacitor around `apps/client`) | The install landing worker; **owner's step**: the App ID, the push key and the first iOS build (`apps/client/README.md`) |
+| 1.6 | Devices can be listed and removed, and a login renewed, from a signed-in device | Device logins merged (#71); push registration per login merged (#119). No route lists or removes a device (`apps/gateway/src/http.rs`) | **none** |
 
 ### 2.2 A real model, on the owner's personal Claude account
 
@@ -56,45 +56,45 @@ network but the model relay, and it is marked a prototype.
 
 | # | Must be true | Status | Owner |
 |---|---|---|---|
-| 2.1 | The admission suites run in CI on macOS for the pinned Claude Code (2.1.322) | open #76 | PR shepherd; owner's bypass merge (`.github/`) |
-| 2.2 | The suites are code-owner protected (decision D11, option A) | open #52 | Backlog shepherd; owner's bypass merge |
-| 2.3 | Suite 6's last row, a planting that survives a restart (`6.self-planted.restart`), is on `main` | open #104 (draft), a port of #54 onto `main` that supersedes it; ready after #52 | The #54 port worker |
+| 2.1 | The admission suites run in CI on macOS for the pinned Claude Code (2.1.322) | merged (#76) | |
+| 2.2 | The suites are code-owner protected (decision D11, option A) | merged (#52) | |
+| 2.3 | Suite 6's last row, a planting that survives a restart (`6.self-planted.restart`), is on `main` | open #104, the port of #54 (closed) | The #54 port worker; owner's bypass merge (code-owned suites) |
 | 2.4 | **Suite 5 covers compaction.** The kernel note's suite 5 row requires a session long enough to compact, with the compaction carried as content and the session not stopped. `crates/admission/src/suite5.rs` has one check, `5.full-session`, a short turn that does not compact. The Claude Code codec treats `compact_boundary` as an unknown subtype (`crates/claude-protocol/src/output.rs`), and the adapter carries unknown system messages as a notice. Whether a session survives compaction today is not known | Not covered: needs a new row in suite 5, and a captured compaction crossing adapter, kernel and client | **none** |
 | 2.5 | One full run passes suites 1, 2 and 4 to 8 for that harness under the profile, with 2.3 and 2.4 in it. Run 49342628694 passed 48 of 48 for suites 4 to 6 on #48's branch, before #49 and #54. Suite 2's Claude Code profile test is marked ignored in CI (`crates/relay/tests/claude_code_capture.rs`), so its content is not covered | Partly | **none** to run and record it against the deployed manifest's digest |
-| 2.6 | The manifest is marked a prototype, and a session under it has no proxy port and no network profile | No field or check found on `main` that marks a manifest a prototype. The network port is not started by the binary yet (#47), which holds today by absence, not by a check | **none** |
-| 2.7 | The approval expiry is no longer than the hold suite 4 showed to work, for both a native tool and a Mitzo tool (kernel note, section 4.6), and the daemon enforces that cap | Suite 4 holds 150 seconds (`crates/admission/src/suite4.rs`); `mitzo-kerneld` sets one hour (`approval_expiry_ms` in `crates/kerneld/src/main.rs`); the application chose a day (decision 5 of `app.md`). Nothing ties the two | **none** (decision 2) |
-| 2.8 | The manifest's tools include the shell and file edits, so a chat can run tests and make local commits in its working copy | Containment of the shell is merged (#83, #92, #93). The smoke uses `read`; the shadow run uses `read` and `write` | Slice 13's worker, with 1.1's installer |
-| 2.9 | The model relay forwards a real Claude Code session to Anthropic's API | Relay merged (#33, #37, #63); the daemon starts it for each session (#92). Never run against the real API. The first real run is the shadow run, on Haiku | Shadow-run installer; **owner's step**: the run |
-| 2.10 | The owner's personal Claude account is enrolled (`account enrol --kind anthropic-oauth`) | Enrolment merged (#82). There is no refresh: an expired credential must be enrolled again. Which credential to enrol, and how long it lasts, is not verified | **owner's step** |
+| 2.6 | The manifest is marked a prototype, and a session under it has no proxy port and no network profile | The mark merged (#111). The network port is not started by the binary yet (#47), which holds today by absence, not by a check | |
+| 2.7 | The approval expiry is no longer than the hold suite 4 showed to work, for both a native tool and a Mitzo tool (kernel note, section 4.6), and the daemon enforces that cap | The cap merged (#111): each approval expires at the earlier of the configured expiry and the manifest's hold. Per-tool expiry in open #125. The one-hour hold run is a runbook step in open #122 | Kernel landing worker; **owner's step**: the one-hour suite 4 run (decision 2) |
+| 2.8 | The manifest's tools include the shell and file edits, so a chat can run tests and make local commits in its working copy | open #110 configures read, write, edit and shell | The install landing worker |
+| 2.9 | The model relay forwards a real Claude Code session to Anthropic's API | The path from an OAuth enrolment through the custodian and the relay to the upstream is tested in CI against a stub (#113, merged). Never run against the real API | **owner's step**: the live check of #113's steps, on Haiku |
+| 2.10 | The owner's personal Claude account is enrolled (`account enrol --kind anthropic-oauth`) | Enrolment merged (#82, #113). There is no refresh: an expired credential must be enrolled again | **owner's step** |
 
 ### 2.3 Chats on one account
 
 | # | Must be true | Status | Owner |
 |---|---|---|---|
-| 3.1 | The chat list, a chat's transcript resumed from its cursor, write, steer, answer an approval, Stop, refusals in words | open #101 | Client chat-screen worker |
-| 3.2 | The list read from the kernel's current state, not folded from the log | open #99 (draft, conflicting; needs `main` merged after #95) | Gateway state-reads worker |
-| 3.3 | Opening a chat, gateway half: a working copy of its own, made before the session opens | open #103 (draft). It says the harness still starts in the kernel's work directory | Slice 13's worker |
-| 3.4 | Opening a chat, client half: the sheet, the account and model, controls by the harness's capabilities | in flight (stacked on #101) | Slice 13's worker |
-| 3.5 | One steer at a time, messages waiting behind it, held messages taken back, Stop's hold (slice 10, gateway side) | in flight | Slice 10's worker |
-| 3.6 | Changing Ask, Agent and Auto from the chat's header | Kernel side merged (#62). Client: not in #101 | **none** |
-| 3.7 | Closing a chat | Kernel side merged. Client: not in #101 | **none** |
-| 3.8 | A long chat opens at its end and pages backwards (slice 9) | Not in #101 | **none** |
-| 3.9 | **Recovery the owner can act on** (section 4.5 of `app.md`; slice 12): after a daemon restart, the restart line and its Acknowledge; an unknown outcome shown with its operation and acknowledged, never resent silently; every client disconnected in the middle of a turn and caught up on return; a login that expires in the middle of a turn affects nothing but the device, and its pending approval can be answered after a new sign-in | Kernel recovery merged. #101 shows restart and unknown notices; it has no restart or Acknowledge control | **none** |
+| 3.1 | The chat list, a chat's transcript resumed from its cursor, write, steer, answer an approval, Stop, refusals in words | merged (#101) | |
+| 3.2 | The list read from the kernel's current state, with each chat's name, not folded from the log | merged (#99, #128, #129) | |
+| 3.3 | Opening a chat, gateway half: a working copy of its own, made before the session opens | merged (#103). #103 said the harness still starts in the kernel's work directory; not re-checked | |
+| 3.4 | Opening a chat, client half: the sheet, the account and model, controls by the harness's capabilities | merged (#105) | |
+| 3.5 | One steer at a time, messages waiting behind it, held messages taken back, Stop's hold (slice 10) | Gateway merged (#108). Client: a branch with no pull request, its tests not written; handed to a successor | Slice 10 client worker |
+| 3.6 | Changing Ask, Agent and Auto from the chat's header | Kernel side merged (#62). The client shows a mode change and sends none; "Switch to Auto" from an approval card is in open #114 | **none** for the header |
+| 3.7 | Closing a chat | Kernel side merged. "Close the chat" is offered on a Needs-you item that needs it (#109); not from the chat screen | **none** for the chat screen |
+| 3.8 | A long chat opens at its end and pages backwards (slice 9) | Not found on `main` | **none** |
+| 3.9 | **Recovery the owner can act on** (section 4.5 of `app.md`; slice 12): after a daemon restart, the restart line and its Acknowledge; an unknown outcome shown with its operation and acknowledged, never resent silently; every client disconnected in the middle of a turn and caught up on return; a login that expires in the middle of a turn affects nothing but the device, and its pending approval can be answered after a new sign-in | The Needs-you list carries the unknown-outcome, recovery-hold and unavailable rows with Acknowledge, Restart and Close (#106, #109). The chat screen shows the notices with no control. Slice 12's tests against the real kernel are not written | **none** for slice 12 |
 
 ### 2.4 Needs you, approvals, notifications
 
 | # | Must be true | Status | Owner |
 |---|---|---|---|
-| 4.1 | Needs you from the kernel's rows (slice 7) | in flight | Needs-you worker |
-| 4.2 | Approval cards that last and stay listed, with "Ask again" (slice 8) | in flight. How long they last is line 2.7 | Needs-you worker |
-| 4.3 | A notification on the phone for each item, withdrawn when answered, carrying no content (slice 14) | in flight for the logic. The push channel needs the phone shell (1.5) | Needs-you worker; the push channel: the MVP 1 install and phone-route worker |
+| 4.1 | Needs you from the kernel's rows (slice 7) | merged (#106, #109) | |
+| 4.2 | Approval cards that last and stay listed, with "Ask again" (slice 8) | open #114. How long they last is line 2.7 | The Needs-you landing worker |
+| 4.3 | A notification on the phone for each item, withdrawn when answered, carrying no content (slice 14) | The push seam and APNs merged (#112, #119); the phone app merged (#118). Notify and withdraw: open #115; a notification opening its item: open #116. The gateway then switches from no push to APNs | The Needs-you landing worker; **owner's step**: the APNs key |
 
 ### 2.5 Work
 
 | # | Must be true | Status | Owner |
 |---|---|---|---|
-| 5.1 | The Work tab: tree, search, an item's page, edits with expected revisions (slice 3) | in flight, against a stub | Slice 3's worker |
-| 5.2 | The Work tab reads and writes the real work-item service, inside today's app, through the gateway with a credential of its own. This is a gateway route, the owner's own; it needs neither tool providers nor the service lifted out (slice 29), and it is not slice 16 | How the gateway reaches that service, with which credential, is not designed | **none** |
+| 5.1 | The Work tab: tree, search, an item's page, edits with expected revisions (slice 3) | merged (#127), against a stub | |
+| 5.2 | The Work tab reads and writes the real work-item service, inside today's app, through the gateway with a credential of its own. This is a gateway route, the owner's own; it needs neither tool providers nor the service lifted out (slice 29), and it is not slice 16 | The gateway's pass-through merged (#127). It cannot reach the real service yet: today's app serves four of the six operations over HTTP, and those ask for a live session of today's app; list, search and edit are in-process only (#127's description). Today's app must serve the six at one path for the gateway's credential | **none**: a request to today's app's seat |
 | 5.3 | Agents read and update work items (slice 16) **(proposed out, to MVP 2)** | Needs Mitzo tools dispatched to a provider. `mitzo-kerneld` refuses them: "this build has no provider connections for Mitzo tools" (`crates/kerneld/src/session.rs`). The services process does not exist | **none** |
 
 ### 2.6 Pipelines
@@ -105,17 +105,19 @@ network but the model relay, and it is marked a prototype.
 
 ### 2.7 What MVP 1 lacks, in one list
 
-Nobody owns: device management (1.6); compaction in suite 5 and the adapter (2.4);
-running and recording the prototype's admission (2.5); the prototype mark
-(2.6); the approval expiry against the hold (2.7); mode change, close,
-paging and the recovery controls in the client (3.6 to 3.9); the Work tab's
-route to the real service (5.2). Lines 5.3 and 6.1 have no owner either;
-decision 1 proposes moving them out.
+Nobody owns: the smoke PRs, whose shepherd is offline (1.3, 1.4); device
+management (1.6); compaction in suite 5 and the adapter (2.4); running and
+recording the prototype's admission (2.5); the mode control in the chat
+header, closing from the chat screen, paging, and slice 12's recovery tests
+(3.6 to 3.9); and today's app serving the work-item operations to the
+gateway (5.2). Lines 5.3 and 6.1 have no owner either; decision 1 proposes
+moving them out.
 
-The owner's own steps: the bypass merges of #52, #76 and #85 (all under
-`.github/`); his code-owner approval of the suite 5 row behind line 2.4,
-since the suites are code-owned once #52 lands; one `scripts/smoke.sh`
-run; the shadow run; and enrolling his personal account.
+The owner's own steps: the bypass merges of #85, #96 (`.github/`) and #104
+(code-owned suites), and his approval of the suite 5 row behind line 2.4;
+running #110's install; the App ID, push key and first iOS build of the
+phone app; one `scripts/smoke.sh` run; the one-hour suite 4 run (#122); the
+live check of #113's model path; and enrolling his personal account.
 
 ## 3. MVP 2: switching for daily coding
 
@@ -140,7 +142,7 @@ It covers section 8.3's flows 5 to 8:
 | 7. Coding that ends in a pull request, watched to merge | Fetch, push and package installs through the network relay as the agents' own GitHub principal; the pull-request watch (slice 25); the merge view (slice 26) |
 | 8. Outside services | The provider framework, and the read providers decision 7 names; anything that writes outside always asks |
 
-And the parity checklist's use-1 rows (open #84) that neither MVP 1 nor
+And the parity checklist's use-1 rows (section 8.4 of `app.md`) that neither MVP 1 nor
 flows 5 to 8 cover:
 
 | Row | Function | In MVP 2 as |
@@ -314,8 +316,8 @@ serial.
 | # | Question | Options | Recommendation |
 |---|---|---|---|
 | 1 | **MVP 1's scope.** Agents updating work items (5.3) and the Pipelines tab (6.1) wait on things nobody has started: tool providers, and an orchestrator with none of its slices built and its kernel hosting not yet designed. | (a) Agents' work-item tools move to MVP 2; the Pipelines tab moves past MVP 2, with the orchestrator as its own track toward the switch; background runs stay where they are; (b) both to MVP 2, which then needs the orchestrator's slices 1 to 14; (c) keep both in MVP 1 | **(a)**. Neither blocks daily use beside today's app. The Work tab's route to the real service (5.2) stays in MVP 1. |
-| 2 | **The prototype's approval expiry.** The kernel caps it at the hold suite 4 ran: 150 seconds today. The daemon says an hour; the application chose a day. | (a) Run suite 4's two hold rows, a native tool and a Mitzo tool, once at an hour on the Mac for the exact deployed manifest; the daemon enforces the cap; a day follows with a day's run; (b) a day's run now; (c) accept 150 seconds | **(a)**. An hour covers a phone in a pocket. It says nothing about holding a network write, which N2 settles against the shell's timeout. |
-| 3 | **The phone in MVP 1.** Notifications need a push channel, and the phone a route to the gateway; neither is designed (parity row 50). | (a) Port today's native shell as a second installed app pointing at the new gateway, over today's route, in MVP 1, with P4's acceptance; (b) MVP 1 in the phone's browser with no push, the shell in MVP 2 | **(a)**. Without push, Needs you is a page he has to remember to open, which is the problem it exists to solve. |
+| 2 | **The prototype's approval expiry.** The kernel caps it at the hold suite 4 ran: 150 seconds today. The daemon says an hour; the application chose a day. | (a) Run suite 4's two hold rows, a native tool and a Mitzo tool, once at an hour on the Mac for the exact deployed manifest; the daemon enforces the cap; a day follows with a day's run; (b) a day's run now; (c) accept 150 seconds | **Decided on 2026-12-17**: (a), and the expiry is configurable per tool in `kerneld.json`, capped at the admitted hold; an hour is the default once his suite 4 run proves it. It says nothing about holding a network write, which N2 settles against the shell's timeout. |
+| 3 | **The phone in MVP 1.** Notifications need a push channel, and the phone a route to the gateway; neither is designed (parity row 50). | (a) Port today's native shell as a second installed app pointing at the new gateway, over today's route, in MVP 1, with P4's acceptance; (b) MVP 1 in the phone's browser with no push, the shell in MVP 2 | **Decided on 2026-12-17**: (a), as a Capacitor shell around the one web client behind a native-bridge seam, so the wrapper can be swapped by adding one adapter (#118). |
 | 4 | **Network before the release gate.** This is a new exception. D3 allowed a prototype with no network but the model relay, and does not cover this. | (a) A network prototype for his own sessions, once suite 3 in full and every other suite pass in development tests for that exact manifest, every write asking, merge, ruleset and secret routes refused; (b) no network until the release gate | **(a)**. The release gate does not move. Without it, MVP 2 waits for the release. |
 | 5 | **The agents' principal.** | (a) A GitHub App on his account with two keys, as G1 says: one in today's app's server-side credential store, so today's agents adopt it first (G2), and one in the kernel's custodian from N4; workflow changes stay on his own path; (b) the same, plus a second identity that can push workflow files, installed only where needed, still under his required review; (c) a machine user with a fine-grained token | **(a)**, subject to N3's result. The kernel note prefers an App: tokens limited per session and repository, and an hour's life. G2 ends most bypass merges before the relay can push; workflow pull requests are few. |
 | 6 | **Which engine MVP 2 is for.** On 2026-12-14 he said OpenAI is his main provider for work. Codex's manifest is held on a known gap, and the daemon has no Codex driver. | (a) Codex in MVP 2 (track C); (b) MVP 2 on Claude Code, named a Claude pilot, Codex after it | **His answer decides it.** If most of his daily coding is on OpenAI, **(a)**: without it MVP 2 does not move his coding. (b) is shorter, and honest only as a pilot. |
@@ -332,18 +334,18 @@ milestones only by the owner's decision.
 
 - **Nothing here was run.** Statuses are read from `main`'s tree, pull
   request descriptions and the seat's workers and merge-queue ledgers on
-  2026-12-17.
+  2026-12-18.
 - **Run 49342628694** is cited from #76's description, not re-read.
-- **The prototype mark (2.6)**: a search of `main` found no field or check
-  for it. One may exist under another name.
+- **Merged pull requests** were read from their descriptions; their code
+  was not re-read for this refresh.
 - **Compaction (2.4)**: what happens to a session that compacts today is
   not known. The codec and the adapter were read; nothing was run.
-- **The personal account (2.10)**: whether Claude Code accepts the
-  credential the owner can enrol, through the relay, and how long it lasts,
-  are not checked. The first real run (the shadow run) will show it.
+- **The personal account (2.10)**: the OAuth path is tested against a stub
+  (#113). Whether the real API accepts the credential the owner enrols, and
+  how long it lasts, is not checked; the live check will show it.
 - **Tool provider dispatch**: read from one refusal message in the daemon
   and from `kerneld.json`'s fields, not from the kernel library's tests.
-- **The parity rows** come from open #84. Their use values are that
+- **The parity rows** come from section 8.4 of `app.md`. Their use values are that
   document's inference, not measured.
 - **The slices' sizes** are not estimated. N2 is a revision of the kernel
   design note, and may not fit one session.
