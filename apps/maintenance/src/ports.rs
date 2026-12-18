@@ -175,6 +175,7 @@ impl Deliver for ServiceConnection {
                 start: None,
                 seed: None,
                 operation: None,
+                expect_policy: None,
             },
         });
         if matches!(answer, Err(ClientError::Disconnected | ClientError::Io(_))) {

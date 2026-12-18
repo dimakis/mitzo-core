@@ -1,6 +1,5 @@
 //! The per-session stand-in value the agent presents instead of a credential.
 
-use ring::rand::{SecureRandom, SystemRandom};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -28,9 +27,9 @@ impl std::error::Error for InvalidStandIn {}
 
 impl StandIn {
     /// Generate a fresh stand-in from the operating system's random source.
-    pub fn generate() -> Result<Self, ring::error::Unspecified> {
+    pub fn generate() -> Result<Self, mitzo_crypto_provider::rand::RandomUnavailable> {
         let mut bytes = Zeroizing::new([0u8; LEN / 2]);
-        SystemRandom::new().fill(&mut bytes[..])?;
+        mitzo_crypto_provider::rand::fill(&mut bytes[..])?;
         let mut s = String::with_capacity(LEN);
         for b in bytes.iter() {
             s.push(char::from_digit((b >> 4) as u32, 16).unwrap_or('0'));

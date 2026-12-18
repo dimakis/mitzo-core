@@ -24,8 +24,7 @@ use std::path::{Path, PathBuf};
 
 use mitzo_client_transport::CredentialKey;
 use mitzo_client_transport::wire::CallerName;
-use ring::digest::{SHA256, digest};
-use ring::rand::{SecureRandom, SystemRandom};
+use mitzo_crypto_provider::digest::sha256;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
@@ -98,7 +97,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn secret_digest(secret: &str) -> String {
-    hex(digest(&SHA256, secret.as_bytes()).as_ref())
+    hex(&sha256(secret.as_bytes()))
 }
 
 impl Store {
@@ -165,9 +164,7 @@ impl Store {
     pub fn add(&self, caller: &str) -> Result<(u64, String), StoreError> {
         let parsed: CallerName = caller.parse().map_err(StoreError::Caller)?;
         let mut raw = [0u8; 32];
-        SystemRandom::new()
-            .fill(&mut raw)
-            .map_err(|_| StoreError::Random)?;
+        mitzo_crypto_provider::rand::fill(&mut raw).map_err(|_| StoreError::Random)?;
         let secret = hex(&raw);
         let _locked = self.write_lock()?;
         let mut file = self.load()?;

@@ -26,6 +26,9 @@ function setup(
     me: unreachable,
     command: unreachable,
     dismissNeedsYou: dismissed,
+    sessions: unreachable,
+    session: unreachable,
+    registerPush: unreachable,
     async needsYou(after) {
       asked.push(after);
       return answer(after);
@@ -144,6 +147,25 @@ describe('the needs-you store', () => {
     useSession.setState({ kernel: null });
     await new Promise((r) => setTimeout(r, 10));
     expect(asked).toHaveLength(2);
+    stop();
+  });
+
+  it('following again while a stopped read is out still makes and applies the new read', async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const { store, asked } = setup(async (after) => {
+      if (after === 'c1.1.0') await gate;
+      return { ok: true, value: viewOf([approvalItem()], after) };
+    });
+    useChat.setState({ cursor: 'c1.1.0' });
+    // As StrictMode does on a first load: follow, stop, follow again, with
+    // the first read still out.
+    store.getState().follow()();
+    useChat.setState({ cursor: 'c1.2.0' });
+    const stop = store.getState().follow();
+    release();
+    await vi.waitFor(() => expect(store.getState().view?.sources[0].cursor).toBe('c1.2.0'));
+    expect(asked).toEqual(['c1.1.0', 'c1.2.0']);
     stop();
   });
 

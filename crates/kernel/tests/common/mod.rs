@@ -122,6 +122,7 @@ pub fn manifest_with(capabilities: Capabilities) -> Manifest {
         BTreeMap::from([(ACCOUNT_KIND.to_owned(), BTreeSet::from([MODEL.to_owned()]))]),
         capabilities,
         tools(),
+        APPROVAL_EXPIRY,
     )
 }
 
