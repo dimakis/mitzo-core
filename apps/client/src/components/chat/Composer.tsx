@@ -6,7 +6,7 @@
 import { memo, useState, type KeyboardEvent } from 'react';
 import { chatStateText, streamText } from '../../data/chat/describe';
 import { wouldSteer } from '../../data/chat/model';
-import { actionKey, useChat } from '../../data/chat/store';
+import { actionKey, selectChat, useChat } from '../../data/chat/store';
 import { Icon } from './Icon';
 import { ActionOutcome } from './ActionOutcome';
 
@@ -18,16 +18,16 @@ function enterSends(): boolean {
 export const Composer = memo(function Composer({ session }: { session: string }) {
   const [text, setText] = useState('');
   const summary = useChat((s) => {
-    const c = s.sessions[session];
+    const c = selectChat(s, session);
     return c ? chatStateText(c) : 'Unknown chat';
   });
-  const turnState = useChat((s) => s.sessions[session]?.view.turn?.state);
+  const turnState = useChat((s) => selectChat(s, session)?.view.turn?.state);
   const steers = useChat((s) => {
-    const v = s.sessions[session]?.view;
+    const v = selectChat(s, session)?.view;
     return v ? wouldSteer(v) : false;
   });
   const closed = useChat((s) => {
-    const st = s.sessions[session]?.view.state;
+    const st = selectChat(s, session)?.view.state;
     return st === 'closed' || st === 'abandoned';
   });
   const stream = useChat((s) => s.stream);

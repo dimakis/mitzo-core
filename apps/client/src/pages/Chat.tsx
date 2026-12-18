@@ -2,13 +2,13 @@
 // controller (data/chat/store.ts); a desktop shell would sit over the same
 // controller (FE-01, FE-20).
 
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ApprovalCard } from '../components/chat/ApprovalCard';
 import { Composer } from '../components/chat/Composer';
 import { Icon } from '../components/chat/Icon';
 import { Transcript } from '../components/chat/Transcript';
-import { chatStateText } from '../data/chat/describe';
+import { chatStateText, streamText } from '../data/chat/describe';
 import { chatName, pendingApprovals, type Mode } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
 import '../styles/chat-shared.css';
@@ -18,9 +18,17 @@ const MODE_NAMES: Record<Mode, string> = { ask: 'Ask', agent: 'Agent', auto: 'Au
 
 export function Chat() {
   const { session = '' } = useParams();
-  const chat = useChat((s) => s.sessions[session]);
-  const streamState = useChat((s) => s.stream.state);
-  const approvals = useMemo(() => (chat ? pendingApprovals(chat) : []), [chat]);
+  const openChat = useChat((s) => s.openChat);
+  // The chat's own events, from the start of the log, while it is shown.
+  useEffect(() => openChat(session), [openChat, session]);
+  // The list's copy names the chat (the gateway's name); the transcript has its rows.
+  const listed = useChat((s) => s.sessions[session]);
+  const transcript = useChat((s) => s.transcripts[session]?.chats.sessions[session]);
+  const transcriptStream = useChat((s) => s.transcripts[session]?.stream);
+  const chat = transcript ?? listed;
+  const approvals = useMemo(() => (transcript ? pendingApprovals(transcript) : []), [transcript]);
+  const stopped = transcriptStream ? streamText(transcriptStream) : null;
+  const name = listed ? chatName(listed) : transcript ? chatName(transcript) : `Chat ${session}`;
 
   return (
     <div className="chat-page workspace-chat">
@@ -31,9 +39,7 @@ export function Chat() {
           </Link>
           <div className="workspace-controls-context">
             <h1 className="sr-only">Conversation</h1>
-            <strong className="workspace-controls-profile">
-              {chat ? chatName(chat) : `Chat ${session}`}
-            </strong>
+            <strong className="workspace-controls-profile">{name}</strong>
             {chat && (
               <span>
                 {chatStateText(chat)} · {MODE_NAMES[chat.view.mode]}
@@ -42,21 +48,21 @@ export function Chat() {
           </div>
         </div>
       </div>
-      {chat ? (
-        <>
-          <Transcript session={session} items={chat.items} />
-          {approvals[0] && (
-            <ApprovalCard session={session} op={approvals[0]} count={approvals.length} />
-          )}
-          <Composer session={session} />
-        </>
-      ) : (
-        <p className="chat-empty" role="status">
-          {streamState === 'live' || streamState === 'idle'
-            ? 'Loading this chat…'
-            : 'This chat is not in the events read so far.'}
+      {stopped && (
+        <p className="chat-status-message" role="status">
+          {stopped}
         </p>
       )}
+      {transcript ? (
+        <Transcript session={session} items={transcript.items} />
+      ) : (
+        <p className="chat-empty" role="status">
+          {chat ? 'Loading this chat…' : 'Loading this chat, or it does not exist…'}
+        </p>
+      )}
+      {approvals[0] && <ApprovalCard session={session} op={approvals[0]} count={approvals.length} />}
+      {chat && <Composer session={session} />}
     </div>
   );
 }
+

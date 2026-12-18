@@ -20,12 +20,28 @@ approvals).
 
 ## How the chats are read
 
-The controller opens one event stream from `start` while the device is
-signed in, and folds every event into the chats. A stream that closes is
-opened again after the last cursor it folded, so nothing is missed or folded
-twice. The session view has the members of the kernel's `session_view`
-(`sessions.list`), so the list can read that instead once the gateway
-serves it.
+While the device is signed in, the controller reads the sessions once
+(`GET /api/sessions`: the kernel's `session_view` with the gateway's `name`,
+`name_source` and `last_input_at`), then follows every session's events after
+that read's cursor. Nothing is read from the start of the log for the list.
+
+- An open chat follows its own session's events from the start
+  (`/api/events?after=start&session=ID`) for its transcript, and resumes where
+  it stopped when opened again.
+- A stream that closes is opened again after the last cursor it folded, so
+  nothing is missed or folded twice.
+- A list read that fails because the gateway or the kernel was unreachable is
+  tried again after a wait.
+
+The list re-reads one session (`GET /api/sessions/{id}`) only when an event
+cannot settle it alone:
+
+- an operation from before the read changed;
+- an approval or unknown outcome may have cleared;
+- a session named only by its number got its first input.
+
+A read older than an event already folded is ignored and tried once more, so
+a chat's state never goes backwards.
 
 Commands carry the owner and generation from `/api/me` and the identifiers
 from the events. A command whose answer was lost is sent again unchanged,

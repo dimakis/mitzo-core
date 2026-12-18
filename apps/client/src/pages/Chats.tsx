@@ -50,9 +50,12 @@ const SessionRow = memo(function SessionRow({ chat, now }: { chat: ChatSession; 
             )}
             {chatStateText(chat)}
           </span>
-          <time dateTime={new Date(chat.lastAt).toISOString()}>
-            {relativeTime(chat.lastAt, now)}
-          </time>
+          {/* When the owner last wrote, or else its latest event seen; nothing if neither is known. */}
+          {activeAt(chat) > 0 && (
+            <time dateTime={new Date(activeAt(chat)).toISOString()}>
+              {relativeTime(activeAt(chat), now)}
+            </time>
+          )}
         </span>
       </div>
     </Link>
@@ -61,10 +64,17 @@ const SessionRow = memo(function SessionRow({ chat, now }: { chat: ChatSession; 
 
 const ENDED = new Set(['closed', 'abandoned']);
 
+/** When the owner last wrote to a chat, else its latest event this device saw; 0 if neither. */
+function activeAt(c: ChatSession): number {
+  return c.lastOwnerInputAt || c.lastAt;
+}
+
 /** The list's groups, in order (section 4.4). */
 export function groupChats(sessions: Record<string, ChatSession>) {
   const all = Object.values(sessions);
-  const byOwnerInput = (a: ChatSession, b: ChatSession) => b.lastOwnerInputAt - a.lastOwnerInputAt;
+  // By when the owner last wrote, then the newest session first.
+  const byOwnerInput = (a: ChatSession, b: ChatSession) =>
+    b.lastOwnerInputAt - a.lastOwnerInputAt || Number(b.view.session) - Number(a.view.session);
   const live = all.filter((c) => !ENDED.has(c.view.state));
   return {
     needsYou: live.filter(needsOwner).sort(byOwnerInput),
@@ -75,6 +85,7 @@ export function groupChats(sessions: Record<string, ChatSession>) {
 
 export function Chats() {
   const sessions = useChat((s) => s.sessions);
+  const listed = useChat((s) => s.listed);
   const stream = useChat((s) => s.stream);
   const auth = useSession((s) => s.auth);
   const kernel = useSession((s) => s.kernel);
@@ -149,7 +160,7 @@ export function Chats() {
         )}
         {empty && (
           <p className="session-list-empty">
-            {stream.state === 'live' ? 'No open chats.' : 'Loading chats…'}
+            {listed ? 'No open chats.' : 'Loading chats…'}
           </p>
         )}
         {groups.closed.length > 0 &&

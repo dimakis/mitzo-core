@@ -60,20 +60,30 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-/** The refusal an error body carries, if it is one of the gateway's shapes. */
-function refusalOf(body: unknown): Refusal | null {
+/**
+ * The refusal an error body carries, if it is one of the gateway's shapes. The
+ * kernel's own refusal (`refused`) is a command's on `/api/command` and a
+ * read's on the current-state routes.
+ */
+function refusalOf(body: unknown, kernel: 'command' | 'read'): Refusal | null {
   if (!isObject(body)) return null;
   const g = body.gateway;
   if (isObject(g) && typeof g.code === 'string') return { source: 'gateway', code: g.code };
   const r = body.refused;
   if (isObject(r) && typeof r.code === 'string') {
     return {
-      source: 'command',
+      source: kernel,
       code: r.code,
       ...(typeof r.detail === 'string' ? { detail: r.detail } : {}),
     };
   }
   return null;
+}
+
+/** A current-state read: its answer as of `cursor`, to follow the events after. */
+export interface StateRead<T> {
+  cursor: string;
+  value: T;
 }
 
 export interface Gateway {
@@ -82,11 +92,19 @@ export interface Gateway {
   me(): Promise<Result<Me>>;
   /** Sends a command envelope as made. Retry with the same envelope (same command ID). */
   command(envelope: unknown): Promise<Result<unknown>>;
+  /** `GET /api/sessions`: every session's view, each still to be checked by its reader. */
+  sessions(): Promise<Result<StateRead<unknown[]>>>;
+  /** `GET /api/sessions/{id}`: one session's view. */
+  session(id: string): Promise<Result<StateRead<unknown>>>;
 }
 
 /** The gateway on this page's origin. `base` is for tests. */
 export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = ''): Gateway {
-  async function call(path: string, init: RequestInit): Promise<Result<unknown>> {
+  async function call(
+    path: string,
+    init: RequestInit,
+    kernel: 'command' | 'read' = 'command',
+  ): Promise<Result<unknown>> {
     let res: Response;
     try {
       res = await fetchImpl(base + path, { credentials: 'same-origin', ...init });
@@ -102,8 +120,19 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
     if (res.ok) return { ok: true, value: body };
     return {
       ok: false,
-      refusal: refusalOf(body) ?? { source: 'network', code: 'unexpected_answer' },
+      refusal: refusalOf(body, kernel) ?? { source: 'network', code: 'unexpected_answer' },
     };
+  }
+
+  /** A current-state read: `{"result": {cursor, <member>}}`. */
+  async function stateRead(path: string, member: string): Promise<Result<StateRead<unknown>>> {
+    const r = await call(path, { method: 'GET' }, 'read');
+    if (!r.ok) return r;
+    const result = isObject(r.value) ? r.value.result : undefined;
+    if (!isObject(result) || typeof result.cursor !== 'string' || !(member in result)) {
+      return { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+    }
+    return { ok: true, value: { cursor: result.cursor, value: result[member] } };
   }
 
   function post(path: string, payload?: unknown): Promise<Result<unknown>> {
@@ -155,6 +184,16 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
       return isObject(r.value) && 'result' in r.value
         ? { ok: true, value: r.value.result }
         : { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+    },
+    async sessions() {
+      const r = await stateRead('/api/sessions', 'sessions');
+      if (!r.ok) return r;
+      return Array.isArray(r.value.value)
+        ? { ok: true, value: { cursor: r.value.cursor, value: r.value.value } }
+        : { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+    },
+    async session(id) {
+      return stateRead(`/api/sessions/${encodeURIComponent(id)}`, 'session');
     },
   };
 }

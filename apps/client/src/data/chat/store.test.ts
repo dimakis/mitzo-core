@@ -11,6 +11,7 @@ import {
   STEER_1,
   TURN_1,
   waitingSession,
+  wireView,
 } from './test-fixtures';
 
 const signedIn = { state: 'signed_in', device: 'iPhone', expiresAt: 1 } as const;
@@ -18,7 +19,10 @@ const connected = { state: 'connected', owner: 'o1', generation: 3 } as const;
 
 type CommandFn = Gateway['command'];
 
-function setup(command: CommandFn = async () => admitted, deps: Partial<ChatDeps> = {}) {
+function setup(
+  command: CommandFn = async () => admitted,
+  deps: Partial<ChatDeps> & Partial<Pick<Gateway, 'sessions' | 'session'>> = {},
+) {
   let n = 0;
   const sent: unknown[] = [];
   const gateway: Gateway = {
@@ -29,13 +33,16 @@ function setup(command: CommandFn = async () => admitted, deps: Partial<ChatDeps
       sent.push(envelope);
       return command(envelope);
     },
+    sessions: deps.sessions ?? (async () => ({ ok: true, value: { cursor: 'start', value: [] } })),
+    session: deps.session ?? (async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } })),
   };
+  const { sessions: _s, session: _r, ...rest } = deps;
   const store = createChatStore({
     gateway,
     factory: (url) => new FakeSource(url),
     schedule: (f) => f(),
     newId: () => `x${++n}`,
-    ...deps,
+    ...rest,
   });
   return { store, sent };
 }
@@ -56,22 +63,34 @@ afterEach(() => {
   useSession.setState({ auth: { state: 'checking' }, kernel: null });
 });
 
+/** Lets pending promises (the list read) settle. */
+async function settle() {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
+/** Starts following and waits until the stream is open. */
+async function follow(store: ReturnType<typeof setup>['store']) {
+  const stop = store.getState().follow();
+  await settle();
+  return stop;
+}
+
 describe('following the kernel', () => {
-  it('reads the log from the start and folds it into the chats', () => {
+  it('reads the log from the start and folds it into the chats', async () => {
     const { store } = setup();
-    store.getState().follow();
+    await follow(store);
     expect(FakeSource.latest().url).toBe('/api/events?after=start');
     FakeSource.latest().send(...waitingSession());
     expect(store.getState().cursor).toBe('c1.6.0');
     expect(store.getState().sessions['1'].view.awaiting_approval).toBe(true);
   });
 
-  it('folds a burst of events in one update', () => {
+  it('folds a burst of events in one update', async () => {
     const flushes: (() => void)[] = [];
     const { store } = setup(undefined, { schedule: (f) => flushes.push(f) });
     const listener = vi.fn();
     store.subscribe(listener);
-    store.getState().follow();
+    await follow(store);
     listener.mockClear();
     FakeSource.latest().send(...waitingSession());
     expect(flushes).toHaveLength(1);
@@ -85,7 +104,7 @@ describe('following the kernel', () => {
     vi.useFakeTimers();
     useSession.setState({ check: async () => {} });
     const { store } = setup();
-    store.getState().follow();
+    await follow(store);
     const events = waitingSession();
     FakeSource.latest().send(...events.slice(0, 3));
     await act(async () => {
@@ -112,12 +131,12 @@ describe('following the kernel', () => {
     useSession.setState({ check: async () => {} });
     const events = waitingSession();
     const whole = setup().store;
-    whole.getState().follow();
+    await follow(whole);
     FakeSource.latest().send(...events);
     const expected = whole.getState().sessions;
 
     const { store } = setup();
-    store.getState().follow();
+    await follow(store);
     for (const e of events) {
       FakeSource.latest().send(e);
       await act(async () => {
@@ -132,10 +151,10 @@ describe('following the kernel', () => {
     expect(store.getState().sessions).toEqual(expected);
   });
 
-  it("keeps the kernel's read refusal as the stream's state, and does not reopen", () => {
+  it("keeps the kernel's read refusal as the stream's state, and does not reopen", async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { store } = setup();
-    store.getState().follow();
+    await follow(store);
     FakeSource.latest().emit('refused', JSON.stringify({ code: 'history_rotated' }));
     expect(store.getState().stream).toEqual({
       state: 'refused',
@@ -145,9 +164,9 @@ describe('following the kernel', () => {
     expect(FakeSource.opened).toHaveLength(1);
   });
 
-  it('a login that ended on the stream signs the device out', () => {
+  it('a login that ended on the stream signs the device out', async () => {
     const { store } = setup();
-    store.getState().follow();
+    await follow(store);
     FakeSource.latest().emit('login', JSON.stringify({ code: 'login_expired' }));
     expect(useSession.getState().auth).toEqual({
       state: 'signed_out',
@@ -161,7 +180,7 @@ describe('following the kernel', () => {
       check: async () => useSession.setState({ auth: { state: 'signed_out' } }),
     });
     const { store } = setup();
-    store.getState().follow();
+    await follow(store);
     await act(async () => {
       FakeSource.latest().closeFromServer();
       await Promise.resolve();
@@ -172,28 +191,28 @@ describe('following the kernel', () => {
     expect(FakeSource.opened).toHaveLength(1);
   });
 
-  it('stopping closes the stream; following again resumes from the cursor', () => {
+  it('stopping closes the stream; following again resumes from the cursor', async () => {
     const { store } = setup();
-    const stop = store.getState().follow();
+    const stop = await follow(store);
     FakeSource.latest().send(...waitingSession().slice(0, 2));
     stop();
     expect(FakeSource.latest().readyState).toBe(2);
-    store.getState().follow();
+    await follow(store);
     expect(FakeSource.latest().url).toBe('/api/events?after=c1.2.0');
   });
 
-  it('passes the gateway status to the session store', () => {
+  it('passes the gateway status to the session store', async () => {
     const { store } = setup();
-    store.getState().follow();
+    await follow(store);
     FakeSource.latest().emit('status', JSON.stringify({ state: 'unreachable', code: 'kernel_unreachable' }));
     expect(useSession.getState().kernel).toEqual({ state: 'unreachable', code: 'kernel_unreachable' });
   });
 });
 
 /** A store that has read `events`. */
-function withEvents(events: ReturnType<typeof waitingSession>, command?: CommandFn) {
+async function withEvents(events: ReturnType<typeof waitingSession>, command?: CommandFn) {
   const t = setup(command);
-  t.store.getState().follow();
+  await follow(t.store);
   FakeSource.latest().send(...events);
   return t;
 }
@@ -201,7 +220,7 @@ function withEvents(events: ReturnType<typeof waitingSession>, command?: Command
 describe("the owner's commands", () => {
   it('sends a new turn to an idle session, naming its revision', async () => {
     const s = script();
-    const { store, sent } = withEvents([
+    const { store, sent } = await withEvents([
       s.ev('session.opening', opening()),
       s.ev('session.open', { instance: 1 }),
     ]);
@@ -219,7 +238,7 @@ describe("the owner's commands", () => {
 
   it('steers a running turn, naming the turn and the instance', async () => {
     const s = script();
-    const { store, sent } = withEvents([
+    const { store, sent } = await withEvents([
       s.ev('session.opening', opening()),
       s.ev('session.open', { instance: 1 }),
       s.ev('turn.started', prompt(TURN_1, 'go')),
@@ -232,7 +251,7 @@ describe("the owner's commands", () => {
 
   it('while a steer is pending, a message goes as a turn and the kernel decides', async () => {
     const s = script();
-    const { store, sent } = withEvents([
+    const { store, sent } = await withEvents([
       s.ev('session.opening', opening()),
       s.ev('session.open', { instance: 1 }),
       s.ev('turn.started', prompt(TURN_1, 'go')),
@@ -244,7 +263,7 @@ describe("the owner's commands", () => {
 
   it("shows the kernel's refusal and keeps nothing to resend", async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { store } = withEvents(waitingSession(), async () => ({
+    const { store } = await withEvents(waitingSession(), async () => ({
       ok: false,
       refusal: { source: 'command', code: 'stale' },
     }));
@@ -263,7 +282,7 @@ describe("the owner's commands", () => {
       { ok: true, value: { answer: 'duplicate', receipt: {} } },
     ];
     const s = script();
-    const { store, sent } = withEvents(
+    const { store, sent } = await withEvents(
       [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })],
       async () => answers.shift()!,
     );
@@ -278,7 +297,7 @@ describe("the owner's commands", () => {
 
   it('a login that expired while sending signs the device out', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { store } = withEvents(waitingSession(), async () => ({
+    const { store } = await withEvents(waitingSession(), async () => ({
       ok: false,
       refusal: { source: 'gateway', code: 'login_expired' },
     }));
@@ -288,7 +307,7 @@ describe("the owner's commands", () => {
 
   it('sends nothing while the gateway has no kernel, and says so', async () => {
     useSession.setState({ kernel: { state: 'unreachable', code: 'kernel_unreachable' } });
-    const { store, sent } = withEvents(waitingSession());
+    const { store, sent } = await withEvents(waitingSession());
     expect(await store.getState().send('1', 'x')).toBe(false);
     expect(sent).toEqual([]);
     expect(store.getState().actions['compose:1']).toEqual({
@@ -299,7 +318,7 @@ describe("the owner's commands", () => {
 
   it("cancels the current turn by its ID; a turn that already ended says so", async () => {
     const answers: Result<unknown>[] = [admitted, { ok: true, value: { answer: 'no_effect' } }];
-    const { store, sent } = withEvents(waitingSession(), async () => answers.shift()!);
+    const { store, sent } = await withEvents(waitingSession(), async () => answers.shift()!);
     expect(await store.getState().cancel('1')).toBe(true);
     expect(sent[0]).toMatchObject({ command: { method: 'turn.cancel', session: '1', turn: TURN_1 } });
     expect(await store.getState().cancel('1')).toBe(false);
@@ -307,7 +326,7 @@ describe("the owner's commands", () => {
   });
 
   it('answers an approval with its operation and approval IDs', async () => {
-    const { store, sent } = withEvents(waitingSession());
+    const { store, sent } = await withEvents(waitingSession());
     expect(await store.getState().approve('1', 'g1.1')).toBe(true);
     expect(await store.getState().reject('1', 'g1.1')).toBe(true);
     expect(sent).toMatchObject([
@@ -319,7 +338,7 @@ describe("the owner's commands", () => {
   it('a second tap while a command is out sends nothing', async () => {
     let answer: (r: Result<unknown>) => void = () => {};
     const s = script();
-    const { store, sent } = withEvents(
+    const { store, sent } = await withEvents(
       [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })],
       () => new Promise((r) => (answer = r)),
     );
@@ -332,7 +351,7 @@ describe("the owner's commands", () => {
 
   it('a steer that was not delivered is sent again once, as a new message, when the owner asks', async () => {
     const s = script();
-    const { store, sent } = withEvents([
+    const { store, sent } = await withEvents([
       s.ev('session.opening', opening()),
       s.ev('session.open', { instance: 1 }),
       s.ev('turn.started', prompt(TURN_1, 'go')),
@@ -360,7 +379,7 @@ describe("the owner's commands", () => {
       admitted,
     ];
     const s = script();
-    const { store, sent } = withEvents(
+    const { store, sent } = await withEvents(
       [
         s.ev('session.opening', opening()),
         s.ev('session.open', { instance: 1 }),
@@ -387,7 +406,7 @@ describe("the owner's commands", () => {
   });
 
   it('an approval no longer waiting is not answered', async () => {
-    const { store, sent } = withEvents(waitingSession());
+    const { store, sent } = await withEvents(waitingSession());
     expect(await store.getState().approve('1', 'g1.99')).toBe(false);
     expect(sent).toEqual([]);
     expect(store.getState().actions['op:1:g1.99']).toMatchObject({ state: 'refused' });
@@ -395,11 +414,229 @@ describe("the owner's commands", () => {
 });
 
 describe('cursor order', () => {
-  it('compares positions numerically', () => {
+  it('compares positions numerically', async () => {
     expect(isAfter('c1.10.0', 'c1.9.0')).toBe(true);
     expect(isAfter('c1.9.1', 'c1.9.0')).toBe(true);
     expect(isAfter('c1.9.0', 'c1.9.0')).toBe(false);
     expect(isAfter('c1.0.0', 'start')).toBe(true);
     expect(isAfter('c1.18446744073709551615.0', 'c1.18446744073709551614.9')).toBe(true);
+    expect(isAfter('start', 'start')).toBe(false);
+  });
+});
+
+type ReadAnswer = Awaited<ReturnType<Gateway['session']>>;
+
+/** A gateway whose list is `views` at `cursor`, and whose session reads answer from `reads`. */
+function listed(
+  views: unknown[],
+  cursor: string,
+  reads: Record<string, ReadAnswer[]> = {},
+  command?: CommandFn,
+) {
+  const asked: string[] = [];
+  const t = setup(command, {
+    sessions: async () => ({ ok: true, value: { cursor, value: views } }),
+    session: async (id) => {
+      asked.push(id);
+      return (
+        reads[id]?.shift() ?? { ok: false, refusal: { source: 'network', code: 'unreachable' } }
+      );
+    },
+  });
+  return { ...t, asked };
+}
+
+const readOf = (cursor: string, view: unknown): ReadAnswer => ({
+  ok: true,
+  value: { cursor, value: view },
+});
+
+describe('the list from sessions.list', () => {
+  it('reads the sessions, then follows the events after the read, never from the start', async () => {
+    const { store } = listed(
+      [
+        wireView('3', { name: 'Fix the build', name_source: 'first_input', last_input_at: 2_000 }),
+        wireView('4', { state: 'closed' }),
+        wireView('7', {
+          awaiting_approval: true,
+          turn: { turn: TURN_1, state: 'running' },
+          name: 'Deploy',
+          name_source: 'first_input',
+          last_input_at: 5_000,
+        }),
+      ],
+      'c1.40.0',
+    );
+    await follow(store);
+    expect(FakeSource.opened.map((s) => s.url)).toEqual(['/api/events?after=c1.40.0']);
+    const s = store.getState();
+    expect(s.listed).toBe(true);
+    expect(s.cursor).toBe('c1.40.0');
+    expect(Object.keys(s.sessions).sort()).toEqual(['3', '4', '7']);
+    expect(s.sessions['7'].view).toMatchObject({
+      awaiting_approval: true,
+      turn: { turn: TURN_1, state: 'running' },
+      session_revision: 5,
+    });
+    expect(s.sessions['7'].name).toBe('Deploy');
+    expect(s.sessions['7'].lastOwnerInputAt).toBe(5_000);
+    expect(s.sessions['4'].view.state).toBe('closed');
+  });
+
+  it('a list it cannot read is a refusal, and nothing is followed', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { store } = setup(undefined, {
+      sessions: async () => ({ ok: false, refusal: { source: 'read', code: 'read_failed' } }),
+    });
+    await follow(store);
+    expect(store.getState().stream).toEqual({
+      state: 'refused',
+      refusal: { source: 'read', code: 'read_failed' },
+    });
+    expect(FakeSource.opened).toEqual([]);
+    // A malformed session is not guessed at.
+    const odd = listed([{ session: '1' }], 'c1.1.0');
+    await follow(odd.store);
+    expect(odd.store.getState().stream).toMatchObject({
+      state: 'refused',
+      refusal: { source: 'network', code: 'unexpected_answer' },
+    });
+  });
+
+  it('a list the gateway could not answer is read again after a wait', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    useSession.setState({ check: async () => {} });
+    const answers: Awaited<ReturnType<Gateway['sessions']>>[] = [
+      { ok: false, refusal: { source: 'gateway', code: 'kernel_unreachable' } },
+      { ok: true, value: { cursor: 'c1.9.0', value: [] } },
+    ];
+    const { store } = setup(undefined, { sessions: async () => answers.shift()! });
+    await follow(store);
+    expect(store.getState().stream).toEqual({ state: 'reopening', inMs: 1000 });
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await settle();
+    });
+    expect(FakeSource.latest().url).toBe('/api/events?after=c1.9.0');
+    expect(store.getState().listed).toBe(true);
+  });
+
+  it('an event about an operation from before the read reads the session again', async () => {
+    const s = script('7', 40, 5);
+    const { store, asked } = listed(
+      [wireView('7', { awaiting_approval: true, turn: { turn: TURN_1, state: 'running' } })],
+      'c1.40.0',
+      {
+        '7': [
+          readOf(
+            'c1.41.0',
+            wireView('7', { session_revision: 6, turn: { turn: TURN_1, state: 'running' } }),
+          ),
+        ],
+      },
+    );
+    await follow(store);
+    // The approval was raised before the list was read; this client never saw it.
+    FakeSource.latest().send(
+      s.ev('op.dispatching', { op: 'g1.9', policy_revision: 1, target: { instance: 1 } }),
+    );
+    // Until the read answers, the flag stays as read: the operation may still wait.
+    expect(asked).toEqual(['7']);
+    await settle();
+    expect(store.getState().sessions['7'].view.awaiting_approval).toBe(false);
+  });
+
+  it('a read older than an event already folded changes nothing, and is tried once more', async () => {
+    const s = script('7', 40, 5);
+    const { store, asked } = listed([wireView('7', { awaiting_approval: true })], 'c1.40.0', {
+      '7': [
+        readOf('c1.40.0', wireView('7', { awaiting_approval: false })),
+        readOf('c1.41.0', wireView('7', { awaiting_approval: false, session_revision: 6 })),
+      ],
+    });
+    await follow(store);
+    FakeSource.latest().send(s.ev('op.denied', { op: 'g1.9', reason: 'expired' }));
+    await settle();
+    expect(asked).toEqual(['7', '7']);
+    expect(store.getState().sessions['7'].view).toMatchObject({
+      awaiting_approval: false,
+      session_revision: 6,
+    });
+  });
+
+  it('a chat named by its number is read again once its first input arrives', async () => {
+    const s = script('9', 40, 0);
+    const { store, asked } = listed([], 'c1.40.0', {
+      '9': [
+        readOf(
+          'c1.42.0',
+          wireView('9', {
+            session_revision: 2,
+            name: 'Write the tests',
+            name_source: 'first_input',
+            last_input_at: 1_796_950_042_000,
+          }),
+        ),
+      ],
+    });
+    await follow(store);
+    FakeSource.latest().send(
+      s.ev('session.opening', opening()),
+      s.ev('turn.waiting', prompt(TURN_1, 'Write the tests\nplease')),
+    );
+    await settle();
+    expect(asked).toEqual(['9']);
+    expect(store.getState().sessions['9'].name).toBe('Write the tests');
+    // Later inputs do not ask again.
+    FakeSource.latest().send(s.ev('turn.started', prompt(TURN_1, 'Write the tests\nplease')));
+    await settle();
+    expect(asked).toEqual(['9']);
+  });
+});
+
+describe('an open chat', () => {
+  it("follows its own session's events from the start, and resumes where it stopped", async () => {
+    const { store } = listed([wireView('1')], 'c1.40.0');
+    await follow(store);
+    const stop = store.getState().openChat('1');
+    await settle();
+    expect(FakeSource.latest().url).toBe('/api/events?after=start&session=1');
+    const events = waitingSession();
+    FakeSource.latest().send(...events);
+    const t = store.getState().transcripts['1'];
+    expect(t.stream).toEqual({ state: 'live' });
+    expect(t.chats.sessions['1'].items.map((i) => i.kind)).toEqual(['input', 'content', 'op']);
+    // The list's own copy is untouched by the chat's stream.
+    expect(store.getState().sessions['1'].items).toEqual([]);
+    stop();
+    store.getState().openChat('1');
+    await settle();
+    expect(FakeSource.latest().url).toBe('/api/events?after=c1.6.0&session=1');
+  });
+
+  it("answers an approval from the chat's own rows", async () => {
+    const { store, sent } = listed([wireView('1', { awaiting_approval: true })], 'c1.40.0');
+    await follow(store);
+    store.getState().openChat('1');
+    await settle();
+    FakeSource.latest().send(...waitingSession());
+    expect(await store.getState().approve('1', 'g1.1')).toBe(true);
+    expect(sent).toMatchObject([
+      { command: { method: 'op.approve', session: '1', op: 'g1.1', approval: '1' } },
+    ]);
+  });
+
+  it('a session the kernel does not know ends its stream with the refusal', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { store } = listed([], 'c1.40.0');
+    await follow(store);
+    store.getState().openChat('99');
+    await settle();
+    FakeSource.latest().emit('refused', JSON.stringify({ code: 'unknown_session' }));
+    expect(store.getState().transcripts['99'].stream).toEqual({
+      state: 'refused',
+      refusal: { source: 'read', code: 'unknown_session' },
+    });
   });
 });
