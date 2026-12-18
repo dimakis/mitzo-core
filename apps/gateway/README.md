@@ -63,6 +63,19 @@ onboarding describes (its "Generate HTTPS certificate" step). Nothing is
 exposed to the public internet, and no new route is introduced. The login
 cookie is `Secure`, `HttpOnly` and `SameSite=Strict`.
 
+## Push
+
+With a `push` section in `gateway.json` (see the `config` module), the
+gateway sends notifications through the Apple Push Notification service to
+the phone shell (the `apns` module). The shell registers its device token
+with `POST /api/push/device` after signing in; signing the device out ends
+its push. A notification carries the item's kind, its chat's name and the
+route to open, and no content. The signing key is a file the owner downloads
+from Apple and makes readable by himself only; the gateway reads it at
+start-up and it never leaves the machine.
+`mitzo-gateway push-test --config gateway.json` sends one test notification
+to every registered device and prints what APNs answered.
+
 ## Tests
 
 `cargo test -p mitzo-gateway` runs the gateway end to end over the real
