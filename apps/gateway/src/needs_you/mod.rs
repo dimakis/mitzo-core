@@ -686,6 +686,9 @@ struct Follower {
     unsaved: u64,
     /// When the fold was last written.
     saved_at: std::time::Instant,
+    /// A chat was named since the last write: written at once, since its
+    /// first input may later be rotated out of the log.
+    names_unsaved: bool,
 }
 
 /// The most events applied between two writes of the index.
@@ -717,7 +720,9 @@ impl Follower {
         for e in events {
             if Cursor::At(e.position) > self.cursor {
                 self.fold.apply(e);
-                self.chats.apply(e);
+                if self.chats.apply(e) {
+                    self.names_unsaved = true;
+                }
                 self.cursor = Cursor::At(e.position);
                 self.unsaved += 1;
                 moved = true;
@@ -738,12 +743,14 @@ impl Follower {
         }
         let items = self.fold.items();
         let due = items != self.saved_items
+            || self.names_unsaved
             || self.unsaved >= SAVE_EVERY_EVENTS
             || self.saved_at.elapsed() >= SAVE_EVERY;
         if due {
             self.save().await;
             self.saved_items = items;
             self.unsaved = 0;
+            self.names_unsaved = false;
             self.saved_at = std::time::Instant::now();
         }
     }
@@ -818,6 +825,7 @@ pub async fn follow(
         saved_items: Vec::new(),
         unsaved: 0,
         saved_at: std::time::Instant::now(),
+        names_unsaved: false,
     };
     match f.store.load().await {
         Ok(Some(s)) => {

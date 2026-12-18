@@ -69,9 +69,12 @@ impl Chats {
     ///   non-empty line names the chat, once;
     /// - an owner's `turn.waiting`, `turn.started` not begun as a steer, or
     ///   `turn.steer` moves the last input time to the event's.
-    pub fn apply(&mut self, e: &LoggedEvent) {
+    ///
+    /// `true` when it named a chat: a change worth writing at once, since
+    /// the input may later be rotated out of the log.
+    pub fn apply(&mut self, e: &LoggedEvent) -> bool {
         let Some(session) = &e.session else {
-            return;
+            return false;
         };
         let (origin, prompt, counts) = match &e.event {
             Event::TurnWaiting(t) => (&t.origin, t.content.as_ref().map(|c| &*c.prompt), true),
@@ -81,15 +84,18 @@ impl Chats {
                 t.from_steer.is_none(),
             ),
             Event::TurnSteer(s) => (&s.origin, None, true),
-            _ => return,
+            _ => return false,
         };
         let chat = self.sessions.entry(session.clone()).or_default();
+        let mut named = false;
         if chat.first_input.is_none() {
             chat.first_input = prompt.and_then(first_line);
+            named = chat.first_input.is_some();
         }
         if counts && *origin == Origin::Owner {
             chat.last_input_at = Some(chat.last_input_at.map_or(e.at, |t| t.max(e.at)));
         }
+        named
     }
 
     /// The chat's part, if it has had an input.
