@@ -94,6 +94,14 @@ export const GATEWAY_REFUSALS: Table = {
     'The connection dropped before the answer: it may or may not have happened.',
     'Send it again; it will not happen twice.',
   ),
+  unknown_repository: t(
+    'That repository is not one the gateway is set up to copy. Nothing was opened.',
+    'Choose another, or add it to the gateway’s configuration on the Mac.',
+  ),
+  working_copy_failed: t(
+    'The gateway could not make a working copy. Nothing was opened.',
+    'Try again; the gateway’s log on the Mac says why.',
+  ),
   work_items_unavailable: t(
     'The gateway cannot reach the work-item service.',
     'Check the service on the Mac, then try again.',

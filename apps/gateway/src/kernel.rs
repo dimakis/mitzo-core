@@ -115,6 +115,11 @@ pub enum GatewayCode {
     /// The work-item service is not configured, cannot be reached, or
     /// answered something that is not JSON. Nothing was written.
     WorkItemsUnavailable,
+    /// The repository named for a working copy is not one the owner
+    /// configured.
+    UnknownRepository,
+    /// The gateway could not make the working copy. Nothing was opened.
+    WorkingCopyFailed,
 }
 
 impl GatewayCode {
@@ -133,6 +138,8 @@ impl GatewayCode {
         Self::KernelProtocol,
         Self::OutcomeUnknown,
         Self::WorkItemsUnavailable,
+        Self::UnknownRepository,
+        Self::WorkingCopyFailed,
     ];
 }
 
@@ -605,5 +612,7 @@ pub fn code_str(code: GatewayCode) -> &'static str {
         GatewayCode::KernelProtocol => "kernel_protocol",
         GatewayCode::OutcomeUnknown => "outcome_unknown",
         GatewayCode::WorkItemsUnavailable => "work_items_unavailable",
+        GatewayCode::UnknownRepository => "unknown_repository",
+        GatewayCode::WorkingCopyFailed => "working_copy_failed",
     }
 }

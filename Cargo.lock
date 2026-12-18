@@ -664,6 +664,9 @@ dependencies = [
  "axum",
  "axum-server",
  "base64 0.22.1",
+ "bytes",
+ "h2",
+ "http",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -676,8 +679,10 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "tokio-stream",
  "tower",
+ "webpki-roots",
 ]
 
 [[package]]

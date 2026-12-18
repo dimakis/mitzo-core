@@ -1,7 +1,7 @@
 //! The Mitzo application's gateway (step I3 of the first v1 integration
 //! slice; application spec sections 3.1 to 3.3, 3.5 and 3.8).
 //!
-//! It does three things, and nothing else:
+//! It does four things, and nothing else:
 //!
 //! - **Sign-in.** One owner; each device gets a login that expires. A request
 //!   without a live login is refused. The logins are the only thing the
@@ -14,6 +14,10 @@
 //! - **Events pass through.** One subscription to the kernel, relayed to
 //!   signed-in devices in the kernel's own shape, by cursor, over one event
 //!   stream ([`http`]). No acknowledgements, snapshots or periodic resync.
+//! - **Working copies are made before an open.** For a chat on one of the
+//!   repositories the owner configured, a new clone the session will own
+//!   ([`working_copies`]). The device names it in the open it makes; the
+//!   gateway never runs Git in it afterwards.
 //!
 //! # A login is not a grant
 //!
@@ -22,14 +26,17 @@
 //! note, sections 3.6 and 3.12). An expired login only ends that device's
 //! own requests and its own event stream. The gateway composes no command.
 
+pub mod apns;
 pub mod client_files;
 pub mod config;
 pub mod http;
 pub mod kernel;
 pub mod logins;
 pub mod passphrase;
+pub mod push;
 pub mod service_feed;
 pub mod work_items;
+pub mod working_copies;
 
 #[cfg(test)]
 mod tests;

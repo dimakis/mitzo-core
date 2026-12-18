@@ -17,6 +17,8 @@ export const GATEWAY_CODES = [
   'kernel_protocol',
   'outcome_unknown',
   'work_items_unavailable',
+  'unknown_repository',
+  'working_copy_failed',
 ] as const;
 
 export type GatewayCode = (typeof GATEWAY_CODES)[number];
