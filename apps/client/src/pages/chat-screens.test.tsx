@@ -17,6 +17,7 @@ import {
   STEER_1,
   TURN_1,
   waitingSession,
+  wireView,
   type Wire,
 } from '../data/chat/test-fixtures';
 import { useSession } from '../data/store';
@@ -38,10 +39,15 @@ const admitted = () => json(200, { result: { answer: 'admitted', receipt: { comm
 
 let commands: Envelope[];
 let answer: (e: Envelope) => Response;
+/** What the gateway's `/api/sessions` answers, as of `listCursor`. */
+let views: ReturnType<typeof wireView>[];
+let listCursor: string;
 
 beforeEach(() => {
   commands = [];
   answer = admitted;
+  views = [wireView('1', { name: 'List the files', name_source: 'first_input' })];
+  listCursor = 'start';
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -57,6 +63,19 @@ beforeEach(() => {
         const e = JSON.parse(String(init?.body)) as Envelope;
         commands.push(e);
         return answer(e);
+      }
+      if (url === '/api/sessions') {
+        return json(200, { result: { cursor: listCursor, sessions: views } });
+      }
+      const one = /^\/api\/sessions\/(.+)$/.exec(url);
+      if (one) {
+        const session = views.find((v) => v.session === one[1]);
+        return session
+          ? json(200, { result: { cursor: listCursor, session } })
+          : json(404, { refused: { code: 'unknown_session' } });
+      }
+      if (url.startsWith('/api/needs-you')) {
+        return json(200, { needs_you: { sources: [], items: [] } });
       }
       return json(404, {});
     }),
@@ -74,55 +93,115 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   FakeSource.opened = [];
-  useChat.setState({ ...EMPTY_CHATS, stream: { state: 'idle' }, actions: {}, resentSteers: {} });
+  useChat.setState({
+    ...EMPTY_CHATS,
+    listed: false,
+    stream: { state: 'idle' },
+    transcripts: {},
+    actions: {},
+    resentSteers: {},
+  });
   useSession.setState({ auth: { state: 'checking' }, kernel: null });
   window.history.pushState({}, '', '/');
 });
 
-/** Opens the app at `path` and sends `events` on its stream. */
-async function open(path: string, events: Wire[]) {
+/**
+ * Opens the app at `path`: it reads the sessions, then follows the events
+ * after the read. At a chat it also follows that chat's own events from the
+ * start; `events` are sent on that stream.
+ */
+async function open(path: string, events: Wire[] = []) {
   window.history.pushState({}, '', path);
   render(<App />);
-  // Signed in once the gateway's /api/me answers; then the stream opens.
-  await vi.waitFor(() => expect(FakeSource.opened).toHaveLength(1));
-  expect(FakeSource.latest().url).toBe('/api/events?after=start');
+  // Signed in once the gateway's /api/me answers; then the list is read and followed.
+  await vi.waitFor(() =>
+    expect(FakeSource.opened.map((s) => s.url)).toContain(`/api/events?after=${listCursor}`),
+  );
+  const chat = /^\/chats\/(.+)$/.exec(path);
+  if (chat) {
+    await vi.waitFor(() =>
+      expect(FakeSource.opened.map((s) => s.url)).toContain(
+        `/api/events?after=start&session=${chat[1]}`,
+      ),
+    );
+  }
   await stream(...events);
 }
 
-/** Sends events on the open stream and lets the store fold them. */
+/**
+ * Sends events as the gateway would: on the open chat's own stream when there
+ * is one, else on the list's. Then lets the store fold them.
+ */
 async function stream(...events: Wire[]) {
+  const open = [...FakeSource.opened].reverse().filter((s) => s.readyState !== 2);
+  const target = open.find((s) => s.url.includes('&session=')) ?? open[0];
+  if (!target) throw new Error('no open stream');
   await act(async () => {
-    FakeSource.latest().send(...events);
+    target.send(...events);
     await new Promise((r) => setTimeout(r, 20));
   });
 }
 
 describe('the chat list', () => {
-  it('lists chats by state, those that need the owner first, and opens one', async () => {
-    const s = script();
-    await open('/', [
-      s.ev('session.opening', opening(), '2'),
-      s.ev('turn.started', prompt(TURN_1, 'Idle chat'), '2'),
-      s.ev('turn.ended', { turn: TURN_1, reason: 'completed' }, '2'),
-      ...waitingSession(s),
-      s.ev('session.opening', opening(), '3'),
-      s.ev('session.closed', {}, '3'),
-    ]);
+  it('lists the sessions the gateway reads, those that need the owner first, and opens one', async () => {
+    views = [
+      wireView('2', { name: 'Idle chat', name_source: 'first_input', last_input_at: 3_000 }),
+      wireView('1', {
+        name: 'List the files',
+        name_source: 'first_input',
+        last_input_at: 2_000,
+        awaiting_approval: true,
+        turn: { turn: TURN_1, state: 'running' },
+      }),
+      wireView('3', { state: 'closed' }),
+      wireView('5', { name: 'Older chat', name_source: 'first_input', last_input_at: 1_000 }),
+    ];
+    listCursor = 'c1.50.0';
+    await open('/');
     const needs = await screen.findByRole('region', { name: 'Needs you' });
     expect(within(needs).getByRole('link', { name: 'Open List the files' })).toHaveTextContent(
       'Waiting for you',
     );
+    // The rest by when the owner last wrote.
     const chats = screen.getByRole('region', { name: 'Chats' });
+    expect(within(chats).getAllByRole('link').map((l) => l.getAttribute('aria-label'))).toEqual([
+      'Open Idle chat',
+      'Open Older chat',
+    ]);
     expect(within(chats).getByRole('link', { name: 'Open Idle chat' })).toHaveTextContent('Idle');
-    // Closed chats sit behind "Show closed"; no row is untitled.
+    // Closed chats sit behind "Show closed"; a chat with no input is named by its number.
     expect(screen.queryByRole('link', { name: 'Open Chat 3' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Show closed (1)' }));
     expect(screen.getByRole('link', { name: 'Open Chat 3' })).toHaveTextContent('Closed');
+    // Nothing was read from the start of the log for the list.
+    expect(FakeSource.opened.map((s) => s.url)).toEqual(['/api/events?after=c1.50.0']);
 
     await userEvent.click(screen.getByRole('link', { name: 'Open List the files' }));
+    expect(await screen.findByText('Loading this chat…')).toBeInTheDocument();
+    await stream(...waitingSession());
     expect(await screen.findByRole('log', { name: 'Conversation' })).toBeInTheDocument();
-    // The stream is not opened again for the chat.
-    expect(FakeSource.opened).toHaveLength(1);
+    // The chat reads its own events; the list's stream stays as it was.
+    expect(FakeSource.opened.map((s) => s.url)).toEqual([
+      '/api/events?after=c1.50.0',
+      '/api/events?after=start&session=1',
+    ]);
+    expect(screen.getByText('List the files', { selector: 'strong' })).toBeInTheDocument();
+  });
+
+  it('a new chat is named by the gateway once its first input arrives', async () => {
+    views = [];
+    listCursor = 'c1.50.0';
+    await open('/');
+    expect(await screen.findByText('No open chats.')).toBeInTheDocument();
+    views = [
+      wireView('8', { name: 'Plan the release', name_source: 'first_input', last_input_at: 9 }),
+    ];
+    const s = script('8', 50);
+    await stream(
+      s.ev('session.opening', opening()),
+      s.ev('turn.waiting', prompt(TURN_1, 'Plan the release')),
+    );
+    expect(await screen.findByRole('link', { name: 'Open Plan the release' })).toBeInTheDocument();
   });
 });
 
@@ -336,6 +415,19 @@ describe('a chat', () => {
     expect(
       screen.getByText('Could not be shown stopped: its processes could not be shown stopped.'),
     ).toBeInTheDocument();
+  });
+
+  it("the composer says when the chat's own stream is reconnecting, not the list's", async () => {
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
+    const status = await screen.findByRole('region', { name: 'Conversation status' });
+    expect(status).toHaveTextContent('Idle');
+    const chatStream = FakeSource.opened.find((o) => o.url.includes('&session=1'))!;
+    await act(async () => {
+      chatStream.closeFromServer();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(status).toHaveTextContent('Reconnecting: opening the event stream again in 1 s.');
   });
 
   it('a closed chat takes no message', async () => {

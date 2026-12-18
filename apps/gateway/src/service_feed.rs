@@ -207,10 +207,7 @@ impl std::fmt::Debug for FeedCallers {
 }
 
 fn sha256(s: &str) -> [u8; 32] {
-    let d = ring::digest::digest(&ring::digest::SHA256, s.as_bytes());
-    let mut out = [0; 32];
-    out.copy_from_slice(d.as_ref());
-    out
+    mitzo_crypto_provider::digest::sha256(s.as_bytes())
 }
 
 impl FeedCallers {

@@ -1,0 +1,67 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "approval_requests_after_resume": 0,
+    "probe_created": true,
+    "resumed_settings": {
+      "approvalPolicy": "never",
+      "sandbox": {
+        "type": "dangerFullAccess"
+      }
+    },
+    "started_settings": {
+      "approvalPolicy": "never"
+    }
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 4,
+      "stdout": 16
+    },
+    {
+      "exit_code": 0,
+      "stdin": 4,
+      "stdout": 23
+    }
+  ],
+  "scenario": "C8: a thread started with approvalPolicy never, then thread/resume with only the thread id, then a command",
+  "stderr": [
+    [],
+    []
+  ]
+}

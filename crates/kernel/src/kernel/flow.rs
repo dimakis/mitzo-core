@@ -1576,7 +1576,7 @@ impl<S: Storage> Kernel<S> {
                     op,
                     sid,
                     ApprovalId(self.state.next_approval),
-                    now + self.cfg.approval_expiry_ms,
+                    now + self.approval_expiry_ms(sid),
                     hold.unwrap_or_default(),
                 );
                 self.commit(vec![record], now)?;

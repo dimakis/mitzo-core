@@ -58,6 +58,7 @@ fn config_with(interrupt_stops_tools: bool) -> Config {
                     resume_across_accounts: false,
                 },
                 tools,
+                600_000,
             ),
         )]),
         accounts: BTreeSet::from([ACCOUNT.to_owned()]),
