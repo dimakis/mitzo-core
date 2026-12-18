@@ -1,0 +1,38 @@
+// Today's outline icons (frontend/src/components/UiIcon.tsx): one path each,
+// only the ones the chat screens use.
+
+const PATHS = {
+  back: 'm14 6-6 6 6 6',
+  sendPrompt: 'm12 3 8 17-8-4-8 4Zm0 0v13',
+  stop: 'M7 7h10v10H7Z',
+  interrupt: 'm13 2-8 12h7l-1 8 8-12h-7Z',
+  forward: 'm9 6 6 6-6 6',
+  down: 'm6 9 6 6 6-6',
+  more: 'M5 11h1v2H5Zm6 0h1v2h-1Zm6 0h1v2h-1Z',
+  compact: 'M4 3h16M4 21h16m-8-17v6m-4-4 4 4 4-4m-4 14v-6m-4 4 4-4 4 4',
+  clock: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20m0 5v5l3 2',
+  error: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20m0 5v6m0 4h.01',
+} as const;
+
+export type IconName = keyof typeof PATHS;
+
+export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
+  return (
+    <svg
+      className="ui-icon"
+      data-icon={name}
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={PATHS[name]} />
+    </svg>
+  );
+}
