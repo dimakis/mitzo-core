@@ -306,6 +306,9 @@ export class FakeOutbox {
     if (early) return early;
     const m = this.messages.get(id);
     if (!m) return gatewayRefusal(404, 'unknown_message');
+    // A take-back already carried out answers the same message again
+    // (deliver.rs `take_back`).
+    if (m.state === 'taken_back') return ok({ message: m });
     if (!['waiting', 'kept', 'refused'].includes(m.state as string) || m.unsettled) {
       return gatewayRefusal(409, 'not_waiting');
     }
@@ -437,6 +440,9 @@ export class FakeOutbox {
   /** `fetch` for the outbox routes, for `createGateway`. */
   fetch = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     if (this.offline) throw new TypeError('fetch failed');
+    // Held open before the listing answers, so a test can interleave an
+    // event with a listing that started before it.
+    if (String(url) === '/api/messages' && init?.method !== 'POST') await this.beforeList?.();
     const a = this.route(String(url), init);
     if (!a) return new Response('{}', { status: 404 });
     return new Response(JSON.stringify(a.body), {
@@ -444,4 +450,7 @@ export class FakeOutbox {
       headers: { 'Content-Type': 'application/json' },
     });
   };
+
+  /** Awaited before `GET /api/messages` answers, so an event can arrive meanwhile. */
+  beforeList?: () => Promise<void>;
 }

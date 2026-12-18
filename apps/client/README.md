@@ -64,14 +64,18 @@ outbox `events` on the list's stream, and `GET /api/messages` again at every
 stream connection, an event newer than the listing winning.
 
 - A message is posted under one device-made ID; a post that fails is posted
-  again, with the same ID, when the connection returns, so it is stored once.
+  again, with the same ID, when the connection returns — and tried again
+  shortly, a bounded number of times, while it stays — so it is stored once.
   A message waiting, kept back by a stop, or refused is shown below the
   transcript with what became of it, and can be taken back into the composer
   (if it was certainly never sent) or sent again. A take-back returns the text
   to the composer however the device learns it happened — the answer, an
-  event, the next listing, or a retry — so a lost answer cannot lose it; while
-  a take-back of a not-yet-stored message is unresolved, no post of it goes
-  out, so it cannot be both taken back and sent.
+  event, or a retry — so a lost answer cannot lose it; a message that
+  finishes at the gateway without its take-back settled (taken back and sent
+  look alike in a listing) is asked which way it went, for the gateway
+  answers an already-taken-back message the same again; while a take-back of
+  a not-yet-stored message is unresolved, no post of it goes out, so it
+  cannot be both taken back and sent.
 - A steer not delivered goes as the next turn by itself; one discarded, or
   whose delivery is unknown, goes again as a new message only when the owner
   asks, under an ID made from the steer (`again.<session>.<steer>`), the same
