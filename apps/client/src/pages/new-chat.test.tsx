@@ -176,6 +176,41 @@ describe('the new-chat sheet', () => {
     });
   });
 
+  it('after a lost answer, offers only Try again, which sends the same command', async () => {
+    commandAnswer = () => json(503, { gateway: { code: 'outcome_unknown' } });
+    const form = await sheet();
+    await within(form).findByRole('group', { name: 'Harness' });
+    await userEvent.selectOptions(within(form).getByRole('combobox'), 'project');
+    await userEvent.click(within(form).getByRole('button', { name: 'Open chat' }));
+    await within(form).findByRole('button', { name: 'Try again' });
+    // Open chat would make a second copy and a second command: not offered.
+    expect(within(form).getByRole('button', { name: 'Open chat' })).toBeDisabled();
+
+    commandAnswer = () => opened('7');
+    await userEvent.click(within(form).getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    const sent = calls.filter((c) => c.url === '/api/command').map((c) => c.body);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(calls.filter((c) => c.url === '/api/working-copies')).toHaveLength(1);
+  });
+
+  it('shows a fresh sheet on the next visit, without the last chat’s identifiers', async () => {
+    const form = await sheet();
+    await within(form).findByRole('group', { name: 'Harness' });
+    await userEvent.click(within(form).getByRole('button', { name: 'Open chat' }));
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+
+    await userEvent.click(await screen.findByRole('link', { name: 'Back to chats' }));
+    await userEvent.click(await screen.findByRole('link', { name: 'New chat' }));
+    const again = await screen.findByRole('form', { name: 'New chat' });
+    await within(again).findByRole('group', { name: 'Harness' });
+    expect(within(again).queryByText('Command ID')).toBeNull();
+    expect(within(again).queryByText('Session')).toBeNull();
+    expect(within(again).queryByRole('alert')).toBeNull();
+    expect(within(again).getByRole('button', { name: 'Open chat' })).toBeEnabled();
+  });
+
   it('shows the reason when the kernel refuses the open', async () => {
     commandAnswer = () => json(409, { refused: { code: 'account_expired' } });
     const form = await sheet();

@@ -10,7 +10,7 @@
 // again, so a retry makes neither a second copy nor a second session.
 
 import { create } from 'zustand';
-import { callGateway, type Refusal, type Result } from '../gateway';
+import { callGateway, type KernelStatus, type Refusal, type Result } from '../gateway';
 import { useSession } from '../store';
 import type { AccountView, Capability, ManifestView } from './picker';
 
@@ -84,7 +84,11 @@ export interface OpenState {
   manifests: Source<ManifestView[]>;
   accounts: Source<AccountView[]>;
   repositories: Source<string[]>;
-  /** The harness of each chat opened from this device, by session. A cache. */
+  /**
+   * The harness of each chat opened from this device, by `harnessKey`: the
+   * kernel's owner and the session, since session numbers start again in a
+   * new installation. A bounded cache.
+   */
   harnessOf: Record<string, string>;
   attempt: Attempt | null;
   /** Reads the manifests, accounts and repositories again. */
@@ -93,8 +97,13 @@ export interface OpenState {
   open(choice: OpenChoice): Promise<string | null>;
   /** Sends an uncertain attempt again, with the same copy request and command. */
   retry(): Promise<string | null>;
-  /** Forgets the last attempt's outcome. */
+  /** Forgets the last attempt, whatever became of it. */
   dismiss(): void;
+  /**
+   * A fresh sheet: forgets an attempt that opened or was refused. An
+   * uncertain one is kept, so that it is settled and not replaced.
+   */
+  fresh(): void;
 }
 
 export interface OpenDeps {
@@ -104,6 +113,13 @@ export interface OpenDeps {
 }
 
 const HARNESS_KEY = 'mitzo.harnessOf';
+/** The most chats whose harness this device keeps; the oldest go first. */
+export const HARNESS_CACHE_MAX = 500;
+
+/** A chat's key in the harness cache: its kernel's owner and its session. */
+export function harnessKey(owner: string, session: string): string {
+  return `${owner}/${session}`;
+}
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -190,8 +206,13 @@ export function createOpenStore(deps: OpenDeps = {}) {
     const update = (a: Partial<Attempt>) =>
       set((s) => (s.attempt ? { attempt: { ...s.attempt, ...a } } : {}));
 
-    function remember(session: string, harness: string) {
-      const harnessOf = { ...get().harnessOf, [session]: harness };
+    function remember(owner: string, session: string, harness: string) {
+      const key = harnessKey(owner, session);
+      const kept = Object.entries(get().harnessOf).filter(([k]) => k !== key);
+      const harnessOf = Object.fromEntries([
+        ...kept.slice(Math.max(0, kept.length - (HARNESS_CACHE_MAX - 1))),
+        [key, harness],
+      ]);
       set({ harnessOf });
       try {
         storage?.setItem(HARNESS_KEY, JSON.stringify(harnessOf));
@@ -276,7 +297,7 @@ export function createOpenStore(deps: OpenDeps = {}) {
       const admitted = isObject(receipt) ? receipt.admitted : undefined;
       const session = isObject(admitted) ? admitted.session : undefined;
       if ((answer === 'admitted' || answer === 'duplicate') && typeof session === 'string') {
-        remember(session, a.choice.harness);
+        remember(envelope.owner, session, a.choice.harness);
         update({ state: 'opened', session });
         return session;
       }
@@ -306,7 +327,10 @@ export function createOpenStore(deps: OpenDeps = {}) {
 
       async open(choice) {
         const prior = get().attempt;
-        if (prior?.state === 'sending') return null;
+        // An attempt in flight, or one whose answer was lost, is not
+        // replaced: the lost one may have opened a chat, and only sending it
+        // again (`retry`) settles that without opening a second.
+        if (prior?.state === 'sending' || prior?.state === 'uncertain') return null;
         // A working copy made for an attempt the kernel refused is used again
         // by the next attempt on the same repository: nothing else has it.
         const reuse =
@@ -332,6 +356,11 @@ export function createOpenStore(deps: OpenDeps = {}) {
       dismiss() {
         set({ attempt: null });
       },
+
+      fresh() {
+        const state = get().attempt?.state;
+        if (state === 'opened' || state === 'refused') set({ attempt: null });
+      },
     };
   });
 }
@@ -347,19 +376,27 @@ export const useOpen = createOpenStore();
  */
 export function capabilitiesOf(
   s: Pick<OpenState, 'manifests' | 'harnessOf'>,
+  owner: string | undefined,
   session: string,
 ): ManifestView['capabilities'] | undefined {
   if (s.manifests.state !== 'loaded') return undefined;
   const manifests = s.manifests.value;
-  const harness = s.harnessOf[session] ?? (manifests.length === 1 ? manifests[0].harness : undefined);
+  const cached = owner === undefined ? undefined : s.harnessOf[harnessKey(owner, session)];
+  const harness = cached ?? (manifests.length === 1 ? manifests[0].harness : undefined);
   return manifests.find((m) => m.harness === harness)?.capabilities;
 }
 
 /** Whether `session`'s harness lacks `capability`. Unknown is not lacking: the kernel decides. */
 export function lacks(
   s: Pick<OpenState, 'manifests' | 'harnessOf'>,
+  owner: string | undefined,
   session: string,
   capability: Capability,
 ): boolean {
-  return capabilitiesOf(s, session)?.[capability] === false;
+  return capabilitiesOf(s, owner, session)?.[capability] === false;
+}
+
+/** The connected kernel's owner, which scopes the harness cache. */
+export function ownerOf(kernel: KernelStatus | null): string | undefined {
+  return kernel?.state === 'connected' ? kernel.owner : undefined;
 }

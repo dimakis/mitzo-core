@@ -58,10 +58,14 @@ export function NewChat() {
   const load = useOpen((s) => s.load);
   const open = useOpen((s) => s.open);
   const retry = useOpen((s) => s.retry);
+  const dismiss = useOpen((s) => s.dismiss);
   const kernel = useSession((s) => s.kernel);
   const ids = useId();
 
   useEffect(() => {
+    // A fresh sheet: a past attempt that opened or was refused is not shown
+    // again. One whose answer was lost stays, to be settled.
+    useOpen.getState().fresh();
     void load();
   }, [load]);
 
@@ -91,8 +95,11 @@ export function NewChat() {
   const repoNames = repositories.state === 'loaded' ? repositories.value : [];
 
   const sending = attempt?.state === 'sending';
+  const unsettled = attempt?.state === 'uncertain';
   const connected = kernel?.state === 'connected';
-  const why = !connected
+  const why = unsettled
+    ? 'The last open may have happened. Try it again, or start over, before opening another.'
+    : !connected
     ? describeRefusal({ source: 'gateway', code: 'kernel_unreachable' }).text
     : !harness
       ? 'No harness is admitted.'
@@ -298,10 +305,14 @@ export function NewChat() {
           <div className="chat-status-message chat-status-message--action" role="alert">
             <span>
               <strong>The answer was lost: it may have happened.</strong>{' '}
-              {describeRefusal(attempt.refusal).text} Trying again opens no second chat.
+              {describeRefusal(attempt.refusal).text} Trying again opens no second chat. Starting
+              over forgets it: if it did open, that chat stays in the list.
             </span>
             <button type="button" onClick={() => void again()}>
               Try again
+            </button>
+            <button type="button" onClick={() => dismiss()}>
+              Start over
             </button>
           </div>
         )}

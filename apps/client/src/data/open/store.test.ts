@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSession } from '../store';
-import { capabilitiesOf, createOpenStore, lacks, NO_INSTRUCTIONS, type OpenChoice } from './store';
+import {
+  capabilitiesOf,
+  createOpenStore,
+  HARNESS_CACHE_MAX,
+  harnessKey,
+  lacks,
+  NO_INSTRUCTIONS,
+  type OpenChoice,
+} from './store';
 import { ACCOUNTS, CLAUDE, CODEX, json, opened } from './test-fixtures';
 
 interface Call {
@@ -100,7 +108,7 @@ describe('opening a chat', () => {
       },
     });
     expect(s.getState().attempt).toMatchObject({ state: 'opened', session: '7' });
-    expect(s.getState().harnessOf).toEqual({ '7': 'claude-code' });
+    expect(s.getState().harnessOf).toEqual({ [harnessKey('o1', '7')]: 'claude-code' });
   });
 
   it('gives two chats on one repository two working copies, each named in its open', async () => {
@@ -191,24 +199,52 @@ describe('what a chat’s harness can do', () => {
     const s = store();
     await s.getState().load();
     await s.getState().open({ ...CHOICE, harness: 'codex', account: 'openai', model: 'model-o' });
-    expect(capabilitiesOf(s.getState(), '5')).toEqual(CODEX.capabilities);
-    expect(lacks(s.getState(), '5', 'steering')).toBe(true);
+    expect(capabilitiesOf(s.getState(), 'o1', '5')).toEqual(CODEX.capabilities);
+    expect(lacks(s.getState(), 'o1', '5', 'steering')).toBe(true);
   });
 
   it('is unknown for a chat opened elsewhere when several harnesses are admitted', async () => {
     const s = store();
     await s.getState().load();
-    expect(capabilitiesOf(s.getState(), '99')).toBeUndefined();
+    expect(capabilitiesOf(s.getState(), 'o1', '99')).toBeUndefined();
     // Unknown is not lacking: the kernel decides, and its refusal is shown.
-    expect(lacks(s.getState(), '99', 'steering')).toBe(false);
+    expect(lacks(s.getState(), 'o1', '99', 'steering')).toBe(false);
   });
 
   it('is the one manifest’s when only one is admitted', async () => {
     answers['/api/manifests'] = () => json(200, { result: { cursor: 'start', manifests: [CODEX] } });
     const s = store();
     await s.getState().load();
-    expect(lacks(s.getState(), '99', 'steering')).toBe(true);
-    expect(lacks(s.getState(), '99', 'interrupt_stops_tools')).toBe(true);
+    expect(lacks(s.getState(), 'o1', '99', 'steering')).toBe(true);
+    expect(lacks(s.getState(), 'o1', '99', 'interrupt_stops_tools')).toBe(true);
+  });
+
+  it('is never another installation’s: the cache is keyed by the kernel’s owner', async () => {
+    answers['/api/command'] = () => opened('5');
+    const s = store();
+    await s.getState().load();
+    await s.getState().open({ ...CHOICE, harness: 'codex', account: 'openai', model: 'model-o' });
+    expect(s.getState().harnessOf).toEqual({ [harnessKey('o1', '5')]: 'codex' });
+    // A reinstalled kernel, with a new owner, numbers its sessions from 1 again.
+    expect(capabilitiesOf(s.getState(), 'o2', '5')).toBeUndefined();
+    expect(lacks(s.getState(), 'o2', '5', 'steering')).toBe(false);
+    expect(lacks(s.getState(), undefined, '5', 'steering')).toBe(false);
+  });
+
+  it('keeps at most a bounded number of chats, dropping the oldest', async () => {
+    const kept = new Map<string, string>();
+    const seeded = Object.fromEntries(
+      Array.from({ length: HARNESS_CACHE_MAX }, (_, i) => [harnessKey('o1', String(1000 + i)), 'claude-code']),
+    );
+    kept.set('mitzo.harnessOf', JSON.stringify(seeded));
+    const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) };
+    answers['/api/command'] = () => opened('5');
+    const s = createOpenStore({ fetchImpl: fetchImpl as typeof fetch, storage });
+    await s.getState().open(CHOICE);
+    const now = s.getState().harnessOf;
+    expect(Object.keys(now)).toHaveLength(HARNESS_CACHE_MAX);
+    expect(now[harnessKey('o1', '1000')]).toBeUndefined();
+    expect(now[harnessKey('o1', '5')]).toBe('claude-code');
   });
 
   it('keeps the harness of a chat opened here across a reload', async () => {
@@ -218,6 +254,38 @@ describe('what a chat’s harness can do', () => {
     const first = createOpenStore({ fetchImpl: fetchImpl as typeof fetch, storage });
     await first.getState().open(CHOICE);
     const second = createOpenStore({ fetchImpl: fetchImpl as typeof fetch, storage });
-    expect(second.getState().harnessOf).toEqual({ '5': 'claude-code' });
+    expect(second.getState().harnessOf).toEqual({ [harnessKey('o1', '5')]: 'claude-code' });
+  });
+});
+
+describe('an attempt’s lifetime', () => {
+  it('is not replaced while its answer is lost: a new open sends nothing', async () => {
+    answers['/api/command'] = () => json(503, { gateway: { code: 'outcome_unknown' } });
+    const s = store();
+    await s.getState().open({ ...CHOICE, repository: 'project' });
+    const before = s.getState().attempt;
+    expect(before?.state).toBe('uncertain');
+    const sent = calls.length;
+    expect(await s.getState().open({ ...CHOICE, repository: 'project' })).toBeNull();
+    expect(calls).toHaveLength(sent);
+    expect(s.getState().attempt).toEqual(before);
+  });
+
+  it('a fresh sheet forgets one that opened or was refused, and keeps one that is uncertain', async () => {
+    const s = store();
+    await s.getState().open(CHOICE);
+    expect(s.getState().attempt?.state).toBe('opened');
+    s.getState().fresh();
+    expect(s.getState().attempt).toBeNull();
+
+    answers['/api/command'] = () => json(409, { refused: { code: 'budget' } });
+    await s.getState().open(CHOICE);
+    s.getState().fresh();
+    expect(s.getState().attempt).toBeNull();
+
+    answers['/api/command'] = () => json(503, { gateway: { code: 'outcome_unknown' } });
+    await s.getState().open(CHOICE);
+    s.getState().fresh();
+    expect(s.getState().attempt?.state).toBe('uncertain');
   });
 });

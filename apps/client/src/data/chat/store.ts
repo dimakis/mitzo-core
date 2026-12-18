@@ -10,7 +10,7 @@
 import { create } from 'zustand';
 import { openEventStream, type EventSourceFactory, type KernelEvent } from '../events';
 import { createGateway, type Gateway, type Refusal } from '../gateway';
-import { lacks, useOpen } from '../open/store';
+import { lacks, ownerOf, useOpen } from '../open/store';
 import { useSession } from '../store';
 import { applyEvents, EMPTY_CHATS, wouldSteer, type Chats } from './model';
 
@@ -266,7 +266,7 @@ export function createChatStore(deps: ChatDeps = {}) {
       const v = s.view;
       // A harness that cannot steer takes the message as the next turn
       // (docs/app.md section 4.9).
-      if (wouldSteer(v) && v.turn && !lacks(useOpen.getState(), session, 'steering')) {
+      if (wouldSteer(v) && v.turn && !lacks(useOpen.getState(), ownerOf(useSession.getState().kernel), session, 'steering')) {
         return run(key, {
           method: 'turn.steer',
           session,

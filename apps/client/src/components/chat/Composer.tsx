@@ -8,7 +8,8 @@ import { chatStateText, streamText } from '../../data/chat/describe';
 import { wouldSteer } from '../../data/chat/model';
 import { actionKey, useChat } from '../../data/chat/store';
 import { MISSING_CAPABILITY } from '../../data/open/picker';
-import { lacks, useOpen } from '../../data/open/store';
+import { lacks, ownerOf, useOpen } from '../../data/open/store';
+import { useSession } from '../../data/store';
 import { Icon } from './Icon';
 import { ActionOutcome } from './ActionOutcome';
 
@@ -26,8 +27,9 @@ export const Composer = memo(function Composer({ session }: { session: string })
   const turnState = useChat((s) => s.sessions[session]?.view.turn?.state);
   // What this chat's harness cannot do (its manifest's capabilities):
   // the control is not offered, and says why (docs/app.md section 4.9).
-  const noSteering = useOpen((s) => lacks(s, session, 'steering'));
-  const stopLeavesUnknown = useOpen((s) => lacks(s, session, 'interrupt_stops_tools'));
+  const owner = useSession((s) => ownerOf(s.kernel));
+  const noSteering = useOpen((s) => lacks(s, owner, session, 'steering'));
+  const stopLeavesUnknown = useOpen((s) => lacks(s, owner, session, 'interrupt_stops_tools'));
   const steers = useChat((s) => {
     const v = s.sessions[session]?.view;
     return v ? wouldSteer(v) : false;
