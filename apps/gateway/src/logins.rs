@@ -425,6 +425,14 @@ impl PgLogins {
     }
 }
 
+/// The lock every PostgreSQL test of the gateway holds: each recreates the
+/// `gateway` schema.
+#[cfg(test)]
+pub(crate) const fn pg_serial() -> &'static tokio::sync::Mutex<()> {
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    &SERIAL
+}
+
 #[cfg(test)]
 pub(crate) mod pg_tests {
     //! The PostgreSQL store against a real server, run with
@@ -438,7 +446,7 @@ pub(crate) mod pg_tests {
     use super::{Check, EXPIRED_KEPT_DAYS, Logins, PgLogins};
 
     /// One test at a time: each recreates the `gateway` schema.
-    pub(crate) static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(crate) static SERIAL: &tokio::sync::Mutex<()> = super::pg_serial();
 
     pub(crate) async fn store() -> PgLogins {
         let url = std::env::var("MITZO_GATEWAY_TEST_DATABASE")

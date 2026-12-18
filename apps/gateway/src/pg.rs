@@ -17,6 +17,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0002_push_devices",
         include_str!("../migrations/0002_push_devices.sql"),
     ),
+    ("0002_owner_messages", crate::outbox::MIGRATION),
     (
         "0003_needs_you_index",
         include_str!("../migrations/0003_needs_you_index.sql"),
