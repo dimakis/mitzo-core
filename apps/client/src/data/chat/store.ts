@@ -10,6 +10,7 @@
 import { create } from 'zustand';
 import { openEventStream, type EventSourceFactory, type KernelEvent } from '../events';
 import { createGateway, type Gateway, type Refusal } from '../gateway';
+import { lacks, ownerOf, useOpen } from '../open/store';
 import { useSession } from '../store';
 import { applyEvents, EMPTY_CHATS, wouldSteer, type Chats } from './model';
 
@@ -33,7 +34,8 @@ export interface CommandEnvelope {
   id: string;
   owner: string;
   generation: number;
-  command: { method: string; session: string } & Record<string, unknown>;
+  /** The command's body. `session` is absent only for installation commands (`budget.set_cap`). */
+  command: { method: string; session?: string } & Record<string, unknown>;
 }
 
 /** What became of the owner's last action of one kind, until the next. */
@@ -52,6 +54,8 @@ export const actionKey = {
   cancel: (session: string) => `cancel:${session}`,
   op: (session: string, op: string) => `op:${session}:${op}`,
   steer: (session: string, steer: string) => `steer:${session}:${steer}`,
+  /** A Needs-you item's action, one key per item (an approval uses `op` instead). */
+  needs: (item: string) => `needs:${item}`,
 };
 
 export interface ChatState extends Chats {
@@ -77,6 +81,11 @@ export interface ChatState extends Chats {
   cancel(session: string): Promise<boolean>;
   approve(session: string, op: string): Promise<boolean>;
   reject(session: string, op: string): Promise<boolean>;
+  /**
+   * Sends a command body as a Needs-you item gives it, under `key`, with a
+   * new envelope; the same outcome, refusal and retry rules as every action.
+   */
+  command(key: string, command: CommandEnvelope['command']): Promise<boolean>;
   /** Forgets an action's outcome once it has been seen. */
   dismiss(key: string): void;
 }
@@ -263,7 +272,9 @@ export function createChatStore(deps: ChatDeps = {}) {
         return false;
       }
       const v = s.view;
-      if (wouldSteer(v) && v.turn) {
+      // A harness that cannot steer takes the message as the next turn
+      // (docs/app.md section 4.9).
+      if (wouldSteer(v) && v.turn && !lacks(useOpen.getState(), ownerOf(useSession.getState().kernel), session, 'steering')) {
         return run(key, {
           method: 'turn.steer',
           session,
@@ -381,6 +392,10 @@ export function createChatStore(deps: ChatDeps = {}) {
 
       async reject(session, op) {
         return answer(session, op, 'op.reject');
+      },
+
+      async command(key, command) {
+        return run(key, command);
       },
 
       dismiss(key) {

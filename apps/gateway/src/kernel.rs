@@ -5,6 +5,7 @@
 //!   returns the kernel's answer. It never retries: a command whose answer
 //!   was lost is resent by the device, with the same command ID.
 //! - [`Kernel::read`] reads the log from a device's cursor.
+//! - [`Kernel::state`] makes one current-state read for a device.
 //! - The subscription's events go to every signed-in device's stream through
 //!   [`Kernel::live`]. When it is made again (after a reconnect, or the
 //!   kernel ended it), [`Live::Resubscribed`] tells each stream to read from
@@ -32,6 +33,7 @@ use mitzo_client_transport::wire::{
 };
 use mitzo_client_transport::{Client, ClientError, SubscriptionMessage};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use tokio::sync::{broadcast, watch};
 
 use crate::{Diagnostic, DiagnosticSink};
@@ -112,6 +114,13 @@ pub enum GatewayCode {
     /// The connection closed before the kernel answered: the command may or
     /// may not have been admitted. Send it again with the same command ID.
     OutcomeUnknown,
+    /// The ID names an earlier message or stop with other contents.
+    IdReused,
+    /// No message has this ID.
+    UnknownMessage,
+    /// The message has been handed to the kernel, or is finished: it can no
+    /// longer be taken back or sent again.
+    NotWaiting,
     /// The repository named for a working copy is not one the owner
     /// configured.
     UnknownRepository,
@@ -134,6 +143,9 @@ impl GatewayCode {
         Self::KernelWrongRole,
         Self::KernelProtocol,
         Self::OutcomeUnknown,
+        Self::IdReused,
+        Self::UnknownMessage,
+        Self::NotWaiting,
         Self::UnknownRepository,
         Self::WorkingCopyFailed,
     ];
@@ -468,26 +480,51 @@ impl Kernel {
     pub fn read(&self, params: &ReadParams) -> Result<ReadResult, ReadError> {
         let conn = self.conn().map_err(ReadError::Gateway)?;
         let (answer, overran) = self.guarded(&conn.socket, || conn.client.read(params));
-        answer.map_err(|e| match e {
+        answer.map_err(|e| self.read_error("kernel_read", &conn, overran, e))
+    }
+
+    /// A current-state read for a device (`sessions.list`, `session.state`
+    /// and the owner's installation reads), decoded as `T`, the method's
+    /// result type. Its refusal is a read refusal. Blocking.
+    pub fn state<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &impl Serialize,
+    ) -> Result<T, ReadError> {
+        let conn = self.conn().map_err(ReadError::Gateway)?;
+        let (answer, overran) = self.guarded(&conn.socket, || conn.client.state(method, params));
+        answer.map_err(|e| self.read_error("kernel_state", &conn, overran, e))
+    }
+
+    /// A failed read's error, with the connection dropped when the failure
+    /// says it is no longer usable.
+    fn read_error(
+        &self,
+        stage: &'static str,
+        conn: &Arc<Conn>,
+        overran: bool,
+        e: ClientError,
+    ) -> ReadError {
+        match e {
             ClientError::Read(r) => ReadError::Refused(r),
             ClientError::Caller(_) => {
-                self.lost(&conn, GatewayCode::KernelCredentialRefused);
+                self.lost(conn, GatewayCode::KernelCredentialRefused);
                 ReadError::Gateway(GatewayCode::KernelCredentialRefused)
             }
             ClientError::Protocol(why) => {
-                self.report("kernel_read", "kernel_protocol", why);
+                self.report(stage, "kernel_protocol", why);
                 ReadError::Gateway(GatewayCode::KernelProtocol)
             }
             other => {
-                self.report("kernel_read", "kernel_unreachable", other.to_string());
+                self.report(stage, "kernel_unreachable", other.to_string());
                 if overran {
-                    self.lost(&conn, GatewayCode::KernelUnreachable);
+                    self.lost(conn, GatewayCode::KernelUnreachable);
                 } else {
-                    self.drop_conn(&conn);
+                    self.drop_conn(conn);
                 }
                 ReadError::Gateway(GatewayCode::KernelUnreachable)
             }
-        })
+        }
     }
 
     fn sleep_unless_stopped(&self) {
@@ -607,6 +644,9 @@ pub fn code_str(code: GatewayCode) -> &'static str {
         GatewayCode::KernelWrongRole => "kernel_wrong_role",
         GatewayCode::KernelProtocol => "kernel_protocol",
         GatewayCode::OutcomeUnknown => "outcome_unknown",
+        GatewayCode::IdReused => "id_reused",
+        GatewayCode::UnknownMessage => "unknown_message",
+        GatewayCode::NotWaiting => "not_waiting",
         GatewayCode::UnknownRepository => "unknown_repository",
         GatewayCode::WorkingCopyFailed => "working_copy_failed",
     }
