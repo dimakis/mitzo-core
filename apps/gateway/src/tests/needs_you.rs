@@ -232,6 +232,7 @@ async fn an_index_stored_ahead_of_the_log_is_rebuilt() {
         .save(&Stored {
             cursor: Cursor::At(Position::new(at.seq + 100, 0)),
             fold: needs_you::Fold::default(),
+            chats: crate::chats::Chats::default(),
         })
         .await
         .unwrap();

@@ -111,6 +111,10 @@ export const GATEWAY_REFUSALS: Table = {
     'The gateway could not make a working copy. Nothing was opened.',
     'Try again; the gateway’s log on the Mac says why.',
   ),
+  index_behind: t(
+    'The gateway has not caught up with the chats yet.',
+    'Try again in a moment.',
+  ),
   work_items_unavailable: t(
     'The gateway cannot reach the work-item service.',
     'Check the service on the Mac, then try again.',
