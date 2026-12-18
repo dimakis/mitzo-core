@@ -197,6 +197,13 @@ async fn serve(cfg: Config) -> Result<(), String> {
     if let Some(dir) = &cfg.client_dir {
         app.client = Some(ClientFiles::load(dir)?);
     }
+    if let Some(copies) = &cfg.working_copies {
+        // Before any request: what a stopped gateway's clone left behind.
+        let removed = copies.sweep_stale_staging()?;
+        if removed > 0 {
+            eprintln!("mitzo-gateway: removed {removed} unfinished working-copy clone(s)");
+        }
+    }
     app.working_copies = cfg.working_copies;
     let app = Arc::new(app);
     let service = router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();

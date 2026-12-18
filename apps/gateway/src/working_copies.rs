@@ -64,11 +64,14 @@ pub fn valid_name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
-/// Whether `s` is a request's identifier: letters, digits and `-`.
+/// Whether `s` is a request's identifier: lower-case letters, digits and
+/// `-`, as a UUID is written. One case only, so that two identifiers never
+/// name one directory on a file system that ignores case.
 pub fn valid_request(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= REQUEST_MAX
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// The checked configuration.
@@ -155,19 +158,6 @@ impl WorkingCopies {
             }
             repositories.insert(name, source);
         }
-        // A gateway that stopped during a clone left its staging directory:
-        // a partial clone that no session was given. Removing it runs no Git.
-        let entries = std::fs::read_dir(&root)
-            .map_err(|e| format!("working_copies.root {}: {e}", root.display()))?;
-        for entry in entries {
-            let entry =
-                entry.map_err(|e| format!("working_copies.root {}: {e}", root.display()))?;
-            if entry.file_name().to_string_lossy().starts_with(STAGING) {
-                std::fs::remove_dir_all(entry.path()).map_err(|e| {
-                    format!("remove the stale staging {}: {e}", entry.path().display())
-                })?;
-            }
-        }
         let timeout = Duration::from_secs(f.clone_timeout_s.unwrap_or(300).max(1));
         Ok(Self {
             root,
@@ -182,9 +172,36 @@ impl WorkingCopies {
         self.repositories.keys().map(String::as_str)
     }
 
-    /// Where request `request`'s copy of `repository` is, made or not.
+    /// Removes the staging directories a gateway that stopped during a clone
+    /// left behind: partial clones that no session was given. Removing them
+    /// runs no Git. Only the serving gateway calls this, at start, before it
+    /// takes requests; loading the configuration (as `push-test` does beside
+    /// a live gateway) removes nothing. Returns how many it removed.
+    pub fn sweep_stale_staging(&self) -> Result<usize, String> {
+        let root = &self.root;
+        let entries = std::fs::read_dir(root)
+            .map_err(|e| format!("working_copies.root {}: {e}", root.display()))?;
+        let mut removed = 0;
+        for entry in entries {
+            let entry =
+                entry.map_err(|e| format!("working_copies.root {}: {e}", root.display()))?;
+            if entry.file_name().to_string_lossy().starts_with(STAGING) {
+                std::fs::remove_dir_all(entry.path()).map_err(|e| {
+                    format!("remove the stale staging {}: {e}", entry.path().display())
+                })?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Where request `request`'s copy of `repository` is, made or not: one
+    /// directory per repository, one per request inside it. Neither name
+    /// contains `/` and both are in one case, so two different pairs never
+    /// name one place; and no repository's name starts with `.`, so none is
+    /// a staging directory.
     fn place(&self, repository: &str, request: &str) -> PathBuf {
-        self.root.join(format!("{repository}--{request}"))
+        self.root.join(repository).join(request)
     }
 
     /// The working copy for one open: request `request` of `repository`.
@@ -213,10 +230,12 @@ impl WorkingCopies {
         let staging = self.root.join(format!("{STAGING}{}", random_hex()?));
         let made = self.clone_into(source, &staging).await;
         let made = made.and_then(|()| {
-            std::fs::rename(staging.join("copy"), &dest).map_err(|e| CopyError::Failed {
+            let place = |e: std::io::Error| CopyError::Failed {
                 stage: "working_copy_place",
                 detail: e.to_string(),
-            })
+            };
+            std::fs::create_dir_all(self.root.join(repository)).map_err(place)?;
+            std::fs::rename(staging.join("copy"), &dest).map_err(place)
         });
         // The staging directory holds, at most, a failed clone that no
         // session has seen. A failure to remove it is reported with the
@@ -326,28 +345,51 @@ mod tests {
             assert!(!valid_name(bad), "{bad}");
         }
         assert!(valid_request("0f3a-11"));
-        for bad in ["", "a/b", "a.b", "../x", &"a".repeat(65)] {
+        for bad in ["", "a/b", "a.b", "../x", "Ab", "0F3A", &"a".repeat(65)] {
             assert!(!valid_request(bad), "{bad}");
         }
     }
 
     #[test]
-    fn a_stale_staging_directory_is_removed_at_load_and_copies_are_not() {
+    fn loading_removes_nothing_and_the_sweep_removes_only_staging() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("copies");
         let src = d.path().join("src");
         std::fs::create_dir_all(root.join(".staging-0011/copy/.git")).unwrap();
-        std::fs::create_dir_all(root.join("project--r1/.git")).unwrap();
+        std::fs::create_dir_all(root.join("project/r1/.git")).unwrap();
         std::fs::create_dir(&src).unwrap();
-        WorkingCopies::load(FileWorkingCopies {
+        let copies = WorkingCopies::load(FileWorkingCopies {
             root: root.clone(),
             repositories: [("project".to_owned(), src)].into(),
             git: None,
             clone_timeout_s: None,
         })
         .unwrap();
+        // Loading the configuration (push-test beside a live gateway) must
+        // not touch a clone that gateway may have in progress.
+        assert!(root.join(".staging-0011").is_dir());
+        assert_eq!(copies.sweep_stale_staging(), Ok(1));
         assert!(!root.join(".staging-0011").exists());
-        assert!(root.join("project--r1/.git").is_dir());
+        assert!(root.join("project/r1/.git").is_dir());
+    }
+
+    #[test]
+    fn different_pairs_never_name_one_place() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("copies");
+        std::fs::create_dir(&root).unwrap();
+        let src = d.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        let copies = WorkingCopies::load(FileWorkingCopies {
+            root,
+            repositories: [("a".to_owned(), src.clone()), ("a--b".to_owned(), src)].into(),
+            git: None,
+            clone_timeout_s: None,
+        })
+        .unwrap();
+        assert_ne!(copies.place("a", "b--c"), copies.place("a--b", "c"));
+        // One case only: "R1" is not a request, so it cannot alias "r1".
+        assert!(!valid_request("R1"));
     }
 
     #[test]

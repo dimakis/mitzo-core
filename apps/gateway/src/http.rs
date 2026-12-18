@@ -542,39 +542,64 @@ async fn working_copy(
     if !crate::working_copies::valid_request(&req.request) {
         return refusal(GatewayCode::BadRequest);
     }
-    let Some(copies) = &app.working_copies else {
+    if app.working_copies.is_none() {
         return refusal(GatewayCode::UnknownRepository);
+    }
+    // The copy is made in a task of its own, which finishes and cleans up
+    // after itself, and reports its failures, even when the device goes
+    // away mid-clone (the lost answer this route is built for). The device's
+    // retry with the same request then finds the finished copy.
+    let task = tokio::spawn(make_copy(app.clone(), req));
+    let made = match task.await {
+        Ok(made) => made,
+        Err(e) => {
+            app.report("working_copy", "working_copy_failed", e.to_string());
+            return refusal(GatewayCode::WorkingCopyFailed);
+        }
+    };
+    match made {
+        Ok((repository, path)) => json_response(
+            StatusCode::OK,
+            json!({ "repository": repository, "path": path }),
+        ),
+        Err(CopyError::UnknownRepository) => refusal(GatewayCode::UnknownRepository),
+        Err(CopyError::BadRequest) => refusal(GatewayCode::BadRequest),
+        Err(CopyError::Failed { .. }) => refusal(GatewayCode::WorkingCopyFailed),
+    }
+}
+
+/// Makes one working copy, one at a time, and reports what went wrong. Its
+/// answer is the repository and the copy's path as text.
+async fn make_copy(app: Arc<App>, req: CopyRequest) -> Result<(String, String), CopyError> {
+    let Some(copies) = &app.working_copies else {
+        return Err(CopyError::UnknownRepository);
     };
     let made = {
         let _one = app.copying.lock().await;
         copies.make(&req.repository, &req.request).await
     };
     match made {
-        Ok(copy) => match copy.path.to_str() {
-            Some(path) => {
-                if let Some(leftover) = copy.leftover {
-                    app.report("working_copy_cleanup", "staging_left", leftover);
+        Ok(copy) => {
+            if let Some(leftover) = copy.leftover {
+                app.report("working_copy_cleanup", "staging_left", leftover);
+            }
+            match copy.path.to_str() {
+                Some(path) => Ok((copy.repository, path.to_owned())),
+                None => {
+                    let detail = "the copy's path is not UTF-8".to_owned();
+                    app.report("working_copy_place", "working_copy_failed", detail.clone());
+                    Err(CopyError::Failed {
+                        stage: "working_copy_place",
+                        detail,
+                    })
                 }
-                json_response(
-                    StatusCode::OK,
-                    json!({ "repository": copy.repository, "path": path }),
-                )
             }
-            None => {
-                app.report(
-                    "working_copy_place",
-                    "working_copy_failed",
-                    "the copy's path is not UTF-8".into(),
-                );
-                refusal(GatewayCode::WorkingCopyFailed)
-            }
-        },
-        Err(CopyError::UnknownRepository) => refusal(GatewayCode::UnknownRepository),
-        Err(CopyError::BadRequest) => refusal(GatewayCode::BadRequest),
-        Err(CopyError::Failed { stage, detail }) => {
-            app.report(stage, "working_copy_failed", detail);
-            refusal(GatewayCode::WorkingCopyFailed)
         }
+        Err(CopyError::Failed { stage, detail }) => {
+            app.report(stage, "working_copy_failed", detail.clone());
+            Err(CopyError::Failed { stage, detail })
+        }
+        Err(e) => Err(e),
     }
 }
 

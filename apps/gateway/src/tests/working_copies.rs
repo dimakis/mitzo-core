@@ -178,6 +178,12 @@ async fn two_chats_on_one_repository_get_separate_working_copies() {
         (s, gateway_code(&b)),
         (StatusCode::NOT_FOUND, "unknown_repository")
     );
+    // One case only: "R-1" would name "r-1"'s directory on a Mac.
+    let (s, b) = copy(&rig, Some(&cookie), "project", "R-1").await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::BAD_REQUEST, "bad_request")
+    );
     let (s, b) = copy(&rig, Some(&cookie), "project", "../r").await;
     assert_eq!(
         (s, gateway_code(&b)),
