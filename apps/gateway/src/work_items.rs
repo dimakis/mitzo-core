@@ -24,10 +24,11 @@
 //! header for internal callers). No cookie or other header of the device's is
 //! forwarded.
 //!
-//! Refusals: `work_items_unavailable` when no service is configured, when it
-//! cannot be reached (nothing was sent), or when its answer is not JSON; a
-//! write whose connection fails after it was sent is `outcome_unknown`, and is
-//! sent again by the device with the same request ID.
+//! Refusals: `work_items_unavailable` when no service is configured or it
+//! cannot be reached (nothing was sent), and when a read's answer is lost or
+//! is not JSON. A write that was sent and whose answer is lost or is not JSON
+//! is `outcome_unknown`: it may have been applied, and the device sends it
+//! again with the same request ID, which the service applies once.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -197,7 +198,12 @@ pub async fn forward(
                     "unreadable_answer",
                     format!("{op}: HTTP {status}, not JSON"),
                 );
-                return refusal(GatewayCode::WorkItemsUnavailable);
+                // The service had the request: a write may have been applied.
+                return refusal(if WRITES.contains(&op.as_str()) {
+                    GatewayCode::OutcomeUnknown
+                } else {
+                    GatewayCode::WorkItemsUnavailable
+                });
             }
             pass_through(status, answer)
         }

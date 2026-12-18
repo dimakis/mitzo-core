@@ -110,23 +110,28 @@ export function createWorkStub(seed: { items?: StubItem[]; artifacts?: StubArtif
       updates: [],
     });
   }
-  const artifacts = new Map<string, { meta: ArtifactMeta; bytes: Uint8Array }>();
-  for (const a of seed.artifacts ?? []) {
+  // Every revision of each artifact, oldest first: as today, saving changed
+  // content makes a new revision and the old ones stay readable.
+  const artifacts = new Map<string, Array<{ meta: ArtifactMeta; bytes: Uint8Array }>>();
+  function saveArtifact(a: StubArtifact) {
     const bytes = typeof a.content === 'string' ? new TextEncoder().encode(a.content) : a.content;
-    artifacts.set(a.id, {
+    const revisions = artifacts.get(a.id) ?? [];
+    revisions.push({
       bytes,
       meta: {
         id: a.id,
         itemId: a.itemId,
         filename: a.filename,
         title: a.title,
-        revision: 1,
+        revision: revisions.length + 1,
         sha256: digest(toBase64(bytes)),
         size: bytes.length,
         createdAt: now(),
       },
     });
+    artifacts.set(a.id, revisions);
   }
+  for (const a of seed.artifacts ?? []) saveArtifact(a);
   const receipts = new Map<string, { inputHash: string; receipt: WriteReceipt }>();
 
   const children = (id: string) =>
@@ -293,17 +298,21 @@ export function createWorkStub(seed: { items?: StubItem[]; artifacts?: StubArtif
     'artifacts/find'(b) {
       if (b.itemId !== undefined && !isId(b.itemId)) return INVALID;
       const limit = (b.limit as number | undefined) ?? 20;
+      // The latest revision of each, as today's find lists them.
       const list = [...artifacts.values()]
-        .map((a) => a.meta)
+        .map((revisions) => revisions[revisions.length - 1].meta)
         .filter((m) => b.itemId === undefined || m.itemId === b.itemId)
         .slice(0, limit);
       return { status: 200, body: { ok: true, artifacts: list } };
     },
     'artifacts/read'(b) {
       if (!isId(b.id)) return refuse(400, 'Invalid artifact input');
-      const found = artifacts.get(b.id);
-      if (!found || (b.revision !== undefined && b.revision !== found.meta.revision))
-        return refuse(404, 'Artifact not found');
+      const revisions = artifacts.get(b.id) ?? [];
+      const found =
+        b.revision === undefined
+          ? revisions[revisions.length - 1]
+          : revisions.find((r) => r.meta.revision === b.revision);
+      if (!found) return refuse(404, 'Artifact not found');
       const size = found.bytes.length;
       const offset = (b.offset as number | undefined) ?? 0;
       const limit = (b.limit as number | undefined) ?? size;
@@ -370,6 +379,12 @@ export function createWorkStub(seed: { items?: StubItem[]; artifacts?: StubArtif
           },
           'today',
         );
+      },
+      /** Saves a document: a new artifact, or a new revision of one. */
+      saveArtifact,
+      /** Removes a document with all its revisions (its item trashed, say). */
+      removeArtifact(id: string) {
+        artifacts.delete(id);
       },
     },
   };

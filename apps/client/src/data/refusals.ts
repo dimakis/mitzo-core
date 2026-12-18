@@ -112,6 +112,10 @@ export const GATEWAY_REFUSALS: Table = {
 export const WORK_REFUSALS: Table = {
   invalid: t('The work-item service did not take that input.', 'Check what you entered.'),
   not_found: t('That work item does not exist.', 'Go back to the tree.'),
+  artifact_not_found: t(
+    'This revision of the document is no longer there; the item is unchanged.',
+    'Open the document again from the list.',
+  ),
   changed: t(
     'The item changed since you opened it. Nothing was written.',
     'Look at what changed, then apply your change again.',

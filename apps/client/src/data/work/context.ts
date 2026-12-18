@@ -2,7 +2,7 @@
 // provides over a stub service.
 
 import { createContext, useContext, useEffect } from 'react';
-import { useWork, type WorkState, type WorkStore } from './store';
+import { useWork, type Screen, type WorkState, type WorkStore } from './store';
 
 const WorkContext = createContext<WorkStore>(useWork);
 
@@ -15,20 +15,23 @@ export function useWorkState<T>(select: (s: WorkState) => T): T {
 }
 
 /**
- * Reads what is on screen again when the page comes back into view: the
- * owner returning to the app, or to this tab, sees what other writers changed
- * meanwhile. Event-driven, never on a timer.
+ * Reads what this screen shows again when the page comes back into view:
+ * the owner returning to the app, or to this tab, sees what other writers
+ * changed meanwhile. Only this screen's data is read. Event-driven, never on
+ * a timer.
  */
-export function useRevalidateOnReturn() {
+export function useRevalidateOnReturn(screen: Screen) {
   const store = useContext(WorkContext);
+  const itemId = screen.kind === 'item' ? screen.itemId : null;
   useEffect(() => {
+    const shown: Screen = itemId === null ? { kind: 'tree' } : { kind: 'item', itemId };
     let inFlight = false;
     const again = () => {
       if (document.visibilityState !== 'visible' || inFlight) return;
       inFlight = true;
       void store
         .getState()
-        .revalidate()
+        .revalidate(shown)
         .finally(() => {
           inFlight = false;
         });
@@ -39,5 +42,5 @@ export function useRevalidateOnReturn() {
       window.removeEventListener('focus', again);
       document.removeEventListener('visibilitychange', again);
     };
-  }, [store]);
+  }, [store, itemId]);
 }

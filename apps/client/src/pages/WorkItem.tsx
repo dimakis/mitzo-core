@@ -71,7 +71,7 @@ function EditBrief({ item, onDone }: { item: Item; onDone(): void }) {
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!canSave) return;
-    if (await edit(item.id, fields, draft.note.trim())) onDone();
+    if (await edit(item.id, fields, draft.note.trim(), base.revision)) onDone();
   }
   return (
     <form className="work-form" aria-label="Edit the brief" onSubmit={(e) => void submit(e)}>
@@ -109,6 +109,9 @@ function EditBrief({ item, onDone }: { item: Item; onDone(): void }) {
 
 function AddUpdate({ item, onDone }: { item: Item; onDone(): void }) {
   const update = useWorkState((s) => s.update);
+  // Like the brief's draft, an update is written against the item as it was
+  // when the form opened.
+  const [base] = useState(item);
   const sending = useWorkState((s) => s.pages[item.id]?.write?.state === 'sending');
   const [note, setNote] = useState('');
   const [state, setState] = useState<'' | SettableState>('');
@@ -116,7 +119,7 @@ function AddUpdate({ item, onDone }: { item: Item; onDone(): void }) {
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!canSave) return;
-    if (await update(item.id, note.trim(), state || undefined)) onDone();
+    if (await update(item.id, note.trim(), state || undefined, base.revision)) onDone();
   }
   return (
     <form className="work-form" aria-label="Add an update" onSubmit={(e) => void submit(e)}>
@@ -127,8 +130,8 @@ function AddUpdate({ item, onDone }: { item: Item; onDone(): void }) {
       <label>
         State
         <select value={state} onChange={(e) => setState(e.target.value as '' | SettableState)}>
-          <option value="">Keep {item.status}</option>
-          {SETTABLE_STATES.filter((s) => s !== item.status).map((s) => (
+          <option value="">Keep {base.status}</option>
+          {SETTABLE_STATES.filter((s) => s !== base.status).map((s) => (
             <option key={s} value={s}>
               {s}
             </option>
@@ -247,9 +250,11 @@ function ArtifactReader({ id }: { id: string }) {
       )}
       {reader.state === 'failed' && reader.refusal && (
         <RefusalLine refusal={reader.refusal}>
-          <button type="button" onClick={() => void readMore(id)}>
-            Try again
-          </button>
+          {reader.refusal.code !== 'artifact_not_found' && (
+            <button type="button" onClick={() => void readMore(id)}>
+              Try again
+            </button>
+          )}
         </RefusalLine>
       )}
       {reader.state === 'ready' && reader.nextOffset !== null && !reader.binary && (
@@ -292,13 +297,22 @@ function Artifacts({ itemId }: { itemId: string }) {
           </li>
         ))}
       </ul>
+      {/* A document being read that is no longer listed keeps its reader, with what happened. */}
+      {Object.values(readers)
+        .filter((r) => r.meta.itemId === itemId && !artifacts.list.some((m) => m.id === r.meta.id))
+        .map((r) => (
+          <div key={r.meta.id}>
+            <p className="work-quiet">{r.meta.title}</p>
+            <ArtifactReader id={r.meta.id} />
+          </div>
+        ))}
     </section>
   );
 }
 
 export function WorkItem() {
-  useRevalidateOnReturn();
   const { itemId = '' } = useParams();
+  useRevalidateOnReturn({ kind: 'item', itemId });
   const page = useWorkState((s) => s.pages[itemId]);
   const open = useWorkState((s) => s.open);
   const dismissChanged = useWorkState((s) => s.dismissChanged);
