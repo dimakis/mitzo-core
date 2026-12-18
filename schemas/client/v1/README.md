@@ -13,6 +13,7 @@ background services (timers, pull-request triggers, pipelines).
 | `event.schema.json` | One event as a client receives it: the envelope and, for each of the closed list of types, its `data` |
 | `event-methods.schema.json` | `event.read`, `event.subscribe` and `event.unsubscribe`: params, results, the notifications `event.batch`, `event.end` and `kernel.failing`, and the refusal carried as a JSON-RPC error's data |
 | `caller.schema.json` | `caller.authenticate`, the first request on a connection: params, result, and the caller refusal |
+| `state-methods.schema.json` | The current-state reads `session.state`, `sessions.list`, `installation.state`, `accounts.list` and `manifests.list`: params, results and the views they carry |
 | `command.schema.json` | `command`: the envelope and the closed list of seventeen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
 | `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`) and of read refusals (`read-refusals.json`), each refused one with its reason |
 
@@ -195,6 +196,38 @@ longer hold.
   - `limit`: too many subscriptions;
   - `read_failed`: the kernel could not read its log. The detail stays in the kernel's diagnostics.
 
+## Current state
+
+Current state is not part of the event interface (kernel note revision 21,
+section 3.12). Five methods read it:
+
+| Method | Params | Result | Who |
+|---|---|---|---|
+| `session.state` | `{session}` | `{cursor, session}` | the owner, or a service for a session its provider side opened |
+| `sessions.list` | `{live_only?}` | `{cursor, sessions}` | the same: every session the caller reads |
+| `installation.state` | `{}` | `{cursor, installation}` | the owner |
+| `accounts.list` | `{}` | `{cursor, accounts}` | the owner |
+| `manifests.list` | `{}` | `{cursor, manifests}` | the owner |
+
+Each answer is the kernel's state at one step of the log. Its `cursor` is
+the newest event the log holds at or before that step, or `start`. To keep
+a view current without a gap, read it, then subscribe after its `cursor`:
+every later change arrives as an event, and none already in the answer is
+repeated. A read writes nothing and has no receipt.
+
+A session's view carries what the next command needs: `session_revision`
+for `expect`, `policy_revision` for the optional `expect_policy` on
+`turn.submit` and `turn.steer`, and `instance` and the current turn for a
+steer. `powers` lists the names that hold `deliver` or `restart` there,
+with the source (`opened`, `owner` or `grant_all`); none of them gives
+read. The pending seed's text is content: only the owner's read carries
+it, and a service sees only who set it.
+
+A refusal is a read refusal (above): `invalid`, `forbidden` (a service
+asking about a session it does not read, whether or not it exists, or a
+provider asking anything), `unknown_session` (the owner only) or
+`read_failed`.
+
 ## `kernel.failing`
 
 When the kernel latches fail-stop on a failed durable write (section 3.10),
@@ -211,7 +244,9 @@ with no cursor. After the kernel restarts, clients read from their cursors.
   no newline inside it, ended by `\n`. No batch arrays. The transport bounds
   a line's length; a longer line closes the connection.
 - **Client requests:** `caller.authenticate`, `command`, `event.read`,
-  `event.subscribe` and `event.unsubscribe`. **Kernel notifications:**
+  `event.subscribe`, `event.unsubscribe`, and the current-state reads
+  `session.state`, `sessions.list`, `installation.state`, `accounts.list`
+  and `manifests.list` (below). **Kernel notifications:**
   `event.batch`, `event.end` and `kernel.failing`. Nothing else.
 - **Refusals.** A refusal is a JSON-RPC error with code `-32000` and the
   refusal object as `data`: the caller refusal for `caller.authenticate` and
@@ -267,8 +302,8 @@ closed list of seventeen, each with its own members:
 | `session.abandon` | `session`, `expect` | S11 |
 | `budget.set_cap` | `value` | B5 |
 | `budget.set_session` | `session`, `expect`, `value` | B5 |
-| `turn.submit` | `session`, `expect`, `prompt`; `start`, `seed`, `operation` | T1, S8 |
-| `turn.steer` | `session`, `turn`, `instance`, `text`; `operation` | T9 |
+| `turn.submit` | `session`, `expect`, `prompt`; `start`, `seed`, `operation`, `expect_policy` | T1, S8, 3.6 step 6 |
+| `turn.steer` | `session`, `turn`, `instance`, `text`; `operation`, `expect_policy` | T9, 3.6 step 6 |
 | `turn.cancel` | `session`, `turn` | T4, T4a, T8 |
 | `op.approve` | `session`, `op`, `approval` | 6, 7, 11 |
 | `op.reject` | `session`, `op`, `approval` | 8, 11 |

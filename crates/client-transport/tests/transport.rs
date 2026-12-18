@@ -16,6 +16,10 @@ use mitzo_client_events::{
     After, Cursor, Digest, Hub, HubConfig, Principal, ReadRules, SessionId as EvSessionId,
 };
 use mitzo_client_transport::ids::{GeneralId, SessionId};
+use mitzo_client_transport::state::{
+    InstallationStateResult, InstallationView, SessionsListResult, StateAnswer, StateRequest,
+    StateResult, method as state_method,
+};
 use mitzo_client_transport::wire::{
     Admitted, CallerName, CallerRefusalCode, Command, CommandParams, CommandRefusal,
     CommandRefusalCode, CommandResult, EndReason, ReadParams, ReadRefusalCode, Receipt,
@@ -45,6 +49,39 @@ struct FakeService {
 }
 
 impl Service for FakeService {
+    fn state(
+        &self,
+        caller: &CallerName,
+        request: StateRequest,
+    ) -> Result<StateResult, mitzo_client_transport::wire::ReadRefusal> {
+        use mitzo_client_transport::wire::ReadRefusal as R;
+        // The owner reads the installation; a session read finds none; a
+        // list is empty. Anyone else is refused, as the read rules say for
+        // a provider.
+        if *caller != CallerName::Owner {
+            return Err(R::bare(ReadRefusalCode::Forbidden));
+        }
+        let answer = match request {
+            StateRequest::Session(_) => return Err(R::bare(ReadRefusalCode::UnknownSession)),
+            StateRequest::Sessions { .. } => StateAnswer::Sessions(Vec::new()),
+            StateRequest::Installation => StateAnswer::Installation(InstallationView {
+                generation: 1,
+                epoch: 2,
+                self_test_passed: true,
+                daily_cap: None,
+                day_count: 0,
+                reserve_free: 4096,
+                grants_all: Vec::new(),
+            }),
+            StateRequest::Accounts => StateAnswer::Accounts(Vec::new()),
+            StateRequest::Manifests => StateAnswer::Manifests(Vec::new()),
+        };
+        Ok(StateResult {
+            cursor: Cursor::Start,
+            answer,
+        })
+    }
+
     fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
         let key = match (caller, credential) {
             (CallerName::Owner, OWNER_SECRET) => CredentialKey(1),
@@ -611,6 +648,58 @@ fn read_refusals_carry_their_codes() {
         Err(ClientError::Read(r)) => assert_eq!(r.code, ReadRefusalCode::Forbidden),
         other => panic!("{other:?}"),
     }
+}
+
+/// The current-state reads (revision 21, section 3.12): a result names its
+/// cursor and the method's member; params are checked strictly; a refusal
+/// is a read refusal; an unknown method is still refused.
+#[test]
+fn current_state_reads_answer_with_a_cursor_and_refuse_as_reads() {
+    let rig = Rig::new();
+    let c = rig.owner();
+    let r: InstallationStateResult = c
+        .state(state_method::INSTALLATION_STATE, &json!({}))
+        .unwrap();
+    assert_eq!(r.cursor, Cursor::Start);
+    assert_eq!(r.installation.reserve_free, 4096);
+    let r: SessionsListResult = c
+        .state(state_method::SESSIONS_LIST, &json!({"live_only": true}))
+        .unwrap();
+    assert!(r.sessions.is_empty());
+    let refused = |m: &str, p: Value| match c.state::<Value>(m, &p) {
+        Err(ClientError::Read(r)) => r.code,
+        other => panic!("{m}: {other:?}"),
+    };
+    assert_eq!(
+        refused(state_method::SESSION_STATE, json!({"session": "9"})),
+        ReadRefusalCode::UnknownSession
+    );
+    for (m, p) in [
+        (state_method::SESSION_STATE, json!({})),
+        (state_method::SESSION_STATE, json!({"session": "s-1"})),
+        (state_method::SESSIONS_LIST, json!({"live_only": null})),
+        (state_method::INSTALLATION_STATE, json!({"x": 1})),
+        (state_method::MANIFESTS_LIST, json!([])),
+    ] {
+        assert_eq!(refused(m, p.clone()), ReadRefusalCode::Invalid, "{m} {p}");
+    }
+
+    let p = rig.client();
+    p.authenticate("provider:gate".parse().unwrap(), SERVICE_SECRET)
+        .unwrap();
+    match p.state::<Value>(state_method::ACCOUNTS_LIST, &json!({})) {
+        Err(ClientError::Read(r)) => assert_eq!(r.code, ReadRefusalCode::Forbidden),
+        other => panic!("{other:?}"),
+    }
+
+    let mut raw = Raw::connect(&rig);
+    raw.call(
+        1,
+        "caller.authenticate",
+        json!({"caller": "owner", "credential": OWNER_SECRET}),
+    );
+    let v = raw.call(2, "session.states", json!({}));
+    assert_eq!(refusal_code(&v), "invalid", "an unknown method");
 }
 
 /// After a rotation, a cursor before the current generation reaches the
