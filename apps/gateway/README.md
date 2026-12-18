@@ -53,7 +53,10 @@ See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`
 `POST /api/working-copies`, and the kernel's current-state reads:
 `GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
 `GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
-`cursor` is where to start the event stream to miss nothing since it.
+`cursor` is where to start the event stream to miss nothing since it. Each
+session in the two sessions reads also carries its `name`, `name_source` and,
+once the owner has written in it, `last_input_at`, from the gateway's index
+(the `chats` module).
 `GET /api/needs-you?after=CURSOR` is the Needs-you list, `{"needs_you":
 {sources, items}}`: each source with its cursor and whether it could be
 checked, and each item with its kind, group, reason, when it started waiting
