@@ -18,21 +18,33 @@
 //! | Cannot take a turn | `cannot_take_turn` | `grant.revoked` | The session closing, or a close requested |
 //! | Credential, usage limit or budget | `model_access` | `budget.refused {session_budget}`, `relay.upstream_refused` | A budget above what is spent; for the others a new launch or a completed turn |
 //! | The daily cap is reached | `daily_cap` | `budget.refused {daily_cap}` | `budget.day`, or `budget.cap` above the day's count or removed |
-//! | The store is near its bound | `storage_near_bound` | `storage.threshold` | `store.rotated` |
+//! | The store is near its bound | `storage_near_bound` | `storage.threshold` | A later threshold, or the owner's "Not needed" |
 //! | The self-test failed | `self_test_failed` | `kernel.self_test {passed: false}` | `kernel.self_test {passed: true}` |
 //!
-//! Interpretations the kernel note leaves open, stated so a reviewer can
-//! check them: the recovery hold's case (d), a Mitzo tool result recorded
-//! and never delivered, is not visible in the log and is not computed; a
-//! storage threshold is taken as standing until a rotation; and a refused
-//! model credential or a reached usage limit stands until the session
-//! launches again or a turn completes, which shows the model answering.
+//! The recovery hold is computed as the kernel computes it (`crates/kernel`,
+//! `at_risk`), from what the log shows. Two things the log does not show,
+//! stated so a reviewer can check them: whether a Mitzo tool's result was
+//! returned to the harness or only recorded (case (d), row 12) is not
+//! visible, so only a late reconciliation and a turn that did not complete
+//! count for it; and the kernel's classification of a sub-agent start is not
+//! on the wire, so it is recognised by Claude Code's tool names.
+//!
+//! Interpretations the kernel note leaves open: nothing in the log shows the
+//! store's bound raised, and a rotation frees nothing (section 3.10), so a
+//! storage threshold stands until a later one or the owner's dismissal; and
+//! a refused model credential or a reached usage limit stands until the
+//! session launches again or a turn completes, which shows the model
+//! answering.
+//!
+//! An ended session raises only its unknown outcomes: a close does not wait
+//! for a Mitzo tool at its provider (rows 12 and 13), and the owner still
+//! acknowledges it (row 19).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_client_events::event::{
-    BudgetRefusal, Cancellation, EffectClass, Locality, Mode, OpKind, Outcome, RevokeCause,
-    TurnEndReason, UnavailableReason, UnknownReason, UpstreamRefusal,
+    BudgetRefusal, EffectClass, Locality, Mode, OpKind, Outcome, RevokeCause, TurnEndReason,
+    UnavailableReason, UnknownReason, UpstreamRefusal,
 };
 use mitzo_client_events::{
     ApprovalId, Event, LoggedEvent, OperationId, Position, SessionId, TurnId,
@@ -44,6 +56,10 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Fold {
     sessions: BTreeMap<SessionId, SessionFold>,
+    /// Sessions that ended with nothing left that could raise an item: only
+    /// their IDs are kept, so that a later event about one is ignored.
+    #[serde(default)]
+    ended: BTreeSet<SessionId>,
     installation: InstallationFold,
 }
 
@@ -121,8 +137,12 @@ enum OpState {
         cursor: Position,
     },
     Dispatching,
-    Completed,
-    Failed,
+    /// It has a result: completed or failed, on time or by a late
+    /// reconciliation (row 18).
+    Result {
+        failed: bool,
+        reconciled: bool,
+    },
     Denied,
     Expired {
         since: u64,
@@ -137,10 +157,15 @@ enum OpState {
         cursor: Position,
     },
     Acknowledged,
-    Reconciled {
-        outcome: Outcome,
-    },
 }
+
+/// Native tools that start a sub-agent. The kernel's `ToolSpec::held`
+/// leaves a sub-agent start out of the recovery hold (section 5), and the
+/// log records it as an ordinary effectful native call, so the gateway
+/// recognises it by name: Claude Code's names, from its admission profile
+/// (`crates/admission`, `ToolFunction::SubAgent`). The client wire does not
+/// yet carry the kernel's classification; when it does, this list goes.
+const SUBAGENT_TOOLS: &[&str] = &["Agent", "Task"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct OpFold {
@@ -148,13 +173,16 @@ struct OpFold {
     tool: String,
     kind: OpKind,
     class: EffectClass,
+    /// Counted by the recovery hold: effectful, and not a sub-agent start.
+    held: bool,
     state: OpState,
-    /// How its turn ended, once it has.
-    turn_end: Option<TurnEndReason>,
-    /// Its failure record, for case (b) of the hold.
-    failed_at: Option<Mark>,
-    /// Its at-risk position (section 5), while it is at risk.
-    risk_at: Option<Mark>,
+    /// The provider's durable no-apply record (rows 12 and 18; R24): never
+    /// at risk.
+    not_applied: bool,
+    /// The record that last changed its state.
+    changed: Mark,
+    /// How its turn ended, and where, once it has.
+    turn_end: Option<(TurnEndReason, Mark)>,
 }
 
 /// A record's place and the kernel's clock at it.
@@ -172,37 +200,94 @@ impl Mark {
             cursor: self.cursor,
         }
     }
+
+    /// The later of two marks.
+    fn later(self, other: Mark) -> Mark {
+        if other.cursor > self.cursor {
+            other
+        } else {
+            self
+        }
+    }
 }
 
 impl OpFold {
-    /// Whether a release up to `released` leaves it at risk.
-    fn holds(&self, released: Option<Position>) -> bool {
-        self.class == EffectClass::Effectful
-            && self
-                .risk_at
-                .is_some_and(|m| released.is_none_or(|r| m.cursor > r))
+    /// Its at-risk position (section 5), computed as the kernel computes
+    /// it (`crates/kernel`, `at_risk`), from what the log shows.
+    ///
+    /// - (a) interrupted, outcome unknown or acknowledged: that record;
+    /// - (b) failed, and its turn ended in any way but `completed`: the later
+    ///   of the failure and the turn's end;
+    /// - (c) still dispatching when its turn ended: the turn's end;
+    /// - (d) a Mitzo tool's result reconciled late: that record; otherwise,
+    ///   if its turn ended in any way but `completed`, the later of the
+    ///   result and the turn's end. A result recorded and never returned to
+    ///   the harness (row 12, "record only") is not visible in the log, so it
+    ///   is not counted here.
+    fn at_risk(&self) -> Option<Mark> {
+        if !self.held || self.not_applied {
+            return None;
+        }
+        let not_completed = self
+            .turn_end
+            .filter(|(reason, _)| *reason != TurnEndReason::Completed)
+            .map(|(_, m)| m);
+        match self.state {
+            OpState::Interrupted | OpState::Unknown { .. } | OpState::Acknowledged => {
+                Some(self.changed)
+            }
+            OpState::Dispatching => self.turn_end.map(|(_, m)| m),
+            OpState::Result { failed, reconciled } => {
+                let b = failed
+                    .then_some(not_completed)
+                    .flatten()
+                    .map(|m| m.later(self.changed));
+                let d = if self.kind != OpKind::Kernel {
+                    None
+                } else if reconciled {
+                    Some(self.changed)
+                } else {
+                    not_completed.map(|m| m.later(self.changed))
+                };
+                match (b, d) {
+                    (Some(x), Some(y)) => Some(x.later(y)),
+                    (x, None) => x,
+                    (None, y) => y,
+                }
+            }
+            _ => None,
+        }
     }
 
-    /// Whether nothing can raise an item from it again, given `released`.
+    /// Whether a release up to `released` leaves it at risk.
+    fn holds(&self, released: Option<Position>) -> bool {
+        self.at_risk()
+            .is_some_and(|m| released.is_none_or(|r| m.cursor > r))
+    }
+
+    /// Whether nothing can raise an item from it again, given `released`:
+    /// its turn has ended, its state is final, and no release leaves it at
+    /// risk.
     fn finished(&self, released: Option<Position>) -> bool {
-        if self.turn_end.is_none() {
-            return false;
-        }
-        match &self.state {
-            OpState::Completed
-            | OpState::Denied
-            | OpState::Cancelled
-            | OpState::Reconciled {
-                outcome: Outcome::Completed,
-            } => true,
-            OpState::Failed
-            | OpState::Reconciled {
-                outcome: Outcome::Failed,
-            }
-            | OpState::Interrupted
-            | OpState::Acknowledged => !self.holds(released),
-            _ => false,
-        }
+        self.turn_end.is_some()
+            && matches!(
+                self.state,
+                OpState::Result { .. }
+                    | OpState::Denied
+                    | OpState::Cancelled
+                    | OpState::Interrupted
+                    | OpState::Acknowledged
+            )
+            && !self.holds(released)
+    }
+
+    /// Whether it can still raise an item after its session has ended: an
+    /// outcome that is unknown, or a Mitzo tool still at its provider, which
+    /// a close does not wait for and which can still end unknown (rows 12
+    /// and 13).
+    fn outlives_session(&self) -> bool {
+        matches!(self.state, OpState::Unknown { .. })
+            || (self.kind == OpKind::Kernel && self.state == OpState::Dispatching)
     }
 }
 
@@ -396,12 +481,12 @@ impl Fold {
                 inst.self_test = (!t.passed).then(|| mark.raise(t.failures.clone()));
                 return;
             }
+            // A threshold stands until a later one replaces it. Nothing in
+            // the log shows the bound raised, and a rotation frees nothing
+            // (section 3.10), so the owner dismisses it ("Not needed") once
+            // the bound is raised.
             Event::StorageThreshold(t) => {
                 inst.storage = Some(mark.raise(t.percent));
-                return;
-            }
-            Event::StoreRotated(_) => {
-                inst.storage = None;
                 return;
             }
             Event::BudgetDay(_) => {
@@ -421,14 +506,20 @@ impl Fold {
         let Some(sid) = &e.session else {
             return;
         };
+        // A session that ended with nothing left to raise is gone for good.
+        if self.ended.contains(sid) {
+            return;
+        }
         let s = self.sessions.entry(sid.clone()).or_default();
         if let Some(r) = e.session_revision {
             s.revision = r;
         }
-        if s.lifecycle == Lifecycle::Ended {
-            return;
-        }
+        let live = s.lifecycle != Lifecycle::Ended;
         match &e.event {
+            // After its session has ended only its operations move on: a
+            // close does not wait for a Mitzo tool still at its provider,
+            // which can still end unknown and need acknowledging.
+            _ if !live && e.event.group() != mitzo_client_events::Group::Operation => {}
             Event::SessionOpening(o) => {
                 s.lifecycle = Lifecycle::Live;
                 s.unavailable = None;
@@ -446,9 +537,14 @@ impl Fold {
                 s.unavailable = Some(mark.raise(u.reason));
             }
             Event::SessionClosed(_) | Event::SessionAbandoned(_) => {
+                let ops = std::mem::take(&mut s.ops)
+                    .into_iter()
+                    .filter(|(_, o)| o.outlives_session())
+                    .collect();
                 *s = SessionFold {
                     revision: s.revision,
                     lifecycle: Lifecycle::Ended,
+                    ops,
                     ..SessionFold::default()
                 };
             }
@@ -492,20 +588,12 @@ impl Fold {
                     s.access = None;
                 }
                 for op in s.ops.values_mut().filter(|o| o.turn == t.turn) {
-                    op.turn_end = Some(t.reason);
-                    match op.state {
-                        // Case (c): still dispatching when its turn ended.
-                        OpState::Dispatching => op.risk_at = Some(mark),
-                        // Case (b): failed, and the turn did not complete.
-                        OpState::Failed
-                        | OpState::Reconciled {
-                            outcome: Outcome::Failed,
-                        } if t.reason != TurnEndReason::Completed => op.risk_at = op.failed_at,
-                        _ => {}
-                    }
+                    op.turn_end = Some((t.reason, mark));
                 }
             }
             Event::OpProposed(p) => {
+                let subagent =
+                    p.kind == OpKind::Native && SUBAGENT_TOOLS.contains(&p.tool.as_str());
                 s.ops.insert(
                     p.op.clone(),
                     OpFold {
@@ -513,14 +601,15 @@ impl Fold {
                         tool: p.tool.clone(),
                         kind: p.kind,
                         class: p.class,
+                        held: p.class == EffectClass::Effectful && !subagent,
                         state: OpState::Proposed,
+                        not_applied: false,
+                        changed: mark,
                         turn_end: None,
-                        failed_at: None,
-                        risk_at: None,
                     },
                 );
             }
-            Event::OpAwaitingApproval(a) => set(s, &a.op, |o| {
+            Event::OpAwaitingApproval(a) => set(s, &a.op, mark, |o| {
                 o.state = OpState::Awaiting {
                     approval: a.approval.clone(),
                     expires_at: a.expires_at,
@@ -529,13 +618,21 @@ impl Fold {
                     cursor: pos,
                 };
             }),
-            Event::OpDispatching(d) => set(s, &d.op, |o| o.state = OpState::Dispatching),
-            Event::OpCompleted(r) => set(s, &r.op, |o| {
-                o.state = OpState::Completed;
-                o.risk_at = None;
+            Event::OpDispatching(d) => set(s, &d.op, mark, |o| o.state = OpState::Dispatching),
+            Event::OpCompleted(r) => set(s, &r.op, mark, |o| {
+                o.state = OpState::Result {
+                    failed: false,
+                    reconciled: false,
+                };
             }),
-            Event::OpFailed(f) => set(s, &f.op, |o| failed(o, OpState::Failed, mark)),
-            Event::OpDenied(d) => set(s, &d.op, |o| {
+            Event::OpFailed(f) => set(s, &f.op, mark, |o| {
+                o.state = OpState::Result {
+                    failed: true,
+                    reconciled: false,
+                };
+                o.not_applied = f.not_applied;
+            }),
+            Event::OpDenied(d) => set(s, &d.op, mark, |o| {
                 o.state = if d.reason == mitzo_client_events::event::DenyReason::Expired {
                     OpState::Expired {
                         since: at,
@@ -545,50 +642,42 @@ impl Fold {
                     OpState::Denied
                 };
             }),
-            Event::OpCancelled(c) => set(s, &c.op, |o| {
-                o.state = OpState::Cancelled;
-                // A dispatch the send gate took back was never sent.
-                if matches!(c.cancellation, Cancellation::NotSent(_)) {
-                    o.risk_at = None;
-                }
-            }),
-            Event::OpInterrupted(r) => set(s, &r.op, |o| {
-                o.state = OpState::Interrupted;
-                o.risk_at = Some(mark);
-            }),
-            Event::OpOutcomeUnknown(u) => set(s, &u.op, |o| {
+            // Before dispatch, or taken back by the send gate before it left:
+            // never sent either way.
+            Event::OpCancelled(c) => set(s, &c.op, mark, |o| o.state = OpState::Cancelled),
+            Event::OpInterrupted(r) => set(s, &r.op, mark, |o| o.state = OpState::Interrupted),
+            Event::OpOutcomeUnknown(u) => set(s, &u.op, mark, |o| {
                 o.state = OpState::Unknown {
                     reason: u.reason,
                     locality: u.locality,
                     since: at,
                     cursor: pos,
                 };
-                o.risk_at = Some(mark);
             }),
-            Event::OpUnknownAcknowledged(r) => set(s, &r.op, |o| {
-                o.state = OpState::Acknowledged;
-                o.risk_at = Some(mark);
-            }),
-            Event::OpReconciled(r) => set(s, &r.op, |o| match r.outcome {
-                Outcome::Completed => {
-                    o.state = OpState::Reconciled {
-                        outcome: Outcome::Completed,
-                    };
-                    o.risk_at = None;
-                }
-                Outcome::Failed => failed(
-                    o,
-                    OpState::Reconciled {
-                        outcome: Outcome::Failed,
-                    },
-                    mark,
-                ),
+            Event::OpUnknownAcknowledged(r) => {
+                set(s, &r.op, mark, |o| o.state = OpState::Acknowledged);
+            }
+            Event::OpReconciled(r) => set(s, &r.op, mark, |o| {
+                o.state = OpState::Result {
+                    failed: r.outcome == Outcome::Failed,
+                    reconciled: true,
+                };
+                o.not_applied = r.not_applied;
             }),
             _ => {}
         }
-        // Bounded: an operation that can raise nothing again is dropped.
+        // Bounded: an operation that can raise nothing again is dropped; so
+        // is an ended session left with none, which only its ID remembers.
         let released = s.released;
-        s.ops.retain(|_, o| !o.finished(released));
+        if s.lifecycle == Lifecycle::Ended {
+            s.ops.retain(|_, o| o.outlives_session());
+            if s.ops.is_empty() {
+                self.sessions.remove(sid);
+                self.ended.insert(sid.clone());
+            }
+        } else {
+            s.ops.retain(|_, o| !o.finished(released));
+        }
     }
 
     /// The list as of the last event applied: blocking first, then the
@@ -610,14 +699,21 @@ impl Fold {
             ));
         }
         if let Some(r) = &inst.storage {
-            out.push(installation_item(
+            // One item per threshold record, so that dismissing it after
+            // raising the bound leaves a later threshold to be listed.
+            let mut i = installation_item(
                 ItemKind::StorageNearBound,
                 "threshold",
                 r.since,
                 r.cursor,
                 json!({"percent": r.what}),
-                vec![outside("raise_storage_bound", None)],
-            ));
+                vec![
+                    outside("raise_storage_bound", None),
+                    application("not_needed"),
+                ],
+            );
+            i.id = format!("{}:{}", ItemKind::StorageNearBound.as_str(), r.cursor);
+            out.push(i);
         }
         if let Some(r) = &inst.daily_cap {
             out.push(installation_item(
@@ -637,19 +733,11 @@ impl Fold {
     }
 }
 
-fn set(s: &mut SessionFold, op: &OperationId, f: impl FnOnce(&mut OpFold)) {
+fn set(s: &mut SessionFold, op: &OperationId, mark: Mark, f: impl FnOnce(&mut OpFold)) {
     if let Some(o) = s.ops.get_mut(op) {
         f(o);
+        o.changed = mark;
     }
-}
-
-fn failed(o: &mut OpFold, state: OpState, mark: Mark) {
-    o.state = state;
-    o.failed_at = Some(mark);
-    o.risk_at = match o.turn_end {
-        Some(r) if r != TurnEndReason::Completed => Some(mark),
-        _ => None,
-    };
 }
 
 fn installation_item(
@@ -676,9 +764,9 @@ fn installation_item(
 }
 
 fn session_items(sid: &SessionId, s: &SessionFold, out: &mut Vec<Item>) {
-    if s.lifecycle == Lifecycle::Ended {
-        return;
-    }
+    // An ended session raises only its unknown outcomes, which the owner
+    // still acknowledges (row 19).
+    let ended = s.lifecycle == Lifecycle::Ended;
     let item = |kind: ItemKind,
                 key: &str,
                 reason: &str,
@@ -710,7 +798,7 @@ fn session_items(sid: &SessionId, s: &SessionFold, out: &mut Vec<Item>) {
                 shown,
                 since,
                 cursor,
-            } => {
+            } if !ended => {
                 let a = approval.as_str();
                 out.push(item(
                     ItemKind::ApprovalWaiting,
@@ -729,7 +817,7 @@ fn session_items(sid: &SessionId, s: &SessionFold, out: &mut Vec<Item>) {
                     ],
                 ));
             }
-            OpState::Expired { since, cursor } => out.push(item(
+            OpState::Expired { since, cursor } if !ended => out.push(item(
                 ItemKind::ApprovalExpired,
                 &key,
                 "expired",
@@ -757,11 +845,14 @@ fn session_items(sid: &SessionId, s: &SessionFold, out: &mut Vec<Item>) {
             _ => {}
         }
     }
+    if ended {
+        return;
+    }
     let held: Vec<(&OperationId, Mark)> = s
         .ops
         .iter()
         .filter(|(_, o)| o.holds(s.released))
-        .filter_map(|(id, o)| o.risk_at.map(|m| (id, m)))
+        .filter_map(|(id, o)| o.at_risk().map(|m| (id, m)))
         .collect();
     if let Some(first) = held.iter().map(|(_, m)| *m).min_by_key(|m| m.cursor) {
         let ops: Vec<&str> = held.iter().map(|(id, _)| id.as_str()).collect();
