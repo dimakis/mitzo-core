@@ -25,6 +25,8 @@
 //! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
 //! | `POST /api/push/device` `{token}` | This device's APNs token: notifications go to it until it signs out |
 //! | `DELETE /api/push/device` | Ends this device's push. Its login is unchanged. |
+//! | `GET /api/needs-you?after=CURSOR` | The Needs-you list (`needs_you` module): `{"needs_you": {sources, items}}`. With `after`, it answers once the kernel source has read past `CURSOR` (or cannot be read), waiting [`NEEDS_YOU_WAIT`] at most |
+//! | `POST /api/needs-you/dismiss` `{id}` | "Not needed": dismisses a finished item for every device, once |
 //!
 //! Every request but sign-in needs a live login. Answers:
 //!
@@ -86,6 +88,7 @@ use crate::client_files::{ClientFiles, security_headers};
 use crate::deliver::{Deliverer, Update, reserved_command_id};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
 use crate::logins::{Check, DEVICE_MAX, Login, Logins, is_push_token};
+use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
 use crate::outbox::decimal;
 use crate::passphrase::PassphraseHash;
 use crate::work_items::{self, WorkItems};
@@ -127,6 +130,10 @@ pub struct App {
     pub working_copies: Option<WorkingCopies>,
     /// One working copy is made at a time.
     copying: tokio::sync::Mutex<()>,
+    /// The Needs-you index, kept by [`crate::needs_you::follow`].
+    pub needs_you: Arc<NeedsYou>,
+    /// The owner's dismissals of finished Needs-you items.
+    pub dismissals: Arc<DismissStore>,
     throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
@@ -167,6 +174,8 @@ impl App {
             deliverer: None,
             working_copies: None,
             copying: tokio::sync::Mutex::new(()),
+            needs_you: Arc::new(NeedsYou::new()),
+            dismissals: Arc::new(DismissStore::memory()),
             throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
@@ -206,6 +215,8 @@ pub fn router(app: Arc<App>) -> Router {
             "/api/push/device",
             post(push_register).delete(push_unregister),
         )
+        .route("/api/needs-you", get(needs_you))
+        .route("/api/needs-you/dismiss", post(dismiss_needs_you))
         .fallback(client_file)
         .layer(axum::middleware::map_response(with_security_headers))
         .with_state(app)
@@ -1255,4 +1266,95 @@ async fn manifests_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Resp
         return r;
     }
     state_read::<ManifestsListResult, _>(app, method::MANIFESTS_LIST, NoParams {}).await
+}
+
+/// The longest a Needs-you read waits for its source to reach `after`.
+pub const NEEDS_YOU_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NeedsYouQuery {
+    /// Answer once the kernel source has read past this cursor: the newest
+    /// kernel event the device has seen.
+    after: Option<String>,
+}
+
+async fn needs_you(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    q: Result<Query<NeedsYouQuery>, QueryRejection>,
+) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Ok(Query(q)) = q else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let view = match q.after.as_deref() {
+        None => app.needs_you.view(),
+        Some("start") => app.needs_you.view(),
+        Some(c) => match Position::try_from(c.to_owned()) {
+            Ok(p) => {
+                app.needs_you
+                    .view_after(Cursor::At(p), NEEDS_YOU_WAIT)
+                    .await
+            }
+            Err(_) => return refusal(GatewayCode::BadRequest),
+        },
+    };
+    json_response(StatusCode::OK, json!({ "needs_you": &*view }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dismiss {
+    /// The item's ID.
+    id: String,
+}
+
+/// The longest item ID, in characters (the table's bound).
+const ITEM_ID_MAX: usize = 400;
+
+/// "Not needed": the owner dismisses a finished item, for every device.
+/// Only an item that offers it can be dismissed (an approval that expired);
+/// one still waiting on the owner is refused, and resolved instead. Sending
+/// it again changes nothing.
+async fn dismiss_needs_you(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Some(Dismiss { id }) = json_body::<Dismiss>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    if id.is_empty() || id.chars().count() > ITEM_ID_MAX {
+        return refusal(GatewayCode::BadRequest);
+    }
+    match app.needs_you.dismissable(&id) {
+        Dismissable::Already => return json_response(StatusCode::OK, json!({})),
+        Dismissable::Yes => {}
+        // Not listed as of the index's cursor: a finished kind may be
+        // dismissed ahead of the index (it may be rebuilding); nothing else.
+        Dismissable::NotListed if id.starts_with("approval_expired:") => {}
+        Dismissable::NotListed | Dismissable::NotFinished => {
+            return refusal(GatewayCode::BadRequest);
+        }
+    }
+    match app.dismissals.dismiss(&id).await {
+        Ok(seq) => {
+            app.needs_you.dismissed(&id, seq);
+            json_response(StatusCode::OK, json!({}))
+        }
+        Err(e) => {
+            app.report("needs_you_dismiss", "store_unavailable", e.to_string());
+            refusal(GatewayCode::StoreUnavailable)
+        }
+    }
 }
