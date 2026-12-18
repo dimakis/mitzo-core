@@ -1,0 +1,55 @@
+// What became of the owner's last action, in words: the kernel's or the
+// gateway's refusal with its next step, or an uncertain answer with "Send
+// again", which sends the same command with the same ID, so it cannot happen
+// twice.
+
+import { describeRefusal } from '../../data/refusals';
+import { useChat } from '../../data/chat/store';
+
+const NO_EFFECT: Record<string, string> = {
+  compose: 'Nothing changed: the kernel had nothing to do.',
+  cancel: 'Nothing to stop: the turn had already ended.',
+  op: 'Nothing changed: it was already answered.',
+};
+
+export function ActionOutcome({
+  actionKey,
+  className,
+}: {
+  actionKey: string;
+  className: string;
+}) {
+  const action = useChat((s) => s.actions[actionKey]);
+  const retry = useChat((s) => s.retry);
+  const dismiss = useChat((s) => s.dismiss);
+  if (!action || action.state === 'sending') return null;
+  if (action.state === 'no_effect') {
+    const kind = actionKey.slice(0, actionKey.indexOf(':'));
+    return (
+      <p className={className} role="status">
+        {NO_EFFECT[kind] ?? NO_EFFECT.compose}{' '}
+        <button type="button" onClick={() => dismiss(actionKey)}>
+          OK
+        </button>
+      </p>
+    );
+  }
+  const { text, next } = describeRefusal(action.refusal);
+  return (
+    <p className={`${className} ${className}--error`} role="alert">
+      {text}{' '}
+      {action.state === 'uncertain' ? (
+        <button type="button" onClick={() => void retry(actionKey)}>
+          Send again
+        </button>
+      ) : (
+        <>
+          {next}{' '}
+          <button type="button" onClick={() => dismiss(actionKey)}>
+            OK
+          </button>
+        </>
+      )}
+    </p>
+  );
+}
