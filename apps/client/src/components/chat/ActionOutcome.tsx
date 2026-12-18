@@ -34,7 +34,20 @@ export function ActionOutcome({
       </p>
     );
   }
-  const { text, next } = describeRefusal(action.refusal);
+  // An approval answer that arrived after the approval was answered or had
+  // expired: the kernel's answer is a `stale` refusal, and nothing was written
+  // (kernel note, row 11).
+  const late =
+    actionKey.startsWith('op:') &&
+    action.state === 'refused' &&
+    action.refusal.source === 'command' &&
+    action.refusal.code === 'stale';
+  const { text, next } = late
+    ? {
+        text: 'Too late: the kernel refused the answer as stale, because this approval had already been answered or had expired. Nothing was done.',
+        next: '',
+      }
+    : describeRefusal(action.refusal);
   return (
     <p className={`${className} ${className}--error`} role="alert">
       {text}{' '}

@@ -128,6 +128,7 @@ describe('the store', () => {
       registerPush: async () => ({ ok: true, value: null }),
       needsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
       ...new FakeOutbox().gateway(),
+      dismissNeedsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
     });
     await store.getState().check();
     expect(store.getState().auth.state).toBe('signed_out');

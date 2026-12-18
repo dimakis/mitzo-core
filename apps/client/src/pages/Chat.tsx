@@ -69,7 +69,14 @@ export function Chat() {
           {chat ? 'Loading this chat…' : 'Loading this chat, or it does not exist…'}
         </p>
       )}
-      {approvals[0] && <ApprovalCard session={session} op={approvals[0]} count={approvals.length} />}
+      {approvals[0] && (
+        <ApprovalCard
+          session={session}
+          op={approvals[0]}
+          count={approvals.length}
+          mode={chat.view.mode}
+        />
+      )}
       {outboxRead.state === 'failed' && (
         <p className="chat-status-message chat-status-message--error" role="status">
           Your waiting messages could not be read: {describeRefusal(outboxRead.refusal).text} Those

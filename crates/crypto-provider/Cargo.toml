@@ -30,7 +30,7 @@ rcgen = ["dep:rcgen"]
 
 [dependencies]
 aws-lc-rs = { version = "1.20", default-features = false, optional = true }
-rcgen = { version = "0.13", default-features = false, features = ["pem"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["pem"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
 
 [dev-dependencies]

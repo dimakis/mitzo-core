@@ -18,6 +18,7 @@ function gateway(over: Partial<Gateway>): Gateway {
     registerPush: unreachable,
     needsYou: unreachable,
     ...new FakeOutbox().gateway(),
+    dismissNeedsYou: unreachable,
     ...over,
   };
 }

@@ -67,9 +67,15 @@ pub enum Rotated {
 
 /// Rotates the log in `data_dir` to a new generation, with the daemon
 /// stopped. `now` is the clock, in milliseconds since the Unix epoch.
+///
+/// Rotation creates no approvals, so the per-tool approval expiry does not
+/// apply here: it is cleared before the kernel starts, because the
+/// start-time check (section 3.8) compares it against admitted manifests
+/// and a rotation admits none (the launcher's manifest joins the
+/// configuration only in `serve`).
 pub fn rotate(
     data_dir: &Path,
-    cfg: Config,
+    mut cfg: Config,
     effects: EffectsFactory,
     latch: FailStop,
     now: u64,
@@ -79,6 +85,7 @@ pub fn rotate(
         LockError::Io(e) => RotateError::Lock(e),
     })?;
     let effects = effects(KernelHandle::detached());
+    cfg.approval_expiry_by_tool.clear();
     let owner = cfg.owner.clone();
     let (mut kernel, _report) = Kernel::start(
         FileStorage::new(data_dir.join(JOURNAL)),

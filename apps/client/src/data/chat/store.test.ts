@@ -50,6 +50,7 @@ function setup(
     sendMessage: routes.sendMessage,
     stop: routes.stop,
     liftHold: routes.liftHold,
+    dismissNeedsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
   };
   const { sessions: _s, session: _r, outbox: _o, ...rest } = deps;
   const store = createChatStore({

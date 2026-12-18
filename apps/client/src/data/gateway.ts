@@ -131,6 +131,11 @@ export interface Gateway {
   stop(id: string, session: string, commands: StopCommandParams[]): Promise<Result<Hold>>;
   /** `POST /api/holds/ID/lift`. */
   liftHold(session: string): Promise<Result<null>>;
+  /**
+   * Dismisses a finished item ("Not needed"; `POST /api/needs-you/dismiss`).
+   * The gateway keeps it out of every device's list. Safe to send again.
+   */
+  dismissNeedsYou(id: string): Promise<Result<null>>;
 }
 
 /** One source of the Needs-you list, as of its own cursor. */
@@ -373,6 +378,10 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
     },
     async liftHold(session) {
       const r = await post(`/api/holds/${encodeURIComponent(session)}/lift`);
+      return r.ok ? { ok: true, value: null } : r;
+    },
+    async dismissNeedsYou(id) {
+      const r = await post('/api/needs-you/dismiss', { id });
       return r.ok ? { ok: true, value: null } : r;
     },
   };
