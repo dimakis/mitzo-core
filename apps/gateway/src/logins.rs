@@ -1,4 +1,4 @@
-//! Device logins: the gateway's one table (`migrations/0001_device_logins.sql`).
+//! Device logins (`migrations/0001_device_logins.sql`).
 //!
 //! A login is a random 256-bit token handed to the device once, in an
 //! `HttpOnly` cookie. The table keeps only the token's SHA-256, the device's
@@ -11,20 +11,11 @@
 
 use std::sync::Arc;
 
+use crate::DiagnosticSink;
+use crate::pg::Lazy;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ring::digest::{SHA256, digest};
-use ring::rand::{SecureRandom, SystemRandom};
-use tokio_postgres::NoTls;
-
-use crate::{Diagnostic, DiagnosticSink};
-
-/// The migration, applied at start-up. Idempotent.
-pub const MIGRATION: &str = include_str!("../migrations/0001_device_logins.sql");
-
-/// The push registrations' migration, applied after [`MIGRATION`].
-/// Idempotent.
-pub const MIGRATION_PUSH: &str = include_str!("../migrations/0002_push_devices.sql");
+use mitzo_crypto_provider::digest::sha256;
 
 /// One device's push registration: its login and its APNs device token.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,8 +106,7 @@ impl std::fmt::Debug for Logins {
 
 fn new_token() -> Result<(String, [u8; 32]), StoreError> {
     let mut raw = [0u8; 32];
-    SystemRandom::new()
-        .fill(&mut raw)
+    mitzo_crypto_provider::rand::fill(&mut raw)
         .map_err(|_| StoreError("the system's random source failed".into()))?;
     let token = URL_SAFE_NO_PAD.encode(raw);
     Ok((token.clone(), token_digest(&token)))
@@ -124,10 +114,7 @@ fn new_token() -> Result<(String, [u8; 32]), StoreError> {
 
 /// The stored form of a token.
 pub fn token_digest(token: &str) -> [u8; 32] {
-    let d = digest(&SHA256, token.as_bytes());
-    let mut out = [0u8; 32];
-    out.copy_from_slice(d.as_ref());
-    out
+    sha256(token.as_bytes())
 }
 
 impl Logins {
@@ -221,66 +208,35 @@ impl Logins {
 }
 
 /// The PostgreSQL store. Reconnects when its connection has closed.
+#[derive(Debug)]
 pub struct PgLogins {
-    config: String,
-    client: tokio::sync::Mutex<Option<Arc<tokio_postgres::Client>>>,
-    diag: DiagnosticSink,
-}
-
-impl std::fmt::Debug for PgLogins {
-    /// The connection string is not shown: it may hold a password.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PgLogins").finish_non_exhaustive()
-    }
+    conn: Arc<Lazy>,
 }
 
 impl PgLogins {
     /// A store over `config` (a libpq-style connection string). Connects on
     /// first use.
     pub fn new(config: impl Into<String>, diag: DiagnosticSink) -> Self {
-        Self {
-            config: config.into(),
-            client: tokio::sync::Mutex::new(None),
-            diag,
-        }
+        Self::over(Arc::new(Lazy::new(config, diag)))
+    }
+
+    /// A store over a connection it shares.
+    pub fn over(conn: Arc<Lazy>) -> Self {
+        Self { conn }
+    }
+
+    /// The connection, to share with the gateway's other tables.
+    pub fn connection(&self) -> Arc<Lazy> {
+        self.conn.clone()
     }
 
     async fn client(&self) -> Result<Arc<tokio_postgres::Client>, StoreError> {
-        let mut slot = self.client.lock().await;
-        if let Some(c) = slot.as_ref()
-            && !c.is_closed()
-        {
-            return Ok(c.clone());
-        }
-        *slot = None;
-        let (client, connection) = tokio_postgres::connect(&self.config, NoTls)
-            .await
-            .map_err(|e| StoreError(format!("connect: {e}")))?;
-        let diag = self.diag.clone();
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                diag(Diagnostic {
-                    stage: "store_connection",
-                    code: "store_connection_closed",
-                    detail: e.to_string(),
-                });
-            }
-        });
-        let client = Arc::new(client);
-        *slot = Some(client.clone());
-        Ok(client)
+        self.conn.client().await.map_err(StoreError)
     }
 
-    /// Applies the migration, holding a transaction-scoped advisory lock so
-    /// that two starting gateways do not race.
+    /// Applies every migration of the gateway's store ([`crate::pg::MIGRATIONS`]).
     pub async fn migrate(&self) -> Result<(), StoreError> {
-        let c = self.client().await?;
-        let sql = format!(
-            "BEGIN; SELECT pg_advisory_xact_lock(hashtext('mitzo-gateway')); {MIGRATION} {MIGRATION_PUSH} COMMIT;"
-        );
-        c.batch_execute(&sql)
-            .await
-            .map_err(|e| StoreError(format!("migrate: {e}")))
+        self.conn.migrate().await.map_err(StoreError)
     }
 
     async fn sign_in(&self, device: &str, hours: u32) -> Result<Issued, StoreError> {
@@ -464,8 +420,16 @@ impl PgLogins {
     }
 }
 
+/// The lock every PostgreSQL test of the gateway holds: each recreates the
+/// `gateway` schema.
 #[cfg(test)]
-mod pg_tests {
+pub(crate) const fn pg_serial() -> &'static tokio::sync::Mutex<()> {
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    &SERIAL
+}
+
+#[cfg(test)]
+pub(crate) mod pg_tests {
     //! The PostgreSQL store against a real server, run with
     //! `MITZO_GATEWAY_TEST_DATABASE` set to a connection string whose role
     //! may create the `gateway` schema: `cargo test -p mitzo-gateway --
@@ -477,9 +441,9 @@ mod pg_tests {
     use super::{Check, EXPIRED_KEPT_DAYS, Logins, PgLogins};
 
     /// One test at a time: each recreates the `gateway` schema.
-    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(crate) static SERIAL: &tokio::sync::Mutex<()> = super::pg_serial();
 
-    async fn store() -> PgLogins {
+    pub(crate) async fn store() -> PgLogins {
         let url = std::env::var("MITZO_GATEWAY_TEST_DATABASE")
             .expect("MITZO_GATEWAY_TEST_DATABASE names the test database");
         let (c, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls)

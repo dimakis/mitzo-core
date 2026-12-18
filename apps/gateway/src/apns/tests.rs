@@ -7,8 +7,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_FIXED, EcdsaKeyPair, UnparsedPublicKey};
+use mitzo_crypto_provider::sign::{generate_es256_pkcs8, verify_es256};
 use serde_json::{Value, json};
 
 use super::*;
@@ -18,9 +17,8 @@ const KEY_ID: &str = "ABC123DEFG";
 const TEAM_ID: &str = "TEAM123456";
 
 fn pem() -> String {
-    let der = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
-        .unwrap();
-    let b64 = STANDARD.encode(der.as_ref());
+    let der = generate_es256_pkcs8().unwrap();
+    let b64 = STANDARD.encode(&der);
     let lines: Vec<&str> = b64
         .as_bytes()
         .chunks(64)
@@ -50,9 +48,10 @@ fn the_provider_token_is_es256_signed_by_the_key() {
     let (input, sig) = t.rsplit_once('.').unwrap();
     let sig = URL_SAFE_NO_PAD.decode(sig).unwrap();
     assert_eq!(sig.len(), 64, "ES256 is r and s, 32 bytes each");
-    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, k.public_key())
-        .verify(input.as_bytes(), &sig)
-        .expect("the signature verifies");
+    assert!(
+        verify_es256(&k.public_key(), input.as_bytes(), &sig),
+        "the signature verifies"
+    );
 }
 
 #[test]

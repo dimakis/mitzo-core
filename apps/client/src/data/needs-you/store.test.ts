@@ -24,6 +24,7 @@ function setup(answer: (after?: string) => Promise<Result<NeedsYouView>>) {
     command: unreachable,
     sessions: unreachable,
     session: unreachable,
+    registerPush: unreachable,
     async needsYou(after) {
       asked.push(after);
       return answer(after);

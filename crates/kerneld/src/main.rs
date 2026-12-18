@@ -416,6 +416,10 @@ fn store(args: &[String], dir: &Path) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    if let Err(e) = mitzo_crypto_provider::check() {
+        eprintln!("mitzo-kerneld: {e}");
+        return ExitCode::FAILURE;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("serve") => data_dir(&args).and_then(serve),

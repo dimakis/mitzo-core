@@ -8,16 +8,25 @@
 //! | `GET /api/me` | This device's login and the kernel connection's status |
 //! | `POST /api/command` | A command envelope, forwarded unchanged; the kernel's answer |
 //! | `GET /api/events?after=CURSOR` | The kernel's events after `CURSOR` (`start`, `head` or a cursor), as server-sent events |
+//! | `POST /api/work/{operation}` | Passed through to the work-item service (see [`work_items`]) |
 //! | `GET /api/events?after=CURSOR&session=ID` | The same, for session `ID`'s events only |
 //! | `GET /api/sessions` | `sessions.list`: every session's current state and its cursor; `?live_only=true` leaves out closed and abandoned ones |
 //! | `GET /api/sessions/ID` | `session.state`: session `ID`'s current state and its cursor |
 //! | `GET /api/installation` | `installation.state` |
 //! | `GET /api/accounts` | `accounts.list` |
 //! | `GET /api/manifests` | `manifests.list` |
+//! | `POST /api/messages` `{id, session, text}` | The owner's message, sent as a turn or a steer when the session can take it ([`crate::deliver`]); the same `id` again changes nothing |
+//! | `GET /api/messages?session=ID` | The messages not finished, and the holds |
+//! | `POST /api/messages/ID/take-back` | Takes back a message certainly not handed over (not one kept as `unsettled`) |
+//! | `POST /api/messages/ID/send` | Sends a message kept back by a stop, or refused |
+//! | `POST /api/stop` `{id, session, commands}` | One recorded stop: the hold, then its cancel or restart, forwarded as made |
+//! | `POST /api/holds/ID/lift` | Lifts session `ID`'s hold |
 //! | `GET /api/repositories` | `{repositories: [{name}]}`: the repositories a chat can have a working copy of |
 //! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
 //! | `POST /api/push/device` `{token}` | This device's APNs token: notifications go to it until it signs out |
 //! | `DELETE /api/push/device` | Ends this device's push. Its login is unchanged. |
+//! | `GET /api/needs-you?after=CURSOR` | The Needs-you list (`needs_you` module): `{"needs_you": {sources, items}}`. With `after`, it answers once the kernel source has read past `CURSOR` (or cannot be read), waiting [`NEEDS_YOU_WAIT`] at most |
+//! | `POST /api/needs-you/dismiss` `{id}` | "Not needed": dismisses a finished item for every device, once |
 //!
 //! Every request but sign-in needs a live login. Answers:
 //!
@@ -29,7 +38,9 @@
 //!   own shape, with 400 (`invalid`), 403 (`forbidden`), 404
 //!   (`unknown_session`), 503 (`read_failed`), or otherwise 409.
 //! - `{"gateway": {"code": …}}`: the gateway's own refusal (see
-//!   [`GatewayCode`]), with 400, 401, 403, 404, 429 or 503.
+//!   [`GatewayCode`]), with 400, 401, 403, 404, 409, 429 or 503.
+//! - `200 {"message": …}`, `{"hold": …}` or `{"messages": […], "holds":
+//!   […]}`: the gateway's record of the owner's messages and holds.
 //!
 //! A current-state read's `cursor` is where a device starts its event stream
 //! to miss nothing since the answer: `GET /api/events?after=CURSOR`, with
@@ -37,7 +48,10 @@
 //!
 //! The event stream sends `kernel` events (`id` is the event's cursor, `data`
 //! the kernel's event), `status` events (the gateway's connection to the
-//! kernel), and ends after a `refused` event (the kernel's read refusal) or a
+//! kernel), `outbox` events (`{"message": …}` or `{"hold": {session,
+//! hold}}`: a change to the owner's messages or holds, with no `id`; a
+//! device lists them on connecting and keeps each message's highest `rev`),
+//! and ends after a `refused` event (the kernel's read refusal) or a
 //! `login` event (this device's login ended). A reconnecting browser sends
 //! `Last-Event-ID`, which takes the place of `after`.
 
@@ -71,9 +85,13 @@ use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::client_files::{ClientFiles, security_headers};
+use crate::deliver::{Deliverer, Update, reserved_command_id};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
 use crate::logins::{Check, DEVICE_MAX, Login, Logins, is_push_token};
+use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
+use crate::outbox::decimal;
 use crate::passphrase::PassphraseHash;
+use crate::work_items::{self, WorkItems};
 use crate::working_copies::{CopyError, WorkingCopies};
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -103,10 +121,19 @@ pub struct App {
     pub diag: DiagnosticSink,
     /// The built client, when the gateway serves it.
     pub client: Option<ClientFiles>,
+    /// The work-item service, when one is configured.
+    pub work_items: Option<WorkItems>,
+    /// The owner's waiting messages and his stops' holds. Without it the
+    /// message and stop routes answer `store_unavailable`.
+    pub deliverer: Option<Deliverer>,
     /// The repositories a chat can have a working copy of, when configured.
     pub working_copies: Option<WorkingCopies>,
     /// One working copy is made at a time.
     copying: tokio::sync::Mutex<()>,
+    /// The Needs-you index, kept by [`crate::needs_you::follow`].
+    pub needs_you: Arc<NeedsYou>,
+    /// The owner's dismissals of finished Needs-you items.
+    pub dismissals: Arc<DismissStore>,
     throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
@@ -143,14 +170,18 @@ impl App {
             recheck: Duration::from_secs(30),
             diag,
             client: None,
+            work_items: None,
+            deliverer: None,
             working_copies: None,
             copying: tokio::sync::Mutex::new(()),
+            needs_you: Arc::new(NeedsYou::new()),
+            dismissals: Arc::new(DismissStore::memory()),
             throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
     }
 
-    fn report(&self, stage: &'static str, code: &'static str, detail: String) {
+    pub(crate) fn report(&self, stage: &'static str, code: &'static str, detail: String) {
         (self.diag)(Diagnostic {
             stage,
             code,
@@ -167,17 +198,25 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me", get(me))
         .route("/api/command", post(command))
         .route("/api/events", get(events))
+        .route("/api/work/{*op}", post(work_items::forward))
         .route("/api/sessions", get(sessions_list))
         .route("/api/sessions/{session}", get(session_state))
         .route("/api/installation", get(installation_state))
         .route("/api/accounts", get(accounts_list))
         .route("/api/manifests", get(manifests_list))
+        .route("/api/messages", get(messages_list).post(message_post))
+        .route("/api/messages/{id}/take-back", post(message_take_back))
+        .route("/api/messages/{id}/send", post(message_send))
+        .route("/api/stop", post(stop))
+        .route("/api/holds/{session}/lift", post(hold_lift))
         .route("/api/repositories", get(repositories))
         .route("/api/working-copies", post(working_copy))
         .route(
             "/api/push/device",
             post(push_register).delete(push_unregister),
         )
+        .route("/api/needs-you", get(needs_you))
+        .route("/api/needs-you/dismiss", post(dismiss_needs_you))
         .fallback(client_file)
         .layer(axum::middleware::map_response(with_security_headers))
         .with_state(app)
@@ -205,12 +244,15 @@ fn status_for(code: GatewayCode) -> StatusCode {
         GatewayCode::UnknownRepository => StatusCode::NOT_FOUND,
         GatewayCode::ForbiddenOrigin => StatusCode::FORBIDDEN,
         GatewayCode::SignInThrottled => StatusCode::TOO_MANY_REQUESTS,
+        GatewayCode::UnknownMessage => StatusCode::NOT_FOUND,
+        GatewayCode::IdReused | GatewayCode::NotWaiting => StatusCode::CONFLICT,
         GatewayCode::StoreUnavailable
         | GatewayCode::KernelUnreachable
         | GatewayCode::KernelCredentialRefused
         | GatewayCode::KernelWrongRole
         | GatewayCode::KernelProtocol
         | GatewayCode::OutcomeUnknown
+        | GatewayCode::WorkItemsUnavailable
         | GatewayCode::WorkingCopyFailed => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
@@ -249,7 +291,7 @@ fn cookie_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// The request's live login, or the refusal to send.
-async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
+pub(crate) async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
     let Some(token) = cookie_token(headers) else {
         return Err(refusal(GatewayCode::NotSignedIn));
     };
@@ -271,7 +313,7 @@ async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
 /// The request's own host is its `Host` header, or, over HTTP/2 (which a
 /// phone's browser uses with TLS), its `:authority`, which arrives in the URI
 /// with no `Host` header.
-fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
+pub(crate) fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return Ok(());
     };
@@ -290,7 +332,10 @@ fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
     }
 }
 
-fn json_body<T: for<'de> Deserialize<'de>>(headers: &HeaderMap, body: &Bytes) -> Option<T> {
+pub(crate) fn json_body<T: for<'de> Deserialize<'de>>(
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Option<T> {
     let is_json = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -511,6 +556,11 @@ async fn command(
     let Some(params) = json_body::<CommandParams>(&headers, &body) else {
         return refusal(GatewayCode::BadRequest);
     };
+    // The gateway's own message commands use a reserved prefix, so a
+    // device's command can never share an ID with one of them.
+    if reserved_command_id(&params.id) {
+        return refusal(GatewayCode::BadRequest);
+    }
     let kernel = app.kernel.clone();
     let answer = match tokio::task::spawn_blocking(move || kernel.command(&params)).await {
         Ok(a) => a,
@@ -525,6 +575,34 @@ async fn command(
             json_response(StatusCode::CONFLICT, json!({ "refused": r }))
         }
         Err(CommandError::Gateway(code)) => refusal(code),
+    }
+}
+
+/// The deliverer, for a device already checked: same origin for a write,
+/// and a live login.
+async fn deliverer(
+    app: &App,
+    uri: &Uri,
+    headers: &HeaderMap,
+    write: bool,
+) -> Result<Deliverer, Response> {
+    if write {
+        same_origin(headers, uri)?;
+    }
+    signed_in(app, headers).await?;
+    app.deliverer
+        .clone()
+        .ok_or_else(|| refusal(GatewayCode::StoreUnavailable))
+}
+
+fn answered<T: Serialize>(key: &str, out: Result<T, GatewayCode>) -> Response {
+    match out {
+        Ok(v) => {
+            let mut body = serde_json::Map::new();
+            body.insert(key.to_owned(), json!(v));
+            json_response(StatusCode::OK, serde_json::Value::Object(body))
+        }
+        Err(code) => refusal(code),
     }
 }
 
@@ -631,6 +709,137 @@ async fn make_copy(app: Arc<App>, req: CopyRequest) -> Result<(String, String), 
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PostMessage {
+    id: String,
+    session: String,
+    text: String,
+}
+
+/// `POST /api/messages`: the owner's message for a session, under the
+/// device's ID for it.
+async fn message_post(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let d = match deliverer(&app, &uri, &headers, true).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let Some(req) = json_body::<PostMessage>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let Some(session) = decimal::parse(&req.session) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    answered("message", d.post(req.id, session, req.text).await)
+}
+
+/// `POST /api/messages/ID/take-back`.
+async fn message_take_back(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    match deliverer(&app, &uri, &headers, true).await {
+        Ok(d) => answered("message", d.take_back(id).await),
+        Err(r) => r,
+    }
+}
+
+/// `POST /api/messages/ID/send`: send a message kept back or refused.
+async fn message_send(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    match deliverer(&app, &uri, &headers, true).await {
+        Ok(d) => answered("message", d.send(id).await),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessagesQuery {
+    session: Option<String>,
+}
+
+/// `GET /api/messages?session=ID`: the messages that are not finished, and
+/// the holds.
+async fn messages_list(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    q: Result<Query<MessagesQuery>, QueryRejection>,
+) -> Response {
+    let d = match deliverer(&app, &uri, &headers, false).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let Ok(Query(q)) = q else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let session = match q.session.as_deref().map(decimal::parse) {
+        None => None,
+        Some(Some(s)) => Some(s),
+        Some(None) => return refusal(GatewayCode::BadRequest),
+    };
+    match d.list(session).await {
+        Ok(l) => json_response(StatusCode::OK, json!(l)),
+        Err(code) => refusal(code),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopRequest {
+    id: String,
+    session: String,
+    commands: Vec<CommandParams>,
+}
+
+/// `POST /api/stop`: one recorded stop: the hold, then the device's cancel
+/// or restart, forwarded as made.
+async fn stop(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let d = match deliverer(&app, &uri, &headers, true).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let Some(req) = json_body::<StopRequest>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let Some(session) = decimal::parse(&req.session) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    answered("hold", d.stop(req.id, session, req.commands).await)
+}
+
+/// `POST /api/holds/ID/lift`.
+async fn hold_lift(
+    State(app): State<Arc<App>>,
+    Path(session): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let d = match deliverer(&app, &uri, &headers, true).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let Some(session) = decimal::parse(&session) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    match d.lift(session).await {
+        Ok(()) => json_response(StatusCode::OK, json!({})),
+        Err(code) => refusal(code),
+    }
+}
+
 /// `/api/events`'s query. An unknown member is refused rather than ignored:
 /// a misspelled `session` would otherwise give the device every session's
 /// events as if they were one session's.
@@ -716,6 +925,7 @@ fn wanted(filter: Option<&Filter>, e: &LoggedEvent) -> bool {
 async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Filter>, tx: Tx) {
     let mut live = app.kernel.live();
     let mut status = app.kernel.status();
+    let mut outbox = app.deliverer.as_ref().map(Deliverer::updates);
     let status_event = |s: &crate::kernel::Status| {
         SseEvent::default()
             .event("status")
@@ -816,6 +1026,11 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                         }
                         _ = live.recv() => {}
                         _ = status.changed() => {}
+                        u = outbox_recv(&mut outbox) => {
+                            if !relay_update(&tx, filter.as_ref(), &mut outbox, u).await {
+                                return;
+                            }
+                        }
                     }
                     continue;
                 }
@@ -844,6 +1059,11 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                         return;
                     }
                 }
+                u = outbox_recv(&mut outbox) => {
+                    if !relay_update(&tx, filter.as_ref(), &mut outbox, u).await {
+                        return;
+                    }
+                }
                 msg = live.recv() => match msg {
                     Ok(Live::Events(events)) => {
                         // The one subscription carries every event; the
@@ -865,6 +1085,50 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
             }
+        }
+    }
+}
+
+/// The next change to the owner's messages or holds; never, without a
+/// deliverer.
+async fn outbox_recv(
+    rx: &mut Option<broadcast::Receiver<Update>>,
+) -> Result<Update, broadcast::error::RecvError> {
+    match rx {
+        Some(r) => r.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Sends one change as an `outbox` event, if it passes the device's
+/// filter. `false`: end the stream. A stream that fell behind the changes
+/// ends, so the device reconnects and lists the messages again
+/// (`GET /api/messages`) rather than miss one.
+async fn relay_update(
+    tx: &Tx,
+    filter: Option<&Filter>,
+    rx: &mut Option<broadcast::Receiver<Update>>,
+    u: Result<Update, broadcast::error::RecvError>,
+) -> bool {
+    match u {
+        Ok(u) => {
+            let session = match &u {
+                Update::Message(m) => m.session,
+                Update::Hold { session, .. } => *session,
+            };
+            let wanted = filter
+                .and_then(|f| f.session.as_ref())
+                .is_none_or(|s| s.as_str() == session.to_string());
+            if !wanted {
+                return true;
+            }
+            let data = serde_json::to_string(&u).unwrap_or_default();
+            send(tx, SseEvent::default().event("outbox").data(data)).await
+        }
+        Err(broadcast::error::RecvError::Lagged(_)) => false,
+        Err(broadcast::error::RecvError::Closed) => {
+            *rx = None;
+            true
         }
     }
 }
@@ -1002,4 +1266,95 @@ async fn manifests_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Resp
         return r;
     }
     state_read::<ManifestsListResult, _>(app, method::MANIFESTS_LIST, NoParams {}).await
+}
+
+/// The longest a Needs-you read waits for its source to reach `after`.
+pub const NEEDS_YOU_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NeedsYouQuery {
+    /// Answer once the kernel source has read past this cursor: the newest
+    /// kernel event the device has seen.
+    after: Option<String>,
+}
+
+async fn needs_you(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    q: Result<Query<NeedsYouQuery>, QueryRejection>,
+) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Ok(Query(q)) = q else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let view = match q.after.as_deref() {
+        None => app.needs_you.view(),
+        Some("start") => app.needs_you.view(),
+        Some(c) => match Position::try_from(c.to_owned()) {
+            Ok(p) => {
+                app.needs_you
+                    .view_after(Cursor::At(p), NEEDS_YOU_WAIT)
+                    .await
+            }
+            Err(_) => return refusal(GatewayCode::BadRequest),
+        },
+    };
+    json_response(StatusCode::OK, json!({ "needs_you": &*view }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dismiss {
+    /// The item's ID.
+    id: String,
+}
+
+/// The longest item ID, in characters (the table's bound).
+const ITEM_ID_MAX: usize = 400;
+
+/// "Not needed": the owner dismisses a finished item, for every device.
+/// Only an item that offers it can be dismissed (an approval that expired);
+/// one still waiting on the owner is refused, and resolved instead. Sending
+/// it again changes nothing.
+async fn dismiss_needs_you(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Some(Dismiss { id }) = json_body::<Dismiss>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    if id.is_empty() || id.chars().count() > ITEM_ID_MAX {
+        return refusal(GatewayCode::BadRequest);
+    }
+    match app.needs_you.dismissable(&id) {
+        Dismissable::Already => return json_response(StatusCode::OK, json!({})),
+        Dismissable::Yes => {}
+        // Not listed as of the index's cursor: a finished kind may be
+        // dismissed ahead of the index (it may be rebuilding); nothing else.
+        Dismissable::NotListed if id.starts_with("approval_expired:") => {}
+        Dismissable::NotListed | Dismissable::NotFinished => {
+            return refusal(GatewayCode::BadRequest);
+        }
+    }
+    match app.dismissals.dismiss(&id).await {
+        Ok(seq) => {
+            app.needs_you.dismissed(&id, seq);
+            json_response(StatusCode::OK, json!({}))
+        }
+        Err(e) => {
+            app.report("needs_you_dismiss", "store_unavailable", e.to_string());
+            refusal(GatewayCode::StoreUnavailable)
+        }
+    }
 }

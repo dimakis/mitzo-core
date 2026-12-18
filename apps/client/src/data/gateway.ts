@@ -16,6 +16,10 @@ export const GATEWAY_CODES = [
   'kernel_wrong_role',
   'kernel_protocol',
   'outcome_unknown',
+  'work_items_unavailable',
+  'id_reused',
+  'unknown_message',
+  'not_waiting',
   'unknown_repository',
   'working_copy_failed',
 ] as const;
@@ -30,6 +34,8 @@ export type Refusal =
   | { source: 'command'; code: string; detail?: string }
   /** The kernel refused a read. */
   | { source: 'read'; code: string; detail?: string }
+  /** The work-item service refused (`work/service.ts`). Nothing was written. */
+  | { source: 'work'; code: string; detail?: string }
   /** The gateway could not be reached, or answered something unexpected. */
   | { source: 'network'; code: 'unreachable' | 'unexpected_answer' };
 
@@ -92,6 +98,8 @@ export interface Gateway {
   sessions(): Promise<Result<StateRead<unknown[]>>>;
   /** `GET /api/sessions/{id}`: one session's view. */
   session(id: string): Promise<Result<StateRead<unknown>>>;
+  /** Registers this device's APNs token for push (the phone app only). */
+  registerPush(token: string): Promise<Result<null>>;
   /**
    * The Needs-you list (`GET /api/needs-you`). With `after`, the gateway
    * answers once its index has read past that kernel cursor.
@@ -304,6 +312,10 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
     },
     async session(id) {
       return stateRead(`/api/sessions/${encodeURIComponent(id)}`, 'session');
+    },
+    async registerPush(token) {
+      const r = await post('/api/push/device', { token });
+      return r.ok ? { ok: true, value: null } : r;
     },
     async needsYou(after) {
       const q = after && after !== 'start' ? `?after=${encodeURIComponent(after)}` : '';
