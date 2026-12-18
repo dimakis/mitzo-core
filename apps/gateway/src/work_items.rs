@@ -106,11 +106,21 @@ impl WorkItems {
                 "work_items.url {url:?} has a query, fragment or space"
             ));
         }
+        let base = path.trim_end_matches('/').to_owned();
+        // Every request's path is built from this; one that no request could
+        // carry is refused here, when the configuration loads.
+        for op in OPERATIONS {
+            if format!("{base}/{op}").parse::<Uri>().is_err() {
+                return Err(format!(
+                    "work_items.url {url:?} has a path a request cannot carry"
+                ));
+            }
+        }
         let credential = HeaderValue::from_str(credential)
             .map_err(|_| "work_items credential is not a header value".to_owned())?;
         Ok(Self {
             addr,
-            base: path.trim_end_matches('/').to_owned(),
+            base,
             credential,
         })
     }
@@ -240,6 +250,8 @@ mod tests {
             "http://localhost:3100/x",
             "http://127.0.0.1/x",
             "http://127.0.0.1:3100/x?y=1",
+            "http://127.0.0.1:3100/a<b",
+            "http://127.0.0.1:3100/a\x01b",
         ] {
             assert!(WorkItems::new(bad, "s").is_err(), "{bad} was taken");
         }

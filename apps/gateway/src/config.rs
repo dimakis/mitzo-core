@@ -356,6 +356,70 @@ mod tests {
         }
     }
 
+    fn with_work_items(dir: &Path, work: serde_json::Value) -> Result<Config, String> {
+        let cred = write(dir, "cred", "secret\n", 0o600);
+        let hash = PassphraseHash::hash("correct horse battery").unwrap();
+        let v = serde_json::json!({
+            "listen": "127.0.0.1:8443",
+            "kernel_socket": dir.join("kernel.sock"),
+            "kernel_credential_file": cred,
+            "database": "host=localhost dbname=mitzo",
+            "passphrase_hash": hash.to_string(),
+            "login_hours": 24,
+            "work_items": work,
+        });
+        load(&write(dir, "gateway.json", &v.to_string(), 0o600))
+    }
+
+    #[test]
+    fn a_work_items_block_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let cred = write(d.path(), "work-cred", "work-secret\n", 0o600);
+        let c = with_work_items(
+            d.path(),
+            serde_json::json!({"url": "http://127.0.0.1:3100/svc/", "credential_file": cred}),
+        )
+        .unwrap();
+        let shown = format!("{:?}", c.work_items.expect("a work-item service"));
+        assert!(
+            shown.contains("127.0.0.1:3100") && shown.contains("\"/svc\""),
+            "{shown}"
+        );
+        assert!(!shown.contains("work-secret"));
+        assert!(
+            config(d.path(), "127.0.0.1:8443", false, 0o600)
+                .unwrap()
+                .work_items
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_bad_work_items_block_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let ok = write(p, "work-cred", "work-secret\n", 0o600);
+        let open = write(p, "work-open", "work-secret\n", 0o644);
+        let empty = write(p, "work-empty", "\n", 0o600);
+        let cases = [
+            // Readable by others, empty, or missing.
+            serde_json::json!({"url": "http://127.0.0.1:3100", "credential_file": open}),
+            serde_json::json!({"url": "http://127.0.0.1:3100", "credential_file": empty}),
+            serde_json::json!({"url": "http://127.0.0.1:3100", "credential_file": p.join("none")}),
+            // Not loopback, not plain HTTP, not an address, or a path no request can carry.
+            serde_json::json!({"url": "http://10.0.0.2:3100", "credential_file": ok}),
+            serde_json::json!({"url": "https://127.0.0.1:3100", "credential_file": ok}),
+            serde_json::json!({"url": "http://localhost:3100", "credential_file": ok}),
+            serde_json::json!({"url": "http://127.0.0.1:3100/a<b", "credential_file": ok}),
+            // A field the block does not have, or one it needs missing.
+            serde_json::json!({"url": "http://127.0.0.1:3100", "credential_file": ok, "extra": 1}),
+            serde_json::json!({"url": "http://127.0.0.1:3100"}),
+        ];
+        for work in cases {
+            assert!(with_work_items(p, work.clone()).is_err(), "{work}");
+        }
+    }
+
     fn with_push(dir: &Path, apns: serde_json::Value) -> Result<Config, String> {
         let cred = write(dir, "cred", "secret\n", 0o600);
         let hash = PassphraseHash::hash("correct horse battery").unwrap();

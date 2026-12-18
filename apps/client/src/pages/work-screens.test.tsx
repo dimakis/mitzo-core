@@ -484,6 +484,27 @@ describe('what a return to the page reads (review fixes)', () => {
     ]);
   });
 
+  it('rows loaded with "Show more" stay when the tab comes back into view', async () => {
+    const items = Array.from({ length: 150 }, (_, i) => ({
+      id: `n${String(i).padStart(3, '0')}`,
+      summary: `Item ${i}`,
+    }));
+    const stub = createWorkStub({ items });
+    const user = userEvent.setup();
+    renderAt(stub, '/work');
+    await screen.findByRole('link', { name: 'Item 99' });
+    await user.click(screen.getByRole('button', { name: 'Show more' }));
+    await screen.findByRole('link', { name: 'Item 149' });
+    stub.write.edit('n149', { summary: 'Item 149, renamed' });
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(await screen.findByRole('link', { name: 'Item 149, renamed' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Item 0' })).toBeInTheDocument();
+    expect(within(screen.getByRole('list', { name: 'Work items' })).getAllByRole('link')).toHaveLength(150);
+  });
+
   it("a document another writer saves appears on the item's page", async () => {
     const stub = seed();
     renderAt(stub, '/work/o2');
@@ -525,6 +546,47 @@ describe('an artifact whose revision changes (review fixes)', () => {
     await waitFor(() => expect(calls(stub, 'artifacts/read')).toHaveLength(2));
     expect(within(reader).queryByRole('alert')).toBeNull();
     expect((calls(stub, 'artifacts/read')[1].body as { revision: number }).revision).toBe(1);
+  });
+
+  it('reopening at a newer revision drops a range still on its way from the older one', async () => {
+    const stub = bigStub();
+    const deliver = stubFetch(stub);
+    const held: Array<() => void> = [];
+    let holdNextRange = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if (holdNextRange && String(input).endsWith('/artifacts/read')) {
+        holdNextRange = false;
+        const answer = await deliver(input, init);
+        await new Promise<void>((release) => held.push(release));
+        return answer;
+      }
+      return deliver(input, init);
+    };
+    const user = userEvent.setup();
+    renderAt(stub, '/work/x', fetchImpl);
+    await user.click(await screen.findByRole('button', { name: 'Big plan' }));
+    const reader = await screen.findByLabelText('Reading Big plan');
+    await within(reader).findByRole('button', { name: 'Read more' });
+    holdNextRange = true;
+    await user.click(within(reader).getByRole('button', { name: 'Read more' }));
+    await waitFor(() => expect(held).toHaveLength(1));
+
+    // A newer revision is saved; the list shows it on return, and the owner opens it.
+    stub.write.saveArtifact({ id, itemId: 'x', filename: 'big.md', title: 'Big plan', content: 'Version two.' });
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await user.click(screen.getByRole('button', { name: 'Big plan' }));
+    await waitFor(() => expect(reader.querySelector('pre')?.textContent).toBe('Version two.'));
+
+    await act(async () => {
+      held[0]();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(reader.querySelector('pre')?.textContent).toBe('Version two.');
+    expect(within(reader).getByText(/revision 2/)).toBeInTheDocument();
+    expect(within(reader).queryByRole('button', { name: 'Read more' })).toBeNull();
   });
 
   it('a removed document is named as such, not as a missing item, and the list is read again', async () => {

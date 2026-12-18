@@ -163,7 +163,7 @@ function toBytes(encoding: 'utf8' | 'base64', content: string): Uint8Array {
 export function createWorkStore(service: WorkService = createWorkService()) {
   // A streaming decoder for each artifact being read, so a character cut
   // between two ranges is joined. Not state: nothing renders from it.
-  const decoders = new Map<string, TextDecoder>();
+  const decoders = new Map<string, { decoder: TextDecoder }>();
 
   return create<WorkState>()((set, get) => {
     const setPage = (itemId: string, patch: Partial<Page>) =>
@@ -263,6 +263,43 @@ export function createWorkStore(service: WorkService = createWorkService()) {
       return service.list({ parentId, limit: 100, ...(cursor ? { cursor } : {}) });
     }
 
+    // The same ordering for each level of the tree: only the latest read of
+    // a level, a first page, a "Show more" or a re-read, is applied.
+    const levelTurns = new Map<string, number>();
+    const nextLevelTurn = (key: string) => {
+      const n = (levelTurns.get(key) ?? 0) + 1;
+      levelTurns.set(key, n);
+      return n;
+    };
+
+    /**
+     * Reads a level again as far as it had been read, page by page, so rows
+     * loaded with "Show more" stay on screen.
+     */
+    async function rereadLevel(key: string) {
+      const current = get().branches[key];
+      if (!current || current.state === 'loading') return;
+      const parentId = key === ROOT ? null : key;
+      const turn = nextLevelTurn(key);
+      const items: ListItem[] = [];
+      let cursor: string | undefined;
+      let nextCursor: string | null = null;
+      do {
+        const r = await list(parentId, cursor);
+        if (levelTurns.get(key) !== turn) return;
+        if (!r.ok) {
+          set((s) => ({
+            branches: { ...s.branches, [key]: { ...current, state: 'failed', refusal: r.refusal } },
+          }));
+          return;
+        }
+        items.push(...r.value.items);
+        nextCursor = r.value.nextCursor;
+        cursor = nextCursor ?? undefined;
+      } while (nextCursor && items.length < current.items.length);
+      set((s) => ({ branches: { ...s.branches, [key]: { state: 'ready', items, nextCursor } } }));
+    }
+
     return {
       branches: {},
       expanded: {},
@@ -277,6 +314,7 @@ export function createWorkStore(service: WorkService = createWorkService()) {
         const current = get().branches[key];
         const cursor = more ? (current?.nextCursor ?? undefined) : undefined;
         if (more && !cursor) return;
+        const turn = nextLevelTurn(key);
         set((s) => ({
           branches: {
             ...s.branches,
@@ -284,6 +322,8 @@ export function createWorkStore(service: WorkService = createWorkService()) {
           },
         }));
         const r = await list(parentId, cursor);
+        // A later read of this level owns it now.
+        if (levelTurns.get(key) !== turn) return;
         set((s) => ({
           branches: {
             ...s.branches,
@@ -351,7 +391,7 @@ export function createWorkStore(service: WorkService = createWorkService()) {
           await Promise.all(
             query.trim()
               ? [get().setQuery(query)]
-              : visibleLevels().map((k) => get().loadBranch(k === ROOT ? null : k)),
+              : visibleLevels().map((k) => rereadLevel(k)),
           );
           return;
         }
@@ -413,7 +453,8 @@ export function createWorkStore(service: WorkService = createWorkService()) {
       },
 
       async openArtifact(meta) {
-        decoders.set(meta.id, new TextDecoder('utf-8', { fatal: true }));
+        // A new opening: answers to the previous one are dropped (readMore compares).
+        decoders.set(meta.id, { decoder: new TextDecoder('utf-8', { fatal: true }) });
         set((s) => ({
           readers: {
             ...s.readers,
@@ -426,6 +467,8 @@ export function createWorkStore(service: WorkService = createWorkService()) {
       async readMore(artifactId) {
         const reader = get().readers[artifactId];
         if (!reader || reader.nextOffset === null || reader.state === 'loading') return;
+        const opening = decoders.get(artifactId);
+        if (!opening) return;
         const setReader = (patch: Partial<Reader>) =>
           set((s) => ({ readers: { ...s.readers, [artifactId]: { ...s.readers[artifactId], ...patch } } }));
         setReader({ state: 'loading', refusal: undefined });
@@ -436,6 +479,9 @@ export function createWorkStore(service: WorkService = createWorkService()) {
           offset: reader.nextOffset,
           limit: READ_LIMIT,
         });
+        // The document was opened again meanwhile (perhaps at a newer
+        // revision): this answer belongs to the earlier opening.
+        if (decoders.get(artifactId) !== opening) return;
         if (!r.ok) {
           if (r.refusal.source === 'work' && r.refusal.code === 'not_found') {
             // The revision being read is gone (a newer one replaced it, or the
@@ -462,7 +508,7 @@ export function createWorkStore(service: WorkService = createWorkService()) {
         let binary = reader.binary;
         if (!binary) {
           try {
-            text += decoders.get(artifactId)!.decode(bytes, { stream: !last });
+            text += opening.decoder.decode(bytes, { stream: !last });
           } catch {
             binary = true;
             text = '';
