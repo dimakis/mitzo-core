@@ -1142,3 +1142,6 @@ mod state;
 // ----- The owner's messages and stops, through the routes -----
 
 mod outbox;
+// ----- A chat's working copy (slice 13) -----
+
+mod working_copies;

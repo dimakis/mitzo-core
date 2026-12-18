@@ -21,6 +21,10 @@
 //!   a local file. These are the two delays the application's rule 5 allows;
 //!   choosing turn or steer is the only command the gateway makes, and only
 //!   from a message a signed-in device sent.
+//! - **Working copies are made before an open.** For a chat on one of the
+//!   repositories the owner configured, a new clone the session will own
+//!   ([`working_copies`]). The device names it in the open it makes; the
+//!   gateway never runs Git in it afterwards.
 //!
 //! # A login is not a grant
 //!
@@ -41,6 +45,7 @@ pub mod outbox;
 pub mod passphrase;
 pub mod push;
 pub mod service_feed;
+pub mod working_copies;
 
 #[cfg(test)]
 mod tests;

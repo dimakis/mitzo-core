@@ -103,6 +103,14 @@ export const GATEWAY_REFUSALS: Table = {
     'That message has already been sent, so it cannot be taken back or sent again.',
     'Write a new message if you need to.',
   ),
+  unknown_repository: t(
+    'That repository is not one the gateway is set up to copy. Nothing was opened.',
+    'Choose another, or add it to the gateway’s configuration on the Mac.',
+  ),
+  working_copy_failed: t(
+    'The gateway could not make a working copy. Nothing was opened.',
+    'Try again; the gateway’s log on the Mac says why.',
+  ),
 };
 
 const NETWORK: Table = {

@@ -42,6 +42,13 @@ none of it.
   signed out. That only ends the device's own requests and event stream.
 - Acknowledge, snapshot or resynchronise events. A device catches up from its
   own cursor (`after`, or `Last-Event-ID` on reconnect).
+- Run Git in a session's working copy. Before a chat on a repository opens,
+  the gateway clones a new copy of a configured repository for it, with no
+  hooks and no configuration but the copy's own (`working_copies` module); the
+  device names its path in the open's `write_roots`. After that the copy is
+  the session's: the gateway never reads, fetches, cleans or removes it, so
+  a hook an agent writes there never runs with the owner's rights. Removing
+  copies of closed chats is not done here yet.
 
 ## Interface
 
@@ -51,10 +58,12 @@ See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`
 reads: `GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
 `GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
 `cursor` is where to start the event stream to miss nothing since it.
-The owner's messages and stops: `POST /api/messages`, `GET /api/messages`,
+`GET /api/repositories` and `POST /api/working-copies` make a chat's working
+copy. The owner's messages and stops: `POST /api/messages`, `GET /api/messages`,
 `POST /api/messages/ID/take-back`, `POST /api/messages/ID/send`,
 `POST /api/stop` and `POST /api/holds/ID/lift`; their changes arrive on the
-event stream as `outbox` events. Answers are the kernel's own shapes (`{"result": …}`, `{"refused": …}`) or the
+event stream as `outbox` events. Answers are the kernel's own shapes
+(`{"result": …}`, `{"refused": …}`) or the
 gateway's closed list of codes (`{"gateway": {"code": …}}`).
 
 ## Setting it up
@@ -74,7 +83,9 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
    names the built client (`apps/client/dist`), which the gateway serves from
    its own origin with a strict content security policy. `state_dir` names
    a directory only the gateway's user can open (`chmod 700`), where a
-   stop's hold is kept while the database is down.
+   stop's hold is kept while the database is down. `working_copies`
+   names the repositories a chat can have a working copy of, and the
+   directory copies are made in; leave it out for chats without one.
 5. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
    daemon. Restarting it stops no turn; devices reconnect from their cursors.
 

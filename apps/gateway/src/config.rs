@@ -33,6 +33,10 @@
 //!   take is written there (`holds.json`) and stays in force across a
 //!   restart until it is in the store. Without it, such a hold is kept in
 //!   memory only, and the gateway says so at start-up.
+//! - `working_copies` (optional) names the repositories a chat can have a
+//!   working copy of, and where copies are made (see `working_copies`):
+//!   `{"root": "/abs/copies", "repositories": {"mitzo-core": "/abs/repo"}}`,
+//!   with `git` (the program) and `clone_timeout_s` optional.
 //! - `push` (optional) sends notifications to the phone shell through APNs
 //!   (see `apns`): `{"apns": {"key_file": "/abs/AuthKey.p8", "key_id":
 //!   "ABC123DEFG", "team_id": "TEAM123456", "topic": "dev.mitzo.core",
@@ -51,6 +55,7 @@ use serde::Deserialize;
 use crate::apns::{ApnsConfig, Environment, ProviderKey, is_topic};
 use crate::passphrase::PassphraseHash;
 use crate::service_feed::{FeedConfig, FeedService};
+use crate::working_copies::{FileWorkingCopies, WorkingCopies};
 
 /// The longest a login may last, in hours (30 days).
 pub const MAX_LOGIN_HOURS: u32 = 720;
@@ -82,6 +87,8 @@ struct FileConfig {
     service_feed: Option<FileFeed>,
     #[serde(default)]
     state_dir: Option<PathBuf>,
+    #[serde(default)]
+    working_copies: Option<FileWorkingCopies>,
     #[serde(default)]
     push: Option<FilePush>,
 }
@@ -184,6 +191,8 @@ pub struct Config {
     /// The gateway's own directory for what must not wait on the database:
     /// the file of stops' holds not yet in the store.
     pub state_dir: Option<PathBuf>,
+    /// The repositories chats can have working copies of, if any.
+    pub working_copies: Option<WorkingCopies>,
     /// Push through APNs, if configured.
     pub push: Option<ApnsConfig>,
 }
@@ -218,6 +227,7 @@ pub fn load(path: &Path) -> Result<Config, String> {
         client_dir: f.client_dir,
         service_feed: f.service_feed.map(feed).transpose()?,
         state_dir: f.state_dir,
+        working_copies: f.working_copies.map(WorkingCopies::load).transpose()?,
         push: f.push.map(push).transpose()?,
     })
 }

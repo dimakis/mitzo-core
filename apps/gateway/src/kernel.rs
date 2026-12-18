@@ -121,6 +121,11 @@ pub enum GatewayCode {
     /// The message has been handed to the kernel, or is finished: it can no
     /// longer be taken back or sent again.
     NotWaiting,
+    /// The repository named for a working copy is not one the owner
+    /// configured.
+    UnknownRepository,
+    /// The gateway could not make the working copy. Nothing was opened.
+    WorkingCopyFailed,
 }
 
 impl GatewayCode {
@@ -141,6 +146,8 @@ impl GatewayCode {
         Self::IdReused,
         Self::UnknownMessage,
         Self::NotWaiting,
+        Self::UnknownRepository,
+        Self::WorkingCopyFailed,
     ];
 }
 
@@ -640,5 +647,7 @@ pub fn code_str(code: GatewayCode) -> &'static str {
         GatewayCode::IdReused => "id_reused",
         GatewayCode::UnknownMessage => "unknown_message",
         GatewayCode::NotWaiting => "not_waiting",
+        GatewayCode::UnknownRepository => "unknown_repository",
+        GatewayCode::WorkingCopyFailed => "working_copy_failed",
     }
 }
