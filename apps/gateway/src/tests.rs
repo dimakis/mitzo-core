@@ -1105,3 +1105,7 @@ async fn push_registration_from_another_origin_is_refused() {
 // ----- The service state feed (decision D1, route (b)) -----
 
 mod feed;
+
+// ----- A chat's working copy (slice 13) -----
+
+mod working_copies;
