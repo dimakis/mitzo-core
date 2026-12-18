@@ -298,7 +298,12 @@ describe('the approval card', () => {
   it('an expired approval stays listed in Needs you, with Ask again and Not needed', async () => {
     const s = script();
     list = viewOf([expiredItem()]);
-    await open('/needs-you', [...waitingSession(s), s.ev('op.denied', { op: 'g1.1', reason: 'expired' })]);
+    await open('/needs-you');
+    // The item's chat is followed, as the chat page follows it.
+    await vi.waitFor(() =>
+      expect(FakeSource.opened.map((o) => o.url)).toContain('/api/events?after=start&session=1'),
+    );
+    await stream(...waitingSession(s), s.ev('op.denied', { op: 'g1.1', reason: 'expired' }));
     const row = await screen.findByRole('listitem');
     expect(row).toHaveTextContent('Expired, not answered');
     expect(within(row).queryByRole('button', { name: 'Approve' })).toBeNull();
@@ -308,6 +313,25 @@ describe('the approval card', () => {
     await userEvent.click(within(row).getByRole('button', { name: 'Not needed' }));
     await vi.waitFor(() => expect(dismissed).toEqual(['approval_expired:1:g1.1']));
     expect(await screen.findByText('Nothing needs you.')).toBeVisible();
+  });
+
+  it('an Ask again already in the log is not offered in Needs you either, after a reload or on another device', async () => {
+    const s = script();
+    list = viewOf([expiredItem()]);
+    await open('/needs-you');
+    await vi.waitFor(() =>
+      expect(FakeSource.opened.map((o) => o.url)).toContain('/api/events?after=start&session=1'),
+    );
+    await stream(
+      ...waitingSession(s),
+      s.ev('op.denied', { op: 'g1.1', reason: 'expired' }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'completed' }),
+      s.ev('turn.started', prompt('3'.repeat(32), askAgainPrompt('Bash', 'g1.1'))),
+    );
+    const row = await screen.findByRole('listitem');
+    expect(row).toHaveTextContent('Asked the agent again');
+    expect(within(row).queryByRole('button', { name: 'Ask again' })).toBeNull();
+    expect(within(row).getByRole('button', { name: 'Not needed' })).toBeEnabled();
   });
 
   it('"Switch this chat to Auto" sends a mode change, and the approval resolves by the kernel’s rule', async () => {

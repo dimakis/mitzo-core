@@ -3,14 +3,14 @@
 // checked, and its items are then the last it gave. Each item names its
 // chat, why it waits, for how long, and the commands that resolve it.
 
-import { memo, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ActionOutcome } from '../components/chat/ActionOutcome';
 import { MitzoBrand } from '../components/shell';
 import { TabBar } from '../components/TabBar';
 import { relativeTime } from '../data/chat/describe';
 import { chatName } from '../data/chat/model';
-import { actionKey, useChat, wasAskedAgain } from '../data/chat/store';
+import { actionKey, selectChat, useChat, wasAskedAgain } from '../data/chat/store';
 import type { NeedsYouItem, Resolve } from '../data/gateway';
 import { itemSentence, kindTitle, resolveLabel, sourceText } from '../data/needs-you/describe';
 import { useNeedsYou } from '../data/needs-you/store';
@@ -69,17 +69,24 @@ function CommandButton({ item, r }: { item: NeedsYouItem; r: Extract<Resolve, { 
  * "Ask again" (one standard turn asking the agent to repeat the request, once
  * for each operation) and "Not needed" (the item is dismissed for every
  * device). An approval that has expired cannot be approved: the kernel has no
- * such command in version 1.
+ * such command in version 1. While the offer is shown, its chat's own events
+ * are followed, as the chat page follows them: the log says whether the
+ * operation was asked about before, here or on another device.
  */
 function ApplicationButton({ item, action }: { item: NeedsYouItem; action: string }) {
   const askAgain = useChat((s) => s.askAgain);
   const dismiss = useNeedsYou((s) => s.dismiss);
+  const openChat = useChat((s) => s.openChat);
   const op = typeof item.detail.op === 'string' ? item.detail.op : undefined;
   const tool = typeof item.detail.tool === 'string' ? item.detail.tool : 'the tool';
   const askKey = item.session && op ? actionKey.ask(item.session, op) : '';
+  useEffect(() => {
+    if (action !== 'ask_again' || !item.session) return;
+    return openChat(item.session);
+  }, [action, item.session, openChat]);
   // Asked here, or found in the chat's log (another device, or before a reload).
   const asked = useChat((s) => {
-    const chat = item.session ? s.sessions[item.session] : undefined;
+    const chat = item.session ? selectChat(s, item.session) : undefined;
     return (
       s.askedAgain[askKey] === true ||
       (chat !== undefined && op !== undefined && wasAskedAgain(chat, op, tool))
