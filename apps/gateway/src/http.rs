@@ -8,9 +8,10 @@
 //! | `GET /api/me` | This device's login and the kernel connection's status |
 //! | `POST /api/command` | A command envelope, forwarded unchanged; the kernel's answer |
 //! | `GET /api/events?after=CURSOR` | The kernel's events after `CURSOR` (`start`, `head` or a cursor), as server-sent events |
+//! | `POST /api/work/{operation}` | Passed through to the work-item service (see [`work_items`]) |
 //! | `GET /api/events?after=CURSOR&session=ID` | The same, for session `ID`'s events only |
-//! | `GET /api/sessions` | `sessions.list`: every session's current state and its cursor; `?live_only=true` leaves out closed and abandoned ones |
-//! | `GET /api/sessions/ID` | `session.state`: session `ID`'s current state and its cursor |
+//! | `GET /api/sessions` | `sessions.list`: every session's current state and its cursor; `?live_only=true` leaves out closed and abandoned ones. Each session also carries `name`, `name_source` and, once the owner has written, `last_input_at` ([`crate::chats`]), as of the cursor or later; `index_behind` if the gateway's index has not reached it |
+//! | `GET /api/sessions/ID` | `session.state`: session `ID`'s current state and its cursor, with the same three members |
 //! | `GET /api/installation` | `installation.state` |
 //! | `GET /api/accounts` | `accounts.list` |
 //! | `GET /api/manifests` | `manifests.list` |
@@ -90,6 +91,7 @@ use crate::logins::{Check, DEVICE_MAX, Login, Logins, is_push_token};
 use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
 use crate::outbox::decimal;
 use crate::passphrase::PassphraseHash;
+use crate::work_items::{self, WorkItems};
 use crate::working_copies::{CopyError, WorkingCopies};
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -115,10 +117,15 @@ pub struct App {
     /// How often an open event stream checks that its login is still live
     /// (a sign-out elsewhere ends it within this).
     pub recheck: Duration,
+    /// How long a sessions read waits for the chats index to reach the
+    /// kernel's answer before refusing it `index_behind`.
+    pub index_wait: Duration,
     /// Diagnostics.
     pub diag: DiagnosticSink,
     /// The built client, when the gateway serves it.
     pub client: Option<ClientFiles>,
+    /// The work-item service, when one is configured.
+    pub work_items: Option<WorkItems>,
     /// The owner's waiting messages and his stops' holds. Without it the
     /// message and stop routes answer `store_unavailable`.
     pub deliverer: Option<Deliverer>,
@@ -164,8 +171,10 @@ impl App {
             passphrase,
             login_hours,
             recheck: Duration::from_secs(30),
+            index_wait: NEEDS_YOU_WAIT,
             diag,
             client: None,
+            work_items: None,
             deliverer: None,
             working_copies: None,
             copying: tokio::sync::Mutex::new(()),
@@ -176,7 +185,7 @@ impl App {
         }
     }
 
-    fn report(&self, stage: &'static str, code: &'static str, detail: String) {
+    pub(crate) fn report(&self, stage: &'static str, code: &'static str, detail: String) {
         (self.diag)(Diagnostic {
             stage,
             code,
@@ -193,6 +202,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me", get(me))
         .route("/api/command", post(command))
         .route("/api/events", get(events))
+        .route("/api/work/{*op}", post(work_items::forward))
         .route("/api/sessions", get(sessions_list))
         .route("/api/sessions/{session}", get(session_state))
         .route("/api/installation", get(installation_state))
@@ -246,7 +256,9 @@ fn status_for(code: GatewayCode) -> StatusCode {
         | GatewayCode::KernelWrongRole
         | GatewayCode::KernelProtocol
         | GatewayCode::OutcomeUnknown
-        | GatewayCode::WorkingCopyFailed => StatusCode::SERVICE_UNAVAILABLE,
+        | GatewayCode::WorkItemsUnavailable
+        | GatewayCode::WorkingCopyFailed
+        | GatewayCode::IndexBehind => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 
@@ -284,7 +296,7 @@ fn cookie_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// The request's live login, or the refusal to send.
-async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
+pub(crate) async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
     let Some(token) = cookie_token(headers) else {
         return Err(refusal(GatewayCode::NotSignedIn));
     };
@@ -306,7 +318,7 @@ async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
 /// The request's own host is its `Host` header, or, over HTTP/2 (which a
 /// phone's browser uses with TLS), its `:authority`, which arrives in the URI
 /// with no `Host` header.
-fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
+pub(crate) fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return Ok(());
     };
@@ -325,7 +337,10 @@ fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response> {
     }
 }
 
-fn json_body<T: for<'de> Deserialize<'de>>(headers: &HeaderMap, body: &Bytes) -> Option<T> {
+pub(crate) fn json_body<T: for<'de> Deserialize<'de>>(
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Option<T> {
     let is_json = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -1176,20 +1191,89 @@ where
     T: DeserializeOwned + Serialize + Send + 'static,
     P: Serialize + Send + 'static,
 {
+    match state_answer::<T, P>(&app, method, params).await {
+        Ok(result) => json_response(StatusCode::OK, json!({ "result": result })),
+        Err(r) => r,
+    }
+}
+
+/// The kernel's answer to one current-state read, or the response that
+/// refuses it.
+async fn state_answer<T, P>(app: &Arc<App>, method: &'static str, params: P) -> Result<T, Response>
+where
+    T: DeserializeOwned + Send + 'static,
+    P: Serialize + Send + 'static,
+{
     let kernel = app.kernel.clone();
     let answer = match tokio::task::spawn_blocking(move || kernel.state::<T>(method, &params)).await
     {
         Ok(a) => a,
         Err(e) => {
             app.report("state_read", "read_task_failed", e.to_string());
-            return refusal(GatewayCode::KernelUnreachable);
+            return Err(refusal(GatewayCode::KernelUnreachable));
         }
     };
-    match answer {
-        Ok(result) => json_response(StatusCode::OK, json!({ "result": result })),
-        Err(ReadError::Refused(r)) => refused_read(&r),
-        Err(ReadError::Gateway(code)) => refusal(code),
+    answer.map_err(|e| match e {
+        ReadError::Refused(r) => refused_read(&r),
+        ReadError::Gateway(code) => refusal(code),
+    })
+}
+
+/// A sessions answer with each session's name, where the name comes from
+/// (`name_source`) and when the owner last wrote (`last_input_at`, absent
+/// when he never has), from the gateway's index (the `chats` module). They
+/// are as of the answer's `cursor` or later: the index is waited for, up to
+/// [`App::index_wait`], and a gateway refusal (`index_behind`) answers if it
+/// has not reached that cursor, never a name it cannot vouch for.
+async fn with_chats(app: &App, cursor: Cursor, result: impl Serialize) -> Response {
+    let Some(chats) = app.needs_you.chats_after(cursor, app.index_wait).await else {
+        app.report(
+            "sessions_names",
+            "index_behind",
+            format!("the index has not reached {}", String::from(cursor)),
+        );
+        return refusal(GatewayCode::IndexBehind);
+    };
+    let mut value = match serde_json::to_value(&result) {
+        Ok(v) => v,
+        Err(e) => {
+            app.report("sessions_names", "encode_failed", e.to_string());
+            return refusal(GatewayCode::KernelProtocol);
+        }
+    };
+    // `sessions.list` answers `{cursor, sessions: [view]}`; `session.state`
+    // answers `{cursor, session: view}`.
+    let views: Vec<&mut serde_json::Value> = match &mut value {
+        serde_json::Value::Object(m) => {
+            if m.contains_key("sessions") {
+                match m.get_mut("sessions") {
+                    Some(serde_json::Value::Array(list)) => list.iter_mut().collect(),
+                    _ => Vec::new(),
+                }
+            } else {
+                m.get_mut("session").into_iter().collect()
+            }
+        }
+        _ => Vec::new(),
+    };
+    for view in views {
+        let Some(id) = view
+            .get("session")
+            .and_then(|s| s.as_str())
+            .and_then(|s| EventSessionId::new(s).ok())
+        else {
+            continue;
+        };
+        let (name, source) = chats.name(&id);
+        if let serde_json::Value::Object(v) = view {
+            v.insert("name".into(), json!(name));
+            v.insert("name_source".into(), json!(source));
+            if let Some(at) = chats.last_input_at(&id) {
+                v.insert("last_input_at".into(), json!(at));
+            }
+        }
     }
+    json_response(StatusCode::OK, json!({ "result": value }))
 }
 
 fn refused_read(r: &ReadRefusal) -> Response {
@@ -1219,7 +1303,10 @@ async fn sessions_list(
     let params = SessionsListParams {
         live_only: q.live_only.unwrap_or(false),
     };
-    state_read::<SessionsListResult, _>(app, method::SESSIONS_LIST, params).await
+    match state_answer::<SessionsListResult, _>(&app, method::SESSIONS_LIST, params).await {
+        Ok(result) => with_chats(&app, result.cursor, result).await,
+        Err(r) => r,
+    }
 }
 
 async fn session_state(
@@ -1234,7 +1321,10 @@ async fn session_state(
         return refusal(GatewayCode::BadRequest);
     };
     let params = SessionStateParams { session };
-    state_read::<SessionStateResult, _>(app, method::SESSION_STATE, params).await
+    match state_answer::<SessionStateResult, _>(&app, method::SESSION_STATE, params).await {
+        Ok(result) => with_chats(&app, result.cursor, result).await,
+        Err(r) => r,
+    }
 }
 
 async fn installation_state(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {

@@ -5,8 +5,10 @@
 //! login reaches nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
 
-use mitzo_client_events::Cursor;
+use mitzo_client_events::event::{InputContent, TurnStarted};
+use mitzo_client_events::{Cursor, LoggedEvent, Name, Origin, Position, TurnId};
 use mitzo_client_transport::state::{
     AccountStateName, AccountView, CapabilitiesView, InstallationView, ManifestView, PendingView,
     SessionStateName, SessionView, StateAnswer,
@@ -14,6 +16,9 @@ use mitzo_client_transport::state::{
 use mitzo_client_transport::wire::{Mode as WireMode, ReadRefusalCode};
 
 use super::*;
+use crate::chats::{Chats, NameSource};
+use crate::needs_you::{Fold, IndexStore, NeedsYou, Stored};
+use crate::push::NoPush;
 
 /// Session 1 is open and session 2 closed. Session 3 is one the kernel
 /// forbids and session 4 one it cannot read; any other is unknown. Only the
@@ -21,6 +26,7 @@ use super::*;
 pub(super) fn answer(
     caller: &CallerName,
     request: StateRequest,
+    cursor: Cursor,
 ) -> Result<StateResult, ReadRefusal> {
     if *caller != CallerName::Owner {
         return Err(ReadRefusal::bare(ReadRefusalCode::Forbidden));
@@ -90,10 +96,7 @@ pub(super) fn answer(
             )]),
         }]),
     };
-    Ok(StateResult {
-        cursor: Cursor::Start,
-        answer,
-    })
+    Ok(StateResult { cursor, answer })
 }
 
 fn view(n: u64, state: SessionStateName) -> SessionView {
@@ -124,12 +127,24 @@ fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
     r.body(Body::empty()).unwrap()
 }
 
-/// The fake kernel's answer to `request`, as the gateway must pass it on.
+/// The fake kernel's answer to `request`, as the gateway must pass it on:
+/// unchanged, but for each session's name, here before any input.
 fn expected(request: StateRequest) -> Value {
-    answer(&CallerName::Owner, request)
+    let mut v = answer(&CallerName::Owner, request, Cursor::Start)
         .unwrap()
         .to_value()
-        .unwrap()
+        .unwrap();
+    let unnamed = |s: &mut Value| {
+        let n = s["session"].as_str().unwrap().to_owned();
+        s["name"] = json!(format!("Chat {n}"));
+        s["name_source"] = json!("number");
+    };
+    if let Some(list) = v.get_mut("sessions").and_then(Value::as_array_mut) {
+        list.iter_mut().for_each(unnamed);
+    } else if let Some(s) = v.get_mut("session") {
+        unnamed(s);
+    }
+    v
 }
 
 impl Rig {
@@ -493,4 +508,271 @@ async fn a_filter_on_an_unknown_session_is_refused() {
     assert_eq!(r["code"], "unknown_session", "{r}");
     let stream = rig.events_for(&cookie, "start", "x", None).await;
     assert_eq!(stream.status, StatusCode::BAD_REQUEST);
+}
+
+// ----- Each chat's name and the owner's last input -----
+
+/// Keeps a Needs-you index, with its chats, from the rig's kernel.
+fn follow_index(rig: &Rig, index: Arc<NeedsYou>, store: Arc<IndexStore>) -> AbortOnDrop {
+    AbortOnDrop(tokio::spawn(crate::needs_you::follow(
+        index,
+        rig.app.kernel.clone(),
+        store,
+        Arc::new(NoPush),
+        Arc::new(|_| {}),
+    )))
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// One input to session `s`, as a turn that starts at once.
+fn input(rig: &Rig, s: &str, origin: Origin, prompt: &str) -> LoggedEvent {
+    rig.source
+        .commit(
+            &rig.hub,
+            vec![(
+                Some(EvSessionId::new(s).unwrap()),
+                Event::TurnStarted(TurnStarted {
+                    turn: TurnId::from_bits(7),
+                    origin,
+                    from_steer: None,
+                    input_digest: digest(3),
+                    content: Some(InputContent {
+                        prompt: prompt.into(),
+                        seed: None,
+                    }),
+                }),
+            )],
+        )
+        .unwrap();
+    rig.source.all().last().unwrap().clone()
+}
+
+/// The fake kernel answers as of `e`.
+fn answers_as_of(rig: &Rig, e: &LoggedEvent) {
+    *rig.service.state_cursor.lock().unwrap() = Some(Cursor::At(e.position));
+}
+
+async fn caught_up_to(index: &NeedsYou, e: &LoggedEvent) {
+    let at = Cursor::At(e.position);
+    tokio::time::timeout(WAIT, async {
+        while index.view().kernel_cursor() < at {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the index caught up");
+}
+
+/// Each session carries its name, where the name comes from, and when the
+/// owner last wrote, from the gateway's index as of the answer's cursor: the
+/// first line of the first input, whoever wrote it; only the owner's input
+/// dates the chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_carry_their_name_and_the_owners_last_input() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    let _f = follow_index(
+        &rig,
+        rig.app.needs_you.clone(),
+        Arc::new(IndexStore::memory()),
+    );
+    rig.open_session("1");
+    rig.open_session("2");
+    let owner = input(
+        &rig,
+        "1",
+        Origin::Owner,
+        "\n  Fix the build  \nand the tests",
+    );
+    let service = Origin::Service(Name::new("pipeline").unwrap());
+    let last = input(&rig, "2", service, "Nightly run");
+    answers_as_of(&rig, &last);
+
+    let (s, _, b) = rig.call(get("/api/sessions", Some(&cookie))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let list = b["result"]["sessions"].as_array().unwrap();
+    assert_eq!(list[0]["session"], "1");
+    assert_eq!(list[0]["name"], "Fix the build");
+    assert_eq!(list[0]["name_source"], "first_input");
+    assert_eq!(list[0]["last_input_at"], owner.at);
+    assert_eq!(list[1]["name"], "Nightly run");
+    assert_eq!(list[1]["name_source"], "first_input");
+    assert!(list[1].get("last_input_at").is_none(), "not the owner's");
+    // The kernel's own members are unchanged.
+    assert_eq!(list[0]["session_revision"], 2);
+    assert_eq!(b["result"]["cursor"], last.position.to_string());
+
+    let (s, _, b) = rig.call(get("/api/sessions/1", Some(&cookie))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["result"]["session"]["name"], "Fix the build");
+    assert_eq!(b["result"]["session"]["last_input_at"], owner.at);
+}
+
+/// An index that has not reached the kernel's answer is refused, never
+/// answered with a name it cannot vouch for.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_index_behind_the_answer_is_refused() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    rig.open_session("1");
+    let e = input(&rig, "1", Origin::Owner, "Hello");
+    // No index is kept: it never reaches the answer's cursor.
+    answers_as_of(&rig, &e);
+    let (s, _, b) = rig.call(get("/api/sessions", Some(&cookie))).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "index_behind"),
+        "{b}"
+    );
+    assert!(b.get("result").is_none());
+    assert!(
+        rig.diags
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|d| d.stage == "sessions_names" && d.code == "index_behind")
+    );
+}
+
+/// A stored index that cannot be read at the start is not written over: its
+/// chats may hold names the log can no longer give. Once it can be read, the
+/// next write keeps them beside the new ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_index_is_not_written_over() {
+    let rig = Rig::new();
+    let store = Arc::new(IndexStore::memory());
+    let older: Chats = serde_json::from_value(json!({
+        "sessions": {"9": {"first_input": "Kept from before"}}
+    }))
+    .unwrap();
+    store
+        .save(&Stored {
+            cursor: Cursor::Start,
+            fold: Fold::default(),
+            chats: older,
+        })
+        .await
+        .unwrap();
+    store.set_unreadable(true);
+    let index = Arc::new(NeedsYou::new());
+    let _f = follow_index(&rig, index.clone(), store.clone());
+    rig.open_session("1");
+    // Naming a chat makes a write due; it is held back.
+    let first = input(&rig, "1", Origin::Owner, "First");
+    caught_up_to(&index, &first).await;
+    store.set_unreadable(false);
+    let held = store.load().await.unwrap().unwrap();
+    let nine = EvSessionId::new("9").unwrap();
+    let one = EvSessionId::new("1").unwrap();
+    assert_eq!(held.chats.name(&nine).0, "Kept from before");
+    assert_eq!(held.chats.name(&one).1, NameSource::Number, "not written");
+    // Readable again: the next write reads it first and keeps its names.
+    rig.open_session("2");
+    let second = input(&rig, "2", Origin::Owner, "Second");
+    caught_up_to(&index, &second).await;
+    let written = store.load().await.unwrap().unwrap();
+    assert_eq!(written.chats.name(&nine).0, "Kept from before");
+    assert_eq!(written.chats.name(&one).0, "First");
+    assert_eq!(
+        written.chats.name(&EvSessionId::new("2").unwrap()).0,
+        "Second"
+    );
+}
+
+/// A stored index that cannot be decoded will not change, so it is not
+/// waited for: the chats are kept if they decode, and the index is rebuilt
+/// from the log and written over it. A row that is not even JSON is rebuilt
+/// the same way.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undecodable_index_is_rebuilt_keeping_what_decodes() {
+    let rig = Rig::new();
+    let one = EvSessionId::new("1").unwrap();
+    let nine = EvSessionId::new("9").unwrap();
+    let memory = |text: String| {
+        Arc::new(IndexStore::Memory(
+            Mutex::new(Some(text)),
+            AtomicBool::new(false),
+        ))
+    };
+    let bad_fold = json!({
+        "cursor": "start",
+        "fold": 42,
+        "chats": {"sessions": {"9": {"first_input": "Kept from before"}}}
+    });
+    let store = memory(bad_fold.to_string());
+    let index = Arc::new(NeedsYou::new());
+    let _f = follow_index(&rig, index.clone(), store.clone());
+    rig.open_session("1");
+    let first = input(&rig, "1", Origin::Owner, "First");
+    caught_up_to(&index, &first).await;
+    let written = store.load().await.unwrap().expect("written over");
+    assert_eq!(written.chats.name(&nine).0, "Kept from before");
+    assert_eq!(written.chats.name(&one).0, "First");
+
+    let store = memory("not json".into());
+    let index = Arc::new(NeedsYou::new());
+    let _g = follow_index(&rig, index.clone(), store.clone());
+    caught_up_to(&index, &first).await;
+    let written = store.load().await.unwrap().expect("written over");
+    assert_eq!(written.chats.name(&one).0, "First");
+}
+
+/// A rotation takes a chat's first input out of the log; the index keeps
+/// the name it already had, and the follower's new start applies the log
+/// over it. A log that is not the one the index was built from drops it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_outlives_a_rotation_but_not_another_log() {
+    let rig = Rig::new();
+    rig.open_session("1");
+    let store = Arc::new(IndexStore::memory());
+    let first = Arc::new(NeedsYou::new());
+    let named = input(&rig, "1", Origin::Owner, "Before the rotation");
+    {
+        let _f = follow_index(&rig, first.clone(), store.clone());
+        caught_up_to(&first, &named).await;
+    }
+    // The follower stopped; the log rotates past what it stored.
+    rig.source
+        .append(vec![(
+            None,
+            Event::KernelStarted(mitzo_client_events::event::KernelStarted { epoch: 1 }),
+        )])
+        .unwrap();
+    let rotated = rig.source.rotate(digest(9));
+    let second = Arc::new(NeedsYou::new());
+    let f2 = follow_index(&rig, second.clone(), store.clone());
+    caught_up_to(&second, &rotated).await;
+    let one = EvSessionId::new("1").unwrap();
+    assert_eq!(
+        second.chats().name(&one),
+        ("Before the rotation".into(), NameSource::FirstInput)
+    );
+    assert_eq!(second.chats().last_input_at(&one), Some(named.at));
+    drop(f2);
+
+    // An index stored ahead of this log is another log's: its names go.
+    let mut other = named.clone();
+    other.session = Some(EvSessionId::new("9").unwrap());
+    let mut chats = Chats::default();
+    chats.apply(&other);
+    store
+        .save(&Stored {
+            cursor: Cursor::At(Position::new(rotated.position.seq + 100, 0)),
+            fold: Fold::default(),
+            chats,
+        })
+        .await
+        .unwrap();
+    let third = Arc::new(NeedsYou::new());
+    let _f3 = follow_index(&rig, third.clone(), store);
+    caught_up_to(&third, &rotated).await;
+    let nine = EvSessionId::new("9").unwrap();
+    assert_eq!(third.chats().name(&nine).1, NameSource::Number);
 }

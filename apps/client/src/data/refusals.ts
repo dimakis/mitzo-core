@@ -111,6 +111,42 @@ export const GATEWAY_REFUSALS: Table = {
     'The gateway could not make a working copy. Nothing was opened.',
     'Try again; the gateway’s log on the Mac says why.',
   ),
+  index_behind: t(
+    'The gateway has not caught up with the chats yet.',
+    'Try again in a moment.',
+  ),
+  work_items_unavailable: t(
+    'The gateway cannot reach the work-item service.',
+    'Check the service on the Mac, then try again.',
+  ),
+};
+
+/** The work-item service's refusals, as `work/service.ts` names them. */
+export const WORK_REFUSALS: Table = {
+  invalid: t('The work-item service did not take that input.', 'Check what you entered.'),
+  not_found: t('That work item does not exist.', 'Go back to the tree.'),
+  artifact_not_found: t(
+    'This revision of the document is no longer there; the item is unchanged.',
+    'Open the document again from the list.',
+  ),
+  changed: t(
+    'The item changed since you opened it. Nothing was written.',
+    'Look at what changed, then apply your change again.',
+  ),
+  unfinished_children: t(
+    'Its child work is not all completed, so it cannot be completed.',
+    'Complete the children first.',
+  ),
+  request_reused: t(
+    'This request was already sent with different content.',
+    'Start the change again from the screen.',
+  ),
+  credential_refused: t(
+    'The work-item service refused the gateway.',
+    'Check the gateway’s work-item credential.',
+  ),
+  unavailable: t('The work-item service cannot use its store.', 'Try again in a moment.'),
+  refused: t('The work-item service refused this.', 'Read its reason, then try again.'),
 };
 
 const NETWORK: Table = {
@@ -127,7 +163,9 @@ export function describeRefusal(r: Refusal): RefusalText {
         ? READ_REFUSALS
         : r.source === 'gateway'
           ? GATEWAY_REFUSALS
-          : NETWORK;
+          : r.source === 'work'
+            ? WORK_REFUSALS
+            : NETWORK;
   return (
     (Object.hasOwn(table, r.code) ? table[r.code] : undefined) ??
     t(`Refused, with a reason this version of Mitzo does not know (${r.code}).`, 'Update Mitzo.')

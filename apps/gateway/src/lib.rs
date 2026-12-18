@@ -35,6 +35,7 @@
 //! but the turn or steer that carries an owner's message.
 
 pub mod apns;
+pub mod chats;
 pub mod client_files;
 pub mod config;
 pub mod deliver;
@@ -47,6 +48,7 @@ pub mod passphrase;
 pub mod pg;
 pub mod push;
 pub mod service_feed;
+pub mod work_items;
 pub mod working_copies;
 
 #[cfg(test)]

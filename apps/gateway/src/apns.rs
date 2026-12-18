@@ -30,9 +30,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use ring::digest::{SHA256, digest};
-use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+use mitzo_crypto_provider::digest::sha256;
+use mitzo_crypto_provider::sign::Es256Key;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -87,7 +86,7 @@ impl Environment {
 
 /// The owner's APNs signing key, with its key ID and team ID.
 pub struct ProviderKey {
-    pair: EcdsaKeyPair,
+    pair: Es256Key,
     key_id: String,
     team_id: String,
 }
@@ -137,9 +136,8 @@ impl ProviderKey {
         let der = STANDARD
             .decode(body)
             .map_err(|_| "push.apns.key_file: the key is not base64".to_owned())?;
-        let pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &der, &SystemRandom::new())
-                .map_err(|e| format!("push.apns.key_file is not a P-256 signing key: {e}"))?;
+        let pair = Es256Key::from_pkcs8(&der)
+            .map_err(|e| format!("push.apns.key_file is not a P-256 signing key: {e}"))?;
         Ok(Self {
             pair,
             key_id: apple_id("key_id", key_id)?,
@@ -155,16 +153,15 @@ impl ProviderKey {
         let input = format!("{header}.{claims}");
         let sig = self
             .pair
-            .sign(&SystemRandom::new(), input.as_bytes())
+            .sign(input.as_bytes())
             .map_err(|_| "signing the provider token failed".to_owned())?;
-        Ok(format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref())))
+        Ok(format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig)))
     }
 
     /// The public key, for tests that check a token's signature.
     #[cfg(test)]
     fn public_key(&self) -> Vec<u8> {
-        use ring::signature::KeyPair;
-        self.pair.public_key().as_ref().to_vec()
+        self.pair.public_key()
     }
 }
 
@@ -223,8 +220,7 @@ pub fn title(kind: &str) -> String {
 
 /// The collapse ID for a key: APNs allows 64 bytes, and a key may be longer.
 pub fn collapse_id(key: &str) -> String {
-    let d = digest(&SHA256, key.as_bytes());
-    d.as_ref()
+    sha256(key.as_bytes())
         .iter()
         .take(16)
         .flat_map(|b| [b >> 4, b & 0x0f])
@@ -374,7 +370,7 @@ impl Http2 {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
         let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+            mitzo_crypto_provider::tls_provider(),
         ))
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("push tls: {e}"))?

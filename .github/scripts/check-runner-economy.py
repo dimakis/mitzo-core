@@ -31,6 +31,11 @@ Judge (judge.yml)
    after a newer run's verdict for the same commit.
 9. No Judge job runs on macOS. The judging is host-neutral and the judge
    contains the candidate with a Linux sandbox (judge/contain.sh).
+
+Admission (admission.yml, when present)
+10. It runs only where it tests something: pull_request and push share one
+    paths filter, and pull_request has the same types as CI.
+11. Its macOS jobs never run on drafts.
 """
 
 from __future__ import annotations
@@ -198,11 +203,32 @@ def check_required_names(root: Path) -> list[str]:
     return problems
 
 
+def check_admission(doc: dict) -> list[str]:
+    problems: list[str] = []
+    on = triggers(doc) or {}
+    pr, push = on.get("pull_request") or {}, on.get("push") or {}
+    pr_paths, push_paths = pr.get("paths"), push.get("paths")
+    if not pr_paths:
+        problems.append("admission.yml: pull_request must have a paths filter")
+    if "push" in on and push_paths != pr_paths:
+        problems.append("admission.yml: push must use the same paths filter as pull_request")
+    if set(pr.get("types") or []) != PR_TYPES:
+        problems.append(f"admission.yml: pull_request types must be {sorted(PR_TYPES)}")
+    for job_id, job in (doc.get("jobs") or {}).items():
+        if is_macos(job or {}) and "github.event.pull_request.draft == false" not in text(
+            (job or {}).get("if")
+        ):
+            problems.append(f"admission.yml: macOS job {job_id!r} must not run on drafts")
+    return problems
+
+
 def check(root: Path) -> list[str]:
     workflows = root / ".github/workflows"
+    admission = workflows / "admission.yml"
     return (
         check_ci(load(workflows / "ci.yml"))
         + check_judge(load(workflows / "judge.yml"))
+        + (check_admission(load(admission)) if admission.exists() else [])
         + check_required_names(root)
     )
 

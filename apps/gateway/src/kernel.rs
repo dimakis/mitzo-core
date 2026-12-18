@@ -114,6 +114,10 @@ pub enum GatewayCode {
     /// The connection closed before the kernel answered: the command may or
     /// may not have been admitted. Send it again with the same command ID.
     OutcomeUnknown,
+    /// The work-item service is not configured or cannot be reached, or a
+    /// read's answer was lost or is not JSON. Nothing was written: a write
+    /// that reached the service and lost its answer is `OutcomeUnknown`.
+    WorkItemsUnavailable,
     /// The ID names an earlier message or stop with other contents.
     IdReused,
     /// No message has this ID.
@@ -126,6 +130,9 @@ pub enum GatewayCode {
     UnknownRepository,
     /// The gateway could not make the working copy. Nothing was opened.
     WorkingCopyFailed,
+    /// The gateway's index of the chats has not reached the kernel's answer
+    /// yet (or cannot be read): ask again.
+    IndexBehind,
 }
 
 impl GatewayCode {
@@ -143,11 +150,13 @@ impl GatewayCode {
         Self::KernelWrongRole,
         Self::KernelProtocol,
         Self::OutcomeUnknown,
+        Self::WorkItemsUnavailable,
         Self::IdReused,
         Self::UnknownMessage,
         Self::NotWaiting,
         Self::UnknownRepository,
         Self::WorkingCopyFailed,
+        Self::IndexBehind,
     ];
 }
 
@@ -644,10 +653,12 @@ pub fn code_str(code: GatewayCode) -> &'static str {
         GatewayCode::KernelWrongRole => "kernel_wrong_role",
         GatewayCode::KernelProtocol => "kernel_protocol",
         GatewayCode::OutcomeUnknown => "outcome_unknown",
+        GatewayCode::WorkItemsUnavailable => "work_items_unavailable",
         GatewayCode::IdReused => "id_reused",
         GatewayCode::UnknownMessage => "unknown_message",
         GatewayCode::NotWaiting => "not_waiting",
         GatewayCode::UnknownRepository => "unknown_repository",
         GatewayCode::WorkingCopyFailed => "working_copy_failed",
+        GatewayCode::IndexBehind => "index_behind",
     }
 }

@@ -227,6 +227,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
     if let Some(dir) = &cfg.client_dir {
         app.client = Some(ClientFiles::load(dir)?);
     }
+    app.work_items = cfg.work_items;
     app.deliverer = Some(messages);
     if let Some(copies) = &cfg.working_copies {
         // Before any request: what a stopped gateway's clone left behind.
@@ -279,14 +280,11 @@ async fn serve(cfg: Config) -> Result<(), String> {
     served.map_err(|e| format!("serve: {e}"))
 }
 
-/// Runs `f` on a new multi-threaded runtime, with ring as the TLS provider.
+/// Runs `f` on a new multi-threaded runtime, with the workspace provider
+/// (hybrid post-quantum key exchange first) as the process default TLS
+/// provider.
 fn run<F: std::future::Future<Output = Result<(), String>>>(f: F) -> Result<(), String> {
-    if rustls::crypto::ring::default_provider()
-        .install_default()
-        .is_err()
-    {
-        return Err("a TLS provider was already installed".into());
-    }
+    mitzo_crypto_provider::install_default().map_err(|e| e.to_string())?;
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -295,6 +293,10 @@ fn run<F: std::future::Future<Output = Result<(), String>>>(f: F) -> Result<(), 
 }
 
 fn main() -> ExitCode {
+    if let Err(e) = mitzo_crypto_provider::check() {
+        eprintln!("mitzo-gateway: {e}");
+        return ExitCode::FAILURE;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("serve") => config_path(&args)
