@@ -378,7 +378,7 @@ pub struct Stored {
 /// Where the index is kept.
 #[derive(Debug)]
 pub enum IndexStore {
-    /// `gateway.needs_you_index` (`migrations/0002_needs_you_index.sql`).
+    /// `gateway.needs_you_index` (`migrations/0003_needs_you_index.sql`).
     Postgres(PgIndex),
     /// In memory, for tests.
     Memory(Mutex<Option<String>>),
@@ -478,7 +478,7 @@ impl PgIndex {
 /// Where the owner's dismissals are kept: owned, in the gateway's store.
 #[derive(Debug)]
 pub enum DismissStore {
-    /// `gateway.needs_you_dismissed` (`migrations/0003_needs_you_dismissed.sql`).
+    /// `gateway.needs_you_dismissed` (`migrations/0004_needs_you_dismissed.sql`).
     Postgres(Arc<Lazy>),
     /// In memory, for tests; `fail` makes every call fail.
     Memory {

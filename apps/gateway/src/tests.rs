@@ -1017,6 +1017,100 @@ async fn every_response_carries_the_security_headers() {
     assert_security_headers(&r, "no client");
 }
 
+// ----- Push registration -----
+
+fn push_device(method: &str, cookie: Option<&str>, body: Option<Value>) -> Request<Body> {
+    let mut r = Request::builder()
+        .method(method)
+        .uri("/api/push/device")
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(c) = cookie {
+        r = r.header(header::COOKIE, c);
+    }
+    r.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_registers_for_push_and_signing_out_ends_it() {
+    let rig = Rig::new();
+    let token = "ab".repeat(32);
+    let (s, _, b) = rig
+        .call(push_device("POST", None, Some(json!({"token": token}))))
+        .await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "not_signed_in")
+    );
+    let phone = rig.sign_in().await;
+    for bad in [
+        json!({"token": "zz"}),
+        json!({"token": token, "x": 1}),
+        json!({}),
+    ] {
+        let (s, _, b) = rig.call(push_device("POST", Some(&phone), Some(bad))).await;
+        assert_eq!(
+            (s, gateway_code(&b)),
+            (StatusCode::BAD_REQUEST, "bad_request")
+        );
+    }
+    // An uppercase token, as some devices print it, is stored lowercase.
+    let (s, _, _) = rig
+        .call(push_device(
+            "POST",
+            Some(&phone),
+            Some(json!({"token": token.to_uppercase()})),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let devices = rig.memory().push_devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].token, token);
+    let (s, _, _) = rig.call(push_device("DELETE", Some(&phone), None)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(rig.memory().push_devices().is_empty());
+    rig.call(push_device(
+        "POST",
+        Some(&phone),
+        Some(json!({"token": token})),
+    ))
+    .await;
+    let req = Request::post("/api/sign-out")
+        .header(header::COOKIE, &phone)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(rig.call(req).await.0, StatusCode::OK);
+    assert!(
+        rig.memory().push_devices().is_empty(),
+        "signing out ends push"
+    );
+    assert!(
+        rig.service.received().is_empty(),
+        "nothing reaches the kernel"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_registration_from_another_origin_is_refused() {
+    let rig = Rig::new();
+    let phone = rig.sign_in().await;
+    let mut req = push_device(
+        "POST",
+        Some(&phone),
+        Some(json!({"token": "ab".repeat(32)})),
+    );
+    req.headers_mut()
+        .insert(header::ORIGIN, "https://elsewhere.example".parse().unwrap());
+    req.headers_mut()
+        .insert(header::HOST, "gateway.example".parse().unwrap());
+    let (s, _, b) = rig.call(req).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_origin")
+    );
+    assert!(rig.memory().push_devices().is_empty());
+}
+
 // ----- The service state feed (decision D1, route (b)) -----
 
 mod feed;
@@ -1024,6 +1118,9 @@ mod feed;
 // ----- The current-state reads and one session's events -----
 
 mod state;
+// ----- A chat's working copy (slice 13) -----
+
+mod working_copies;
 
 // ----- Needs you -----
 

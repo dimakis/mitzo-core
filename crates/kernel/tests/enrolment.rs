@@ -514,6 +514,7 @@ fn two_kinds(kind: &str) -> Rig {
                 ]),
                 Default::default(),
                 common::tools(),
+                common::APPROVAL_EXPIRY,
             ),
         );
     });

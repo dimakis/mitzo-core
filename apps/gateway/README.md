@@ -8,16 +8,19 @@ crate: nothing under `crates/` may depend on it (`tests/dependency_direction.rs`
 
 ## What it keeps
 
-Three PostgreSQL tables:
+Four PostgreSQL tables:
 
 - `gateway.device_logins` (`migrations/0001_device_logins.sql`), **owned**: a
   device's name, the SHA-256 of its login token and the login's expiry.
-- `gateway.needs_you_index` (`migrations/0002_needs_you_index.sql`),
+- `gateway.push_devices` (`migrations/0002_push_devices.sql`), **owned**: a
+  device's push registration, its phone shell's APNs token, which goes with
+  its login.
+- `gateway.needs_you_index` (`migrations/0003_needs_you_index.sql`),
   **derived**: the kernel rows of Needs you (the `needs_you` module), a pure
   fold of the kernel's log stored with the cursor it is as of. Dropping it
   loses nothing; the gateway rebuilds it from the log, and also does so
   when the kernel no longer serves the log from its cursor.
-- `gateway.needs_you_dismissed` (`migrations/0003_needs_you_dismissed.sql`),
+- `gateway.needs_you_dismissed` (`migrations/0004_needs_you_dismissed.sql`),
   **owned**: which finished items (an approval that expired) the owner
   dismissed with "Not needed". Its `seq` is the gateway source's cursor in
   the list.
@@ -34,13 +37,21 @@ log; the index keeps only what the list shows, without content.
   signed out. That only ends the device's own requests and event stream.
 - Acknowledge, snapshot or resynchronise events. A device catches up from its
   own cursor (`after`, or `Last-Event-ID` on reconnect).
+- Run Git in a session's working copy. Before a chat on a repository opens,
+  the gateway clones a new copy of a configured repository for it, with no
+  hooks and no configuration but the copy's own (`working_copies` module); the
+  device names its path in the open's `write_roots`. After that the copy is
+  the session's: the gateway never reads, fetches, cleans or removes it, so
+  a hook an agent writes there never runs with the owner's rights. Removing
+  copies of closed chats is not done here yet.
 
 ## Interface
 
 See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`,
 `GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`
-(with `&session=ID` for one session's events), and the kernel's current-state
-reads: `GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
+(with `&session=ID` for one session's events), `GET /api/repositories`,
+`POST /api/working-copies`, and the kernel's current-state reads:
+`GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
 `GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
 `cursor` is where to start the event stream to miss nothing since it.
 `GET /api/needs-you?after=CURSOR` is the Needs-you list, `{"needs_you":
@@ -68,7 +79,9 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
 4. **Configuration.** `gateway.json`, described in the `config` module.
    `tls` is required unless `listen` is a loopback address. `client_dir`
    names the built client (`apps/client/dist`), which the gateway serves from
-   its own origin with a strict content security policy.
+   its own origin with a strict content security policy. `working_copies`
+   names the repositories a chat can have a working copy of, and the
+   directory copies are made in; leave it out for chats without one.
 5. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
    daemon. Restarting it stops no turn; devices reconnect from their cursors.
 
@@ -81,6 +94,19 @@ tailnet name, made and trusted on the phone exactly as today's Mitzo
 onboarding describes (its "Generate HTTPS certificate" step). Nothing is
 exposed to the public internet, and no new route is introduced. The login
 cookie is `Secure`, `HttpOnly` and `SameSite=Strict`.
+
+## Push
+
+With a `push` section in `gateway.json` (see the `config` module), the
+gateway sends notifications through the Apple Push Notification service to
+the phone shell (the `apns` module). The shell registers its device token
+with `POST /api/push/device` after signing in; signing the device out ends
+its push. A notification carries the item's kind, its chat's name and the
+route to open, and no content. The signing key is a file the owner downloads
+from Apple and makes readable by himself only; the gateway reads it at
+start-up and it never leaves the machine.
+`mitzo-gateway push-test --config gateway.json` sends one test notification
+to every registered device and prints what APNs answered.
 
 ## Tests
 

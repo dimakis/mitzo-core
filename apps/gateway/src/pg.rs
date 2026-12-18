@@ -14,12 +14,16 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../migrations/0001_device_logins.sql"),
     ),
     (
-        "0002_needs_you_index",
-        include_str!("../migrations/0002_needs_you_index.sql"),
+        "0002_push_devices",
+        include_str!("../migrations/0002_push_devices.sql"),
     ),
     (
-        "0003_needs_you_dismissed",
-        include_str!("../migrations/0003_needs_you_dismissed.sql"),
+        "0003_needs_you_index",
+        include_str!("../migrations/0003_needs_you_index.sql"),
+    ),
+    (
+        "0004_needs_you_dismissed",
+        include_str!("../migrations/0004_needs_you_dismissed.sql"),
     ),
 ];
 
