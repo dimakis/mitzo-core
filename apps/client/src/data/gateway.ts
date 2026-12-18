@@ -17,6 +17,9 @@ export const GATEWAY_CODES = [
   'kernel_protocol',
   'outcome_unknown',
   'work_items_unavailable',
+  'id_reused',
+  'unknown_message',
+  'not_waiting',
   'unknown_repository',
   'working_copy_failed',
 ] as const;

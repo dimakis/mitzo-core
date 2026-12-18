@@ -118,6 +118,13 @@ pub enum GatewayCode {
     /// read's answer was lost or is not JSON. Nothing was written: a write
     /// that reached the service and lost its answer is `OutcomeUnknown`.
     WorkItemsUnavailable,
+    /// The ID names an earlier message or stop with other contents.
+    IdReused,
+    /// No message has this ID.
+    UnknownMessage,
+    /// The message has been handed to the kernel, or is finished: it can no
+    /// longer be taken back or sent again.
+    NotWaiting,
     /// The repository named for a working copy is not one the owner
     /// configured.
     UnknownRepository,
@@ -141,6 +148,9 @@ impl GatewayCode {
         Self::KernelProtocol,
         Self::OutcomeUnknown,
         Self::WorkItemsUnavailable,
+        Self::IdReused,
+        Self::UnknownMessage,
+        Self::NotWaiting,
         Self::UnknownRepository,
         Self::WorkingCopyFailed,
     ];
@@ -640,6 +650,9 @@ pub fn code_str(code: GatewayCode) -> &'static str {
         GatewayCode::KernelProtocol => "kernel_protocol",
         GatewayCode::OutcomeUnknown => "outcome_unknown",
         GatewayCode::WorkItemsUnavailable => "work_items_unavailable",
+        GatewayCode::IdReused => "id_reused",
+        GatewayCode::UnknownMessage => "unknown_message",
+        GatewayCode::NotWaiting => "not_waiting",
         GatewayCode::UnknownRepository => "unknown_repository",
         GatewayCode::WorkingCopyFailed => "working_copy_failed",
     }

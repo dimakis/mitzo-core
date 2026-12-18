@@ -271,12 +271,15 @@ impl PgLogins {
         Ok(client)
     }
 
-    /// Applies the migration, holding a transaction-scoped advisory lock so
-    /// that two starting gateways do not race.
+    /// Applies the gateway's migrations in order (the logins', then the
+    /// owner's messages' and holds', [`crate::outbox::MIGRATION`]), holding a
+    /// transaction-scoped advisory lock so that two starting gateways do not
+    /// race.
     pub async fn migrate(&self) -> Result<(), StoreError> {
         let c = self.client().await?;
+        let outbox = crate::outbox::MIGRATION;
         let sql = format!(
-            "BEGIN; SELECT pg_advisory_xact_lock(hashtext('mitzo-gateway')); {MIGRATION} {MIGRATION_PUSH} COMMIT;"
+            "BEGIN; SELECT pg_advisory_xact_lock(hashtext('mitzo-gateway')); {MIGRATION} {MIGRATION_PUSH} {outbox} COMMIT;"
         );
         c.batch_execute(&sql)
             .await
@@ -464,6 +467,14 @@ impl PgLogins {
     }
 }
 
+/// The lock every PostgreSQL test of the gateway holds: each recreates the
+/// `gateway` schema.
+#[cfg(test)]
+pub(crate) const fn pg_serial() -> &'static tokio::sync::Mutex<()> {
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    &SERIAL
+}
+
 #[cfg(test)]
 mod pg_tests {
     //! The PostgreSQL store against a real server, run with
@@ -477,7 +488,7 @@ mod pg_tests {
     use super::{Check, EXPIRED_KEPT_DAYS, Logins, PgLogins};
 
     /// One test at a time: each recreates the `gateway` schema.
-    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static SERIAL: &tokio::sync::Mutex<()> = super::pg_serial();
 
     async fn store() -> PgLogins {
         let url = std::env::var("MITZO_GATEWAY_TEST_DATABASE")
