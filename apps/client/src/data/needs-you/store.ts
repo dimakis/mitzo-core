@@ -1,0 +1,121 @@
+// Needs you (docs/app.md section 4.2): the list the gateway keeps, read
+// again whenever the device's one event stream moves on. No polling
+// (FE-12): a read is made when the chat controller's cursor advances or the
+// kernel connection changes, and asks for the list as of that cursor, so
+// the gateway answers once its index has caught up with what this device
+// has seen. One read at a time; a cursor that arrives during a read is read
+// next.
+
+import { create } from 'zustand';
+import { useChat } from '../chat/store';
+import {
+  createGateway,
+  type Gateway,
+  type NeedsYouView,
+  type Refusal,
+  type Result,
+} from '../gateway';
+import { useSession } from '../store';
+
+export interface NeedsYouState {
+  /** The last list the gateway gave, or null before the first. */
+  view: NeedsYouView | null;
+  /** Why the last read failed: the list shown is the one before it. */
+  failure: Refusal | null;
+  /** Reads the list as of `after` (a kernel cursor this device has seen). */
+  refresh(after?: string): Promise<void>;
+  /** Reads again whenever the chat stream moves on. Returns a function that stops. */
+  follow(): () => void;
+}
+
+export interface NeedsYouDeps {
+  gateway?: Gateway;
+}
+
+export function createNeedsYouStore(deps: NeedsYouDeps = {}) {
+  const gateway = deps.gateway ?? createGateway();
+  return create<NeedsYouState>()((set, get) => {
+    let inflight = false;
+    /** The newest cursor asked for while a read was out. */
+    let pending: string | null = null;
+    /** Moves on when following stops: a read from before then is not applied. */
+    let generation = 0;
+
+    function apply(r: Result<NeedsYouView>, after: string) {
+      if (r.ok) {
+        set({ view: r.value, failure: null });
+        return;
+      }
+      const refusal = r.refusal;
+      if (
+        refusal.source === 'gateway' &&
+        (refusal.code === 'not_signed_in' || refusal.code === 'login_expired')
+      ) {
+        useSession.getState().loginEnded(refusal);
+      }
+      console.warn('[mitzo] needs-you read failed', {
+        stage: 'needs_you_read',
+        source: refusal.source,
+        code: refusal.code,
+        after,
+      });
+      set({ failure: refusal });
+    }
+
+    async function read(after: string) {
+      if (inflight) {
+        pending = after;
+        return;
+      }
+      inflight = true;
+      const mine = generation;
+      try {
+        const r = await gateway.needsYou(after);
+        // A read from before following stopped is not applied. The read
+        // queued behind it (a new follow's) is still made, below.
+        if (mine === generation) apply(r, after);
+      } finally {
+        inflight = false;
+      }
+      const next = pending;
+      pending = null;
+      if (next !== null) await read(next);
+    }
+
+    return {
+      view: null,
+      failure: null,
+      refresh: (after = 'start') => read(after),
+      follow() {
+        void get().refresh(useChat.getState().cursor);
+        const offChat = useChat.subscribe((s, prev) => {
+          if (s.cursor !== prev.cursor) void get().refresh(s.cursor);
+        });
+        // A new kernel status reads again; signing out clears it, and reads nothing.
+        const offKernel = useSession.subscribe((s, prev) => {
+          if (s.kernel !== prev.kernel && s.kernel !== null) {
+            void get().refresh(useChat.getState().cursor);
+          }
+        });
+        return () => {
+          offChat();
+          offKernel();
+          // Stopped (signed out, or the screens unmounted): nothing read
+          // before now is applied, nothing queued is read, and the list is
+          // not shown to whoever signs in next until it is read again.
+          generation += 1;
+          pending = null;
+          set({ view: null, failure: null });
+        };
+      },
+    };
+  });
+}
+
+/** The app's Needs-you list. */
+export const useNeedsYou = createNeedsYouStore();
+
+/** The count the tab shows: always the length of the list shown. */
+export function needsYouCount(s: Pick<NeedsYouState, 'view'>): number {
+  return s.view?.items.length ?? 0;
+}

@@ -6,7 +6,10 @@
 import { memo, useState, type KeyboardEvent } from 'react';
 import { chatStateText, streamText } from '../../data/chat/describe';
 import { wouldSteer } from '../../data/chat/model';
-import { actionKey, useChat } from '../../data/chat/store';
+import { actionKey, selectChat, useChat } from '../../data/chat/store';
+import { MISSING_CAPABILITY } from '../../data/open/picker';
+import { lacks, ownerOf, useOpen } from '../../data/open/store';
+import { useSession } from '../../data/store';
 import { Icon } from './Icon';
 import { ActionOutcome } from './ActionOutcome';
 
@@ -18,19 +21,25 @@ function enterSends(): boolean {
 export const Composer = memo(function Composer({ session }: { session: string }) {
   const [text, setText] = useState('');
   const summary = useChat((s) => {
-    const c = s.sessions[session];
+    const c = selectChat(s, session);
     return c ? chatStateText(c) : 'Unknown chat';
   });
-  const turnState = useChat((s) => s.sessions[session]?.view.turn?.state);
+  const turnState = useChat((s) => selectChat(s, session)?.view.turn?.state);
+  // What this chat's harness cannot do (its manifest's capabilities):
+  // the control is not offered, and says why (docs/app.md section 4.9).
+  const owner = useSession((s) => ownerOf(s.kernel));
+  const noSteering = useOpen((s) => lacks(s, owner, session, 'steering'));
+  const stopLeavesUnknown = useOpen((s) => lacks(s, owner, session, 'interrupt_stops_tools'));
   const steers = useChat((s) => {
-    const v = s.sessions[session]?.view;
+    const v = selectChat(s, session)?.view;
     return v ? wouldSteer(v) : false;
-  });
+  }) && !noSteering;
   const closed = useChat((s) => {
-    const st = s.sessions[session]?.view.state;
+    const st = selectChat(s, session)?.view.state;
     return st === 'closed' || st === 'abandoned';
   });
-  const stream = useChat((s) => s.stream);
+  // The open chat's own stream when there is one (its rows come from it), else the list's.
+  const stream = useChat((s) => s.transcripts[session]?.stream ?? s.stream);
   const composeKey = actionKey.compose(session);
   const sending = useChat((s) => s.actions[composeKey]?.state === 'sending');
   const cancelling = useChat((s) => s.actions[actionKey.cancel(session)]?.state === 'sending');
@@ -77,6 +86,16 @@ export const Composer = memo(function Composer({ session }: { session: string })
       </div>
       <ActionOutcome actionKey={composeKey} className="composer-status" />
       <ActionOutcome actionKey={actionKey.cancel(session)} className="composer-status" />
+      {running && noSteering && (
+        <p className="composer-status" id={`${session}-no-steer`} role="note">
+          {MISSING_CAPABILITY.steering}
+        </p>
+      )}
+      {running && stopLeavesUnknown && (
+        <p className="composer-status" id={`${session}-stop-unknown`} role="note">
+          {MISSING_CAPABILITY.interrupt_stops_tools}
+        </p>
+      )}
       <div className="chat-input-row">
         <textarea
           className="chat-input-field"
@@ -103,12 +122,25 @@ export const Composer = memo(function Composer({ session }: { session: string })
                 <Icon name="interrupt" />
               </button>
             )}
+            {running && noSteering && (
+              <button
+                type="button"
+                className="chat-input-btn chat-input-btn--interrupt"
+                aria-label="Steer current turn"
+                aria-describedby={`${session}-no-steer`}
+                title={MISSING_CAPABILITY.steering}
+                disabled
+              >
+                <Icon name="interrupt" />
+              </button>
+            )}
             {running && (
               <button
                 type="button"
                 className="chat-input-btn chat-input-btn--stop"
                 aria-label="Stop generation"
-                title="Stop generation"
+                aria-describedby={stopLeavesUnknown ? `${session}-stop-unknown` : undefined}
+                title={stopLeavesUnknown ? MISSING_CAPABILITY.interrupt_stops_tools : 'Stop generation'}
                 disabled={cancelling || turnState === 'cancelling'}
                 onClick={() => void cancel(session)}
               >

@@ -1,0 +1,28 @@
+[package]
+name = "mitzo-codex-protocol"
+description = "Typed codec for the Codex CLI app-server JSON-RPC protocol over stdio, pinned to Codex CLI 0.171.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mitzo-protocol-support = { path = "../protocol-support" }
+serde = { version = "1", features = ["derive"] }
+# float_roundtrip parses every number the protocol sends exactly. Features
+# unify across the workspace, so this crate adds no feature that changes how
+# another crate reads JSON (preserve_order would change the relay's key order).
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+fastrand = "2"
+mitzo-protocol-support = { path = "../protocol-support", features = ["fixtures"] }
+
+# `cargo test` builds the capture driver, so it cannot rot unnoticed.
+[[example]]
+name = "capture"
+test = true

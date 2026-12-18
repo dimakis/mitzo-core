@@ -3,6 +3,7 @@
 
 const PATHS = {
   back: 'm14 6-6 6 6 6',
+  plus: 'M12 5v14M5 12h14',
   sendPrompt: 'm12 3 8 17-8-4-8 4Zm0 0v13',
   stop: 'M7 7h10v10H7Z',
   interrupt: 'm13 2-8 12h7l-1 8 8-12h-7Z',
