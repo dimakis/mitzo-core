@@ -334,6 +334,23 @@ describe('the approval card', () => {
     expect(within(row).getByRole('button', { name: 'Not needed' })).toBeEnabled();
   });
 
+  it('Ask again waits for the chat events before it can be tapped', async () => {
+    const s = script();
+    list = viewOf([expiredItem()]);
+    await open('/needs-you');
+    const row = await screen.findByRole('listitem');
+    // The chat's stream is open, but its log has not arrived: whether the
+    // operation was asked about before is not known yet, so an early tap
+    // after a reload or on another device cannot submit a second turn.
+    const ask = within(row).getByRole('button', { name: 'Ask again' });
+    expect(ask).toBeDisabled();
+    await stream(...waitingSession(s), s.ev('op.denied', { op: 'g1.1', reason: 'expired' }));
+    await vi.waitFor(() => expect(ask).toBeEnabled());
+    await userEvent.click(ask);
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0].command.method).toBe('turn.submit');
+  });
+
   it('"Switch this chat to Auto" sends a mode change, and the approval resolves by the kernel’s rule', async () => {
     const s = script();
     await open('/chats/1', waitingSession(s));

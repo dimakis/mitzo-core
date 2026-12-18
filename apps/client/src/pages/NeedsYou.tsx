@@ -97,6 +97,18 @@ function ApplicationButton({ item, action }: { item: NeedsYouItem; action: strin
     const state = s.actions[askKey]?.state;
     return state === 'sending' || state === 'uncertain';
   });
+  // The chat's own events have not arrived yet: until they do, its log cannot
+  // say whether the operation was asked about before, so the offer waits, and
+  // askAgain refuses the same state (Centaur CEN-DBCB90A14FC5).
+  const arrived = useChat((s) => {
+    if (!item.session) return false;
+    const t = s.transcripts[item.session];
+    return (
+      t !== undefined &&
+      t.stream.state === 'live' &&
+      t.chats.sessions[item.session] !== undefined
+    );
+  });
   const dismissing = useNeedsYou((s) => s.dismissing[item.id] === 'sending');
   if (action === 'ask_again') {
     if (!item.session || !op) return null;
@@ -106,7 +118,7 @@ function ApplicationButton({ item, action }: { item: NeedsYouItem; action: strin
       <button
         type="button"
         className="needs-you-action"
-        disabled={asking}
+        disabled={asking || !arrived}
         onClick={() => void askAgain(item.session as string, op, tool)}
       >
         {resolveLabel({ by: 'application', action })}

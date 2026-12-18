@@ -708,7 +708,11 @@ export function createChatStore(deps: ChatDeps = {}) {
 
       async askAgain(session, op, tool) {
         const key = actionKey.ask(session, op);
-        const chat = chatOf(session);
+        // The transcript's log says whether the operation was asked about
+        // before; the list's copy has no rows, so it is not enough, and it
+        // is refused rather than trusted (Centaur CEN-DBCB90A14FC5). The
+        // Needs-you offer waits for the same events.
+        const chat = get().transcripts[session]?.chats.sessions[session];
         if (get().askedAgain[key] || (chat && wasAskedAgain(chat, op, tool))) return false;
         // After a lost answer the same command goes again, with the same ID,
         // so it cannot submit two turns.
