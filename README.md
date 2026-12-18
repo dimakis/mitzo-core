@@ -44,6 +44,11 @@ crates/
   session-harness/    runs one program as a contained session: gated launch,
                       relay in front of a stub provider, bounded output,
                       always-quiesced end (used by tests and the Judge runner)
+  launcher/           the kernel's Backend port on macOS containment: the
+                      real start-up self-test, relay ports reserved outside
+                      the quarantine, one relay per launch, gated launch,
+                      recovery and quiesced ends, reported off the kernel's
+                      thread
   protocol-support/   shared parts of the harness codecs: tolerant tagged
                       unions, open string sets, the one decode error, checked
                       wire lines, and fixture support for their tests
@@ -56,8 +61,13 @@ crates/
                       plans and the neutral command and event set shared by
                       the kernel, the adapters and the admission suites
   admission/          the launch manifest's admission suites 4 (mediation
-                      matrix) and 5 (full session), per harness kind,
-                      against a scripted stub model: `mitzo-admission`
+                      matrix), 5 (full session) and 6 (hostile
+                      surroundings), per harness kind, against a scripted
+                      stub model: `mitzo-admission`
+  claude-driver/      the kernel's Claude Code driver: one worker per harness
+                      instance, the kernel's harness actions and adapter
+                      events to and from the admitted seam; never blocks the
+                      kernel's thread
   journal/            durable append-only record log: checksummed versioned
                       envelopes, explicit flush, honest recovery, fail-stop
                       latch, preallocated reserve, byte-level storage seam
@@ -69,10 +79,19 @@ crates/
   client-transport/   the client wire v1 over one Unix socket: line-framed
                       JSON-RPC 2.0, caller authentication, commands with
                       receipts, event read and subscribe; server and client
+  kerneld/            the kernel as a service: its log on disk, a clock,
+                      callers' credentials made at the machine, the client
+                      transport, the records-to-events mapping, a launchd
+                      definition (no session launcher yet)
 apps/                 the application on the kernel; it may depend on crates/,
                       never the reverse (a test enforces it)
   gateway/            device sign-in, commands forwarded unchanged under the
                       owner's role, the kernel's events relayed by cursor
+  client/             the phone-first web client (React, Vite, TypeScript),
+                      served by the gateway; not a crate
+  maintenance/        a scheduled job's model step as one turn in a session
+                      the owner opened: request file in, reply file out,
+                      delivered by a named service, once across restarts
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                protected: scenario runner, scenarios, reference model,
@@ -84,7 +103,13 @@ judge/                protected: scenario runner, scenarios, reference model,
 ## Protected paths
 
 The judge must not be weakened by the code it judges. So `contract/`,
-`schemas/`, `judge/` and `.github/` are protected:
+`schemas/`, `judge/` and `.github/` are protected. So are the launch
+manifest's admission suites, which decide whether a release may carry real
+sessions: `crates/admission/` (suites 4 to 6) and the scripted stub model
+they read as a witness (`crates/session-harness/src/script.rs`), and the
+containment suite rows in `crates/containment/tests/` (suites 1, 7 and 8),
+with the containment manifest that registers them and the base-allowance
+table. `.github/CODEOWNERS` lists every path:
 
 - `.github/CODEOWNERS` names the owner for each, and the `protected-paths`
   ruleset on `main` requires code-owner review. A change there needs the

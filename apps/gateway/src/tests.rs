@@ -66,6 +66,18 @@ impl FakeService {
 }
 
 impl Service for FakeService {
+    fn state(
+        &self,
+        _caller: &CallerName,
+        _request: mitzo_client_transport::state::StateRequest,
+    ) -> Result<mitzo_client_transport::state::StateResult, mitzo_client_transport::wire::ReadRefusal>
+    {
+        // The gateway does not use the current-state reads yet.
+        Err(mitzo_client_transport::wire::ReadRefusal::bare(
+            mitzo_client_transport::wire::ReadRefusalCode::Forbidden,
+        ))
+    }
+
     fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
         let key = match (caller, credential) {
             (CallerName::Owner, OWNER_SECRET) => CredentialKey(1),
@@ -872,6 +884,17 @@ async fn a_kernel_that_does_not_answer_is_cut_off_at_the_deadline() {
             .any(|d| d.code == "kernel_deadline")
     );
     release.send(()).unwrap();
+    // The held command is applied on the fake service's own thread, some
+    // time after the release. A resend that raced it would be admitted
+    // afresh, so wait until the first one has taken effect.
+    let until = std::time::Instant::now() + WAIT;
+    while rig.service.effects.load(Ordering::SeqCst) < 1 {
+        assert!(
+            std::time::Instant::now() < until,
+            "the held command was never applied"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     // The resent command, on a new connection: the kernel's once-only rule
     // answers with the original receipt.
     let (s, b) = rig.command(Some(&cookie), &close_cmd("c1", 1)).await;
@@ -923,3 +946,166 @@ async fn the_status_is_connected_again_after_a_reconnect() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(me(&rig, cookie.clone()).await, "connected");
 }
+
+/// An app with no kernel behind it, serving `client` if given.
+fn bare_app(client: Option<crate::client_files::ClientFiles>) -> Arc<App> {
+    let diag: DiagnosticSink = Arc::new(|_| {});
+    let kernel = Kernel::with_timing(
+        Arc::new(|| Err(std::io::Error::other("no kernel"))),
+        OWNER_SECRET.into(),
+        diag.clone(),
+        TIMING,
+    );
+    let mut app = App::new(
+        kernel,
+        Logins::Memory(MemoryLogins::default()),
+        PassphraseHash::hash_with(PASSPHRASE, 1_000).unwrap(),
+        24,
+        diag,
+    );
+    app.client = client;
+    Arc::new(app)
+}
+
+fn assert_security_headers(r: &axum::response::Response, what: &str) {
+    let h = r.headers();
+    assert_eq!(
+        h[header::CONTENT_SECURITY_POLICY],
+        crate::client_files::CONTENT_SECURITY_POLICY,
+        "{what}"
+    );
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{what}");
+    assert_eq!(h[header::REFERRER_POLICY], "no-referrer", "{what}");
+    assert_eq!(h[header::X_FRAME_OPTIONS], "DENY", "{what}");
+}
+
+/// Every response, the page, the API and a refusal alike, carries the
+/// security headers; without a client, a page route is 404.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_response_carries_the_security_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<html>app</html>").unwrap();
+    let files = crate::client_files::ClientFiles::load(dir.path()).unwrap();
+    let app = bare_app(Some(files));
+    for (path, status) in [
+        ("/", StatusCode::OK),
+        ("/chat/v1.2", StatusCode::OK),
+        ("/api/me", StatusCode::UNAUTHORIZED),
+        ("/api/events?after=start", StatusCode::UNAUTHORIZED),
+    ] {
+        let r = router(app.clone())
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), status, "{path}");
+        assert_security_headers(&r, path);
+    }
+    let r = router(bare_app(None))
+        .oneshot(Request::get("/sign-in").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_security_headers(&r, "no client");
+}
+
+// ----- Push registration -----
+
+fn push_device(method: &str, cookie: Option<&str>, body: Option<Value>) -> Request<Body> {
+    let mut r = Request::builder()
+        .method(method)
+        .uri("/api/push/device")
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(c) = cookie {
+        r = r.header(header::COOKIE, c);
+    }
+    r.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_registers_for_push_and_signing_out_ends_it() {
+    let rig = Rig::new();
+    let token = "ab".repeat(32);
+    let (s, _, b) = rig
+        .call(push_device("POST", None, Some(json!({"token": token}))))
+        .await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "not_signed_in")
+    );
+    let phone = rig.sign_in().await;
+    for bad in [
+        json!({"token": "zz"}),
+        json!({"token": token, "x": 1}),
+        json!({}),
+    ] {
+        let (s, _, b) = rig.call(push_device("POST", Some(&phone), Some(bad))).await;
+        assert_eq!(
+            (s, gateway_code(&b)),
+            (StatusCode::BAD_REQUEST, "bad_request")
+        );
+    }
+    // An uppercase token, as some devices print it, is stored lowercase.
+    let (s, _, _) = rig
+        .call(push_device(
+            "POST",
+            Some(&phone),
+            Some(json!({"token": token.to_uppercase()})),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let devices = rig.memory().push_devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].token, token);
+    let (s, _, _) = rig.call(push_device("DELETE", Some(&phone), None)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(rig.memory().push_devices().is_empty());
+    rig.call(push_device(
+        "POST",
+        Some(&phone),
+        Some(json!({"token": token})),
+    ))
+    .await;
+    let req = Request::post("/api/sign-out")
+        .header(header::COOKIE, &phone)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(rig.call(req).await.0, StatusCode::OK);
+    assert!(
+        rig.memory().push_devices().is_empty(),
+        "signing out ends push"
+    );
+    assert!(
+        rig.service.received().is_empty(),
+        "nothing reaches the kernel"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_registration_from_another_origin_is_refused() {
+    let rig = Rig::new();
+    let phone = rig.sign_in().await;
+    let mut req = push_device(
+        "POST",
+        Some(&phone),
+        Some(json!({"token": "ab".repeat(32)})),
+    );
+    req.headers_mut()
+        .insert(header::ORIGIN, "https://elsewhere.example".parse().unwrap());
+    req.headers_mut()
+        .insert(header::HOST, "gateway.example".parse().unwrap());
+    let (s, _, b) = rig.call(req).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_origin")
+    );
+    assert!(rig.memory().push_devices().is_empty());
+}
+
+// ----- The service state feed (decision D1, route (b)) -----
+
+mod feed;
+
+// ----- A chat's working copy (slice 13) -----
+
+mod working_copies;

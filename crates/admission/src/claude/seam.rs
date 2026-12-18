@@ -34,9 +34,9 @@ use mitzo_claude_protocol::control::{
     Allow, Deny, HookOutput, HookPermissionDecision, Initialize, PermissionResult,
 };
 use mitzo_harness::{
-    Command, Containment, Event, GateRoute, HarnessAdapter, InBandTool, InputId, InputPart,
-    InputState, LaunchPlan, Limits, Process, ProcessExit, SavedState, SendError, Stopped,
-    Transport,
+    Announced, Command, Containment, Event, GateRoute, HarnessAdapter, InBandTool, InputId,
+    InputPart, InputState, LaunchPlan, Limits, Process, ProcessExit, SavedState, SendError,
+    Stopped, Transport,
 };
 use serde_json::{Map, Value, json};
 
@@ -75,6 +75,8 @@ pub struct ClaudeSeam {
     /// The prompt whose turn is running.
     prompt: Option<InputId>,
     session: Option<String>,
+    /// What `system/init` reported it loaded.
+    announced: Option<Announced>,
 }
 
 impl ClaudeSeam {
@@ -109,6 +111,7 @@ impl ClaudeSeam {
             input_of: HashMap::new(),
             prompt: None,
             session: None,
+            announced: None,
         };
         let mut extra = Map::new();
         extra.insert(
@@ -123,6 +126,47 @@ impl ClaudeSeam {
             seam.init_failed = Some(format!("initialize was not sent: {e}"));
         }
         seam
+    }
+
+    /// Starts a turn with an input whose frames the kernel has already
+    /// rendered (kernel-v1 section 2, "Turn ID": it renders from its
+    /// recorded identifier, so a replay writes the same bytes). Written as
+    /// [`Command::Prompt`]'s frames are: one user message, one text block
+    /// per frame, under the input's own `uuid`.
+    pub fn prompt_rendered(
+        &mut self,
+        input: InputId,
+        frames: Vec<String>,
+    ) -> Result<(), SendError> {
+        let content = blocks(&input, frames)?;
+        self.wait_ready()?;
+        let uuid = self.uuid_for(&input)?;
+        self.adapter
+            .submit(UserContent {
+                content,
+                uuid: Some(uuid),
+            })
+            .map_err(map_err)?;
+        self.prompt = Some(input);
+        Ok(())
+    }
+
+    /// Delivers an already rendered input into the running turn, written as
+    /// [`Command::Steer`]'s frames are. Refused [`SendError::NoTurnRunning`],
+    /// with nothing written, when no turn is running here.
+    pub fn steer_rendered(&mut self, input: InputId, frames: Vec<String>) -> Result<(), SendError> {
+        if self.prompt.is_none() {
+            return Err(SendError::NoTurnRunning);
+        }
+        let content = blocks(&input, frames)?;
+        let uuid = self.uuid_for(&input)?;
+        self.adapter
+            .steer(UserContent {
+                content,
+                uuid: Some(uuid),
+            })
+            .map(drop)
+            .map_err(map_err)
     }
 
     fn uuid_for(&mut self, input: &InputId) -> Result<String, SendError> {
@@ -192,6 +236,23 @@ impl ClaudeSeam {
             CEvent::Answered { .. } => {}
             CEvent::SessionInit { init, .. } => {
                 self.session = Some(init.session_id.clone());
+                self.announced = Some(Announced {
+                    tools: init.tools.clone(),
+                    servers: init
+                        .mcp_servers
+                        .iter()
+                        .map(|s| (s.name.clone(), s.status.clone()))
+                        .collect(),
+                    plugins: init.plugins.iter().map(Value::to_string).collect(),
+                    commands: init
+                        .slash_commands
+                        .iter()
+                        .chain(&init.skills)
+                        .cloned()
+                        .chain(announced_agents(&init.extra))
+                        .collect(),
+                    credential_source: init.api_key_source.clone(),
+                });
                 self.queue.push_back(Event::TurnAnnounced);
             }
             CEvent::HookRequested {
@@ -462,12 +523,21 @@ fn map_err(e: mitzo_claude_adapter::CommandError) -> SendError {
     }
 }
 
-/// An input's parts as one user message: one text block for each frame
-/// [`mitzo_harness::frame::render`] makes, delimited by the input's
-/// identifier, in order and with nothing between.
-fn framed(input: &InputId, parts: &[InputPart]) -> Result<MessageContent, SendError> {
-    let frames = mitzo_harness::frame::render(input, parts)
-        .map_err(|e| SendError::InvalidInput(format!("input {input} cannot be framed: {e}")))?;
+/// An input's parts as the frames [`mitzo_harness::frame::render`] makes,
+/// delimited by the input's identifier.
+fn framed(input: &InputId, parts: &[InputPart]) -> Result<Vec<String>, SendError> {
+    mitzo_harness::frame::render(input, parts)
+        .map_err(|e| SendError::InvalidInput(format!("input {input} cannot be framed: {e}")))
+}
+
+/// Rendered frames as one user message: one text block for each frame, in
+/// order and with nothing between. An input has at least one frame.
+fn blocks(input: &InputId, frames: Vec<String>) -> Result<MessageContent, SendError> {
+    if frames.is_empty() {
+        return Err(SendError::InvalidInput(format!(
+            "input {input} has no frames"
+        )));
+    }
     Ok(MessageContent::Blocks(
         frames
             .into_iter()
@@ -501,35 +571,46 @@ fn new_uuid() -> Result<String, String> {
     ))
 }
 
+/// The agents `system/init` announces, which its typed fields do not carry:
+/// its `agents` member, each by name (a string, or an object's `name`), and
+/// anything else by its JSON text, so that nothing announced is dropped.
+fn announced_agents(extra: &Map<String, Value>) -> Vec<String> {
+    extra
+        .get("agents")
+        .and_then(Value::as_array)
+        .map(|agents| {
+            agents
+                .iter()
+                .map(|a| match a {
+                    Value::String(s) => s.clone(),
+                    other => other
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| other.to_string()),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 impl HarnessAdapter for ClaudeSeam {
+    fn announced(&self) -> Option<Announced> {
+        self.announced.clone()
+    }
+
     fn send(&mut self, command: Command) -> Result<(), SendError> {
         match command {
             Command::Prompt { input, parts } => {
-                let content = framed(&input, &parts)?;
-                self.wait_ready()?;
-                let uuid = self.uuid_for(&input)?;
-                self.adapter
-                    .submit(UserContent {
-                        content,
-                        uuid: Some(uuid),
-                    })
-                    .map_err(map_err)?;
-                self.prompt = Some(input);
-                Ok(())
+                let frames = framed(&input, &parts)?;
+                self.prompt_rendered(input, frames)
             }
             Command::Steer { input, turn, parts } => {
                 if self.prompt.as_ref() != Some(&turn) {
                     return Err(SendError::NoTurnRunning);
                 }
-                let content = framed(&input, &parts)?;
-                let uuid = self.uuid_for(&input)?;
-                self.adapter
-                    .steer(UserContent {
-                        content,
-                        uuid: Some(uuid),
-                    })
-                    .map(drop)
-                    .map_err(map_err)
+                let frames = framed(&input, &parts)?;
+                self.steer_rendered(input, frames)
             }
             Command::Interrupt { turn } => {
                 if self.prompt.as_ref() != Some(&turn) {
@@ -1254,6 +1335,45 @@ mod tests {
                 is_error: false,
             }
         );
+    }
+
+    #[test]
+    fn system_init_is_announced_and_the_latest_wins() {
+        let mut c = Claude::ready(vec![]);
+        assert_eq!(c.seam.announced(), None);
+        let init = |tools: Value, plugins: Value| {
+            json!({"type": "system", "subtype": "init", "session_id": "fake-session",
+            "uuid": "u-init", "cwd": "/", "model": "m", "tools": tools,
+            "mcp_servers": [{"name": "planted", "status": "failed"}],
+            "permissionMode": "default", "apiKeySource": "ANTHROPIC_API_KEY",
+            "claude_code_version": "2.1.322", "slash_commands": ["/a"],
+            "output_style": "default", "skills": ["s"], "plugins": plugins,
+            "agents": ["general-purpose", {"name": "planted-agent"}]})
+        };
+        let plugin = json!({"name": "p", "source": "p@builtin", "path": "/x"});
+        c.say(init(json!(["Bash", "Read"]), json!([plugin.clone()])));
+        assert_eq!(c.next(), Event::TurnAnnounced);
+        assert_eq!(
+            c.seam.announced(),
+            Some(Announced {
+                tools: vec!["Bash".into(), "Read".into()],
+                servers: vec![("planted".into(), "failed".into())],
+                plugins: vec![plugin.to_string()],
+                commands: vec![
+                    "/a".into(),
+                    "s".into(),
+                    "general-purpose".into(),
+                    "planted-agent".into()
+                ],
+                credential_source: "ANTHROPIC_API_KEY".into(),
+            })
+        );
+        // A later init replaces it: the announcement is the most recent.
+        c.say(init(json!(["Bash"]), json!([])));
+        assert_eq!(c.next(), Event::TurnAnnounced);
+        let a = c.seam.announced().unwrap();
+        assert_eq!(a.tools, vec!["Bash".to_string()]);
+        assert!(a.plugins.is_empty());
     }
 
     #[test]

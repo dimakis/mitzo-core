@@ -12,20 +12,29 @@
 //!
 //! `passphrase` reads the owner's passphrase from standard input and prints
 //! the hash to put in `passphrase_hash`.
+//!
+//! `push-test` sends one test notification through the configured `push` to
+//! every device with push, and says what APNs answered. It reads no content
+//! and needs no kernel.
 
 use std::io::BufRead;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use mitzo_gateway::apns::{ApnsConfig, ApnsPush, Deliverer, Http2, Job};
+use mitzo_gateway::client_files::ClientFiles;
 use mitzo_gateway::config::{self, Config};
 use mitzo_gateway::http::{App, router};
 use mitzo_gateway::kernel::Kernel;
 use mitzo_gateway::logins::{Logins, PgLogins};
 use mitzo_gateway::passphrase::PassphraseHash;
-use mitzo_gateway::stderr_diagnostics;
+use mitzo_gateway::push::{NoPush, Notice, Push};
+use mitzo_gateway::service_feed;
+use mitzo_gateway::{DiagnosticSink, stderr_diagnostics};
 
 const USAGE: &str = "usage:
   mitzo-gateway serve --config FILE
+  mitzo-gateway push-test --config FILE
   mitzo-gateway passphrase";
 
 fn config_path(args: &[String]) -> Result<std::path::PathBuf, String> {
@@ -84,26 +93,119 @@ fn passphrase() -> Result<(), String> {
     Ok(())
 }
 
+/// The APNs deliverer for `c`, over its own connection to the database.
+fn deliverer(c: ApnsConfig, database: &str, diag: DiagnosticSink) -> Result<Deliverer, String> {
+    let transport = Arc::new(Http2::new(c.environment, &c.topic, diag.clone())?);
+    let devices = Arc::new(Logins::Postgres(PgLogins::new(
+        database.to_owned(),
+        diag.clone(),
+    )));
+    Ok(Deliverer::new(c.key, transport, devices, diag))
+}
+
+async fn push_test(cfg: Config) -> Result<(), String> {
+    let diag = stderr_diagnostics();
+    let c = cfg.push.ok_or(
+        "gateway.json has no push section (see the config module and apps/gateway/README.md)",
+    )?;
+    eprintln!(
+        "mitzo-gateway: push to {} for {}",
+        c.environment.host(),
+        c.topic
+    );
+    PgLogins::new(cfg.database.clone(), diag.clone())
+        .migrate()
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut d = deliverer(c, &cfg.database, diag)?;
+    let done = d
+        .deliver(&Job::Notify(Notice {
+            key: "push-test".into(),
+            kind: "push_test".into(),
+            chat: "Mitzo".into(),
+            path: "/".into(),
+            badge: None,
+        }))
+        .await;
+    if done.store_unavailable {
+        return Err(
+            "the device registrations could not be read: see the store_unavailable diagnostic above"
+                .into(),
+        );
+    }
+    println!(
+        "devices {}: accepted {}, unregistered {}, failed {}",
+        done.devices, done.accepted, done.unregistered, done.failed
+    );
+    if done.failed > 0 {
+        return Err("some requests failed: see the apns diagnostics above".into());
+    }
+    if done.devices == 0 {
+        return Err("no device has push: open the shell on the phone and sign in".into());
+    }
+    Ok(())
+}
+
 async fn serve(cfg: Config) -> Result<(), String> {
     let diag = stderr_diagnostics();
     let store = PgLogins::new(cfg.database.clone(), diag.clone());
     store.migrate().await.map_err(|e| e.to_string())?;
+    // Handed to the Needs-you index, which notifies (slice 14).
+    let push: Arc<dyn Push> = match cfg.push {
+        Some(c) => {
+            eprintln!(
+                "mitzo-gateway: push to {} for {}",
+                c.environment.host(),
+                c.topic
+            );
+            Arc::new(ApnsPush::start(deliverer(c, &cfg.database, diag.clone())?))
+        }
+        None => Arc::new(NoPush),
+    };
     let socket = cfg.kernel_socket.clone();
     let kernel = Kernel::new(
         Arc::new(move || std::os::unix::net::UnixStream::connect(&socket)),
         cfg.kernel_credential,
         diag.clone(),
     );
+    // Subscribed before the pump starts, so the feed misses no live event,
+    // and only when there is a feed: an unread receiver would hold the last
+    // live batches, content included, for as long as the gateway runs.
+    let live = cfg.service_feed.is_some().then(|| kernel.live());
     let pump = kernel
         .start_subscription()
         .map_err(|e| format!("start the subscription: {e}"))?;
-    let app = Arc::new(App::new(
+    let feed = match (&cfg.service_feed, live) {
+        (Some(feed_cfg), Some(live)) => {
+            let feed = service_feed::start(feed_cfg, kernel.clone(), diag.clone())?;
+            tokio::spawn(service_feed::bridge(feed.hub.clone(), live));
+            eprintln!(
+                "mitzo-gateway: service feed on {}",
+                feed_cfg.socket.display()
+            );
+            Some(feed)
+        }
+        _ => None,
+    };
+    let mut app = App::new(
         kernel,
         Logins::Postgres(store),
         cfg.passphrase,
         cfg.login_hours,
         diag,
-    ));
+    );
+    if let Some(dir) = &cfg.client_dir {
+        app.client = Some(ClientFiles::load(dir)?);
+    }
+    if let Some(copies) = &cfg.working_copies {
+        // Before any request: what a stopped gateway's clone left behind.
+        let removed = copies.sweep_stale_staging()?;
+        if removed > 0 {
+            eprintln!("mitzo-gateway: removed {removed} unfinished working-copy clone(s)");
+        }
+    }
+    app.working_copies = cfg.working_copies;
+    let app = Arc::new(app);
     let service = router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
     let handle = axum_server::Handle::new();
     let shutdown = handle.clone();
@@ -130,10 +232,35 @@ async fn serve(cfg: Config) -> Result<(), String> {
                 .await
         }
     };
+    if let Some(feed) = feed {
+        // Blocking: it waits out the grace and joins the feed's threads.
+        tokio::task::spawn_blocking(move || {
+            feed.hub.shutdown();
+            feed.server.shutdown(std::time::Duration::from_secs(1));
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     tokio::task::spawn_blocking(move || pump.stop())
         .await
         .map_err(|e| e.to_string())?;
+    drop(push);
     served.map_err(|e| format!("serve: {e}"))
+}
+
+/// Runs `f` on a new multi-threaded runtime, with ring as the TLS provider.
+fn run<F: std::future::Future<Output = Result<(), String>>>(f: F) -> Result<(), String> {
+    if rustls::crypto::ring::default_provider()
+        .install_default()
+        .is_err()
+    {
+        return Err("a TLS provider was already installed".into());
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?
+        .block_on(f)
 }
 
 fn main() -> ExitCode {
@@ -141,19 +268,10 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("serve") => config_path(&args)
             .and_then(|p| config::load(&p))
-            .and_then(|cfg| {
-                if rustls::crypto::ring::default_provider()
-                    .install_default()
-                    .is_err()
-                {
-                    return Err("a TLS provider was already installed".into());
-                }
-                tokio::runtime::Builder::new_multi_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|e| e.to_string())?
-                    .block_on(serve(cfg))
-            }),
+            .and_then(|cfg| run(serve(cfg))),
+        Some("push-test") => config_path(&args)
+            .and_then(|p| config::load(&p))
+            .and_then(|cfg| run(push_test(cfg))),
         Some("passphrase") => passphrase(),
         _ => Err(USAGE.into()),
     };

@@ -16,8 +16,8 @@ use mitzo_kernel::log::DataDirLock;
 use mitzo_kernel::op::{ConnectionId, OpId, OpState, TurnState};
 use mitzo_kernel::policy::{Mark, ToolSpec};
 use mitzo_kernel::ports::{
-    Account, Capabilities, Dest, HarnessAction, HarnessEvent, Manifest, Outbound, ProviderAction,
-    ProviderMsg,
+    Account, AccountState, Capabilities, Dest, HarnessAction, HarnessEvent, Manifest, Outbound,
+    ProviderAction, ProviderMsg,
 };
 use mitzo_kernel::record::{Digest, Mode, Receipt, SessionConfig};
 use mitzo_kernel::reserve::ReserveConfig;
@@ -32,43 +32,47 @@ pub fn manifest() -> Digest {
     Digest::of(b"manifest")
 }
 
+/// What the fake custodian has enrolled, unless a test scripts otherwise
+/// (section 4.3).
+pub fn enrolled() -> BTreeMap<String, Account> {
+    BTreeMap::from([
+        (ACCOUNT.to_owned(), Account::usable(ACCOUNT_KIND)),
+        (ACCOUNT_B.to_owned(), Account::usable(ACCOUNT_KIND)),
+        (
+            "old-key".to_owned(),
+            Account {
+                state: AccountState::Expired,
+                ..Account::usable(ACCOUNT_KIND)
+            },
+        ),
+        ("other-kind".to_owned(), Account::usable("chatgpt-oauth")),
+    ])
+}
+
+/// Give a fresh fake its enrolled accounts, unless the test scripted some.
+pub fn enrol_default(handle: &FakeHandle) {
+    handle.script(|s| {
+        if s.accounts.is_empty() {
+            s.accounts = enrolled();
+        }
+    });
+}
+
 pub fn config(capacity: u64) -> Config {
     Config {
         owner: OwnerId::new(OWNER),
         capacity,
         reserve: ReserveConfig::default(),
         manifests: BTreeMap::from([(HARNESS.to_owned(), test_manifest(true))]),
-        accounts: BTreeMap::from([
-            (
-                ACCOUNT.to_owned(),
-                Account {
-                    kind: ACCOUNT_KIND.to_owned(),
-                    expired: false,
-                },
-            ),
-            (
-                ACCOUNT_B.to_owned(),
-                Account {
-                    kind: ACCOUNT_KIND.to_owned(),
-                    expired: false,
-                },
-            ),
-            (
-                "old-key".to_owned(),
-                Account {
-                    kind: ACCOUNT_KIND.to_owned(),
-                    expired: true,
-                },
-            ),
-            (
-                "other-kind".to_owned(),
-                Account {
-                    kind: "chatgpt-oauth".to_owned(),
-                    expired: false,
-                },
-            ),
+        accounts: BTreeSet::from([
+            ACCOUNT.to_owned(),
+            ACCOUNT_B.to_owned(),
+            "old-key".to_owned(),
+            "other-kind".to_owned(),
         ]),
-        services: BTreeMap::from([(ProviderName::new(SERVICE), BTreeSet::from([SessionId(1)]))]),
+        services: BTreeMap::from([(ProviderName::new(SERVICE), BTreeSet::new())]),
+        max_served_names: MAX_SERVED_NAMES,
+        max_grant_all_ms: MAX_GRANT_ALL_MS,
         max_id_draws: 4,
         launch_deadline_ms: 10_000,
         providers: BTreeSet::from([ProviderName::new(PROVIDER)]),
@@ -89,6 +93,10 @@ pub const PROVIDER: &str = "mitzo";
 /// Section 4.3: N, the interval at which budget counts are written.
 pub const BUDGET_INTERVAL: u64 = 4;
 pub const SERVICE: &str = "seat";
+/// Section 3.8 (revision 21): names one session's grants may hold.
+pub const MAX_SERVED_NAMES: usize = 2;
+/// Section 3.8 (revision 21): the longest an all-sessions grant may last.
+pub const MAX_GRANT_ALL_MS: u64 = 3_600_000;
 pub const HARNESS: &str = "claude-code";
 pub const ACCOUNT: &str = "acct-a";
 pub const ACCOUNT_B: &str = "acct-b";
@@ -114,6 +122,7 @@ pub fn manifest_with(capabilities: Capabilities) -> Manifest {
         BTreeMap::from([(ACCOUNT_KIND.to_owned(), BTreeSet::from([MODEL.to_owned()]))]),
         capabilities,
         tools(),
+        APPROVAL_EXPIRY,
     )
 }
 
@@ -189,7 +198,7 @@ pub struct Rig {
     /// tool of the test table but `publish`, `open_session` and an edit
     /// outside the workspace is allowed (section 3.11).
     pub open_mode: Mode,
-    next_id: u64,
+    pub next_id: u64,
 }
 
 pub const ROOMY: u64 = 4 << 20;
@@ -206,9 +215,20 @@ impl Rig {
 
     pub fn start_on(
         storage: SimStorage,
-        (backend, handle): (FakeBackend, FakeHandle),
+        backend: (FakeBackend, FakeHandle),
         capacity: u64,
     ) -> Result<Self, StartError> {
+        Self::start_on_at(storage, backend, capacity, 1_000)
+    }
+
+    /// As [`start_on`](Self::start_on), with the start at time `at`.
+    pub fn start_on_at(
+        storage: SimStorage,
+        (backend, handle): (FakeBackend, FakeHandle),
+        capacity: u64,
+        at: u64,
+    ) -> Result<Self, StartError> {
+        enrol_default(&handle);
         let events = Recorder::default();
         let (transport, transport_handle) = FakeTransport::new();
         let random = FakeRandom::default();
@@ -218,12 +238,13 @@ impl Rig {
             FailStop::isolated(),
             config(capacity),
             Ports {
+                custodian: Box::new(handle.custodian()),
                 backend: Box::new(backend),
                 observer: Box::new(events.clone()),
                 transport: Box::new(transport),
                 random: Box::new(random.clone()),
             },
-            1_000,
+            at,
         )?;
         Ok(Self {
             storage,
@@ -238,6 +259,19 @@ impl Rig {
             open_mode: Mode::Auto,
             next_id: 0,
         })
+    }
+
+    /// As [`restart`](Self::restart), with the new kernel started at `at`,
+    /// as after time down.
+    pub fn restart_at(self, at: u64) -> Result<Self, StartError> {
+        let storage = self.storage.clone();
+        let capacity = self.capacity;
+        let next_id = self.next_id;
+        drop(self);
+        let mut rig = Self::start_on_at(storage, FakeBackend::new(), capacity, at)?;
+        rig.next_id = next_id;
+        rig.now = at;
+        Ok(rig)
     }
 
     /// Stop this kernel without any clean-up, as a crash would, and start
@@ -305,6 +339,27 @@ impl Rig {
             })) => session,
             other => panic!("open: {other:?}"),
         }
+    }
+
+    /// Revision 21: `session.serve`, as the owner.
+    pub fn serve(
+        &mut self,
+        s: SessionId,
+        name: &str,
+        deliver: bool,
+        restart: bool,
+    ) -> Result<Answer, Refusal> {
+        self.send(
+            json!({"method": "session.serve", "session": s, "name": name,
+            "deliver": deliver, "restart": restart}),
+        )
+    }
+
+    /// Revision 21: grant the test service `deliver` and `restart` in `s`,
+    /// which must be admitted. What revision 20's configured list gave.
+    pub fn serve_seat(&mut self, s: SessionId) {
+        let r = self.serve(s, SERVICE, true, true);
+        assert!(matches!(r, Ok(Answer::Admitted(_))), "serve: {r:?}");
     }
 
     /// A mode change (section 3.9), which must be admitted.
@@ -569,6 +624,7 @@ impl Rig {
         let (transport, transport_handle) = FakeTransport::new();
         let random = FakeRandom::default();
         let (backend, handle) = FakeBackend::new();
+        enrol_default(&handle);
         let mut cfg = config(ROOMY);
         f(&mut cfg);
         let (kernel, report) = Kernel::start(
@@ -577,6 +633,7 @@ impl Rig {
             FailStop::isolated(),
             cfg,
             Ports {
+                custodian: Box::new(handle.custodian()),
                 backend: Box::new(backend),
                 observer: Box::new(events.clone()),
                 transport: Box::new(transport),

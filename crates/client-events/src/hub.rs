@@ -211,6 +211,8 @@ enum End {
     /// Ended by a publisher that broke the seam's rules; the subscription
     /// holds the fault.
     Faulted,
+    /// Ended by [`Hub::fail`]: the source cannot go on; the hub holds why.
+    Failed,
 }
 
 #[derive(Debug)]
@@ -247,6 +249,8 @@ struct Registry {
     /// Goes up with every change of rules.
     generation: u64,
     shut: bool,
+    /// Set by [`Hub::fail`]: why the source cannot go on.
+    failed: Option<SourceError>,
     subscribers: Vec<Weak<SubShared>>,
 }
 
@@ -319,6 +323,7 @@ impl Hub {
                     rules,
                     generation: 0,
                     shut: false,
+                    failed: None,
                     subscribers: Vec::new(),
                 }),
                 openers: Mutex::new(HashMap::new()),
@@ -359,6 +364,31 @@ impl Hub {
         let mut reg = lock(&self.inner.registry);
         reg.shut = true;
         Self::close_where(&reg, CloseReason::Shutdown, |_| true);
+    }
+
+    /// The source cannot go on past what it holds (for example, the kernel
+    /// could not map a durable step to events). Every subscription is given
+    /// what it already has, then ends with `read_failed`; one made
+    /// afterwards ends the same way once it has caught up; and a read is
+    /// given every event before the failure, then a read that finds nothing
+    /// more at the head is refused `read_failed` rather than told there is
+    /// nothing more yet. The first failure is the one reported.
+    pub fn fail(&self, error: SourceError) {
+        let mut reg = lock(&self.inner.registry);
+        if reg.failed.is_none() {
+            reg.failed = Some(error);
+        }
+        for sub in reg.subscribers.iter().filter_map(Weak::upgrade) {
+            let mut st = lock(&sub.state);
+            if st.end.is_none() {
+                st.end = Some(End::Failed);
+            }
+            sub.ready.notify_all();
+        }
+    }
+
+    fn failure(&self) -> Option<SourceError> {
+        lock(&self.inner.registry).failed.clone()
     }
 
     fn close_where(reg: &Registry, reason: CloseReason, pick: impl Fn(&SubShared) -> bool) {
@@ -525,6 +555,16 @@ impl Hub {
         let head = self.inner.source.head();
         let start = Self::resolve(req.after, head, self.inner.source.first_cursor())?;
         let (events, next) = self.scan(reader, &rules, &req.filter, start, head, limit)?;
+        // After a failure, nothing more will come: a read that reaches the
+        // head with nothing left to give is not told "nothing more yet".
+        // Events it did find are returned first; the next read, from the
+        // head, is the one refused.
+        if events.is_empty()
+            && next == head
+            && let Some(e) = self.failure()
+        {
+            return Err(ReadRefusal::ReadFailed(e));
+        }
         Ok(Page { events, next, head })
     }
 
@@ -621,7 +661,11 @@ impl Hub {
             if reg.prune() >= self.inner.config.max_subscribers {
                 return Err(ReadRefusal::Limit);
             }
-            let end = reg.shut.then_some(End::Closed(CloseReason::Shutdown));
+            let end = if reg.shut {
+                Some(End::Closed(CloseReason::Shutdown))
+            } else {
+                reg.failed.as_ref().map(|_| End::Failed)
+            };
             let shared = Arc::new(SubShared {
                 reader: reader.clone(),
                 filter: req.filter.clone(),
@@ -805,6 +849,15 @@ impl Subscription {
                 return Err(self.fault.clone().unwrap_or_else(|| {
                     broken("publish_order", "ended by a fault with no record".into())
                 }));
+            }
+            End::Failed => {
+                let e = self.hub.failure().unwrap_or_else(|| SourceError {
+                    stage: "source_failed",
+                    detail: "ended by a failure with no record".into(),
+                });
+                let fault = ReadRefusal::ReadFailed(e);
+                self.fault = Some(fault.clone());
+                return Err(fault);
             }
         }))
     }

@@ -1168,3 +1168,105 @@ fn subscribing_while_the_core_publishes_under_its_lock_does_not_deadlock() {
     subscriber.join().unwrap();
     publisher.join().unwrap();
 }
+
+#[test]
+fn a_failed_source_ends_subscriptions_after_what_they_have() {
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    seed(&src, &hub);
+    let all = src.all();
+    let mut live = hub
+        .subscribe(
+            &Reader::Owner,
+            &SubscribeRequest {
+                after: After::Start,
+                filter: Filter::all(),
+            },
+        )
+        .unwrap();
+    hub.fail(SourceError {
+        stage: "event_map",
+        detail: "test".into(),
+    });
+    // Everything before the failure is still delivered, then read_failed.
+    let mut got = Vec::new();
+    let err = loop {
+        match live.next(NOW) {
+            Ok(Some(Delivery::Events(e))) => got.extend(e),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(got, all);
+    assert_eq!(err.code(), "read_failed");
+    assert_eq!(live.next(NOW).unwrap_err().code(), "read_failed");
+
+    // A read short of the head still works.
+    let page = hub
+        .read(
+            &Reader::Owner,
+            &ReadRequest {
+                after: After::Start,
+                filter: Filter::all(),
+                limit: Some(1),
+            },
+        )
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+
+    // A read is given every event before the failure, the head's included,
+    // and the read after it, from the head, is the one refused.
+    let mut read = Vec::new();
+    let mut after = After::Start;
+    let refusal = loop {
+        match hub.read(
+            &Reader::Owner,
+            &ReadRequest {
+                after,
+                filter: Filter::all(),
+                limit: Some(1),
+            },
+        ) {
+            Ok(page) => {
+                assert!(!page.events.is_empty(), "an empty page before the head");
+                read.extend(page.events);
+                after = After::Cursor(read.last().unwrap().position);
+            }
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(read, all);
+    assert_eq!(refusal.code(), "read_failed");
+    let whole = hub
+        .read(
+            &Reader::Owner,
+            &ReadRequest {
+                after: After::Start,
+                filter: Filter::all(),
+                limit: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(whole.events, all);
+
+    let refused = hub.read(
+        &Reader::Owner,
+        &ReadRequest {
+            after: After::Head,
+            filter: Filter::all(),
+            limit: None,
+        },
+    );
+    assert_eq!(refused.unwrap_err().code(), "read_failed");
+
+    // A subscription made afterwards ends the same way.
+    let mut late = hub
+        .subscribe(
+            &Reader::Owner,
+            &SubscribeRequest {
+                after: After::Head,
+                filter: Filter::all(),
+            },
+        )
+        .unwrap();
+    assert_eq!(late.next(NOW).unwrap_err().code(), "read_failed");
+}
