@@ -597,7 +597,130 @@ describe('the list from sessions.list', () => {
   });
 });
 
+describe('refusals and races of the reads', () => {
+  it('a gateway fault that will not pass is shown, not retried', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    useSession.setState({ check: async () => {} });
+    let asked = 0;
+    const { store } = setup(undefined, {
+      sessions: async () => {
+        asked += 1;
+        return { ok: false, refusal: { source: 'gateway', code: 'kernel_protocol' } };
+      },
+    });
+    await follow(store);
+    expect(store.getState().stream).toEqual({
+      state: 'refused',
+      refusal: { source: 'gateway', code: 'kernel_protocol' },
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+      await settle();
+    });
+    expect(asked).toBe(1);
+    expect(FakeSource.opened).toEqual([]);
+  });
+
+  it('a list read the login no longer covers signs the device out', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { store } = setup(undefined, {
+      sessions: async () => ({ ok: false, refusal: { source: 'gateway', code: 'login_expired' } }),
+    });
+    await follow(store);
+    expect(useSession.getState().auth).toEqual({
+      state: 'signed_out',
+      reason: { source: 'gateway', code: 'login_expired' },
+    });
+  });
+
+  it('a list read that answers after a newer one is not applied', async () => {
+    const answers: ((v: Awaited<ReturnType<Gateway['sessions']>>) => void)[] = [];
+    const { store } = setup(undefined, {
+      sessions: () => new Promise((r) => answers.push(r)),
+    });
+    // StrictMode: follow, stop, follow again while the first read is out.
+    const stop = store.getState().follow();
+    stop();
+    store.getState().follow();
+    await settle();
+    expect(answers).toHaveLength(2);
+    answers[1]({ ok: true, value: { cursor: 'c1.9.0', value: [wireView('2')] } });
+    await settle();
+    answers[0]({ ok: true, value: { cursor: 'c1.5.0', value: [wireView('1')] } });
+    await settle();
+    expect(store.getState().cursor).toBe('c1.9.0');
+    expect(Object.keys(store.getState().sessions)).toEqual(['2']);
+    expect(FakeSource.opened.map((s) => s.url)).toEqual(['/api/events?after=c1.9.0']);
+  });
+});
+
 describe('reading one session again', () => {
+  it('a read that stays stale is kept needed, and the next event reads it again', async () => {
+    const s = script('7', 40, 5);
+    const stale = readOf('c1.40.0', wireView('7', { awaiting_approval: false }));
+    const { store, asked } = listed([wireView('7', { awaiting_approval: true })], 'c1.40.0', {
+      '7': [stale, stale, stale, readOf('c1.42.0', wireView('7', { session_revision: 7 }))],
+    });
+    await follow(store);
+    FakeSource.latest().send(s.ev('op.denied', { op: 'g1.9', reason: 'expired' }));
+    await settle();
+    expect(asked).toHaveLength(3);
+    expect(store.getState().sessions['7'].view.awaiting_approval).toBe(true);
+    // Any later event for the session reads it again.
+    FakeSource.latest().send(s.ev('session.mode_changed', { mode: 'auto', policy_revision: 2 }));
+    await settle();
+    expect(asked).toHaveLength(4);
+    expect(store.getState().sessions['7'].view).toMatchObject({
+      awaiting_approval: false,
+      session_revision: 7,
+    });
+  });
+
+  it('reads still needed are tried again when the list stream opens again', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    useSession.setState({ check: async () => {} });
+    const s = script('7', 40, 5);
+    const down = { ok: false as const, refusal: { source: 'network' as const, code: 'unreachable' as const } };
+    const { store, asked } = listed([wireView('7', { awaiting_approval: true })], 'c1.40.0', {
+      '7': [down, down, down, readOf('c1.41.0', wireView('7', { session_revision: 6 }))],
+    });
+    await follow(store);
+    FakeSource.latest().send(s.ev('op.denied', { op: 'g1.9', reason: 'expired' }));
+    await act(async () => {
+      await settle();
+      vi.advanceTimersByTime(1000);
+      await settle();
+      vi.advanceTimersByTime(2000);
+      await settle();
+    });
+    expect(asked).toHaveLength(3);
+    expect(store.getState().sessions['7'].view.awaiting_approval).toBe(true);
+    await act(async () => {
+      FakeSource.latest().closeFromServer();
+      await settle();
+      vi.advanceTimersByTime(1000);
+      await settle();
+    });
+    expect(asked).toHaveLength(4);
+    expect(store.getState().sessions['7'].view.awaiting_approval).toBe(false);
+  });
+
+  it('a session read refused for good is not asked again', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = script('7', 40, 5);
+    const { store, asked } = listed([wireView('7', { awaiting_approval: true })], 'c1.40.0', {
+      '7': [{ ok: false, refusal: { source: 'read', code: 'forbidden' } }],
+    });
+    await follow(store);
+    FakeSource.latest().send(s.ev('op.denied', { op: 'g1.9', reason: 'expired' }));
+    await settle();
+    FakeSource.latest().send(s.ev('session.mode_changed', { mode: 'auto', policy_revision: 2 }));
+    await settle();
+    expect(asked).toEqual(['7']);
+  });
+
   it("a read the gateway's index is not ready for is tried again shortly", async () => {
     vi.useFakeTimers();
     vi.spyOn(console, 'warn').mockImplementation(() => {});

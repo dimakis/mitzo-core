@@ -417,6 +417,19 @@ describe('a chat', () => {
     ).toBeInTheDocument();
   });
 
+  it("the composer says when the chat's own stream is reconnecting, not the list's", async () => {
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
+    const status = await screen.findByRole('region', { name: 'Conversation status' });
+    expect(status).toHaveTextContent('Idle');
+    const chatStream = FakeSource.opened.find((o) => o.url.includes('&session=1'))!;
+    await act(async () => {
+      chatStream.closeFromServer();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(status).toHaveTextContent('Reconnecting: opening the event stream again in 1 s.');
+  });
+
   it('a closed chat takes no message', async () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.closed', {})]);

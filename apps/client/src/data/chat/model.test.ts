@@ -354,6 +354,33 @@ describe('sessions read from the gateway', () => {
     expect(reads).toEqual(new Set(['7']));
   });
 
+  it('a session first seen after its opening takes its flags from reads, as a listed one does', () => {
+    const s = script('9', 40, 5);
+    const reads = new Set<string>();
+    const seen = applyEvents(
+      EMPTY_CHATS,
+      [asEvent(s.ev('op.awaiting_approval', { op: 'g1.3', approval: '1', expires_at: 1, shown: [] }))],
+      reads,
+    );
+    expect(seen.sessions['9'].fromRead).toBe(true);
+    expect(reads).toEqual(new Set(['9']));
+    const read = applyRead(
+      seen,
+      parseSessionRead(wireView('9', { awaiting_approval: true, session_revision: 6 }))!,
+      'c1.41.0',
+    ).chats;
+    // A later operation's answer does not clear the flag the read set.
+    const after = applyEvents(
+      read,
+      [
+        s.ev('op.proposed', proposed('g1.30', TURN_1, 'Read', {})),
+        s.ev('op.awaiting_approval', { op: 'g1.30', approval: '2', expires_at: 1, shown: [] }),
+        s.ev('op.dispatching', { op: 'g1.30', policy_revision: 1, target: { instance: 1 } }),
+      ].map(asEvent),
+    );
+    expect(after.sessions['9'].view.awaiting_approval).toBe(true);
+  });
+
   it('a session folded from its opening needs no read for its flags', () => {
     const reads = new Set<string>();
     const s = script();

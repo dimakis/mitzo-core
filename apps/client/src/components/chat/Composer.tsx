@@ -38,7 +38,8 @@ export const Composer = memo(function Composer({ session }: { session: string })
     const st = selectChat(s, session)?.view.state;
     return st === 'closed' || st === 'abandoned';
   });
-  const stream = useChat((s) => s.stream);
+  // The open chat's own stream when there is one (its rows come from it), else the list's.
+  const stream = useChat((s) => s.transcripts[session]?.stream ?? s.stream);
   const composeKey = actionKey.compose(session);
   const sending = useChat((s) => s.actions[composeKey]?.state === 'sending');
   const cancelling = useChat((s) => s.actions[actionKey.cancel(session)]?.state === 'sending');

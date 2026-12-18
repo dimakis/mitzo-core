@@ -569,9 +569,12 @@ export function applyEvents(
     if (!prev) {
       const fresh = newSession(id, data, at, e.sessionRevision ?? 0);
       // An event for a session whose opening this client did not read (the
-      // log was rotated). Keep it, with what this event says.
+      // log was rotated). Keep it, with what this event says, and read it:
+      // operations from before this event are not in its rows, so its
+      // approval and outcome flags come from reads, as for the list's.
       if (e.type !== 'session.opening') {
         fresh.view.state = 'open';
+        fresh.fromRead = true;
         d = new Draft(fresh);
         d.needsRead = true;
       } else {

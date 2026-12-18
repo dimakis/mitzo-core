@@ -131,14 +131,23 @@ export interface ChatDeps {
   newId?: () => string;
 }
 
+/** The gateway codes that pass by themselves: the kernel unreachable, or the gateway's index behind. */
+const TRANSIENT_GATEWAY = new Set(['kernel_unreachable', 'index_behind']);
+
 /**
  * A read that failed for a reason that passes (the gateway or the kernel was
- * unreachable, or its index had not caught up): tried again after a wait. A
- * kernel read refusal, or an answer this client cannot read, is not.
+ * unreachable, or the gateway's index had not caught up): tried again after a
+ * wait. Anything else (a kernel read refusal, a gateway fault that will not
+ * clear by itself, an answer this client cannot read) is shown as it is.
  */
 function transient(r: Refusal): boolean {
   if (r.source === 'network') return r.code === 'unreachable';
-  return r.source === 'gateway';
+  return r.source === 'gateway' && TRANSIENT_GATEWAY.has(r.code);
+}
+
+/** The gateway's answers that mean this device has no live login. */
+function loginGone(r: Refusal): boolean {
+  return r.source === 'gateway' && (r.code === 'not_signed_in' || r.code === 'login_expired');
 }
 
 /** The gateway's answers that mean the command may have happened. */
@@ -179,14 +188,16 @@ export function createChatStore(deps: ChatDeps = {}) {
      * Follows one event stream: from `spec.cursor()`, folding bursts in one
      * update, reopening after the last folded cursor when the gateway closes
      * it, while the device is signed in. `prepare` runs before each opening
-     * and may refuse (it reads the list once).
+     * and may refuse (it reads the list once); it is told whether this
+     * follower has been stopped meanwhile. `onOpen` runs at each opening.
      */
     function follower(spec: {
       session?: string;
       cursor(): string;
       fold(events: KernelEvent[]): void;
       setStream(s: StreamState): void;
-      prepare?(): Promise<Refusal | null>;
+      prepare?(isStopped: () => boolean): Promise<Refusal | null>;
+      onOpen?(): void;
     }): () => void {
       let stopped = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -236,10 +247,12 @@ export function createChatStore(deps: ChatDeps = {}) {
 
       const open = async () => {
         if (spec.prepare) {
-          const refusal = await spec.prepare();
+          const refusal = await spec.prepare(() => stopped);
           if (stopped) return;
           if (refusal) {
-            if (transient(refusal)) {
+            if (loginGone(refusal)) {
+              useSession.getState().loginEnded(refusal);
+            } else if (transient(refusal)) {
               reopenLater();
             } else {
               spec.setStream({ state: 'refused', refusal });
@@ -248,6 +261,7 @@ export function createChatStore(deps: ChatDeps = {}) {
           }
         }
         spec.setStream({ state: 'live' });
+        spec.onOpen?.();
         close = openEventStream(
           spec.cursor(),
           {
@@ -295,10 +309,17 @@ export function createChatStore(deps: ChatDeps = {}) {
       };
     }
 
-    /** Reads sessions again, once each at a time; a stale read is tried once more. */
+    /**
+     * Sessions whose view must be read again from the gateway. A session stays
+     * here until a read of it is applied: a read that fails for a passing
+     * reason, or comes back older than an event already folded, leaves it
+     * here, and the next event for it, or the list's stream opening again,
+     * reads it again. Only a refusal that will not pass removes it unread.
+     */
+    const needRead = new Set<string>();
     const reading = new Set<string>();
     async function readSession(id: string, attempt = 1): Promise<void> {
-      if (reading.has(id)) return;
+      if (reading.has(id) || !needRead.has(id)) return;
       reading.add(id);
       const r = await gateway.session(id);
       reading.delete(id);
@@ -310,10 +331,19 @@ export function createChatStore(deps: ChatDeps = {}) {
           session: id,
           attempt,
         });
+        if (loginGone(r.refusal)) {
+          needRead.clear();
+          useSession.getState().loginEnded(r.refusal);
+          return;
+        }
+        if (!transient(r.refusal)) {
+          needRead.delete(id);
+          return;
+        }
         // The gateway's index not caught up yet (`index_behind`), or the
         // gateway or kernel unreachable: try again shortly, a bounded number
-        // of times. The list keeps the last state read until then.
-        if (transient(r.refusal) && attempt < SESSION_READ_ATTEMPTS) {
+        // of times; after that it stays needed (above).
+        if (attempt < SESSION_READ_ATTEMPTS) {
           setTimeout(() => void readSession(id, attempt + 1), SESSION_READ_RETRY_MS * attempt);
         }
         return;
@@ -325,16 +355,27 @@ export function createChatStore(deps: ChatDeps = {}) {
           code: 'unexpected_answer',
           session: id,
         });
+        needRead.delete(id);
         return;
       }
       const chats: Chats = { sessions: get().sessions, cursor: get().cursor };
       const applied = applyRead(chats, read, r.value.cursor);
       if (applied.stale) {
-        // Events for it arrived while it was read: read once more.
-        if (attempt < 2) await readSession(id, attempt + 1);
+        // Events for it arrived while it was read: read again now, a bounded
+        // number of times; after that it stays needed (above).
+        if (attempt < SESSION_READ_ATTEMPTS) void readSession(id, attempt + 1);
         return;
       }
+      needRead.delete(id);
       set({ sessions: applied.chats.sessions });
+    }
+
+    /** Asks for reads of `ids`, and retries any still needed for the sessions `events` touched. */
+    function readAsNeeded(ids: Iterable<string>, events: readonly KernelEvent[] = []) {
+      for (const id of ids) needRead.add(id);
+      const touched = new Set<string>(ids);
+      for (const e of events) if (e.session !== undefined) touched.add(e.session);
+      for (const id of touched) if (needRead.has(id)) void readSession(id);
     }
 
     /** The fullest copy of a session: its transcript's when the chat is open, else the list's. */
@@ -462,9 +503,13 @@ export function createChatStore(deps: ChatDeps = {}) {
     const stopTranscript = new Map<string, () => void>();
 
     /** Reads the list once: the sessions, and the cursor to follow from. */
-    async function readList(): Promise<Refusal | null> {
+    async function readList(isStopped: () => boolean): Promise<Refusal | null> {
       if (get().listed) return null;
       const r = await gateway.sessions();
+      // Another follower read the list meanwhile, or this one was stopped
+      // (StrictMode, or `follow()` again while the read was out): an answer
+      // from here may be older than the list now held, so it is not applied.
+      if (isStopped() || get().listed) return null;
       if (!r.ok) {
         console.warn('[mitzo] sessions read failed', {
           stage: 'sessions_read',
@@ -504,11 +549,15 @@ export function createChatStore(deps: ChatDeps = {}) {
           cursor: () => get().cursor,
           prepare: readList,
           setStream: (stream) => set({ stream }),
+          // Reads still needed when the stream went away are tried again.
+          onOpen: () => {
+            for (const id of needRead) void readSession(id);
+          },
           fold(events) {
             const reads = new Set<string>();
             const chats = applyEvents({ sessions: get().sessions, cursor: get().cursor }, events, reads);
             set(chats);
-            for (const id of reads) void readSession(id);
+            readAsNeeded(reads, events);
           },
         });
         const stopThis = () => {

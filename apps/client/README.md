@@ -32,8 +32,10 @@ that read's cursor. Nothing is read from the start of the log for the list.
   it stopped when opened again.
 - A stream that closes is opened again after the last cursor it folded, so
   nothing is missed or folded twice.
-- A list read that fails because the gateway or the kernel was unreachable is
-  tried again after a wait.
+- A list read that fails because the gateway or the kernel was unreachable,
+  or the gateway's index is behind (`index_behind`), is tried again after a
+  wait. Any other refusal is shown as it is; one that says the login has ended
+  signs the device out.
 
 The list re-reads one session (`GET /api/sessions/{id}`) only when an event
 cannot settle it alone:
@@ -42,8 +44,10 @@ cannot settle it alone:
 - an approval or unknown outcome may have cleared;
 - a session named only by its number got its first input.
 
-A read older than an event already folded is ignored and tried once more, so
-a chat's state never goes backwards.
+A read older than an event already folded is ignored, so a chat's state never
+goes backwards. A session stays due for a read until one is applied: a stale
+or failed read is tried again, and a session still due is read again on its
+next event or when the list's stream opens again.
 
 Commands carry the owner and generation from `/api/me` and the identifiers
 from the events. A command whose answer was lost is sent again unchanged,
