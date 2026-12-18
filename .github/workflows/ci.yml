@@ -62,6 +62,16 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
 
+      # The cryptography is aws-lc-rs (crates/crypto-provider), whose
+      # aws-lc-sys compiles AWS-LC's C and assembly with the C compiler
+      # (`cc`). CMake is needed only where aws-lc-sys has no prebuilt source
+      # list (no-asm or another target); the FIPS build has its own job. This
+      # records the versions so a build failure names the toolchain.
+      - name: Show the C toolchain
+        run: |
+          cc --version
+          cmake --version || echo "cmake is not installed"
+
       - name: Format
         run: cargo fmt --all --check
 
@@ -70,6 +80,20 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+      # crates/crypto-provider is the only place a backend is chosen; its
+      # backend_isolation test checks what each crate declares. This checks
+      # what is built: a dependency's own defaults could still bring ring in.
+      # (Cargo.lock lists ring whatever is built, through a weak feature of
+      # rustls-webpki, so the lockfile cannot show this.)
+      - name: Only the provider's backend is built
+        run: |
+          out=$(cargo tree -i ring --workspace --locked -e normal,build,dev --target all)
+          if [[ -n "$out" ]]; then
+            echo "$out"
+            echo "::error::ring is built; take cryptography from crates/crypto-provider (docs/crypto-provider.md)"
+            exit 1
+          fi
 
       # Runs once the application exists (apps/). A renamed or missing
       # gateway then fails here instead of passing with nothing run.
@@ -102,6 +126,56 @@ jobs:
 
       - name: Judge entry point
         run: bash .github/scripts/test-judge-run.sh
+
+  # The FIPS build: the workspace with crates/crypto-provider's `fips`
+  # feature, on the AWS-LC FIPS module (aws-lc-fips-sys). Its CMake build
+  # needs CMake, Go and Perl besides the C compiler (docs/crypto-provider.md,
+  # "Building"). It runs beside the Linux job rather than after it: Linux
+  # runners are not the scarce ones, and the module takes a few minutes.
+  rust-fips:
+    name: Rust FIPS build (ubuntu-latest)
+    runs-on: ubuntu-latest
+    env:
+      # Build the bundled module source, never an AWS-LC install the build
+      # script might otherwise discover on the runner.
+      AWS_LC_FIPS_SYS_USE_SYSTEM: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      # Go from the distribution's packages when the runner image has none
+      # on PATH (no setup action: see the workflow policy).
+      - name: The FIPS module's build tools
+        run: |
+          if ! command -v go >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends golang-go
+          fi
+          cc --version
+          cmake --version
+          go version
+          perl -e 'print "perl $^V\n"'
+
+      - name: Clippy (FIPS)
+        run: cargo clippy --workspace --all-targets --locked --features mitzo-crypto-provider/fips -- -D warnings
+
+      # The module reports FIPS mode, the startup check passes and
+      # X25519MLKEM768 comes first, on the FIPS build itself.
+      - name: The provider's tests (FIPS)
+        run: cargo test -p mitzo-crypto-provider --locked --features mitzo-crypto-provider/fips,mitzo-crypto-provider/tls,mitzo-crypto-provider/rcgen
+
+      - name: Only the provider's backend is built (FIPS)
+        run: |
+          out=$(cargo tree -i ring --workspace --locked -e normal,build,dev --target all --features mitzo-crypto-provider/fips)
+          if [[ -n "$out" ]]; then
+            echo "$out"
+            echo "::error::ring is built in the FIPS build (docs/crypto-provider.md)"
+            exit 1
+          fi
 
   # The judge entry-point test above prints, for real, the judge's output for
   # a candidate that emits workflow commands, plus controls, and plants a
@@ -161,6 +235,13 @@ jobs:
       - name: Install the pinned toolchain
         if: steps.scope.outputs.kernel == 'true'
         run: rustup toolchain install
+
+      # The C toolchain aws-lc-sys builds with (see the Linux job).
+      - name: Show the C toolchain
+        if: steps.scope.outputs.kernel == 'true'
+        run: |
+          cc --version
+          cmake --version || echo "cmake is not installed"
 
       # Formatting does not depend on the platform; Linux has checked it.
       - name: Clippy
@@ -305,13 +386,22 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
-      - name: Scan the full history
-        run: gitleaks git --redact --verbose --exit-code 1 .
+      - name: Secret scan tests
+        run: bash .github/scripts/test-secret-scan.sh
+
+      # A pull request is scanned over its own commits, a push to main over
+      # main's whole history. Never `--all`: the checkout holds every branch,
+      # and another branch's string must not fail a pull request.
+      - name: Scan
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/secret-scan.sh "$EVENT"
 
   ci:
     name: CI
     if: always()
-    needs: [rust-linux, judge-log, rust-macos, workflow-policy, public-safety, client, secret-scan]
+    needs: [rust-linux, rust-fips, judge-log, rust-macos, workflow-policy, public-safety, client, secret-scan]
     runs-on: ubuntu-latest
     steps:
       # A draft fails here on purpose. That keeps it from satisfying `CI`, and,

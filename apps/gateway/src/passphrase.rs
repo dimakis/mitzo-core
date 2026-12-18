@@ -8,11 +8,9 @@ use std::num::NonZeroU32;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ring::pbkdf2;
-use ring::rand::{SecureRandom, SystemRandom};
+use mitzo_crypto_provider::pbkdf2;
 
 const SCHEME: &str = "pbkdf2-sha256";
-const ALGORITHM: pbkdf2::Algorithm = pbkdf2::PBKDF2_HMAC_SHA256;
 
 /// The iterations a new hash uses (OWASP's figure for PBKDF2-HMAC-SHA256).
 pub const ITERATIONS: u32 = 600_000;
@@ -20,8 +18,14 @@ pub const ITERATIONS: u32 = 600_000;
 /// The fewest iterations a configured hash may use.
 pub const MIN_ITERATIONS: u32 = 100_000;
 
-/// The shortest passphrase `hash` accepts, in characters.
-pub const MIN_LENGTH: usize = 12;
+/// The shortest passphrase `hash` accepts, in characters. A FIPS build
+/// asks for 14, the shortest secret (in bytes) its module approves PBKDF2
+/// with; a character is at least one byte.
+pub const MIN_LENGTH: usize = if mitzo_crypto_provider::FIPS {
+    mitzo_crypto_provider::pbkdf2::FIPS_MIN_SECRET_LEN
+} else {
+    12
+};
 
 /// A parsed passphrase hash.
 #[derive(Clone, PartialEq, Eq)]
@@ -83,17 +87,9 @@ impl PassphraseHash {
     pub(crate) fn hash_with(passphrase: &str, iterations: u32) -> Result<Self, PassphraseError> {
         let iterations = NonZeroU32::new(iterations).ok_or(PassphraseError::TooFewIterations(0))?;
         let mut salt = vec![0u8; 16];
-        SystemRandom::new()
-            .fill(&mut salt)
-            .map_err(|_| PassphraseError::Random)?;
+        mitzo_crypto_provider::rand::fill(&mut salt).map_err(|_| PassphraseError::Random)?;
         let mut hash = vec![0u8; 32];
-        pbkdf2::derive(
-            ALGORITHM,
-            iterations,
-            &salt,
-            passphrase.as_bytes(),
-            &mut hash,
-        );
+        pbkdf2::derive_hmac_sha256(iterations, &salt, passphrase.as_bytes(), &mut hash);
         Ok(Self {
             iterations,
             salt,
@@ -143,14 +139,12 @@ impl PassphraseHash {
     /// Whether `passphrase` matches, in constant time. Slow by design: run
     /// it off the request threads.
     pub fn verify(&self, passphrase: &str) -> bool {
-        pbkdf2::verify(
-            ALGORITHM,
+        pbkdf2::verify_hmac_sha256(
             self.iterations,
             &self.salt,
             passphrase.as_bytes(),
             &self.hash,
         )
-        .is_ok()
     }
 }
 

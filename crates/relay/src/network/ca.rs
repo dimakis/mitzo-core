@@ -9,7 +9,7 @@
 //!   nothing else. gh, git and npm all enforce the constraint (E2).
 //! - One leaf for each host the relay ends TLS for, made on first use.
 
-use rcgen::{
+use mitzo_crypto_provider::rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
     GeneralSubtree, IsCa, KeyPair, KeyUsagePurpose, NameConstraints,
 };
@@ -48,7 +48,7 @@ impl std::error::Error for CaError {}
 
 /// A per-session, name-constrained certificate authority.
 pub struct SessionCa {
-    cert: rcgen::Certificate,
+    cert: mitzo_crypto_provider::rcgen::Certificate,
     key: KeyPair,
     pem: String,
     permitted: Vec<String>,
@@ -144,7 +144,7 @@ impl SessionCa {
             rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
         );
         let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+            mitzo_crypto_provider::tls_provider(),
         ))
         .with_safe_default_protocol_versions()
         .map_err(|_| CaError::Tls)?

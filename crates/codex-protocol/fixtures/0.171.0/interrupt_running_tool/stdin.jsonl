@@ -1,0 +1,6 @@
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"thread/start","params":{"approvalPolicy":"never","sandbox":"danger-full-access"}}
+{"id":3,"method":"turn/start","params":{"input":[{"text":"[stub:linger] Wait.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":4,"method":"turn/interrupt","params":{"threadId":"@uuid:2@","turnId":"@uuid:3@"}}
+{"id":5,"method":"turn/start","params":{"input":[{"text":"Say hello.","type":"text"}],"threadId":"@uuid:2@"}}

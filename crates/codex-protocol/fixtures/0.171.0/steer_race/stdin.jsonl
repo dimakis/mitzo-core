@@ -1,0 +1,43 @@
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"thread/start","params":{"approvalPolicy":"never","sandbox":"danger-full-access"}}
+{"id":3,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":4,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-0","expectedTurnId":"@uuid:3@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":5,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":6,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-1","expectedTurnId":"@uuid:6@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":7,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":8,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-2","expectedTurnId":"@uuid:9@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":9,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":10,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-3","expectedTurnId":"@uuid:11@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":11,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":12,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-4","expectedTurnId":"@uuid:14@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":13,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":14,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-5","expectedTurnId":"@uuid:16@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":15,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":16,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-6","expectedTurnId":"@uuid:18@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":17,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":18,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-7","expectedTurnId":"@uuid:20@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":19,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":20,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-8","expectedTurnId":"@uuid:22@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":21,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":22,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-9","expectedTurnId":"@uuid:24@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":23,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":24,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-10","expectedTurnId":"@uuid:26@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":25,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":26,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-11","expectedTurnId":"@uuid:28@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":27,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":28,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-12","expectedTurnId":"@uuid:30@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":29,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":30,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-13","expectedTurnId":"@uuid:32@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":31,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":32,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-14","expectedTurnId":"@uuid:34@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":33,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":34,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-15","expectedTurnId":"@uuid:36@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":35,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":36,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-16","expectedTurnId":"@uuid:38@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":37,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":38,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-17","expectedTurnId":"@uuid:40@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":39,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":40,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-18","expectedTurnId":"@uuid:42@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":41,"method":"turn/start","params":{"input":[{"text":"[stub:end] Go.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":42,"method":"turn/steer","params":{"clientUserMessageId":"mitzo-race-19","expectedTurnId":"@uuid:44@","input":[{"text":"Steer: say hello instead.","type":"text"}],"threadId":"@uuid:2@"}}

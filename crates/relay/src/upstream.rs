@@ -79,7 +79,7 @@ impl Upstream {
         rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|_| rustls::Error::General("invalid upstream host name".into()))?;
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+            mitzo_crypto_provider::tls_provider(),
         ))
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
@@ -420,5 +420,16 @@ mod tests {
         assert_eq!(parse_status(b"HTTP/1.1 2000 OK\r\n"), None);
         assert_eq!(parse_status(b"HTTP/2 200\r\n"), None);
         assert_eq!(parse_status(b"garbage"), None);
+    }
+
+    #[test]
+    fn the_upstream_uses_the_workspace_provider_hybrid_post_quantum_first() {
+        use rustls::NamedGroup;
+        let names = |p: &rustls::crypto::CryptoProvider| -> Vec<NamedGroup> {
+            p.kx_groups.iter().map(|g| g.name()).collect()
+        };
+        let upstream = names(Upstream::anthropic().tls.crypto_provider());
+        assert_eq!(upstream, names(&mitzo_crypto_provider::tls_provider()));
+        assert_eq!(upstream.first(), Some(&NamedGroup::X25519MLKEM768));
     }
 }

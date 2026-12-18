@@ -4,6 +4,7 @@
 //! `github.com`. No real GitHub and no model calls.
 
 use base64::Engine;
+use mitzo_crypto_provider::rcgen;
 use mitzo_relay::network::{GithubProfile, NetworkConfig, NetworkHandle, NetworkRelay};
 use mitzo_relay::{AccessLog, Credential, CredentialKind, MemoryLog, Outcome, StandIn, Upstream};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
@@ -165,7 +166,7 @@ impl GitHub {
         roots.add(ca.der().clone()).unwrap();
         let server = Arc::new(
             rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
+                mitzo_crypto_provider::tls_provider(),
             ))
             .with_safe_default_protocol_versions()
             .unwrap()
@@ -599,7 +600,7 @@ fn tunnel(f: &Fixture, target: &str, sni: &str, request: &str) -> String {
         "{}",
         String::from_utf8_lossy(&reply)
     );
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(mitzo_crypto_provider::tls_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .unwrap()

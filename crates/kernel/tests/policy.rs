@@ -1026,6 +1026,7 @@ fn an_interrupted_operation_still_holds_after_a_new_manifest_drops_its_tool() {
                 resume_across_accounts: false,
             },
             tools,
+            common::APPROVAL_EXPIRY,
         );
         c.manifests.insert(common::HARNESS.to_owned(), m);
     });

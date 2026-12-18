@@ -229,6 +229,10 @@ fn read_enrolment(r: &mut impl BufRead) -> Result<(StandIn, Credential), FrameEr
 }
 
 fn main() -> ExitCode {
+    if let Err(e) = mitzo_crypto_provider::check() {
+        eprintln!("mitzo-relay: refused: {e}");
+        return ExitCode::from(2);
+    }
     let args = match parse_args() {
         Ok(a) => a,
         Err(code) => return usage(code),
