@@ -57,6 +57,9 @@ crates/
   claude-adapter/     drives one Claude Code process over that protocol and
                       reports typed events (turns, tools, control requests,
                       exits); decides nothing
+  codex-protocol/     typed codec for the Codex CLI app-server JSON-RPC
+                      protocol, with fixtures captured from the pinned version
+                      against a stub model and its schema summary
   harness/            the harness seam: harness kinds, capabilities, launch
                       plans and the neutral command and event set shared by
                       the kernel, the adapters and the admission suites
