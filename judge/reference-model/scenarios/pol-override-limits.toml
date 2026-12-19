@@ -1,0 +1,38 @@
+format = 1
+id = "pol-override-limits"
+row = "POL-override"
+title = "An override cannot name a native tool or a tool marked always asks"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["Bash"] }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.post"] }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.open_session"] }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", overrides = ["mitzo.post"] }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.post", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }

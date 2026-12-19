@@ -2,7 +2,11 @@
 # crates/, so a change to it needs the owner's approval like the rest of the
 # judge. It is its own workspace: the kernel workspace (the candidate) never
 # builds or links it, and the judge never builds candidate code into itself.
+# The reference model in ../reference-model is a member and a default member,
+# so CI's judge runner step (fmt --all, clippy, test) covers it too.
 [workspace]
+members = [".", "../reference-model"]
+default-members = [".", "../reference-model"]
 
 [package]
 name = "mitzo-judge-runner"

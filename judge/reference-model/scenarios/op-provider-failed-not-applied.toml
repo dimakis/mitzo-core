@@ -1,0 +1,30 @@
+format = 1
+id = "op-provider-failed-not-applied"
+row = "12"
+title = "A provider's failure that it never applied, held as a durable no-apply record, is recorded failed with not_applied"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "provider.result"
+input = { call = "c1", ok = false, not_applied = true }
+expect = { sent = ["harness result c1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.failed c1 not_applied=true"]] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "failed" }

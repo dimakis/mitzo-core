@@ -1,0 +1,28 @@
+format = 1
+id = "op-old-allow-not-replayed"
+row = "1b"
+title = "After the turn is cancelled, a later report of a dispatched call is denied, not allowed again"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "permission" }
+expect = { sent = ["harness deny c1 permission not_current"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }
