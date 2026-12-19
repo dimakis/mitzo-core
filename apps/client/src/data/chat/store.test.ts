@@ -2,12 +2,15 @@ import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Gateway, Result } from '../gateway';
 import { useSession } from '../store';
-import { createChatStore, isAfter, type ChatDeps } from './store';
+import { createChatStore, isAfter, actionKey, type ChatDeps } from './store';
+import { sendAgainId } from './outbox';
 import {
+  FakeOutbox,
   FakeSource,
   opening,
   prompt,
   script,
+  stopAdmitted,
   STEER_1,
   TURN_1,
   TURN_2,
@@ -22,10 +25,13 @@ type CommandFn = Gateway['command'];
 
 function setup(
   command: CommandFn = async () => admitted,
-  deps: Partial<ChatDeps> & Partial<Pick<Gateway, 'sessions' | 'session'>> = {},
+  deps: Partial<ChatDeps> & Partial<Pick<Gateway, 'sessions' | 'session'>> & { outbox?: FakeOutbox } = {},
 ) {
   let n = 0;
   const sent: unknown[] = [];
+  const outbox = deps.outbox ?? new FakeOutbox();
+  // The gateway's outbox routes, over the fake that answers them.
+  const routes = outbox.gateway();
   const gateway: Gateway = {
     signIn: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
     signOut: async () => ({ ok: true, value: null }),
@@ -38,9 +44,15 @@ function setup(
     session: deps.session ?? (async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } })),
     registerPush: async () => ({ ok: true, value: null }),
     needsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
+    postMessage: routes.postMessage,
+    messages: routes.messages,
+    takeBack: routes.takeBack,
+    sendMessage: routes.sendMessage,
+    stop: routes.stop,
+    liftHold: routes.liftHold,
     dismissNeedsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
   };
-  const { sessions: _s, session: _r, ...rest } = deps;
+  const { sessions: _s, session: _r, outbox: _o, ...rest } = deps;
   const store = createChatStore({
     gateway,
     factory: (url) => new FakeSource(url),
@@ -48,7 +60,7 @@ function setup(
     newId: () => `x${++n}`,
     ...rest,
   });
-  return { store, sent };
+  return { store, sent, outbox };
 }
 
 const admitted: Result<unknown> = {
@@ -214,148 +226,569 @@ describe('following the kernel', () => {
 });
 
 /** A store that has read `events`. */
-async function withEvents(events: ReturnType<typeof waitingSession>, command?: CommandFn) {
-  const t = setup(command);
+async function withEvents(
+  events: ReturnType<typeof waitingSession>,
+  command?: CommandFn,
+  deps: Parameters<typeof setup>[1] = {},
+) {
+  const t = setup(command, deps);
   await follow(t.store);
   FakeSource.latest().send(...events);
+  // The listing the connection asked for settles before the test's own
+  // actions: its answer, landing later, could remove a pending message
+  // the gateway has, or fold around whatever the test does next.
+  for (let i = 0; i < 200 && t.store.getState().outboxRead.state === 'idle'; i++) {
+    await Promise.resolve();
+  }
   return t;
 }
 
-describe("the owner's commands", () => {
-  it('sends a new turn to an idle session, naming its revision', async () => {
-    const s = script();
-    const { store, sent } = await withEvents([
-      s.ev('session.opening', opening()),
-      s.ev('session.open', { instance: 1 }),
-    ]);
+const opened = () => {
+  const s = script();
+  return [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })];
+};
+
+describe("the owner's messages and stops", () => {
+  it('sends a message to the gateway, which decides turn or steer and holds it until it can go', async () => {
+    const { store, sent, outbox } = await withEvents(opened());
     expect(await store.getState().send('1', 'hello')).toBe(true);
-    expect(sent).toEqual([
-      {
+    expect(outbox.of('post')).toEqual([{ kind: 'post', body: { id: 'x1', session: '1', text: 'hello' } }]);
+    // The kernel command is the gateway's to make, not this device's.
+    expect(sent).toEqual([]);
+    expect(store.getState().outbox.messages['x1']).toMatchObject({
+      id: 'x1',
+      session: '1',
+      text: 'hello',
+      rev: 1,
+      state: 'waiting',
+      behind: { reason: 'queued' },
+    });
+    expect(store.getState().actions).toEqual({});
+  });
+
+  it('a message written offline is delivered once when the connection returns', async () => {
+    const { store, outbox } = await withEvents(opened());
+    outbox.offline = true;
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(store.getState().outbox.pending['x1']).toMatchObject({
+      id: 'x1',
+      session: '1',
+      text: 'hello',
+      retries: true,
+    });
+    // The stream connects again: the same ID is posted, and once.
+    outbox.offline = false;
+    await act(async () => {
+      FakeSource.list().reconnect();
+      await settle();
+    });
+    expect(outbox.of('post')).toEqual([{ kind: 'post', body: { id: 'x1', session: '1', text: 'hello' } }]);
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+    expect(store.getState().outbox.messages['x1']).toMatchObject({ state: 'waiting' });
+  });
+
+  it('a message the gateway refuses for its content is not posted again', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'post' ? { status: 400, body: { gateway: { code: 'bad_request' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(store.getState().outbox.pending['x1']).toMatchObject({ retries: false });
+    await act(async () => {
+      FakeSource.list().reconnect();
+      await settle();
+    });
+    expect(outbox.of('post')).toHaveLength(1);
+  });
+
+  it('an outbox event newer than the held copy replaces it; an older one does not', async () => {
+    const { store, outbox } = await withEvents(waitingSession());
+    await store.getState().send('1', 'hello');
+    FakeSource.list().outbox(outbox.set('x1', { state: 'sending' }));
+    expect(store.getState().outbox.messages['x1'].state).toBe('sending');
+    // A copy from before the change (a lower `rev`) changes nothing.
+    const stale = { ...outbox.messages.get('x1')!, rev: 1 };
+    FakeSource.list().outbox({ message: stale });
+    expect(store.getState().outbox.messages['x1'].state).toBe('sending');
+  });
+
+  it('lists the messages and holds again at every connection, dropping what finished', async () => {
+    const { store, outbox } = await withEvents(waitingSession());
+    await store.getState().send('1', 'hello');
+    // The message was sent while this device was away.
+    outbox.set('x1', { state: 'sent', outcome: 'turn' });
+    await act(async () => {
+      FakeSource.list().reconnect();
+      await settle();
+    });
+    expect(store.getState().outbox.messages['x1']).toBeUndefined();
+    expect(store.getState().outboxRead).toEqual({ state: 'read' });
+  });
+
+  it('takes a waiting message back into the composer', async () => {
+    const { store, outbox } = await withEvents(opened());
+    await store.getState().send('1', 'hello');
+    expect(await store.getState().takeBack('x1')).toBe(true);
+    expect(outbox.of('take_back')).toEqual([{ kind: 'take_back', id: 'x1' }]);
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.messages['x1'].state).toBe('taken_back');
+  });
+
+  it('a message the gateway is sending cannot be taken back', async () => {
+    const { store, outbox } = await withEvents(waitingSession());
+    await store.getState().send('1', 'hello');
+    FakeSource.list().outbox(outbox.set('x1', { state: 'sending' }));
+    expect(await store.getState().takeBack('x1')).toBe(false);
+  });
+
+  it('a take-back the gateway refuses says so, and the message stays', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'take_back' ? { status: 409, body: { gateway: { code: 'not_waiting' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    await store.getState().send('1', 'hello');
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    expect(store.getState().actions[actionKey.message('x1')]).toEqual({
+      state: 'refused',
+      refusal: { source: 'gateway', code: 'not_waiting' },
+    });
+    expect(store.getState().outbox.messages['x1'].state).toBe('waiting');
+  });
+
+  it('a pending message the gateway refused to store is taken back at once, without asking it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'post' ? { status: 400, body: { gateway: { code: 'bad_request' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(store.getState().outbox.pending['x1']).toMatchObject({ retries: false, maybeStored: false });
+    expect(await store.getState().takeBack('x1')).toBe(true);
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+    expect(outbox.of('take_back')).toEqual([]);
+  });
+
+  it('a pending message whose post was lost, taken back through a gateway that never stored it, comes back at once', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'post' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(store.getState().outbox.pending['x1']).toMatchObject({ maybeStored: true });
+    outbox.intercept = () => undefined;
+    expect(await store.getState().takeBack('x1')).toBe(true);
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+    expect(store.getState().actions[actionKey.message('x1')]).toBeUndefined();
+  });
+
+  it('a take-back of a pending message whose answer was lost blocks its post until the device learns what became of it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'post' || kind === 'take_back'
+        ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } }
+        : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(store.getState().outbox.pending['x1']).toMatchObject({ maybeStored: true });
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    expect(store.getState().actions[actionKey.message('x1')]).toMatchObject({
+      state: 'uncertain',
+      request: { kind: 'take_back', id: 'x1' },
+    });
+    // No post of it goes out meanwhile, not even when the connection returns.
+    expect(store.getState().outbox.pending['x1']).toMatchObject({ retries: false });
+    outbox.intercept = () => undefined;
+    await act(async () => {
+      FakeSource.list().reconnect();
+      await settle();
+    });
+    expect(outbox.of('post')).toHaveLength(1);
+    expect(store.getState().outbox.pending['x1']).toBeDefined();
+    // The gateway says at last, as an event, that it was taken back: the
+    // text returns to the composer however late the news arrives.
+    FakeSource.list().outbox({
+      message: {
         id: 'x1',
-        owner: 'o1',
-        generation: 3,
-        command: { method: 'turn.submit', session: '1', expect: 2, prompt: 'hello' },
+        session: '1',
+        text: 'hello',
+        seq: 1,
+        rev: 2,
+        state: 'taken_back',
+        as_turn: false,
+        unsettled: false,
+      },
+    });
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+  });
+
+  it('a take-back whose answer was lost returns the text when it is taken back again', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'take_back' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    await store.getState().send('1', 'hello');
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    const key = actionKey.message('x1');
+    expect(store.getState().actions[key]).toMatchObject({
+      state: 'uncertain',
+      request: { kind: 'take_back', id: 'x1' },
+    });
+    expect(store.getState().drafts['1']).toBeUndefined();
+    outbox.intercept = () => undefined;
+    expect(await store.getState().retry(key)).toBe(true);
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().actions[key]).toBeUndefined();
+    expect(store.getState().outbox.messages['x1'].state).toBe('taken_back');
+  });
+
+  it('a take-back tried again that the gateway now refuses, because the message is going, returns nothing to the composer', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'take_back' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    await store.getState().send('1', 'hello');
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    // The message is being sent, so the gateway refuses the retry outright.
+    outbox.intercept = () => undefined;
+    FakeSource.list().outbox(outbox.set('x1', { state: 'sending' }));
+    const key = actionKey.message('x1');
+    expect(await store.getState().retry(key)).toBe(false);
+    expect(store.getState().actions[key]).toMatchObject({
+      state: 'refused',
+      refusal: { source: 'gateway', code: 'not_waiting' },
+    });
+    expect(store.getState().drafts['1']).toBeUndefined();
+  });
+
+  it('a take-back tried again of a message the gateway never stored comes back at once', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'post' || kind === 'take_back'
+        ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } }
+        : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    const key = actionKey.message('x1');
+    expect(store.getState().actions[key]).toMatchObject({ state: 'uncertain' });
+    // The gateway never stored the post, so it knows no such message.
+    outbox.intercept = () => undefined;
+    expect(await store.getState().retry(key)).toBe(true);
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+    expect(store.getState().actions[key]).toBeUndefined();
+  });
+
+  it('a take-back the gateway carried out, whose answer was lost, returns the text when asked again', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'take_back' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    await store.getState().send('1', 'hello');
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    // The gateway carried the take-back out; the answer was lost on its way
+    // back, so the retry must not read as a refusal (it would look the same
+    // as a message being sent).
+    outbox.set('x1', { state: 'taken_back' });
+    outbox.intercept = () => undefined;
+    const key = actionKey.message('x1');
+    expect(await store.getState().retry(key)).toBe(true);
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.messages['x1'].state).toBe('taken_back');
+    expect(store.getState().actions[key]).toBeUndefined();
+  });
+
+  it('a message taken back at the gateway while this device was away returns its text when it can ask again', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'take_back' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    await store.getState().send('1', 'hello');
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    // The gateway carried it out while the answer was lost: the listing no
+    // longer has the message, and only the gateway can say which way it
+    // finished — taken back, or sent — so it is asked, not guessed.
+    outbox.set('x1', { state: 'taken_back' });
+    outbox.intercept = () => undefined;
+    await act(async () => {
+      FakeSource.list().reconnect();
+      await settle();
+    });
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.messages['x1'].state).toBe('taken_back');
+    expect(store.getState().actions[actionKey.message('x1')]).toBeUndefined();
+  });
+
+  it('a message the gateway sent while its take-back was unanswered does not return its text', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'take_back' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    await store.getState().send('1', 'hello');
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    // The gateway sent it after all, so the listing no longer has it either.
+    outbox.set('x1', { state: 'sent', outcome: 'turn' });
+    outbox.intercept = () => undefined;
+    await act(async () => {
+      FakeSource.list().reconnect();
+      await settle();
+    });
+    expect(store.getState().drafts['1']).toBeUndefined();
+    expect(store.getState().outbox.messages['x1']).toBeUndefined();
+    // The ask is settled by the refusal: a later listing does not ask again.
+    await act(async () => {
+      FakeSource.list().reconnect();
+      await settle();
+    });
+    expect(outbox.of('take_back')).toHaveLength(2);
+  });
+
+  it('a message that goes while its take-back is unanswered never returns its text by itself', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'take_back' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    await store.getState().send('1', 'hello');
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    // The message is sent after all, and this device hears so as an event:
+    // the take-back is settled as impossible, not left to guess later.
+    outbox.intercept = () => undefined;
+    FakeSource.list().outbox(outbox.set('x1', { state: 'sending' }));
+    expect(store.getState().outbox.messages['x1'].state).toBe('sending');
+    outbox.set('x1', { state: 'sent', outcome: 'turn' });
+    await act(async () => {
+      FakeSource.list().reconnect();
+      await settle();
+    });
+    expect(store.getState().drafts['1']).toBeUndefined();
+    expect(outbox.of('take_back')).toHaveLength(1);
+  });
+
+  it('a hold an event lifted while a listing was out is not put back by its answer', async () => {
+    const { store, outbox } = await withEvents(waitingSession());
+    await store.getState().stop('1');
+    expect(store.getState().outbox.holds['1']).toMatchObject({ stop: 'x2' });
+    // A listing is asked for and does not answer yet.
+    let release!: () => void;
+    outbox.beforeList = () => new Promise<void>((resolve) => (release = resolve));
+    await act(async () => {
+      FakeSource.list().reconnect();
+      await settle();
+    });
+    // The hold lifts meanwhile, as an event from another device.
+    FakeSource.list().outbox({ hold: { session: '1', hold: null } });
+    expect(store.getState().outbox.holds['1']).toBeUndefined();
+    // The listing, read before the lift, still carries the hold: an event
+    // newer than it wins, and the lifted hold is not put back.
+    await act(async () => {
+      release();
+      await settle();
+    });
+    expect(store.getState().outbox.holds['1']).toBeUndefined();
+    expect(store.getState().outboxRead).toEqual({ state: 'read' });
+  });
+
+  it('a pending message the gateway stored and is sending, whose take-back it refuses, becomes the gateway’s alone', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) => {
+      if (kind !== 'post') return undefined;
+      // Stored and already sending, though the answer never came back.
+      outbox.messages.set('x1', {
+        id: 'x1',
+        session: '1',
+        text: 'hello',
+        seq: 1,
+        rev: 1,
+        state: 'sending',
+        as_turn: false,
+        unsettled: false,
+      });
+      return { status: 502, body: { gateway: { code: 'outcome_unknown' } } };
+    };
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(store.getState().outbox.pending['x1']).toMatchObject({ maybeStored: true });
+    outbox.intercept = () => undefined;
+    // The gateway refuses the take-back outright: the message is going, so
+    // it is no longer this device's to take back or repost.
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    expect(store.getState().actions[actionKey.message('x1')]).toBeUndefined();
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+    expect(store.getState().drafts['1']).toBeUndefined();
+    await act(async () => {
+      FakeSource.list().reconnect();
+      await settle();
+    });
+    expect(store.getState().outbox.messages['x1']).toMatchObject({ state: 'sending' });
+  });
+
+  it('a post the gateway could not store yet is tried again shortly, without a reconnect', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.useFakeTimers();
+    const outbox = new FakeOutbox();
+    outbox.intercept = () => ({ status: 503, body: { gateway: { code: 'store_unavailable' } } });
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(outbox.of('post')).toHaveLength(1);
+    // The gateway can store it now: the retry does not wait for a reconnect.
+    outbox.intercept = () => undefined;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(outbox.of('post')).toHaveLength(2);
+    expect(store.getState().outbox.messages['x1']).toMatchObject({ state: 'waiting' });
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+  });
+
+  it('a message kept back by a stop is sent again when the owner asks', async () => {
+    const { store, outbox } = await withEvents(waitingSession());
+    await store.getState().send('1', 'hello');
+    await store.getState().stop('1');
+    // The gateway says the message is held back: an `outbox` event.
+    FakeSource.list().outbox({ message: outbox.messages.get('x1')! });
+    expect(store.getState().outbox.messages['x1'].state).toBe('kept');
+    expect(await store.getState().sendKept('x1')).toBe(true);
+    expect(outbox.of('send')).toEqual([{ kind: 'send', id: 'x1' }]);
+    expect(store.getState().outbox.messages['x1'].state).toBe('waiting');
+  });
+
+  it('a stop holds the session and cancels the running turn', async () => {
+    const { store, outbox } = await withEvents(waitingSession());
+    expect(await store.getState().stop('1')).toBe(true);
+    expect(outbox.of('stop')).toEqual([
+      {
+        kind: 'stop',
+        body: {
+          id: 'x2',
+          session: '1',
+          commands: [
+            {
+              id: 'x1',
+              owner: 'o1',
+              generation: 3,
+              command: { method: 'turn.cancel', session: '1', turn: TURN_1 },
+            },
+          ],
+        },
       },
     ]);
-    expect(store.getState().actions).toEqual({});
+    expect(store.getState().outbox.holds['1']).toMatchObject({ session: '1', stop: 'x2', recorded: true });
+    expect(store.getState().outbox.holds['1'].commands[0]).toMatchObject({
+      answer: { answer: 'result', result: { answer: 'admitted' } },
+    });
+    expect(store.getState().actions[actionKey.stop('1')]).toBeUndefined();
   });
 
-  it('steers a running turn, naming the turn and the instance', async () => {
+  it('a stop with no live turn still holds the session', async () => {
     const s = script();
-    const { store, sent } = await withEvents([
+    const { store, outbox } = await withEvents([
       s.ev('session.opening', opening()),
       s.ev('session.open', { instance: 1 }),
       s.ev('turn.started', prompt(TURN_1, 'go')),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'completed' }),
     ]);
-    await store.getState().send('1', 'also');
-    expect(sent[0]).toMatchObject({
-      command: { method: 'turn.steer', session: '1', turn: TURN_1, instance: 1, text: 'also' },
+    expect(await store.getState().stop('1')).toBe(true);
+    expect(outbox.of('stop')[0].body).toEqual({ id: 'x1', session: '1', commands: [] });
+    expect(store.getState().outbox.holds['1']).toMatchObject({ stop: 'x1' });
+  });
+
+  it('"Stop everything" restarts the instance', async () => {
+    const { store, outbox } = await withEvents(waitingSession());
+    expect(await store.getState().stopEverything('1')).toBe(true);
+    expect(outbox.of('stop')[0].body).toMatchObject({
+      commands: [{ command: { method: 'session.restart', session: '1', instance: 1 } }],
     });
   });
 
-  it('while a steer is pending, a message goes as a turn and the kernel decides', async () => {
-    const s = script();
-    const { store, sent } = await withEvents([
-      s.ev('session.opening', opening()),
-      s.ev('session.open', { instance: 1 }),
-      s.ev('turn.started', prompt(TURN_1, 'go')),
-      s.ev('turn.steer', { steer: STEER_1, turn: TURN_1, origin: 'owner', content_digest: 'x' }),
-    ]);
-    await store.getState().send('1', 'third');
-    expect(sent[0]).toMatchObject({ command: { method: 'turn.submit', expect: 4 } });
-  });
-
-  it("shows the kernel's refusal and keeps nothing to resend", async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { store } = await withEvents(waitingSession(), async () => ({
-      ok: false,
-      refusal: { source: 'command', code: 'stale' },
-    }));
-    expect(await store.getState().send('1', 'x')).toBe(false);
-    expect(store.getState().actions['compose:1']).toEqual({
-      state: 'refused',
-      refusal: { source: 'command', code: 'stale' },
+  it('a stop whose command was not forwarded is completed by sending the same stop again', async () => {
+    const outbox = new FakeOutbox();
+    outbox.stopAnswer = () => ({ answer: 'none' });
+    const { store } = await withEvents(waitingSession(), undefined, { outbox });
+    await store.getState().stop('1');
+    expect(store.getState().outbox.holds['1'].commands[0].answer).toEqual({ answer: 'none' });
+    outbox.stopAnswer = stopAdmitted;
+    expect(await store.getState().completeStop('1')).toBe(true);
+    const stops = outbox.of('stop') as { body: { id: string; commands: unknown } }[];
+    expect(stops).toHaveLength(2);
+    expect(stops[1].body.id).toBe(stops[0].body.id);
+    expect(stops[1].body.commands).toEqual(stops[0].body.commands);
+    expect(store.getState().outbox.holds['1'].commands[0].answer).toMatchObject({
+      answer: 'result',
+      result: { answer: 'admitted' },
     });
   });
 
-  it('a lost answer is uncertain, and sending again uses the same command ID', async () => {
+  it('a stop whose answer was lost is sent again, unchanged', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const answers: Result<unknown>[] = [
-      { ok: false, refusal: { source: 'gateway', code: 'outcome_unknown' } },
-      { ok: false, refusal: { source: 'network', code: 'unreachable' } },
-      { ok: true, value: { answer: 'duplicate', receipt: {} } },
-    ];
-    const s = script();
-    const { store, sent } = await withEvents(
-      [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })],
-      async () => answers.shift()!,
-    );
-    expect(await store.getState().send('1', 'hello')).toBe(false);
-    expect(store.getState().actions['compose:1']).toMatchObject({ state: 'uncertain' });
-    // The same text from the composer goes with the same ID.
-    expect(await store.getState().send('1', 'hello')).toBe(false);
-    expect(await store.getState().retry('compose:1')).toBe(true);
-    expect(sent.map((e) => (e as { id: string }).id)).toEqual(['x1', 'x1', 'x1']);
-    expect(store.getState().actions).toEqual({});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'stop' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const { store } = await withEvents(waitingSession(), undefined, { outbox });
+    expect(await store.getState().stop('1')).toBe(false);
+    const key = actionKey.stop('1');
+    expect(store.getState().actions[key]).toMatchObject({ state: 'uncertain', request: { kind: 'stop' } });
+    const sent = outbox.of('stop')[0].body;
+    outbox.intercept = () => undefined;
+    expect(await store.getState().retry(key)).toBe(true);
+    expect(outbox.of('stop')[1].body).toEqual(sent);
+    expect(store.getState().actions[key]).toBeUndefined();
   });
 
-  it('a login that expired while sending signs the device out', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { store } = await withEvents(waitingSession(), async () => ({
-      ok: false,
-      refusal: { source: 'gateway', code: 'login_expired' },
-    }));
-    await store.getState().send('1', 'x');
-    expect(useSession.getState().auth.state).toBe('signed_out');
-  });
-
-  it('sends nothing while the gateway has no kernel, and says so', async () => {
+  it('a stop while the gateway has no kernel says so and stops nothing', async () => {
     useSession.setState({ kernel: { state: 'unreachable', code: 'kernel_unreachable' } });
-    const { store, sent } = await withEvents(waitingSession());
-    expect(await store.getState().send('1', 'x')).toBe(false);
-    expect(sent).toEqual([]);
-    expect(store.getState().actions['compose:1']).toEqual({
+    const { store, outbox } = await withEvents(waitingSession());
+    expect(await store.getState().stop('1')).toBe(false);
+    expect(outbox.of('stop')).toEqual([]);
+    expect(store.getState().actions[actionKey.stop('1')]).toEqual({
       state: 'refused',
       refusal: { source: 'gateway', code: 'kernel_unreachable' },
     });
   });
 
-  it("cancels the current turn by its ID; a turn that already ended says so", async () => {
-    const answers: Result<unknown>[] = [admitted, { ok: true, value: { answer: 'no_effect' } }];
-    const { store, sent } = await withEvents(waitingSession(), async () => answers.shift()!);
-    expect(await store.getState().cancel('1')).toBe(true);
-    expect(sent[0]).toMatchObject({ command: { method: 'turn.cancel', session: '1', turn: TURN_1 } });
-    expect(await store.getState().cancel('1')).toBe(false);
-    expect(store.getState().actions['cancel:1']).toEqual({ state: 'no_effect' });
-  });
-
-  it('answers an approval with its operation and approval IDs', async () => {
-    const { store, sent } = await withEvents(waitingSession());
-    expect(await store.getState().approve('1', 'g1.1')).toBe(true);
-    expect(await store.getState().reject('1', 'g1.1')).toBe(true);
-    expect(sent).toMatchObject([
-      { command: { method: 'op.approve', session: '1', op: 'g1.1', approval: '1' } },
-      { command: { method: 'op.reject', session: '1', op: 'g1.1', approval: '1' } },
-    ]);
-  });
-
-  it('a second tap while a command is out sends nothing', async () => {
-    let answer: (r: Result<unknown>) => void = () => {};
-    const s = script();
-    const { store, sent } = await withEvents(
-      [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })],
-      () => new Promise((r) => (answer = r)),
-    );
-    const first = store.getState().send('1', 'hello');
-    expect(await store.getState().send('1', 'hello')).toBe(false);
-    answer(admitted);
+  it('a second stop while one is out sends nothing', async () => {
+    const { store, outbox } = await withEvents(waitingSession());
+    const first = store.getState().stop('1');
+    expect(await store.getState().stop('1')).toBe(false);
     expect(await first).toBe(true);
-    expect(sent).toHaveLength(1);
+    expect(outbox.of('stop')).toHaveLength(1);
   });
 
-  it('a steer that was not delivered is sent again once, as a new message, when the owner asks', async () => {
+  it('lifts the hold', async () => {
+    const { store, outbox } = await withEvents(waitingSession());
+    await store.getState().stop('1');
+    expect(await store.getState().liftHold('1')).toBe(true);
+    expect(outbox.of('lift')).toEqual([{ kind: 'lift', id: '1' }]);
+    expect(store.getState().outbox.holds['1']).toBeUndefined();
+  });
+
+  it('a login that expired while posting signs the device out', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    outbox.intercept = (kind) =>
+      kind === 'post' ? { status: 401, body: { gateway: { code: 'login_expired' } } } : undefined;
+    const { store } = await withEvents(waitingSession(), undefined, { outbox });
+    await store.getState().send('1', 'x');
+    expect(useSession.getState().auth.state).toBe('signed_out');
+  });
+
+  it('a steer discarded goes again as a new message when the owner asks, and once', async () => {
     const s = script();
-    const { store, sent } = await withEvents([
+    const { store, outbox } = await withEvents([
       s.ev('session.opening', opening()),
       s.ev('session.open', { instance: 1 }),
       s.ev('turn.started', prompt(TURN_1, 'go')),
@@ -369,44 +802,165 @@ describe("the owner's commands", () => {
       s.ev('steer.discarded', { steer: STEER_1, turn: TURN_1, cause: 'stopped' }),
       s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }),
     ]);
-    expect(sent).toEqual([]);
-    expect(await store.getState().resendSteer('1', STEER_1)).toBe(true);
-    expect(await store.getState().resendSteer('1', STEER_1)).toBe(false);
-    expect(sent).toMatchObject([{ command: { method: 'turn.submit', prompt: 'more' } }]);
-    expect(store.getState().resentSteers).toEqual({ [`steer:1:${STEER_1}`]: true });
+    expect(await store.getState().sendAgain('1', STEER_1)).toBe(true);
+    expect(outbox.of('post')).toEqual([
+      { kind: 'post', body: { id: sendAgainId('1', STEER_1), session: '1', text: 'more' } },
+    ]);
+    // Asked again: the gateway has it once, so nothing more is posted.
+    expect(await store.getState().sendAgain('1', STEER_1)).toBe(false);
+    expect(outbox.of('post')).toHaveLength(1);
   });
 
-  it('a resent steer whose answer was lost, retried and admitted, is offered no more', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const answers: Result<unknown>[] = [
-      { ok: false, refusal: { source: 'gateway', code: 'outcome_unknown' } },
-      admitted,
-    ];
+  it('a steer whose delivery stayed unknown goes again as a new message when the owner asks', async () => {
     const s = script();
-    const { store, sent } = await withEvents(
-      [
-        s.ev('session.opening', opening()),
-        s.ev('session.open', { instance: 1 }),
-        s.ev('turn.started', prompt(TURN_1, 'go')),
-        s.ev('turn.steer', {
-          steer: STEER_1,
-          turn: TURN_1,
-          origin: 'owner',
-          content_digest: 'x',
-          content: { text: 'more' },
-        }),
-        s.ev('steer.not_delivered', { steer: STEER_1, turn: TURN_1 }),
-        s.ev('turn.ended', { turn: TURN_1, reason: 'completed' }),
-      ],
-      async () => answers.shift()!,
+    const { store, outbox } = await withEvents([
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+      s.ev('turn.steer', {
+        steer: STEER_1,
+        turn: TURN_1,
+        origin: 'owner',
+        content_digest: 'x',
+        content: { text: 'more' },
+      }),
+      s.ev('steer.delivery_unknown', { steer: STEER_1, turn: TURN_1 }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }),
+    ]);
+    expect(await store.getState().sendAgain('1', STEER_1)).toBe(true);
+    expect(outbox.of('post')).toEqual([
+      { kind: 'post', body: { id: sendAgainId('1', STEER_1), session: '1', text: 'more' } },
+    ]);
+  });
+
+  it('a steer sent again and then taken back goes again under a fresh ID, and once', async () => {
+    const s = script();
+    const { store, outbox } = await withEvents([
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+      s.ev('turn.steer', {
+        steer: STEER_1,
+        turn: TURN_1,
+        origin: 'owner',
+        content_digest: 'x',
+        content: { text: 'more' },
+      }),
+      s.ev('steer.discarded', { steer: STEER_1, turn: TURN_1, cause: 'stopped' }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }),
+    ]);
+    expect(await store.getState().sendAgain('1', STEER_1)).toBe(true);
+    // The resend was taken back: its ID is spent.
+    FakeSource.list().outbox(outbox.set(sendAgainId('1', STEER_1), { state: 'taken_back' }));
+    // Asked again: a fresh ID, not the spent one.
+    expect(await store.getState().sendAgain('1', STEER_1)).toBe(true);
+    expect(outbox.of('post')).toHaveLength(2);
+    expect((outbox.of('post')[1].body as { id: string }).id).toBe(`${sendAgainId('1', STEER_1)}.2`);
+    // And once under that one: the gateway has it, so nothing more is posted.
+    expect(await store.getState().sendAgain('1', STEER_1)).toBe(false);
+    expect(outbox.of('post')).toHaveLength(2);
+  });
+
+  it('a resend whose base ID another device spent, taken back there before this device knew, goes under the next ID', async () => {
+    const s = script();
+    const { store, outbox } = await withEvents([
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+      s.ev('turn.steer', {
+        steer: STEER_1,
+        turn: TURN_1,
+        origin: 'owner',
+        content_digest: 'x',
+        content: { text: 'more' },
+      }),
+      s.ev('steer.discarded', { steer: STEER_1, turn: TURN_1, cause: 'stopped' }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }),
+    ]);
+    // Another device asked first and its resend was taken back there; this
+    // device never heard of either, so the spent base ID is learned only
+    // from the post's answer.
+    outbox.post({ id: sendAgainId('1', STEER_1), session: '1', text: 'more' });
+    outbox.set(sendAgainId('1', STEER_1), { state: 'taken_back' });
+    outbox.requests.length = 0;
+    expect(await store.getState().sendAgain('1', STEER_1)).toBe(true);
+    expect(outbox.of('post')).toHaveLength(2);
+    expect((outbox.of('post')[0].body as { id: string }).id).toBe(sendAgainId('1', STEER_1));
+    expect((outbox.of('post')[1].body as { id: string }).id).toBe(`${sendAgainId('1', STEER_1)}.2`);
+    expect(store.getState().outbox.messages[sendAgainId('1', STEER_1)]).toMatchObject({
+      state: 'taken_back',
+    });
+    expect(store.getState().outbox.messages[`${sendAgainId('1', STEER_1)}.2`]).toMatchObject({
+      state: 'waiting',
+    });
+  });
+
+  it('a post whose ID the gateway already used for other text is refused, and the message comes back to the composer', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const outbox = new FakeOutbox();
+    // Another device used this ID for other text while this one was away.
+    outbox.post({ id: 'x1', session: '1', text: 'different' });
+    const { store } = await withEvents(opened(), undefined, { outbox });
+    expect(await store.getState().send('1', 'hello')).toBe(false);
+    expect(store.getState().outbox.pending['x1']).toMatchObject({
+      retries: false,
+      maybeStored: false,
+      refusal: { source: 'gateway', code: 'id_reused' },
+    });
+    // It is this device's alone, so it comes back at once.
+    expect(await store.getState().takeBack('x1')).toBe(true);
+    expect(store.getState().drafts['1']).toBe('hello');
+    expect(store.getState().outbox.pending['x1']).toBeUndefined();
+  });
+
+  it('a message kept back while its command’s answer was unknown is sent that same command again', async () => {
+    const { store, outbox } = await withEvents(waitingSession());
+    await store.getState().send('1', 'hello');
+    // The gateway made a command for it and is sending it.
+    FakeSource.list().outbox(
+      outbox.set('x1', { state: 'sending', attempt: { params: { id: 'gw.x1.1' } } }),
     );
-    const key = `steer:1:${STEER_1}`;
-    expect(await store.getState().resendSteer('1', STEER_1)).toBe(false);
-    expect(store.getState().actions[key]).toMatchObject({ state: 'uncertain' });
-    expect(await store.getState().retry(key)).toBe(true);
-    expect(store.getState().resentSteers[key]).toBe(true);
-    expect(await store.getState().resendSteer('1', STEER_1)).toBe(false);
-    expect(sent.map((e) => (e as { id: string }).id)).toEqual(['x1', 'x1']);
+    await store.getState().stop('1');
+    // The stop keeps it back, unsettled: it may already have been sent.
+    FakeSource.list().outbox({ message: outbox.messages.get('x1')! });
+    expect(store.getState().outbox.messages['x1']).toMatchObject({ state: 'kept', unsettled: true });
+    // It cannot be taken back while it may already be on its way.
+    expect(await store.getState().takeBack('x1')).toBe(false);
+    expect(await store.getState().sendKept('x1')).toBe(true);
+    const m = store.getState().outbox.messages['x1'];
+    expect(m).toMatchObject({ state: 'sending', attempt: 'gw.x1.1', unsettled: false });
+    expect(m.state === 'sending' && m.lost).toBeUndefined();
+    expect('behind' in m).toBe(false);
+  });
+
+  it('a steer not delivered is left to the gateway, which sends it as the next turn', async () => {
+    const s = script();
+    const { store, outbox } = await withEvents([
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+      s.ev('turn.steer', {
+        steer: STEER_1,
+        turn: TURN_1,
+        origin: 'owner',
+        content_digest: 'x',
+        content: { text: 'more' },
+      }),
+      s.ev('steer.not_delivered', { steer: STEER_1, turn: TURN_1 }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'completed' }),
+    ]);
+    expect(await store.getState().sendAgain('1', STEER_1)).toBe(false);
+    expect(outbox.of('post')).toEqual([]);
+  });
+
+  it('answers an approval with its operation and approval IDs', async () => {
+    const { store, sent } = await withEvents(waitingSession());
+    expect(await store.getState().approve('1', 'g1.1')).toBe(true);
+    expect(await store.getState().reject('1', 'g1.1')).toBe(true);
+    expect(sent).toMatchObject([
+      { command: { method: 'op.approve', session: '1', op: 'g1.1', approval: '1' } },
+      { command: { method: 'op.reject', session: '1', op: 'g1.1', approval: '1' } },
+    ]);
   });
 
   it('an approval no longer waiting is not answered', async () => {

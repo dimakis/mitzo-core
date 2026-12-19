@@ -8,7 +8,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { App } from '../App';
 import { EMPTY_CHATS } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
-import { FakeSource, script, waitingSession, type Wire } from '../data/chat/test-fixtures';
+import {
+  CHAT_RESET,
+  FakeOutbox,
+  FakeSource,
+  script,
+  waitingSession,
+  type Wire,
+} from '../data/chat/test-fixtures';
 import type { NeedsYouView } from '../data/gateway';
 import { useNeedsYou } from '../data/needs-you/store';
 import { approvalItem, budgetItem, storageItem, viewOf } from '../data/needs-you/test-fixtures';
@@ -31,6 +38,9 @@ let refuseCommands: string | null;
 /** The gateway's list answer as sent, when set: for malformed answers. */
 let rawList: unknown;
 
+/** The gateway's outbox and holds. */
+let outbox: FakeOutbox;
+
 beforeEach(() => {
   commands = [];
   reads = [];
@@ -39,6 +49,7 @@ beforeEach(() => {
   holdReads = null;
   refuseCommands = null;
   rawList = undefined;
+  outbox = new FakeOutbox();
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -65,6 +76,8 @@ beforeEach(() => {
         if (refuseCommands) return json(409, { refused: { code: refuseCommands } });
         return json(200, { result: { answer: 'admitted', receipt: { command: 'c', step: 1 } } });
       }
+      const routed = outbox.route(url, init);
+      if (routed) return json(routed.status, routed.body);
       return json(404, {});
     }),
   );
@@ -81,11 +94,7 @@ afterEach(() => {
   FakeSource.opened = [];
   useChat.setState({
     ...EMPTY_CHATS,
-    listed: false,
-    stream: { state: 'idle' },
-    transcripts: {},
-    actions: {},
-    resentSteers: {},
+    ...CHAT_RESET,
   });
   useSession.setState({ auth: { state: 'checking' }, kernel: null });
   useNeedsYou.setState({ view: null, failure: null });

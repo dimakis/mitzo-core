@@ -3,6 +3,7 @@
 // identity, so a new event renders only its own row (FE-05).
 
 import { memo, useId, useLayoutEffect, useRef, useState } from 'react';
+import { askAgainId, messageOfCommand, sendAgainId, sendAgainIds } from '../../data/chat/outbox';
 import { actionKey, selectChat, useChat, wasAskedAgain } from '../../data/chat/store';
 import {
   noticeText,
@@ -16,6 +17,7 @@ import type { TranscriptItem } from '../../data/chat/model';
 import { ActionOutcome } from './ActionOutcome';
 import { Icon } from './Icon';
 import { Markdown } from './Markdown';
+import { OutboxRows, useUnsentCount } from './Outbox';
 
 type Item<K extends TranscriptItem['kind']> = Extract<TranscriptItem, { kind: K }>;
 
@@ -84,39 +86,61 @@ function InputRow({ item }: { item: Item<'input'> }) {
   );
 }
 
-function SteerRow({ session, item }: { session: string; item: Item<'steer'> }) {
-  const key = actionKey.steer(session, item.steer);
-  const resendSteer = useChat((s) => s.resendSteer);
-  const resent = useChat((s) => s.resentSteers[key] === true);
-  // While its command is out, or uncertain (when the outcome line offers the
-  // same-ID "Send again"), the row offers no second button.
-  const pending = useChat((s) => {
-    const a = s.actions[key]?.state;
-    return a === 'sending' || a === 'uncertain';
+/**
+ * What became of a steer the owner sent again: its message, by the IDs a
+ * steer is sent again under, from this device's outbox, the gateway's, or
+ * the transcript's row for it. A resend taken back is spent: only when
+ * every ask was taken back does it say so.
+ */
+function useSentAgain(session: string, steer: string, asked: boolean): 'no' | 'sent' | 'taken_back' {
+  return useChat((s) => {
+    if (!asked) return 'no';
+    const base = sendAgainId(session, steer);
+    let takenBack = false;
+    for (const id of sendAgainIds(session, steer)) {
+      if (s.outbox.pending[id]) return 'sent';
+      const m = s.outbox.messages[id];
+      if (m) {
+        if (m.state !== 'taken_back') return 'sent';
+        takenBack = true;
+      } else break;
+    }
+    if (takenBack) return 'taken_back';
+    const rows = selectChat(s, session)?.commandRows ?? {};
+    return Object.keys(rows).some((c) => {
+      const of = messageOfCommand(c);
+      return of !== undefined && (of === base || of.startsWith(`${base}.`));
+    })
+      ? 'sent'
+      : 'no';
   });
+}
+
+function SteerRow({ session, item }: { session: string; item: Item<'steer'> }) {
+  const sendAgain = useChat((s) => s.sendAgain);
+  // A steer discarded, or whose delivery is unknown, goes again only when
+  // the owner asks; one not delivered the gateway sends as the next turn.
   const ownerDecides =
     steerNeedsOwner(item.status) && item.origin === 'owner' && item.text !== undefined;
+  const again = useSentAgain(session, item.steer, ownerDecides);
   return (
     <UserBubble text={item.text} origin={item.origin} at={item.at}>
       <div
         className="chat-command-meta"
         role="status"
-        data-tone={ownerDecides && !resent ? 'warning' : undefined}
+        data-tone={ownerDecides && again !== 'sent' ? 'warning' : undefined}
       >
         <span>
           Steer: {steerSentence(item.status, item.cause)}
-          {resent && ' Sent again as a new message.'}
+          {again === 'sent' && ' Sent again as a new message.'}
+          {again === 'taken_back' && ' Sent again as a new message, then taken back.'}
         </span>
-        {ownerDecides && !resent && !pending && (
-          <button
-            type="button"
-            onClick={() => void resendSteer(session, item.steer)}
-          >
+        {ownerDecides && again !== 'sent' && (
+          <button type="button" onClick={() => void sendAgain(session, item.steer)}>
             Send again
           </button>
         )}
       </div>
-      {ownerDecides && <ActionOutcome actionKey={key} className="chat-command-meta" />}
     </UserBubble>
   );
 }
@@ -261,11 +285,9 @@ export function AskAgain({ session, op, tool }: { session: string; op: string; t
     const chat = selectChat(s, session);
     return s.askedAgain[key] === true || (chat !== undefined && wasAskedAgain(chat, op, tool));
   });
-  // While an answer is lost, only "Send again" (the same command) is offered.
-  const busy = useChat((s) => {
-    const state = s.actions[key]?.state;
-    return state === 'sending' || state === 'uncertain';
-  });
+  // An ask already on its way to the gateway: the outbox's row below the
+  // transcript says what became of it.
+  const busy = useChat((s) => s.outbox.pending[askAgainId(session, op)] !== undefined);
   return (
     <div className="chat-command-meta" role="status" data-tone={asked ? undefined : 'warning'}>
       <span>
@@ -276,7 +298,6 @@ export function AskAgain({ session, op, tool }: { session: string; op: string; t
           Ask again
         </button>
       )}
-      <ActionOutcome actionKey={key} className="chat-command-meta" />
     </div>
   );
 }
@@ -324,14 +345,18 @@ export const TranscriptRow = memo(function TranscriptRow({
   }
 });
 
-/** The session's rows, kept scrolled to the end while the reader is there. */
+/**
+ * The session's rows, then the owner's messages it does not show yet, kept
+ * scrolled to the end while the reader is there.
+ */
 export function Transcript({ session, items }: { session: string; items: TranscriptItem[] }) {
   const ref = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
+  const unsent = useUnsentCount(session);
   useLayoutEffect(() => {
     const el = ref.current;
     if (el && atEnd.current) el.scrollTop = el.scrollHeight;
-  }, [items]);
+  }, [items, unsent]);
   return (
     <div
       ref={ref}
@@ -343,11 +368,12 @@ export function Transcript({ session, items }: { session: string; items: Transcr
         atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
       }}
     >
-      {items.length === 0 ? (
+      {items.length === 0 && unsent === 0 ? (
         <p className="chat-empty">Nothing in this chat yet.</p>
       ) : (
         items.map((item) => <TranscriptRow key={item.key} session={session} item={item} />)
       )}
+      <OutboxRows session={session} />
     </div>
   );
 }

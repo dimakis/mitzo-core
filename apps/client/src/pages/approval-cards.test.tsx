@@ -9,8 +9,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { App } from '../App';
 import { expiry } from '../components/chat/ApprovalCard';
 import { EMPTY_CHATS } from '../data/chat/model';
+import { EMPTY_OUTBOX } from '../data/chat/outbox';
 import { askAgainPrompt, useChat } from '../data/chat/store';
 import {
+  FakeOutbox,
   FakeSource,
   opening,
   prompt,
@@ -44,6 +46,8 @@ let commands: Envelope[];
 let answer: (e: Envelope) => Response;
 let list: NeedsYouView;
 let dismissed: string[];
+/** The gateway's outbox routes, as the fake gateway answers them. */
+let outbox: FakeOutbox;
 /** What the gateway's `/api/sessions` answers, as of `listCursor`. */
 let views: ReturnType<typeof wireView>[];
 let listCursor: string;
@@ -53,12 +57,15 @@ beforeEach(() => {
   dismissed = [];
   answer = admitted;
   list = viewOf([]);
+  outbox = new FakeOutbox();
   views = [wireView('1', { name: 'List the files', name_source: 'first_input' })];
   listCursor = 'start';
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
+      const a = outbox.route(url, init);
+      if (a) return json(a.status, a.body);
       if (url === '/api/me') {
         return json(200, {
           device: 'iPhone',
@@ -108,7 +115,9 @@ afterEach(() => {
     stream: { state: 'idle' },
     transcripts: {},
     actions: {},
-    resentSteers: {},
+    outbox: EMPTY_OUTBOX,
+    outboxRead: { state: 'idle' },
+    drafts: {},
     askedAgain: {},
   });
   useSession.setState({ auth: { state: 'checking' }, kernel: null });
@@ -218,23 +227,30 @@ describe('the approval card', () => {
     expect(await screen.findByText(/Too late: the kernel refused the answer as stale/)).toBeVisible();
   });
 
-  it('Ask again after a lost answer sends the same command, once, and is then done', async () => {
+  it('Ask again after a lost answer keeps its message, and one retry stores it', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const s = script();
     await open('/chats/1', waitingSession(s));
     await stream(s.ev('op.denied', { op: 'g1.1', reason: 'expired' }));
-    answer = () => json(503, { gateway: { code: 'outcome_unknown' } });
+    // The post's answer is lost: whether the gateway stored it is unknown.
+    outbox.intercept = (kind) =>
+      kind === 'post' ? { status: 503, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
     await userEvent.click(screen.getByRole('button', { name: 'Ask again' }));
-    await vi.waitFor(() => expect(commands).toHaveLength(1));
-    // Lost: Ask again cannot send a second, different command.
-    expect(await screen.findByRole('button', { name: 'Send again' })).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Ask again' })).toBeDisabled();
-    answer = admitted;
-    await userEvent.click(screen.getByRole('button', { name: 'Send again' }));
-    await vi.waitFor(() => expect(commands).toHaveLength(2));
-    expect(commands[1]).toEqual(commands[0]);
+    await vi.waitFor(() => expect(outbox.of('post')).toHaveLength(1));
+    expect(commands).toHaveLength(0);
+    // The ask is underway, so the offer goes; its row says what became of it.
     expect(await screen.findByText(/Asked the agent again\./)).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
+    outbox.intercept = () => undefined;
+    // The same message, under the same ID, is posted again shortly: it
+    // cannot be stored twice.
+    await vi.waitFor(
+      () => {
+        expect(outbox.of('post')).toHaveLength(2);
+        expect(outbox.of('post')[1].body).toEqual(outbox.of('post')[0].body);
+      },
+      { timeout: 4000 },
+    );
   });
 
   it('an Ask again already in the log is not offered again, after a reload or on another device', async () => {
@@ -276,19 +292,22 @@ describe('the approval card', () => {
     expect(expiry(tomorrow.getTime(), now)).toBe(`Expires ${day(tomorrow)}, ${time(tomorrow)}`);
   });
 
-  it('an expired approval stays in the chat with "Ask again", which submits one standard turn', async () => {
+  it('an expired approval stays in the chat with "Ask again", the owner\'s writing through the outbox', async () => {
     const s = script();
     await open('/chats/1', waitingSession(s));
     await stream(s.ev('op.denied', { op: 'g1.1', reason: 'expired' }));
     expect(card()).toBeNull();
     expect(screen.getByText(/Expired, not answered\./)).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Ask again' }));
-    await vi.waitFor(() => expect(commands).toHaveLength(1));
-    expect(commands[0].command).toEqual({
-      method: 'turn.submit',
+    // The ask is a message to the gateway's outbox, not a command to the
+    // kernel: a stop's hold is not jumped over, and the ask waits its turn
+    // like any other writing (Centaur CEN-15A381A70364).
+    await vi.waitFor(() => expect(outbox.of('post')).toHaveLength(1));
+    expect(commands).toHaveLength(0);
+    expect(outbox.of('post')[0].body).toEqual({
+      id: 'ask.1.g1.1',
       session: '1',
-      expect: 7,
-      prompt: askAgainPrompt('Bash', 'g1.1'),
+      text: askAgainPrompt('Bash', 'g1.1'),
     });
     // Offered once.
     expect(await screen.findByText(/Asked the agent again\./)).toBeVisible();
@@ -308,8 +327,8 @@ describe('the approval card', () => {
     expect(row).toHaveTextContent('Expired, not answered');
     expect(within(row).queryByRole('button', { name: 'Approve' })).toBeNull();
     await userEvent.click(within(row).getByRole('button', { name: 'Ask again' }));
-    await vi.waitFor(() => expect(commands).toHaveLength(1));
-    expect(commands[0].command.method).toBe('turn.submit');
+    await vi.waitFor(() => expect(outbox.of('post')).toHaveLength(1));
+    expect(outbox.of('post')[0].body).toMatchObject({ id: 'ask.1.g1.1', session: '1' });
     await userEvent.click(within(row).getByRole('button', { name: 'Not needed' }));
     await vi.waitFor(() => expect(dismissed).toEqual(['approval_expired:1:g1.1']));
     expect(await screen.findByText('Nothing needs you.')).toBeVisible();
@@ -347,8 +366,8 @@ describe('the approval card', () => {
     await stream(...waitingSession(s), s.ev('op.denied', { op: 'g1.1', reason: 'expired' }));
     await vi.waitFor(() => expect(ask).toBeEnabled());
     await userEvent.click(ask);
-    await vi.waitFor(() => expect(commands).toHaveLength(1));
-    expect(commands[0].command.method).toBe('turn.submit');
+    await vi.waitFor(() => expect(outbox.of('post')).toHaveLength(1));
+    expect(outbox.of('post')[0].body).toMatchObject({ id: 'ask.1.g1.1', session: '1' });
   });
 
   it('two Needs-you items of one chat keep its events followed while either remains', async () => {

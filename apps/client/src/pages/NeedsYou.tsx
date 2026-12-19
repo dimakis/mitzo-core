@@ -10,6 +10,7 @@ import { MitzoBrand } from '../components/shell';
 import { TabBar } from '../components/TabBar';
 import { relativeTime } from '../data/chat/describe';
 import { chatName } from '../data/chat/model';
+import { askAgainId } from '../data/chat/outbox';
 import { actionKey, selectChat, useChat, wasAskedAgain } from '../data/chat/store';
 import type { NeedsYouItem, Resolve } from '../data/gateway';
 import { itemSentence, kindTitle, resolveLabel, sourceText } from '../data/needs-you/describe';
@@ -92,11 +93,11 @@ function ApplicationButton({ item, action }: { item: NeedsYouItem; action: strin
       (chat !== undefined && op !== undefined && wasAskedAgain(chat, op, tool))
     );
   });
-  // While an answer is lost, only "Send again" (the same command) is offered.
-  const asking = useChat((s) => {
-    const state = s.actions[askKey]?.state;
-    return state === 'sending' || state === 'uncertain';
-  });
+  // An ask already on its way to the gateway: the chat's outbox rows say
+  // what became of it.
+  const asking = useChat((s) =>
+    item.session && op ? s.outbox.pending[askAgainId(item.session, op)] !== undefined : false,
+  );
   // The chat's own events have not arrived yet: until they do, its log cannot
   // say whether the operation was asked about before, so the offer waits, and
   // askAgain refuses the same state (Centaur CEN-DBCB90A14FC5).
