@@ -150,23 +150,19 @@ reads it.
    download `AuthKey_<KEYID>.p8` (offered once). An APNs key you already have
    for today's app works too: one key serves every app of the team. Note the
    Key ID and the Team ID.
-3. **Give it to the gateway**, readable by you only:
+3. **Give it to the gateway**, readable by you only (`chmod 600` it if it is
+   not already), with the install script's push step, which adds the `push`
+   section to the existing `gateway.json` and prints the two commands that
+   follow (`docs/install.md`, "Push notifications"):
 
    ```
-   install -m 600 ~/Downloads/AuthKey_<KEYID>.p8 ~/.mitzo-app/secrets/apns.p8
+   scripts/app-install/app-install.sh push ~/Downloads/AuthKey_<KEYID>.p8 \
+     --team-id <TEAMID> --key-id <KEYID>
    ```
 
-   add to `~/.mitzo-app/gateway/gateway.json`:
-
-   ```json
-   "push": {"apns": {
-     "key_file": "/Users/<you>/.mitzo-app/secrets/apns.p8",
-     "key_id": "<KEYID>", "team_id": "<TEAMID>",
-     "topic": "dev.mitzo.core", "environment": "development"
-   }}
-   ```
-
-   and restart the gateway (`scripts/app-install/app-install.sh restart gateway`).
+   `--topic` defaults to `dev.mitzo.core` (your App ID). The key stays where
+   you put it: only its path goes into `gateway.json`. Then restart the
+   gateway (`scripts/app-install/app-install.sh restart gateway`).
 4. **Build.** In `apps/client`, with Xcode installed:
 
    ```
@@ -186,7 +182,8 @@ reads it.
    Capabilities: choose your team, and set the bundle identifier to your App
    ID (it must equal `topic` above).
    Connect the phone, choose it, and Run. A build run from Xcode uses APNs's
-   development environment, hence `"environment": "development"`.
+   development environment, hence step 3's default `--environment
+   development` (`production` for TestFlight or the App Store).
 5. **On the phone.** Allow notifications when asked, and sign in.
 6. **Check it.**
 
