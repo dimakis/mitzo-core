@@ -1646,6 +1646,10 @@ app does.
 
 ### 8.2 The prototype
 
+[The milestones document](mvp.md) turns this prototype into MVP 1's exit
+list, with each line's status and owner, and defines MVP 2, switching for
+daily coding, with its slices.
+
 The smallest application the owner can use every day beside today's app:
 
 1. **Needs you**, complete for what the new application runs, with
