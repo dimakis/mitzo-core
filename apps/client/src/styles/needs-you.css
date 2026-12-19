@@ -16,6 +16,16 @@
   background: var(--color-surface);
 }
 
+/* Opened from a notification. */
+.needs-you-item[aria-current='true'] {
+  border-color: var(--color-accent);
+}
+
+.needs-you-item:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
 .needs-you-item-head {
   display: flex;
   justify-content: space-between;
