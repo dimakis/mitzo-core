@@ -330,6 +330,64 @@ h3="$(installed_home)"
 expect_refused "gateway needs the kernel first" "run: " run "$h3" gateway
 expect_refused "gateway refuses a repository that is not a checkout" "not a Git checkout" run "$h3" gateway --repo "x=$WORK/not-a-checkout"
 
+# --- push ---------------------------------------------------------------------
+
+k="$h/AuthKey_ABC123DEFG.p8"
+printf 'key-data\n' >"$k" && chmod 600 "$k"
+expect_refused "push needs the gateway configured" "run: " run "$h3" push "$k" --team-id TEAM123456 --key-id ABC123DEFG
+expect_refused "push refuses a missing key file" "no key file" run "$h" push "$h/no-such.p8" --team-id TEAM123456 --key-id ABC123DEFG
+expect_refused "push requires the team ID" "--team-id is required" run "$h" push "$k"
+expect_refused "push requires the key ID" "--key-id is required" run "$h" push "$k" --team-id TEAM123456
+chmod 644 "$k"
+expect_refused "push refuses a key readable by others" "chmod 600" run "$h" push "$k" --team-id TEAM123456 --key-id ABC123DEFG
+chmod 600 "$k"
+: >"$h/empty.p8" && chmod 600 "$h/empty.p8"
+expect_refused "push refuses an empty key file" "is empty" run "$h" push "$h/empty.p8" --team-id TEAM123456 --key-id ABC123DEFG
+expect_refused "push refuses a topic that is not a bundle ID" "not a bundle ID" run "$h" push "$k" --team-id TEAM123456 --key-id ABC123DEFG --topic nodots
+expect_refused "push refuses an unknown environment" "--environment is development or production" \
+  run "$h" push "$k" --team-id TEAM123456 --key-id ABC123DEFG --environment staging
+expect_ok "push merges the push section into gateway.json" run "$h" push "$k" --team-id TEAM123456 --key-id ABC123DEFG
+if [ "$(json_field "$gj" 'd["push"]["apns"]["key_file"]')" = "$k" ] &&
+  [ "$(json_field "$gj" 'd["push"]["apns"]["key_id"]')" = ABC123DEFG ] &&
+  [ "$(json_field "$gj" 'd["push"]["apns"]["team_id"]')" = TEAM123456 ] &&
+  [ "$(json_field "$gj" 'd["push"]["apns"]["topic"]')" = dev.mitzo.core ] &&
+  [ "$(json_field "$gj" 'd["push"]["apns"]["environment"]')" = development ] &&
+  [ "$(json_field "$gj" 'd["listen"]')" = "100.101.102.103:8643" ] &&
+  [ "$(json_field "$gj" 'd["passphrase_hash"]')" = 'pbkdf2-sha256$1$stub$stub' ]; then
+  pass "gateway.json: the push section, and the rest of the configuration unchanged"
+else
+  fail "gateway.json: $(cat "$gj")"
+fi
+[[ "$LAST" == *"restart the gateway"* && "$LAST" == *"push-test"* ]] &&
+  pass "the restart and the test notification are printed, not run" ||
+  fail "push steps: $LAST"
+[[ "$LAST" != *key-data* ]] && pass "the key's contents are never printed" || fail "the key was printed"
+if [ -s "$gj.backup" ] && [ "$(json_field "$gj.backup" 'd.get("push")')" = None ] &&
+  [ "$(json_field "$gj.backup" 'd["listen"]')" = "100.101.102.103:8643" ]; then
+  pass "the old gateway.json is kept at gateway.json.backup, without the push section"
+else
+  fail "backup: $(cat "$gj.backup" 2>&1)"
+fi
+[ "$(stat -c %a "$gj" 2>/dev/null || stat -f %Lp "$gj")" = 600 ] &&
+  pass "gateway.json stays the owner's only" || fail "gateway.json mode"
+cp "$gj" "$WORK/gj-once"
+cp "$gj.backup" "$WORK/backup-once"
+expect_ok "push run again changes nothing" run "$h" push "$k" --team-id TEAM123456 --key-id ABC123DEFG
+if [[ "$LAST" == *"nothing changed"* ]] && cmp -s "$WORK/gj-once" "$gj" && cmp -s "$WORK/backup-once" "$gj.backup"; then
+  pass "the second run changes neither gateway.json nor its backup"
+else
+  fail "second run: $LAST"
+fi
+expect_ok "push with a different topic and environment replaces the section" \
+  run "$h" push "$k" --team-id TEAM123456 --key-id ABC123DEFG --topic dev.mitzo.shell --environment production
+if [ "$(json_field "$gj" 'd["push"]["apns"]["topic"]')" = dev.mitzo.shell ] &&
+  [ "$(json_field "$gj" 'd["push"]["apns"]["environment"]')" = production ] &&
+  cmp -s "$WORK/gj-once" "$gj.backup"; then
+  pass "the new section replaces the old, and the backup holds the file as it was"
+else
+  fail "update: $(cat "$gj")"
+fi
+
 # --- enrol -------------------------------------------------------------------
 
 expect_refused "enrol refuses input that is not a terminal" "Terminal window" run "$h" enrol personal </dev/null
