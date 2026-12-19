@@ -26,6 +26,7 @@ import {
 import {
   applyListing,
   applyUpdate,
+  askAgainId,
   canTakeBack,
   EMPTY_OUTBOX,
   finished,
@@ -104,7 +105,6 @@ export const actionKey = {
   mode: (session: string) => `mode:${session}`,
   /** "Ask again" for an approval that expired. */
   ask: (session: string, op: string) => `ask:${session}:${op}`,
-  steer: (session: string, steer: string) => `steer:${session}:${steer}`,
   /** A Needs-you item's action, one key per item (an approval uses `op` instead). */
   needs: (item: string) => `needs:${item}`,
 };
@@ -139,8 +139,6 @@ export interface ChatState extends Chats {
   /** The composer's text, by session: a message taken back returns here. */
   drafts: Record<string, string>;
   setDraft(session: string, text: string): void;
-  /** The steers (by `actionKey.steer`) the owner has sent again, which offer it no more. */
-  resentSteers: Record<string, true>;
   /** The expired approvals (by `actionKey.ask`) the owner has asked again about. */
   askedAgain: Record<string, true>;
   /**
@@ -1016,7 +1014,6 @@ export function createChatStore(deps: ChatDeps = {}) {
       outbox: EMPTY_OUTBOX,
       outboxRead: { state: 'idle' },
       drafts: {},
-      resentSteers: {},
       askedAgain: {},
 
       follow() {
@@ -1201,17 +1198,7 @@ export function createChatStore(deps: ChatDeps = {}) {
           if (req.kind === 'take_back' && !ok && takeBackRefused(key, req.id)) return true;
           return ok;
         }
-        if (!a.envelope) return false;
-        const ok = await dispatch(key, a.envelope);
-        // A once-only action admitted on its retry is done, as if admitted
-        // the first time: it is offered no more.
-        if (ok && key.startsWith('ask:')) {
-          set((st) => ({ askedAgain: { ...st.askedAgain, [key]: true } }));
-        }
-        if (ok && key.startsWith('steer:')) {
-          set((st) => ({ resentSteers: { ...st.resentSteers, [key]: true } }));
-        }
-        return ok;
+        return a.envelope ? dispatch(key, a.envelope) : false;
       },
 
       async stop(session) {
@@ -1267,23 +1254,22 @@ export function createChatStore(deps: ChatDeps = {}) {
         // Needs-you offer waits for the same events.
         const chat = get().transcripts[session]?.chats.sessions[session];
         if (get().askedAgain[key] || (chat && wasAskedAgain(chat, op, tool))) return false;
-        // After a lost answer the same command goes again, with the same ID,
-        // so it cannot submit two turns.
-        const prior = get().actions[key];
-        if (prior?.state === 'sending') return false;
-        if (prior?.state === 'uncertain') return get().retry(key);
-        const v = chat?.view;
-        if (!v) {
-          setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
-          return false;
+        // Ask again is the owner writing, so it goes to the outbox like
+        // every other write (Centaur CEN-15A381A70364): stored once under an
+        // ID made from its operation, lifting a stop's hold, in its turn
+        // behind waiting messages — not straight to the kernel, which a hold
+        // would not stop.
+        const id = askAgainId(session, op);
+        const outbox = get().outbox;
+        // An ask already on its way, or already stored: the gateway has it
+        // once, and its row says what became of it.
+        if (outbox.pending[id] || outbox.messages[id]) return false;
+        const ok = await write(id, session, askAgainPrompt(tool, op));
+        // The ask is underway even when its answer was lost: the offer goes,
+        // and the outbox's row carries the message from here.
+        if (ok || get().outbox.pending[id]) {
+          set((st) => ({ askedAgain: { ...st.askedAgain, [key]: true } }));
         }
-        const ok = await run(key, {
-          method: 'turn.submit',
-          session,
-          expect: v.session_revision,
-          prompt: askAgainPrompt(tool, op),
-        });
-        if (ok) set((st) => ({ askedAgain: { ...st.askedAgain, [key]: true } }));
         return ok;
       },
 

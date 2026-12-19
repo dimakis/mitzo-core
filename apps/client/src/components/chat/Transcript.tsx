@@ -3,7 +3,7 @@
 // identity, so a new event renders only its own row (FE-05).
 
 import { memo, useId, useLayoutEffect, useRef, useState } from 'react';
-import { messageOfCommand, sendAgainId, sendAgainIds } from '../../data/chat/outbox';
+import { askAgainId, messageOfCommand, sendAgainId, sendAgainIds } from '../../data/chat/outbox';
 import { actionKey, selectChat, useChat, wasAskedAgain } from '../../data/chat/store';
 import {
   noticeText,
@@ -285,11 +285,9 @@ export function AskAgain({ session, op, tool }: { session: string; op: string; t
     const chat = selectChat(s, session);
     return s.askedAgain[key] === true || (chat !== undefined && wasAskedAgain(chat, op, tool));
   });
-  // While an answer is lost, only "Send again" (the same command) is offered.
-  const busy = useChat((s) => {
-    const state = s.actions[key]?.state;
-    return state === 'sending' || state === 'uncertain';
-  });
+  // An ask already on its way to the gateway: the outbox's row below the
+  // transcript says what became of it.
+  const busy = useChat((s) => s.outbox.pending[askAgainId(session, op)] !== undefined);
   return (
     <div className="chat-command-meta" role="status" data-tone={asked ? undefined : 'warning'}>
       <span>
@@ -300,7 +298,6 @@ export function AskAgain({ session, op, tool }: { session: string; op: string; t
           Ask again
         </button>
       )}
-      <ActionOutcome actionKey={key} className="chat-command-meta" />
     </div>
   );
 }

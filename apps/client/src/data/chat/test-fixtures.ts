@@ -205,6 +205,7 @@ export const CHAT_RESET = {
   outbox: EMPTY_OUTBOX,
   outboxRead: { state: 'idle' as const },
   drafts: {},
+  askedAgain: {},
 };
 
 /** An answer of the fake gateway: its status and JSON body. */

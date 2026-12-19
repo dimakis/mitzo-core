@@ -317,6 +317,18 @@ export function sendAgainId(session: string, steer: string): string {
 }
 
 /**
+ * The message ID of an "Ask again" for one expired operation: an owner's
+ * writing like any other, so it goes through the outbox — stored once,
+ * lifting a stop's hold, in its turn behind waiting messages — and a second
+ * tap, here or on another device, finds it already there.
+ */
+export function askAgainId(session: string, op: string): string {
+  const id = `ask.${session}.${op}`;
+  if (id.length <= MESSAGE_ID_MAX && ID.test(id)) return id;
+  return `ask.${session}.${fnv(op)}.${fnv(`${op}.${session}`)}`;
+}
+
+/**
  * The IDs a steer's text is sent again under, in order. The first is the
  * same for every tap and every device, so the gateway stores it once; one
  * taken back spends its ID (the gateway keeps its record), and the next ask

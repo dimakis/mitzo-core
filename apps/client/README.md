@@ -75,7 +75,10 @@ stream connection, an event newer than the listing winning.
   look alike in a listing) is asked which way it went, for the gateway
   answers an already-taken-back message the same again; while a take-back of
   a not-yet-stored message is unresolved, no post of it goes out, so it
-  cannot be both taken back and sent.
+  cannot be both taken back and sent. An expired approval's "Ask again" is
+  the owner writing too: it goes through the outbox under an ID made from its
+  operation (`ask.<session>.<op>`), so it is stored once, lifts a stop's hold
+  and waits its turn behind other waiting messages.
 - A steer not delivered goes as the next turn by itself; one discarded, or
   whose delivery is unknown, goes again as a new message only when the owner
   asks, under an ID made from the steer (`again.<session>.<steer>`), the same
