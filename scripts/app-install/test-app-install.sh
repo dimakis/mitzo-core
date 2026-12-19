@@ -338,6 +338,10 @@ expect_refused "push needs the gateway configured" "run: " run "$h3" push "$k" -
 expect_refused "push refuses a missing key file" "no key file" run "$h" push "$h/no-such.p8" --team-id TEAM123456 --key-id ABC123DEFG
 expect_refused "push requires the team ID" "--team-id is required" run "$h" push "$k"
 expect_refused "push requires the key ID" "--key-id is required" run "$h" push "$k" --team-id TEAM123456
+expect_refused "push refuses a malformed team ID" "ten capital letters and digits" \
+  run "$h" push "$k" --team-id TEAM123456X --key-id ABC123DEFG
+expect_refused "push refuses a lowercase key ID" "ten capital letters and digits" \
+  run "$h" push "$k" --team-id TEAM123456 --key-id abc123defg
 chmod 644 "$k"
 expect_refused "push refuses a key readable by others" "chmod 600" run "$h" push "$k" --team-id TEAM123456 --key-id ABC123DEFG
 chmod 600 "$k"

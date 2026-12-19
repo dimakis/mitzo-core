@@ -625,6 +625,11 @@ cmd_push() {
   done
   [ -n "${team:-}" ] || die "push: --team-id is required (the team ID from the Apple developer account)"
   [ -n "${keyid:-}" ] || die "push: --key-id is required (the key ID from the Apple developer account)"
+  # Ten capital letters and digits, as the gateway's apple_id checks them
+  # (apns.rs): a malformed ID would pass here and stop the gateway at its
+  # restart, the failure this command exists to prevent.
+  [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || die "push: --team-id is ten capital letters and digits, as Apple shows it"
+  [[ "$keyid" =~ ^[A-Z0-9]{10}$ ]] || die "push: --key-id is ten capital letters and digits, as Apple shows it"
   check_root 1
   [ -e "$GW/gateway.json" ] || die "the gateway is not configured; run: $0 gateway"
   [ -f "$key" ] || die "push: no key file at $key"
