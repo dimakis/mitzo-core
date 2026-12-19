@@ -238,11 +238,14 @@ off, or the phone is not on the tailnet.
 
 Optional: the gateway can notify the phone's shell through Apple Push
 Notification service. Download the app's APNs signing key (a `.p8` file)
-from the Apple developer account, make it the owner's alone, then:
+from the Apple developer account, put it in the installation's secrets
+(needed because the gateway runs as a LaunchAgent, which must not depend
+on macOS privacy access to `~/Downloads`, and where a clean-out cannot
+quietly break push), then:
 
 ```
-chmod 600 ~/AuthKey_ABC123DEFG.p8
-S push ~/AuthKey_ABC123DEFG.p8 --team-id TEAMID --key-id ABC123DEFG
+install -m 600 ~/Downloads/AuthKey_ABC123DEFG.p8 ~/.mitzo-app/secrets/apns.p8
+S push ~/.mitzo-app/secrets/apns.p8 --team-id TEAMID --key-id ABC123DEFG
 ```
 
 `--topic` is the app's bundle ID, `dev.mitzo.core` by default.

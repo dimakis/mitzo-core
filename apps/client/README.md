@@ -150,19 +150,22 @@ reads it.
    download `AuthKey_<KEYID>.p8` (offered once). An APNs key you already have
    for today's app works too: one key serves every app of the team. Note the
    Key ID and the Team ID.
-3. **Give it to the gateway**, readable by you only (`chmod 600` it if it is
-   not already), with the install script's push step, which adds the `push`
-   section to the existing `gateway.json` and prints the two commands that
-   follow (`docs/install.md`, "Push notifications"):
+3. **Give it to the gateway**, where the gateway can always read it: it runs
+   as a LaunchAgent, so it must not depend on macOS privacy access to
+   `~/Downloads`, and neither should a file you might clean out later. Put
+   the key in the installation's secrets (yours alone), then run the push
+   step on that path (`docs/install.md`, "Push notifications"):
 
    ```
-   scripts/app-install/app-install.sh push ~/Downloads/AuthKey_<KEYID>.p8 \
+   install -m 600 ~/Downloads/AuthKey_<KEYID>.p8 ~/.mitzo-app/secrets/apns.p8
+   scripts/app-install/app-install.sh push ~/.mitzo-app/secrets/apns.p8 \
      --team-id <TEAMID> --key-id <KEYID>
    ```
 
-   `--topic` defaults to `dev.mitzo.core` (your App ID). The key stays where
-   you put it: only its path goes into `gateway.json`. Then restart the
-   gateway (`scripts/app-install/app-install.sh restart gateway`).
+   The push step adds the `push` section to the existing `gateway.json`
+   (only the key's path is recorded) and prints the restart:
+   `scripts/app-install/app-install.sh restart gateway`. `--topic` defaults
+   to `dev.mitzo.core` (your App ID).
 4. **Build.** In `apps/client`, with Xcode installed:
 
    ```
