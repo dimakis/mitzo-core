@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Gateway, Result } from './gateway';
 import { createSessionStore } from './store';
+import { FakeOutbox } from './chat/test-fixtures';
 
 function gateway(over: Partial<Gateway>): Gateway {
   const unreachable = async (): Promise<Result<never>> => ({
@@ -16,6 +17,8 @@ function gateway(over: Partial<Gateway>): Gateway {
     session: unreachable,
     registerPush: unreachable,
     needsYou: unreachable,
+    ...new FakeOutbox().gateway(),
+    dismissNeedsYou: unreachable,
     ...over,
   };
 }

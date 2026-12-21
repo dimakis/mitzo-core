@@ -80,6 +80,7 @@ pub fn config(capacity: u64) -> Config {
         native_deadline_ms: NATIVE_DEADLINE,
         cancel_deadline_ms: CANCEL_DEADLINE,
         approval_expiry_ms: APPROVAL_EXPIRY,
+        approval_expiry_by_tool: Default::default(),
         max_in_flight: 8,
         max_pending_approvals: 4,
         max_steers_per_turn: 3,

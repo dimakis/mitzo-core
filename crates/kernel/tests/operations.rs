@@ -385,6 +385,120 @@ fn row_9_a_longer_hold_does_not_lengthen_the_configured_expiry() {
     );
 }
 
+/// A kernel whose shell has its own expiry, `bash_ms`, and whose manifest's
+/// admitted hold is `hold_ms`; every other tool keeps the default.
+fn per_tool(bash_ms: u64, hold_ms: u64) -> Rig {
+    Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        c.approval_expiry_by_tool =
+            std::collections::BTreeMap::from([(mitzo_kernel::ids::ToolName::new("Bash"), bash_ms)]);
+        c.manifests.insert(
+            common::HARNESS.to_owned(),
+            mitzo_kernel::ports::Manifest::new(
+                common::manifest(),
+                std::collections::BTreeMap::from([(
+                    common::ACCOUNT_KIND.to_owned(),
+                    [common::MODEL.to_owned()].into(),
+                )]),
+                mitzo_kernel::ports::Capabilities {
+                    interrupt_stops_tools: true,
+                    ..Default::default()
+                },
+                common::tools(),
+                hold_ms,
+            ),
+        );
+    })
+}
+
+/// Section 3.8 (note section 14.22): a tool's own expiry replaces the
+/// default for that tool only. In Agent the shell and an effectful Mitzo
+/// tool both ask; the shell expires at its value, the other at the default.
+#[test]
+fn row_9_a_tools_own_expiry_replaces_the_default_for_that_tool() {
+    const BASH: u64 = APPROVAL_EXPIRY / 3;
+    let mut rig = per_tool(BASH, APPROVAL_EXPIRY * 10);
+    let s = rig.open_ready();
+    rig.connect();
+    rig.turn(s, "do it");
+    rig.set_mode(s, Mode::Agent);
+    let t0 = rig.now;
+    rig.hook(s, "c1", "Bash");
+    rig.inband(s, "c2", "post");
+    let (bash, post) = (rig.op(s, "c1"), rig.op(s, "c2"));
+    rig.at(t0 + BASH - 1);
+    assert_eq!(rig.op_state(bash), OpState::AwaitingApproval);
+    rig.at(t0 + BASH);
+    assert_eq!(
+        rig.op_state(bash),
+        OpState::Denied {
+            reason: DenyReason::Expired
+        }
+    );
+    assert_eq!(rig.op_state(post), OpState::AwaitingApproval);
+    rig.at(t0 + APPROVAL_EXPIRY - 1);
+    assert_eq!(rig.op_state(post), OpState::AwaitingApproval);
+    rig.at(t0 + APPROVAL_EXPIRY);
+    assert_eq!(
+        rig.op_state(post),
+        OpState::Denied {
+            reason: DenyReason::Expired
+        }
+    );
+}
+
+/// A tool's own expiry is capped at the admitted hold, like the default.
+#[test]
+fn row_9_a_tools_own_expiry_is_capped_at_the_hold() {
+    const HOLD: u64 = APPROVAL_EXPIRY / 2;
+    let mut rig = per_tool(APPROVAL_EXPIRY * 10, HOLD);
+    let s = rig.open_ready();
+    rig.connect();
+    rig.turn(s, "do it");
+    rig.set_mode(s, Mode::Agent);
+    let t0 = rig.now;
+    rig.hook(s, "c1", "Bash");
+    let op = rig.op(s, "c1");
+    rig.at(t0 + HOLD - 1);
+    assert_eq!(rig.op_state(op), OpState::AwaitingApproval);
+    rig.at(t0 + HOLD);
+    assert_eq!(
+        rig.op_state(op),
+        OpState::Denied {
+            reason: DenyReason::Expired
+        }
+    );
+}
+
+/// A per-tool expiry naming a tool no admitted manifest has is refused
+/// before the log is read (section 3.8).
+#[test]
+fn a_per_tool_expiry_for_an_unknown_tool_is_refused_at_the_start() {
+    let (backend, handle) = mitzo_kernel::fake::FakeBackend::new();
+    let (transport, _) = mitzo_kernel::fake::FakeTransport::new();
+    let mut cfg = common::config(common::ROOMY);
+    cfg.approval_expiry_by_tool =
+        std::collections::BTreeMap::from([(mitzo_kernel::ids::ToolName::new("Bsah"), 1_000)]);
+    let started = mitzo_kernel::Kernel::start(
+        mitzo_journal::sim::SimStorage::new(),
+        mitzo_kernel::log::DataDirLock::simulated(),
+        mitzo_journal::FailStop::isolated(),
+        cfg,
+        mitzo_kernel::Ports {
+            backend: Box::new(backend),
+            observer: Box::new(mitzo_kernel::fake::Recorder::default()),
+            transport: Box::new(transport),
+            random: Box::new(mitzo_kernel::fake::FakeRandom::default()),
+            custodian: Box::new(handle.custodian()),
+        },
+        1_000,
+    );
+    match started {
+        Err(mitzo_kernel::StartError::Config(why)) => assert!(why.contains("Bsah"), "{why}"),
+        Err(e) => panic!("refused for another reason: {e}"),
+        Ok(_) => panic!("a start with an unknown tool's expiry was admitted"),
+    }
+}
+
 #[test]
 fn row_10_a_withdrawal_or_a_cancel_cancels_a_pending_approval() {
     let (mut rig, s, t) = ready();

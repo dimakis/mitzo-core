@@ -200,6 +200,36 @@
   text-align: right;
 }
 
+/* A message not sent yet: below the transcript, until the kernel has its row */
+.msg-bubble--unsent {
+  opacity: 0.75;
+  border-style: dashed;
+}
+
+/* A stopped chat: the hold, the stop's state, and its actions */
+.chat-stop-status {
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--workspace-line);
+  background: var(--bg);
+}
+
+.chat-stop-status[data-tone='warning'] .composer-status {
+  color: var(--color-warning);
+}
+
+.chat-stop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.chat-stop-actions button {
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
+  color: var(--color-accent);
+  font-size: var(--text-xs);
+}
+
 .chat-command-meta[data-tone='warning'] {
   color: var(--color-warning);
 }
