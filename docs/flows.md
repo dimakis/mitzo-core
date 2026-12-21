@@ -1,7 +1,8 @@
 # Flows: versioned definitions for agent work
 
-**Status: proposal. Nothing here is built.** This is a design. It contains
-no implementation. Section 12 lists the decisions that are the owner's.
+**Status: design. Nothing here is built.** It contains no implementation.
+The owner decided every question in section 12 on 2026-12-21, each as the
+design recommended.
 
 ## 1. What this is
 
@@ -71,7 +72,7 @@ clause.
 | Runs programs or brokered model calls | No | Yes | No | No |
 | Owner of its state | The application's inbox | The orchestrator's run ledger | The flow runner's run ledger (section 6) | The application |
 
-**The proposed line**, for both documents: a wake is one turn for one
+**The line** (decision F5), for both documents: a wake is one turn for one
 session; a **flow** is a sequence of agent turns, by named roles in
 sessions the owner opened, for one work item, that never recurs and runs
 no programs; anything else is a pipeline. A flow never gains a schedule,
@@ -549,7 +550,7 @@ declared, not inferred, so it cannot drift with the model.
   role uses is a new version of the flow when the owner adopts it. So a
   scorecard always means one fixed set of instructions.
 
-**Where versions are kept** is decision F2. The recommendation is the
+**Where versions are kept** is decision F2. The owner decided on the
 application's store, as owner commands with recorded revisions, readable
 and editable from the phone, with each version exportable as its TOML file.
 A flow is the owner's configuration, like a pipeline's binding, not code
@@ -558,7 +559,7 @@ edit it in settings.
 
 | Option | For | Against |
 |---|---|---|
-| **The application's store; owner publishes from settings; export as a file (recommended)** | Edited from the phone; publishing is one command; immutable versions and diffs give the review trail | Not reviewed by pull request |
+| **The application's store; owner publishes from settings; export as a file (decided, F2)** | Edited from the phone; publishing is one command; immutable versions and diffs give the review trail | Not reviewed by pull request |
 | Files in a repository, published by merging a pull request | "Process is code" in its strongest form: every change reviewed and gated | Every tweak of a byte cap waits for CI and Centaur; editing from the phone means an agent writes the pull request |
 | A repository is the record, and the settings editor opens the pull request | Both | Two places to look, and the gate's latency on every edit |
 
@@ -572,7 +573,7 @@ kernel as accepted.
 
 | Option | For | Against |
 |---|---|---|
-| **A named service in the application's services process, under `apps/` (recommended)** | Fits the kernel as accepted: it delivers through the inbox to sessions the owner opened, under grants he gave (kernel design note, revision 21, decision E1); it reads pull-request facts the application already has | It is application code, not kernel code; its guarantees are its own (section 6.4) |
+| **A named service in the application's services process, under `apps/` (decided, F1)** | Fits the kernel as accepted: it delivers through the inbox to sessions the owner opened, under grants he gave (kernel design note, revision 21, decision E1); it reads pull-request facts the application already has | It is application code, not kernel code; its guarantees are its own (section 6.4) |
 | A separate flow state machine housed in the orchestrator, sharing its ledger and sequencing code | One durable ledger implementation, one recovery discipline, one service to supervise | Decision A does not forbid this: it is about a pipeline's agent stage, which a flow is not. Against it: the orchestrator holds no `deliver` grant and is specified as having nothing to run until the kernel can host programs; it would gain the flow's event inputs (turn state, pull-request watch) and its owner commands, and a fault in one would stop the other |
 | As pipelines whose agent stages wait | One concept | An agent stage ends when the inbox accepts its message (`docs/app.md`, decision A); waiting would make the orchestrator a second owner of turns, which that decision refused |
 | In the kernel | The kernel's guarantees for runs | Needs a standing open and a run budget, which the kernel puts in version 2 (revision 20, decision D4; revision 21, section 14.5). Not available |
@@ -748,13 +749,14 @@ A group with fewer runs than the evidence floor (section 9) is shown as
 
 Today's flow, as the slices of the open-model-implementer feature define
 it (S1 to S5), written in the model. Account names are placeholders. The
-values marked *proposed* are not settled today and are for the owner.
+values marked *F7* were the open values; the owner decided them as
+proposed here (decision F7).
 
 ```toml
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1
-max_wall_time = "24h"                     # proposed
+max_wall_time = "24h"                     # F7
 
 [roles.planner]
 kind = "consultant"
@@ -762,7 +764,7 @@ route = { harness = "claude-code", account = "personal-claude",
           model = "claude-opus-5-5", effort = "medium" }
 mode = "ask"
 profile = { id = "planner", revision = 2 }
-budget = { requests = 60, turns = 2, fresh_starts = 2 }   # requests proposed
+budget = { requests = 60, turns = 2, fresh_starts = 2 }   # requests: F7
 grant = { working_copy = "read", network = "none", tools = ["flow_report"] }
 recipe = "plan"
 
@@ -773,7 +775,7 @@ route = { harness = "claude-code", account = "open-models",
 mode = "auto"
 profile = { id = "implementer", revision = 1 }
 images = false
-budget = { requests = 400, fresh_starts = 3 }        # proposed
+budget = { requests = 400, fresh_starts = 3 }        # F7
 grant = { working_copy = "write", network = "repository", tools = ["flow_report"] }
 recipe = "implement"
 retire_at_context = 0.6
@@ -784,7 +786,7 @@ route = { harness = "claude-code", account = "personal-claude",
           model = "claude-opus-5-5", effort = "medium" }
 mode = "ask"
 profile = { id = "reviewer", revision = 2 }
-budget = { requests = 80, turns = 9, fresh_starts = 9 }  # proposed
+budget = { requests = 80, turns = 9, fresh_starts = 9 }  # F7
 grant = { working_copy = "read", network = "none", tools = ["flow_report"] }
 recipe = "review"
 
@@ -825,7 +827,7 @@ until = "pull_request_open"
 [[loops]]
 id = "review"
 steps = ["review", "address"]
-max_rounds = 3                                       # proposed
+max_rounds = 3                                       # F7
 exit_when = "review.verdict == 'approve'"
 on_exhausted = "continue_to_gate"
 
@@ -843,7 +845,7 @@ skip_if = { last_verdict = "approve" }
 id = "merge_gate"
 gate = ["ci_green", "centaur_clean", "repository_gate"]
 on_fail = { enter = "review", at = "address" }
-max_returns = 3                                      # proposed
+max_returns = 3                                      # F7
 
 [[steps]]
 id = "land"
@@ -870,8 +872,8 @@ records the flow, version and digest on the worker it opens, opens it
 from the template and policy above, and writes the steps into the
 worker's first message. The order, loops and skips are therefore
 **advisory** there: the implementer is asked to follow them, and nothing
-stops it doing otherwise. The recommendation is to accept that for
-version 1 (decision F8) on two conditions: the scorecard records the
+stops it doing otherwise. The owner accepted that for version 1
+(decision F8) on two conditions: the scorecard records the
 executor as `advisory`, with the template and policy revisions it
 actually used and the step trace it can observe (rounds, consultations,
 skips, deviations, and `unknown` where it cannot tell); and advisory runs
@@ -990,19 +992,23 @@ parallel with 4a and 4b; then 5, 6, 7 and 8 in order; then 9a to 9c, and
 application while the rest is built, so the weekly review has data before
 the new runner exists.
 
-## 12. Decisions for the owner
+## 12. Decisions
 
-| # | Question | Options | Recommendation |
+The owner decided every question below on 2026-12-21, each as this design
+recommended. Each row gives the question, what was decided, and what was
+set aside.
+
+| # | Question | Decided | Set aside |
 |---|---|---|---|
-| F1 | Where does the flow runner live, within this repository? | (a) A named service in the new application's services process; (b) a separate flow state machine in the orchestrator, sharing its ledger and sequencing code; (c) as pipelines whose agent stages wait; (d) in the kernel, once it has a standing open and a run budget | **(a)**, sharing the ledger crate's storage rules with the orchestrator as a library rather than a process. (b) is sound but couples two services' faults and inputs; (c) contradicts decision A of the application spec; (d) is version 2. Section 6.1 |
-| F2 | Where are versions kept? | (a) The application's store, published from settings, exportable as a file; (b) files in a repository, published by merging; (c) a repository as the record, edited through settings | **(a)**. Section 5 |
-| F3 | Who sequences the steps in the new application? | (a) The runner: roles are sessions it delivers to, consultants included; (b) the implementer, as today, with the flow setting only routes, limits and gates | **(a)**. Determinism over trust: order, loops and skips are then enforced, not asked for. (b) is version 1 in the existing application, accepted there because it is measured |
-| F4 | How are versions compared? | (a) Week on week, plus an optional trial version assigned at random within task class, by a recorded, blocked draw; (b) week on week only | **(a)**. Both versions then run in the same weeks; balance within a class is checked, not assumed, and a comparison that is not shown balanced is called observational. Section 9 |
-| F5 | The shared line between wakes and pipelines | (a) Add flows as a third thing, with section 2's clause, in both documents; (b) make flows a kind of pipeline | **(a)**. Section 2 |
-| F6 | May the weekly review publish a version? | (a) It writes drafts; only the owner publishes; (b) it may publish changes that widen nothing | **(a)**. Section 9 |
-| F7 | Version 1's open values | Review rounds, gate returns, the run's wall time; request budgets (planner, implementer, reviewer); reviewer turns; fresh starts per role | Section 8's proposed values: 3, 3, 24 hours; 60, 400, 80 requests; 9 reviewer turns; 2, 3, 9 fresh starts |
-| F8 | Version 1 in the existing application is advisory on order: the implementer is asked to follow the steps, and nothing stops it doing otherwise | (a) Accept it, measured: the scorecard records the executor as `advisory` and every deviation, and advisory runs are never compared with enforced ones; (b) do not tag the existing application's runs as a flow until the runner exists | **(a)**. It gives evidence now, and section 9 keeps it apart. Section 8 |
-| F9 | When the flow's own review loop is exhausted without an approval | (a) `continue_to_gate`: Centaur and CI decide; (b) `stop`: the owner decides | **(a)** for version 1: the merge gate is still required, so an unapproved change cannot land unreviewed, and the stop costs the owner a tap per run. The scorecard shows how often it happens. Section 8 |
+| F1 | Where does the flow runner live, within this repository? | **A named service in the new application's services process**, sharing the ledger crate's storage rules with the orchestrator as a library rather than a process (section 6.1) | A separate flow state machine in the orchestrator, sharing its ledger and sequencing code: sound, but it couples two services' faults and inputs. Pipelines whose agent stages wait, which contradicts decision A of the application spec. The kernel, once it has a standing open and a run budget, which is version 2 |
+| F2 | Where are versions kept? | **The application's store**, published from settings and exportable as a file (section 5) | Files in a repository, published by merging; a repository as the record, edited through settings |
+| F3 | Who sequences the steps in the new application? | **The runner**: roles are sessions it delivers to, consultants included. Determinism over trust: order, loops and skips are enforced, not asked for | The implementer, as today, with the flow setting only routes, limits and gates. That remains version 1 in the existing application, accepted there because it is measured (F8) |
+| F4 | How are versions compared? | **Week on week, plus an optional trial version** assigned at random within task class by a recorded, blocked draw. Both versions then run in the same weeks; balance within a class is checked, not assumed, and a comparison not shown balanced is called observational (section 9) | Week on week only |
+| F5 | The shared line between wakes and pipelines | **Flows are a third thing**, with section 2's clause, in both documents (section 2) | Making flows a kind of pipeline |
+| F6 | May the weekly review publish a version? | **No: it writes drafts, and only the owner publishes** (section 9) | Letting it publish changes that widen nothing |
+| F7 | Version 1's open values | **Section 8's values**: 3 review rounds, 3 gate returns, 24 hours of wall time; 60, 400 and 80 requests for the planner, implementer and reviewer; 9 reviewer turns; 2, 3 and 9 fresh starts | — |
+| F8 | Version 1 in the existing application is advisory on order: the implementer is asked to follow the steps, and nothing stops it doing otherwise | **Accepted, measured**: the scorecard records the executor as `advisory` and every deviation, and advisory runs are never compared with enforced ones. It gives evidence now, and section 9 keeps it apart (section 8) | Not tagging the existing application's runs as a flow until the runner exists |
+| F9 | When the flow's own review loop is exhausted without an approval | **`continue_to_gate`** for version 1: Centaur and CI decide. The merge gate is still required, so an unapproved change cannot land unreviewed, and the scorecard shows how often it happens (section 8) | `stop`, where the owner decides, at the cost of a tap per run |
 
 ## 13. Not decided here, and not verified
 
