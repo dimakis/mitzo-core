@@ -1,0 +1,25 @@
+format = 1
+id = "op-refused-stale-instance"
+row = "1a"
+title = "A report from an instance other than the current one is denied"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read", via = "hook", instance = 7 }
+expect = { sent = ["harness deny c1 hook stale_instance"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "none" }

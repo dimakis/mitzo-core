@@ -8,7 +8,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { App } from '../App';
 import { EMPTY_CHATS } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
-import { FakeSource, script, waitingSession, type Wire } from '../data/chat/test-fixtures';
+import {
+  CHAT_RESET,
+  FakeOutbox,
+  FakeSource,
+  script,
+  waitingSession,
+  type Wire,
+} from '../data/chat/test-fixtures';
 import type { NeedsYouView } from '../data/gateway';
 import { useNeedsYou } from '../data/needs-you/store';
 import { approvalItem, budgetItem, storageItem, viewOf } from '../data/needs-you/test-fixtures';
@@ -23,17 +30,26 @@ const json = (status: number, body: unknown) =>
 let commands: { command: Record<string, unknown> }[];
 let reads: string[];
 let list: NeedsYouView;
+let readsFail: boolean;
+/** While set, reads of the list wait for it. */
+let holdReads: Promise<void> | null;
 /** The kernel's answer to every command, when set; admitted otherwise. */
 let refuseCommands: string | null;
 /** The gateway's list answer as sent, when set: for malformed answers. */
 let rawList: unknown;
 
+/** The gateway's outbox and holds. */
+let outbox: FakeOutbox;
+
 beforeEach(() => {
   commands = [];
   reads = [];
   list = viewOf([]);
+  readsFail = false;
+  holdReads = null;
   refuseCommands = null;
   rawList = undefined;
+  outbox = new FakeOutbox();
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -51,6 +67,8 @@ beforeEach(() => {
       }
       if (url.startsWith('/api/needs-you')) {
         reads.push(url);
+        if (readsFail) return json(503, { gateway: { code: 'kernel_unreachable' } });
+        if (holdReads) await holdReads;
         return json(200, { needs_you: rawList ?? list });
       }
       if (url === '/api/command') {
@@ -58,6 +76,8 @@ beforeEach(() => {
         if (refuseCommands) return json(409, { refused: { code: refuseCommands } });
         return json(200, { result: { answer: 'admitted', receipt: { command: 'c', step: 1 } } });
       }
+      const routed = outbox.route(url, init);
+      if (routed) return json(routed.status, routed.body);
       return json(404, {});
     }),
   );
@@ -74,11 +94,7 @@ afterEach(() => {
   FakeSource.opened = [];
   useChat.setState({
     ...EMPTY_CHATS,
-    listed: false,
-    stream: { state: 'idle' },
-    transcripts: {},
-    actions: {},
-    resentSteers: {},
+    ...CHAT_RESET,
   });
   useSession.setState({ auth: { state: 'checking' }, kernel: null });
   useNeedsYou.setState({ view: null, failure: null });
@@ -196,6 +212,83 @@ describe('the needs-you tab', () => {
       expect: 4,
       value: 50,
     });
+  });
+
+  it('a notification’s route opens its item, focused; one already answered says so', async () => {
+    list = viewOf([approvalItem(), storageItem()]);
+    await open(`/needs-you?item=${encodeURIComponent('approval_waiting:1:g1.1')}`, []);
+    const row = await screen.findByRole('listitem', { current: true });
+    expect(row).toHaveAttribute('id', 'approval_waiting:1:g1.1');
+    await vi.waitFor(() => expect(row).toHaveFocus());
+    cleanup();
+    FakeSource.opened = [];
+    useNeedsYou.setState({ view: null, failure: null });
+    list = viewOf([storageItem()]);
+    await open(`/needs-you?item=${encodeURIComponent('approval_waiting:1:g1.1')}`, []);
+    expect(
+      await screen.findByText('That item no longer needs you: it was answered or resolved.'),
+    ).toBeVisible();
+  });
+
+  it('opening an item over an out-of-date list reads again before saying it has gone', async () => {
+    // The list held from before the notification, without the new item.
+    useNeedsYou.setState({ view: viewOf([storageItem()], 'c1.1.0') });
+    list = viewOf([approvalItem(), storageItem()]);
+    const before = reads.length;
+    await open(`/needs-you?item=${encodeURIComponent('approval_waiting:1:g1.1')}`, []);
+    expect(screen.queryByText(/no longer needs you/)).toBeNull();
+    const row = await screen.findByRole('listitem', { current: true });
+    expect(row).toHaveAttribute('id', 'approval_waiting:1:g1.1');
+    expect(reads.length).toBeGreaterThan(before);
+    expect(screen.queryByText(/no longer needs you/)).toBeNull();
+  });
+
+  it('opening a second item never shows the first item’s check as its own', async () => {
+    list = viewOf([approvalItem(), storageItem()]);
+    await open(`/needs-you?item=${encodeURIComponent('approval_waiting:1:g1.1')}`, []);
+    await screen.findByRole('listitem', { current: true });
+    // Every change to the page from here on is watched, so that even one
+    // render of the false message is seen.
+    let shown = false;
+    // Each record's own nodes are read, not the page as it is when the
+    // observer runs: a message added and removed again before then counts.
+    const watch = new MutationObserver((records) => {
+      for (const r of records) {
+        const nodes = r.type === 'characterData' ? [r.target] : [...r.addedNodes];
+        if (nodes.some((n) => n.textContent?.includes('no longer needs you'))) shown = true;
+      }
+    });
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    let release: () => void = () => {};
+    holdReads = new Promise((r) => (release = r));
+    // Another notification is tapped, for an item the held list lacks.
+    await act(async () => {
+      window.history.pushState({}, '', `/needs-you?item=${encodeURIComponent('approval_waiting:2:g1.5')}`);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(screen.getByText('Checking that item…')).toBeVisible();
+    watch.disconnect();
+    // Not once, before its own read answered.
+    expect(shown).toBe(false);
+    await act(async () => {
+      release();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    // Its own read has answered now, and it is not in the list.
+    expect(
+      await screen.findByText('That item no longer needs you: it was answered or resolved.'),
+    ).toBeVisible();
+  });
+
+  it('while the list cannot be read, an item not in it is not called gone', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    useNeedsYou.setState({ view: viewOf([storageItem()], 'c1.1.0') });
+    readsFail = true;
+    await open(`/needs-you?item=${encodeURIComponent('approval_waiting:1:g1.1')}`, []);
+    expect(await screen.findByText(/Couldn’t check the gateway/)).toBeVisible();
+    expect(screen.getByText('Checking that item…')).toBeVisible();
+    expect(screen.queryByText(/no longer needs you/)).toBeNull();
   });
 
   it('the chat list shows the same count on its tab', async () => {

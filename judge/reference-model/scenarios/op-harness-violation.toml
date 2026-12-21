@@ -1,0 +1,27 @@
+format = 1
+id = "op-harness-violation"
+row = "26"
+title = "A protocol violation by the instance makes native work in flight unknown and stops the session in one step"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.violation"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.outcome_unknown c1 reason=protocol_violation scope=local", "protocol_violation sender=harness:s1#1", "session.stopping s1 cause=protocol_violation", "turn.ended t1 reason=failed"]] }

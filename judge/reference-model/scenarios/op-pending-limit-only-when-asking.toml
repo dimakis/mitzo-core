@@ -1,0 +1,46 @@
+format = 1
+id = "op-pending-limit-only-when-asking"
+row = "1a"
+title = "The pending-approval limit refuses only a proposal that would wait for an approval; one that policy allows goes through"
+
+[[step]]
+action = "config"
+input = { max_pending_approvals = 1 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+# Agent asks before a shell command: one approval pending.
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# A read is allowed, so the pending-approval limit does not apply.
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Read", via = "hook" }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.proposed c2 tool=Read"], ["op.dispatching c2"]] }
+
+# A second shell command would ask: refused limit, and nothing is written.
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Bash", via = "hook" }
+expect = { sent = ["harness deny c3 hook limit"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c3" }
+expect = { state = "none" }

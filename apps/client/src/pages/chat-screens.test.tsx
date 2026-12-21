@@ -10,6 +10,8 @@ import { EMPTY_CHATS } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
 import {
   assistant,
+  CHAT_RESET,
+  FakeOutbox,
   FakeSource,
   opening,
   prompt,
@@ -20,6 +22,7 @@ import {
   wireView,
   type Wire,
 } from '../data/chat/test-fixtures';
+import { sendAgainId } from '../data/chat/outbox';
 import { useSession } from '../data/store';
 
 interface Envelope {
@@ -43,11 +46,15 @@ let answer: (e: Envelope) => Response;
 let views: ReturnType<typeof wireView>[];
 let listCursor: string;
 
+/** The gateway's outbox and holds. */
+let outbox: FakeOutbox;
+
 beforeEach(() => {
   commands = [];
   answer = admitted;
   views = [wireView('1', { name: 'List the files', name_source: 'first_input' })];
   listCursor = 'start';
+  outbox = new FakeOutbox();
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -77,6 +84,8 @@ beforeEach(() => {
       if (url.startsWith('/api/needs-you')) {
         return json(200, { needs_you: { sources: [], items: [] } });
       }
+      const routed = outbox.route(url, init);
+      if (routed) return json(routed.status, routed.body);
       return json(404, {});
     }),
   );
@@ -95,11 +104,7 @@ afterEach(() => {
   FakeSource.opened = [];
   useChat.setState({
     ...EMPTY_CHATS,
-    listed: false,
-    stream: { state: 'idle' },
-    transcripts: {},
-    actions: {},
-    resentSteers: {},
+    ...CHAT_RESET,
   });
   useSession.setState({ auth: { state: 'checking' }, kernel: null });
   window.history.pushState({}, '', '/');
@@ -141,6 +146,29 @@ async function stream(...events: Wire[]) {
     await new Promise((r) => setTimeout(r, 20));
   });
 }
+
+/**
+ * Sends `outbox` events as the gateway does: on the list's stream, which is
+ * the follower that folds them.
+ */
+async function outboxEvents(...updates: unknown[]) {
+  await act(async () => {
+    FakeSource.list().outbox(...updates);
+    await new Promise((r) => setTimeout(r, 20));
+  });
+}
+
+/** Reconnects the list's stream, as the gateway's own stream comes back. */
+async function reconnectList() {
+  await act(async () => {
+    FakeSource.list().reconnect();
+    await new Promise((r) => setTimeout(r, 20));
+  });
+}
+
+/** The body of the outbox requests of one kind, or the IDs posted so far. */
+const posts = () =>
+  outbox.of('post').map((r) => r.body as { id: string; session: string; text: string });
 
 describe('the chat list', () => {
   it('lists the sessions the gateway reads, those that need the owner first, and opens one', async () => {
@@ -258,46 +286,55 @@ describe('a chat', () => {
     expect(link.getAttribute('href') ?? '').not.toContain('javascript');
   });
 
-  it('sends a turn, keeps the text until it is admitted, then steers the running turn', async () => {
+  it('sends a message to the gateway, which turns it into the turn, and then steers', async () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
     const field = await screen.findByLabelText('Message Mitzo');
     await userEvent.type(field, 'Hello');
     await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    expect(commands[0].command).toEqual({
-      method: 'turn.submit',
-      session: '1',
-      expect: 2,
-      prompt: 'Hello',
-    });
+    // The message goes to the gateway's outbox; the kernel command is the gateway's to make.
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    const id = posts()[0].id;
+    expect(posts()[0]).toMatchObject({ session: '1', text: 'Hello' });
+    expect(commands).toEqual([]);
     expect(field).toHaveValue('');
+    // It waits at the gateway, shown below the transcript until it goes.
+    expect(screen.getByLabelText('Your message, not sent yet')).toHaveTextContent('Hello');
+    expect(screen.getByText('Waiting to be sent.')).toBeInTheDocument();
 
-    await stream(s.ev('turn.started', prompt(TURN_1, 'Hello')));
+    // The gateway sends it as a turn: the events move it into the transcript.
+    await outboxEvents(outbox.set(id, { state: 'sending', attempt: { params: { id: `gw.${id}.1` } } }));
+    await stream({ ...s.ev('turn.started', prompt(TURN_1, 'Hello')), command_id: `gw.${id}.1` });
     expect(screen.getByLabelText('Message from you')).toHaveTextContent('Hello');
+    expect(screen.queryByLabelText('Your message, not sent yet')).toBeNull();
 
+    // While the turn runs, a message is a steer; the gateway still decides.
     await userEvent.type(field, 'Also this');
     await userEvent.click(screen.getByRole('button', { name: 'Steer current turn' }));
-    expect(commands[1].command).toEqual({
-      method: 'turn.steer',
-      session: '1',
-      turn: TURN_1,
-      instance: 1,
-      text: 'Also this',
-    });
+    await vi.waitFor(() => expect(posts()).toHaveLength(2));
+    const steerId = posts()[1].id;
+    expect(posts()[1]).toMatchObject({ session: '1', text: 'Also this' });
+    await outboxEvents(
+      outbox.set(steerId, { state: 'steered', attempt: { params: { id: `gw.${steerId}.1` } } }),
+    );
     await stream(
-      s.ev('turn.steer', {
-        steer: STEER_1,
-        turn: TURN_1,
-        origin: 'owner',
-        content_digest: 'x',
-        content: { text: 'Also this' },
-      }),
+      {
+        ...s.ev('turn.steer', {
+          steer: STEER_1,
+          turn: TURN_1,
+          origin: 'owner',
+          content_digest: 'x',
+          content: { text: 'Also this' },
+        }),
+        command_id: `gw.${steerId}.1`,
+      },
       s.ev('steer.written', { steer: STEER_1, turn: TURN_1 }),
     );
     expect(screen.getByText('Steer: Sent. The agent takes it at its next step.')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Your message, not sent yet')).toBeNull();
   });
 
-  it('a discarded steer is not sent again without the owner', async () => {
+  it('a discarded steer goes again as a new message only when the owner asks, and once', async () => {
     const s = script();
     await open('/chats/1', [
       s.ev('session.opening', opening()),
@@ -316,16 +353,19 @@ describe('a chat', () => {
     expect(await screen.findByText('Steer: Not read: the agent was restarted.')).toBeInTheDocument();
     expect(commands).toEqual([]);
     await userEvent.click(screen.getByRole('button', { name: 'Send again' }));
-    expect(commands[0].command).toMatchObject({ method: 'turn.submit', prompt: 'more' });
-    // Sent once: the row no longer offers it.
-    expect(screen.getByText(/Sent again as a new message\./)).toBeInTheDocument();
+    // It goes again as a new message, under the one ID every device uses for it.
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]).toEqual({ id: sendAgainId('1', STEER_1), session: '1', text: 'more' });
+    expect(await screen.findByText(/Sent again as a new message\./)).toBeInTheDocument();
+    // Sent once: the row no longer offers it, and nothing more is posted.
     expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
-    expect(commands).toHaveLength(1);
+    expect(posts()).toHaveLength(1);
   });
 
-  it('a steer resent with a lost answer offers one "Send again", with the same ID, then none', async () => {
+  it('a steer whose delivery is unknown goes again under one ID, also after a lost answer', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    answer = () => json(502, { gateway: { code: 'outcome_unknown' } });
+    outbox.intercept = (kind) =>
+      kind === 'post' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
     const s = script();
     await open('/chats/1', [
       s.ev('session.opening', opening()),
@@ -341,18 +381,23 @@ describe('a chat', () => {
       s.ev('steer.delivery_unknown', { steer: STEER_1, turn: TURN_1 }),
       s.ev('turn.ended', { turn: TURN_1, reason: 'kernel_restart' }),
     ]);
-    await userEvent.click(await screen.findByRole('button', { name: 'Send again' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('it may or may not have happened');
-    expect(screen.getAllByRole('button', { name: 'Send again' })).toHaveLength(1);
-    answer = admitted;
+    expect(await screen.findByText('Steer: The kernel restarted while sending.')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Send again' }));
-    expect(commands).toHaveLength(2);
-    expect(commands[1].id).toBe(commands[0].id);
-    expect(screen.getByText(/Sent again as a new message\./)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+    // The answer was lost: the message stays on this device, to go again by itself.
+    const row = await screen.findByLabelText('Your message, not sent yet');
+    expect(row).toHaveTextContent('more');
+    expect(screen.getByText(/Not sent yet: The connection dropped before the answer/)).toBeInTheDocument();
+    expect(posts()).toHaveLength(1);
+    // The connection returns: the same ID is posted again, and once it is stored, no more.
+    outbox.intercept = () => undefined;
+    await reconnectList();
+    await vi.waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[1].id).toBe(posts()[0].id);
+    expect(await screen.findByText('Waiting to be sent.')).toBeInTheDocument();
+    expect(posts()).toHaveLength(2);
   });
 
-  it('stops the running turn, and says when it has stopped', async () => {
+  it('stops the running turn through a held stop, then can stop everything and lift the hold', async () => {
     const s = script();
     await open('/chats/1', [
       s.ev('session.opening', opening()),
@@ -360,42 +405,83 @@ describe('a chat', () => {
       s.ev('turn.started', prompt(TURN_1, 'go')),
     ]);
     await userEvent.click(await screen.findByRole('button', { name: 'Stop generation' }));
-    expect(commands[0].command).toEqual({ method: 'turn.cancel', session: '1', turn: TURN_1 });
+    await vi.waitFor(() => expect(outbox.of('stop')).toHaveLength(1));
+    const stop = outbox.of('stop')[0].body as {
+      id: string;
+      session: string;
+      commands: { command: Record<string, unknown> }[];
+    };
+    expect(stop.session).toBe('1');
+    expect(stop.commands).toHaveLength(1);
+    expect(stop.commands[0].command).toEqual({ method: 'turn.cancel', session: '1', turn: TURN_1 });
+    // No kernel command leaves this device; the gateway forwards the stop's.
+    expect(commands).toEqual([]);
+    // The hold is shown while the turn still runs.
+    const status = await screen.findByRole('region', { name: 'Stop' });
+    expect(status).toHaveTextContent('Stopping the turn…');
     await stream(
       s.ev('turn.cancelling', { turn: TURN_1, cause: 'owner', deadline: 1 }),
       s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }),
     );
-    expect(screen.getByText('Stopped.')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Stop generation' })).toBeNull();
+    expect(
+      await screen.findByText('Stopped talking. Processes an interrupted tool started may still be running.'),
+    ).toBeInTheDocument();
+    // A plain stop leaves the instance open, so everything can still be stopped.
+    await userEvent.click(screen.getByRole('button', { name: 'Stop everything' }));
+    await vi.waitFor(() => expect(outbox.of('stop')).toHaveLength(2));
+    const restart = outbox.of('stop')[1].body as { commands: { command: Record<string, unknown> }[] };
+    expect(restart.commands).toHaveLength(1);
+    expect(restart.commands[0].command).toEqual({ method: 'session.restart', session: '1', instance: 1 });
+    expect(
+      await screen.findByText('Stopping: waiting for the kernel to show every process stopped.'),
+    ).toBeInTheDocument();
+    await stream(s.ev('session.stopping', { cause: 'restart' }), s.ev('session.quiesced', {}));
+    expect(
+      await screen.findByText('Stopped: the agent and every process it started have ended.'),
+    ).toBeInTheDocument();
+    // The hold lifts from here.
+    await userEvent.click(screen.getByRole('button', { name: 'Lift the hold' }));
+    await vi.waitFor(() => expect(screen.queryByRole('region', { name: 'Stop' })).toBeNull());
+    expect(outbox.of('lift')).toEqual([{ kind: 'lift', id: '1' }]);
   });
 
-  it("shows the kernel's refusal in words and keeps the message", async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    answer = () => json(409, { refused: { code: 'budget' } });
+  it("shows the kernel's refusal of a message in words, and gives it back to the composer", async () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
     const field = await screen.findByLabelText('Message Mitzo');
     await userEvent.type(field, 'Hello');
     await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'The budget does not allow this. Raise the budget, or wait for tomorrow.',
-    );
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    const id = posts()[0].id;
+    // The kernel refuses the message: the gateway records the refusal.
+    await outboxEvents(outbox.set(id, { state: 'refused', code: 'budget' }));
+    expect(await screen.findByText('Not sent: The budget does not allow this.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Your message, not sent yet')).toHaveTextContent('Hello');
+    // It was never sent, so the owner can take it back.
+    await userEvent.click(screen.getByRole('button', { name: 'Take back' }));
+    await vi.waitFor(() => expect(outbox.of('take_back')).toHaveLength(1));
     expect(field).toHaveValue('Hello');
+    expect(screen.queryByLabelText('Your message, not sent yet')).toBeNull();
   });
 
-  it('a lost answer offers "Send again", which sends the same command ID', async () => {
+  it('a message whose post lost its answer is posted again unchanged when the connection returns', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    answer = () => json(502, { gateway: { code: 'outcome_unknown' } });
+    outbox.intercept = (kind) =>
+      kind === 'post' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
     await userEvent.type(await screen.findByLabelText('Message Mitzo'), 'Hello');
     await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('it may or may not have happened');
-    answer = admitted;
-    await userEvent.click(screen.getByRole('button', { name: 'Send again' }));
-    expect(commands).toHaveLength(2);
-    expect(commands[1].id).toBe(commands[0].id);
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(await screen.findByLabelText('Your message, not sent yet')).toHaveTextContent('Hello');
+    expect(screen.getByText(/Not sent yet: The connection dropped before the answer/)).toBeInTheDocument();
+    expect(posts()).toHaveLength(1);
+    // The connection returns: the same ID is posted again, and nothing more.
+    outbox.intercept = () => undefined;
+    await reconnectList();
+    await vi.waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[1].id).toBe(posts()[0].id);
+    expect(await screen.findByText('Waiting to be sent.')).toBeInTheDocument();
+    expect(posts()).toHaveLength(2);
   });
 
   it('shows an event it does not know as unknown, and a state change in words', async () => {

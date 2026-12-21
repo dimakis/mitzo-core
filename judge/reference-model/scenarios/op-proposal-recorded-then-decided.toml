@@ -1,0 +1,28 @@
+format = 1
+id = "op-proposal-recorded-then-decided"
+row = "1"
+title = "A first report of a native tool call creates one operation, recorded before it is decided"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed c1 tool=Read"],
+  ["op.dispatching c1"],
+] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }

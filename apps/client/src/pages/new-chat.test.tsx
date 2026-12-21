@@ -8,7 +8,16 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { App } from '../App';
 import { EMPTY_CHATS } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
-import { FakeSource, opening, prompt, script, TURN_1, type Wire } from '../data/chat/test-fixtures';
+import {
+  CHAT_RESET,
+  FakeOutbox,
+  FakeSource,
+  opening,
+  prompt,
+  script,
+  TURN_1,
+  type Wire,
+} from '../data/chat/test-fixtures';
 import { MISSING_CAPABILITY } from '../data/open/picker';
 import { NO_INSTRUCTIONS, useOpen } from '../data/open/store';
 import { ACCOUNTS, CLAUDE, CODEX, json, opened } from '../data/open/test-fixtures';
@@ -24,10 +33,14 @@ let calls: Call[];
 let manifests: unknown[];
 let commandAnswer: () => Response;
 
+/** The gateway's outbox and holds. */
+let outbox: FakeOutbox;
+
 beforeEach(() => {
   calls = [];
   manifests = [CLAUDE, CODEX];
   commandAnswer = () => opened('7');
+  outbox = new FakeOutbox();
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -59,6 +72,8 @@ beforeEach(() => {
           if (url.startsWith('/api/needs-you')) {
             return json(200, { needs_you: { sources: [], items: [] } });
           }
+          const routed = outbox.route(url, init);
+          if (routed) return json(routed.status, routed.body);
           return json(404, {});
       }
     }),
@@ -77,11 +92,7 @@ afterEach(() => {
   localStorage.clear();
   useChat.setState({
     ...EMPTY_CHATS,
-    listed: false,
-    stream: { state: 'idle' },
-    transcripts: {},
-    actions: {},
-    resentSteers: {},
+    ...CHAT_RESET,
   });
   useOpen.setState({
     manifests: { state: 'idle' },
@@ -293,11 +304,12 @@ describe('a chat’s controls follow its harness', () => {
       MISSING_CAPABILITY.interrupt_stops_tools,
     );
 
-    // A message written during the turn goes as the next turn, never as a steer.
+    // A message written during the turn goes to the gateway's outbox, as the next turn, never as a steer from here.
     await userEvent.type(field, 'Also this');
     await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    const sent = calls.filter((c) => c.url === '/api/command').map((c) => c.body?.command);
-    expect(sent).toEqual([{ method: 'turn.submit', session: '1', expect: 3, prompt: 'Also this' }]);
+    const posted = calls.filter((c) => c.url === '/api/messages' && c.body).map((c) => c.body);
+    expect(posted).toEqual([{ id: expect.any(String), session: '1', text: 'Also this' }]);
+    expect(calls.filter((c) => c.url === '/api/command')).toEqual([]);
   });
 
   it('offers Steer on a harness that can', async () => {

@@ -2,6 +2,15 @@
 // up; the event stream is in `events.ts`. No React here: screens use the
 // store, and the store uses this.
 
+import {
+  parseHold,
+  parseListing,
+  parseMessage,
+  type Hold,
+  type OutboxMessage,
+  type StopCommandParams,
+} from './chat/outbox';
+
 /** The gateway's own refusal codes. The list is closed (`GatewayCode` in apps/gateway). */
 export const GATEWAY_CODES = [
   'not_signed_in',
@@ -106,6 +115,27 @@ export interface Gateway {
    * answers once its index has read past that kernel cursor.
    */
   needsYou(after?: string): Promise<Result<NeedsYouView>>;
+  /**
+   * `POST /api/messages`: the owner's message, under this device's ID for it.
+   * The same ID again changes nothing. The gateway sends it as a turn or a
+   * steer when the session can take it.
+   */
+  postMessage(id: string, session: string, text: string): Promise<Result<OutboxMessage>>;
+  /** `GET /api/messages`: every message not finished, and every hold. */
+  messages(): Promise<Result<{ messages: OutboxMessage[]; holds: Hold[] }>>;
+  /** `POST /api/messages/ID/take-back`: a message certainly not handed over. */
+  takeBack(id: string): Promise<Result<OutboxMessage>>;
+  /** `POST /api/messages/ID/send`: sends a message kept back by a stop, or refused. */
+  sendMessage(id: string): Promise<Result<OutboxMessage>>;
+  /** `POST /api/stop`: one recorded stop, the hold and then its commands. The same ID again completes it. */
+  stop(id: string, session: string, commands: StopCommandParams[]): Promise<Result<Hold>>;
+  /** `POST /api/holds/ID/lift`. */
+  liftHold(session: string): Promise<Result<null>>;
+  /**
+   * Dismisses a finished item ("Not needed"; `POST /api/needs-you/dismiss`).
+   * The gateway keeps it out of every device's list. Safe to send again.
+   */
+  dismissNeedsYou(id: string): Promise<Result<null>>;
 }
 
 /** One source of the Needs-you list, as of its own cursor. */
@@ -327,5 +357,41 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
         ? { ok: true, value: view }
         : { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
     },
+    async postMessage(id, session, text) {
+      return member(await post('/api/messages', { id, session, text }), 'message', parseMessage);
+    },
+    async messages() {
+      const r = await call('/api/messages', { method: 'GET' });
+      if (!r.ok) return r;
+      const listing = parseListing(r.value);
+      return listing ? { ok: true, value: listing } : UNEXPECTED;
+    },
+    async takeBack(id) {
+      const r = await post(`/api/messages/${encodeURIComponent(id)}/take-back`);
+      return member(r, 'message', parseMessage);
+    },
+    async sendMessage(id) {
+      return member(await post(`/api/messages/${encodeURIComponent(id)}/send`), 'message', parseMessage);
+    },
+    async stop(id, session, commands) {
+      return member(await post('/api/stop', { id, session, commands }), 'hold', parseHold);
+    },
+    async liftHold(session) {
+      const r = await post(`/api/holds/${encodeURIComponent(session)}/lift`);
+      return r.ok ? { ok: true, value: null } : r;
+    },
+    async dismissNeedsYou(id) {
+      const r = await post('/api/needs-you/dismiss', { id });
+      return r.ok ? { ok: true, value: null } : r;
+    },
   };
+}
+
+const UNEXPECTED = { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } } as const;
+
+/** `{"<key>": …}`, read by `parse`; an answer that does not fit is `unexpected_answer`. */
+function member<T>(r: Result<unknown>, key: string, parse: (v: unknown) => T | null): Result<T> {
+  if (!r.ok) return r;
+  const v = isObject(r.value) ? parse(r.value[key]) : null;
+  return v === null ? UNEXPECTED : { ok: true, value: v };
 }

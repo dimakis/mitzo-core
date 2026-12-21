@@ -1,0 +1,28 @@
+format = 1
+id = "op-contradicting-report"
+row = "26"
+title = "A report that contradicts the recorded canonical operation is a protocol violation"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "permission", args = { cmd = "other" } }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.outcome_unknown c1 reason=protocol_violation scope=local", "protocol_violation sender=harness:s1#1", "session.stopping s1 cause=protocol_violation", "turn.ended t1 reason=failed"]] }
