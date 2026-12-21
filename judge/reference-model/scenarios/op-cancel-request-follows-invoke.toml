@@ -1,0 +1,40 @@
+format = 1
+id = "op-cancel-request-follows-invoke"
+row = "14"
+title = "Cancelling the turn asks the provider to cancel an invoke that has left; the operation stays dispatching"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1", "mitzo cancel c1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.cancelling t1 cause=owner"]] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = { sent = ["harness result c1"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "completed" }

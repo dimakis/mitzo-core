@@ -1,0 +1,35 @@
+format = 1
+id = "op-last-cancel-dropped-when-not-reading"
+row = "14"
+title = "Closing the gate never waits: a request to cancel that cannot be handed over at once is dropped"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "provider.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "provider.reading"
+input = { reading = true }
+expect = {}
+
+[[step]]
+action = "observe.counter"
+input = { name = "cancel_dropped" }
+expect = { count = 1 }

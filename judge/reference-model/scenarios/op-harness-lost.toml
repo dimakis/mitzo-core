@@ -1,0 +1,32 @@
+format = 1
+id = "op-harness-lost"
+row = "22"
+title = "When the instance exits with a native tool in flight, its outcome is unknown and the session stops"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.outcome_unknown c1 reason=harness_lost scope=local", "session.stopping s1 cause=harness_lost", "turn.ended t1 reason=failed"]] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "outcome_unknown" }

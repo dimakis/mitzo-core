@@ -1,0 +1,29 @@
+format = 1
+id = "op-lost-connection-is-not-a-trigger"
+row = "13"
+title = "Losing the provider's connection after the invoke left changes nothing by itself"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "provider.disconnect"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }

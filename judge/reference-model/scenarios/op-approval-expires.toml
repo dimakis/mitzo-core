@@ -1,0 +1,44 @@
+format = 1
+id = "op-approval-expires"
+row = "9"
+title = "An approval that reaches its expiry is denied expired and stays listable"
+
+[[step]]
+action = "config"
+input = { approval_expiry = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 999 }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1 }
+expect = { sent = ["harness deny c1 hook expired"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.denied c1 reason=expired"]] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "denied" }
