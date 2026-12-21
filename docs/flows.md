@@ -41,13 +41,17 @@ its scorecard are specified here. The existing application keeps a thin
 first version: it can run flow version 1 with what it already has, and tag
 each worker with it (section 8), but it does not get a flow engine.
 
-**Which kernel text.** `docs/kernel.md` is the public copy of revision 20
-of the kernel design note. Where this document cites revision 21 (its
-decisions E1 and E2, and its answers to the orchestration specification's
-questions), it means the revision the owner accepted on 2026-12-14, at
-commit `9c485aec` of his private workspace, as `docs/app.md` cites it.
-That revision is not yet in the public copy; the note governs wherever
-this document and either copy differ.
+**Which kernel text.** `docs/kernel.md` is the public copy of revision 21
+of the kernel design note, which the owner accepted on 2026-12-14, with
+its amendment of 2026-12-17. Where this document cites a kernel decision
+(revision 20's D1 to D7, revision 21's E1 and E2, or V10), it means the
+decision as that copy records it (its sections 13.1, 13.16, 14.1 and
+14.17, and its table of decisions), and the copy governs wherever this
+document differs from it. Revision 21's answers to the orchestration
+specification's questions are not carried in the public copy, so this
+document cites the copy's own rules instead: section 3.5 for a service's
+stop and the standing open, and section 4.3 for the session's request
+budget and the daily cap.
 
 **Determinism over trust**, the principle of the orchestration
 specification (`docs/orchestration.md`), applies here too. A flow's order,
@@ -469,16 +473,15 @@ and this holds whether or not a fresh start keeps the session's count.
 If the kernel keeps the count across a fresh start (section 13), the bound
 tightens to the sum of `requests`. Turns and consultations bound how often
 a role is asked, not what one turn spends; only `requests` bounds that.
-The kernel has no budget for a run (kernel design note, revision 21, its
-answer to the orchestration specification's fourth question), and this
-design needs none. The installation's daily cap bounds all runs together.
+The kernel has no budget for a run: its budgets are each session's and the
+installation's daily cap (`docs/kernel.md` section 4.3), and this design
+needs none. The installation's daily cap bounds all runs together.
 
 **The runner fences deliveries; it does not cut turns.** Every stop rule
 stops the runner delivering, restarting or advancing. A turn already
 running goes on until it ends, its session's budget refuses it, or the
-owner presses Stop: a service holds no stop (kernel design note, unchanged
-from revision 20 and restated in revision 21's answers to the
-orchestration specification). So `max_wall_time` is a
+owner presses Stop: a service holds no stop (`docs/kernel.md` section
+3.5: a service still cannot cancel, close or abandon). So `max_wall_time` is a
 deadline for new work, not a hard execution cutoff, and the Needs you item
 for a stopped run offers the owner's Stop for any of its sessions that has
 a turn running.
@@ -576,7 +579,7 @@ kernel as accepted.
 | **A named service in the application's services process, under `apps/` (decided, F1)** | Fits the kernel as accepted: it delivers through the inbox to sessions the owner opened, under grants he gave (kernel design note, revision 21, decision E1); it reads pull-request facts the application already has | It is application code, not kernel code; its guarantees are its own (section 6.4) |
 | A separate flow state machine housed in the orchestrator, sharing its ledger and sequencing code | One durable ledger implementation, one recovery discipline, one service to supervise | Decision A does not forbid this: it is about a pipeline's agent stage, which a flow is not. Against it: the orchestrator holds no `deliver` grant and is specified as having nothing to run until the kernel can host programs; it would gain the flow's event inputs (turn state, pull-request watch) and its owner commands, and a fault in one would stop the other |
 | As pipelines whose agent stages wait | One concept | An agent stage ends when the inbox accepts its message (`docs/app.md`, decision A); waiting would make the orchestrator a second owner of turns, which that decision refused |
-| In the kernel | The kernel's guarantees for runs | Needs a standing open and a run budget, which the kernel puts in version 2 (revision 20, decision D4; revision 21, section 14.5). Not available |
+| In the kernel | The kernel's guarantees for runs | Needs a standing open and a run budget, which the kernel leaves out of version 1 (decision D4, `docs/kernel.md` sections 13.1 and 3.5). Not available |
 | In the existing application's server | Fastest | Refused by the 2026-12-10 decision; ends with every deploy |
 
 So "runtime ownership in the kernel" means this: **the kernel owns every
@@ -658,7 +661,7 @@ version of the same role, not a change to the model.
   current, so `review_approved` does not hold for the new head and the
   next review runs for it.
 - **It reads turn state** for its sessions as the gateway forwards it to
-  its services (revision 20, decision D1).
+  its services (decision D1, route (b), `docs/kernel.md` section 13.1).
 - **It may ask for a fresh start** of a run's session with `restart`, only
   when that session has no turn, as decision D2 allows a service.
 - **It never opens a session, never stops a turn, never merges, never
@@ -948,8 +951,8 @@ to a seat in the existing application, against the scorecards S5 records.
 
 | Design | Overlap | How this document resolves it |
 |---|---|---|
-| Orchestration (`docs/orchestration.md`) | Both sequence work with a durable ledger and closed reason lists | A flow is not a pipeline (section 2). The runner reuses the ledger's storage rules (section 6.4). Its weekly review is a pipeline. No program or model stage is used: the kernel has no program contract in version 1 |
-| The application (`docs/app.md`) | Inbox delivery; pull-request watch; Needs you; the picker; seats and workers | The runner delivers only through the inbox and reads pull-request facts from the watch; stops are Needs you items; the same picker. Section 5.2's line gains a clause for flows (decision F5) |
+| Orchestration (`docs/orchestration.md`) | Both sequence work with a durable ledger and closed reason lists | A flow is not a pipeline (section 2). The runner reuses the ledger's storage rules (section 6.4). Its weekly review is a pipeline. No program or model stage is used: the kernel has no program contract in version 1. Its own line between wakes and pipelines gains the same clause for flows (decision F5; slice 0) |
+| The application (`docs/app.md`) | Inbox delivery; pull-request watch; Needs you; the picker; seats and workers | The runner delivers only through the inbox and reads pull-request facts from the watch; stops are Needs you items; the same picker. Section 5.2's line gains a clause for flows (decision F5; slice 0) |
 | The kernel design note, revision 21 | Sessions, grants, budgets, the service's restart, the manifest's tool table | Nothing here changes the kernel's rules. It needs one addition to the admitted manifest's tool table: the Mitzo tool `flow_report`, classified there (it writes nothing to the workspace and is allowed in every mode by the grant's named-tool allowance, decision V10), and its provider routing each call, with the calling session and turn, to the runner. That is a manifest change with its own review (slice 7). A run's sessions are opened by the owner; the runner holds `deliver` and `restart` grants (E1, D2); budgets are sessions' (no run budget); no standing open (D4). The open points are section 13's |
 | Symposium | Planner and reviewer as consultations, profiles, route policies | Today's consultation is version 1's consultant; S1 and S2 make its recipe enforced. In the new application a consultant is a session, then possibly a room member |
 | Role-based model routing (the older, unstarted idea) | Independent model, effort and account per role | Section 4.1 is that idea, specified |
@@ -965,12 +968,14 @@ to a seat in the existing application, against the scorecards S5 records.
 ## 11. Implementation slices
 
 Each slice fits one working session and ends with tests that pass in CI
-against stubs. No slice makes a live model call in CI. Slice 3 is in the
+against stubs. No slice makes a live model call in CI. Slice 0 is docs
+only, so its check is the review. Slice 3 is in the
 existing application's repository and its seat sequences it; all others are
 this repository's, sequenced by the Mitzo Core seat.
 
 | # | Slice | Acceptance tests | Depends on |
 |---|---|---|---|
+| 0 | **The shared line in the other designs** (decision F5): one docs-only pull request, opened once this document lands, that adds section 2's clause for flows to `docs/app.md` section 5.2 and to the line between wakes and pipelines in `docs/orchestration.md` | Both documents state section 2's three-way line: a wake, a flow, and anything else a pipeline. Neither still says that whatever is not a wake is a pipeline. Each cites this document | This document |
 | 1a | **Definition schemas**: the definition, the report schemas (`plan`, `review_verdict`, `done`), and the closed lists the definition uses (step kinds, events, skip predicates, gates, stop rules, task classes). A protected path, so its own pull request with the owner's approval | Valid and invalid fixtures for each; version 1 of section 8 validates; a definition that lands without the repository's gates, sets `images = true` on a text-only route, opens a role with no numeric `requests` or with no grant that includes `flow_report`, uses `continue_to_gate` without `centaur_clean` in the gate after that loop, or uses an unknown predicate is refused | — |
 | 1b | **Record schemas**: the run ledger's records, the scorecard (schema version 1) with its executor and step-trace groups, failure codes and null reasons. Protected path, as 1a | Valid and invalid fixtures; an advisory and an enforced scorecard each validate; a metric value outside its unit or a null without a reason is refused | 1a |
 | 2 | **Definition library** in `apps/`: parse, validate, canonical form, digest, the diff between two versions with widening changes marked; a pinned canonical fixture of version 1 and its digest | The same definition in two key orders has one digest; a profile revision change changes the digest; every widening change in section 5 is marked; a validation error names its field | 1a |
@@ -986,7 +991,8 @@ this repository's, sequenced by the Mitzo Core seat.
 | 9c | **Client: the comparison view** | Groups by flow, version, task class and executor kind; a group under the evidence floor shows "not enough runs"; each metric shows its n and nulls; running runs appear in their start week | 8 |
 | 10 | **Trial versions, the weekly review pipeline and late fields** | Assignment within a task class follows the recorded seed and block, and replays to the same draws; the review's code stage records `landed` and late quality from repository history as later records, never by rewriting, with `pending` before 14 days and `unobservable` for runs that never landed; a picked run is marked; the review's report matches a hand computation over fixtures and never compares across task classes or executor kinds | 8, 9c; the orchestrator's agent stage |
 
-**Order.** 1a, then 1b and 2; then 3 (in the existing application) in
+**Order.** 0 first, so the three documents agree from the start; it
+blocks nothing else. Then 1a, then 1b and 2; then 3 (in the existing application) in
 parallel with 4a and 4b; then 5, 6, 7 and 8 in order; then 9a to 9c, and
 10. Slice 3 gives scorecards tagged by version from the existing
 application while the rest is built, so the weekly review has data before
@@ -1014,8 +1020,8 @@ set aside.
 
 - **Nothing in this document has been run.** It was written from this
   repository's design documents, the kernel design note's revision 21
-  decisions as the application spec and orchestration specification
-  report them, the open-model-implementer feature's slices, and an
+  decisions as `docs/kernel.md` and the application spec and
+  orchestration specification record them, the open-model-implementer feature's slices, and an
   investigation of the existing consultation path on 2026-12-18.
 - **A consultant's working copy at the head.** The kernel makes a
   session's working copy before it opens. Whether a fresh start can place
@@ -1091,7 +1097,7 @@ accepted.
 | Whether recipe sources were required by default | Optional unless marked; empty is not unavailable (section 4.3) |
 | The review bound was overstated, and `gate_returns` miscounted | `max_rounds + max_returns × (max_rounds − 1)`; the stop is on failure `max_returns + 1` (sections 4.2 and 4.6) |
 | Small contradictions | `landed` is not a run state; `external` in the kind comment; a step ends at its turn's end; the start's owner commands; section 2 no longer cites F5 for a pipeline starting flows |
-| Revision 21 was cited without its commit | Section 1 names the commit, as `docs/app.md` does, and that the note governs |
+| Revision 21 was cited without its commit | Section 1 named the commit, as `docs/app.md` does, and that the note governs. Since `docs/kernel.md` took revision 21, section 1 cites that public copy instead, and the copy governs |
 
 **Centaur, at `40592cd`**, verified all thirteen fixed and raised one follow-up: an address turn that pushes nothing left the next review waiting for a push. Such a turn now passes as `no_change` and the run goes to the gate, which decides on the same head; a fifth trace covers it (section 4.2; slice 4a).
 
