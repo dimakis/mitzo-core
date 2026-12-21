@@ -1,0 +1,30 @@
+format = 1
+id = "op-inband-cancel-asks-provider"
+row = "14"
+title = "When the harness cancels its in-band call after the invoke left, the provider is asked to cancel"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.withdraw"
+input = { call = "c1" }
+expect = { sent = ["mitzo cancel c1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }

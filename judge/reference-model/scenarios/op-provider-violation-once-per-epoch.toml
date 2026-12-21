@@ -1,0 +1,39 @@
+format = 1
+id = "op-provider-violation-once-per-epoch"
+row = "20"
+title = "A provider's violations are recorded once in an epoch, however many connections it makes"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "provider.violation"
+input = { call = "c1" }
+expect = { sent = ["harness unknown c1"] }
+
+[[step]]
+action = "provider.connect"
+expect = { sent = ["mitzo query c1"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c2"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "provider.violation"
+input = { call = "c2" }
+expect = { sent = ["harness unknown c2"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.outcome_unknown c2 reason=provider_protocol scope=external"]] }

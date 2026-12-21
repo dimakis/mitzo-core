@@ -1,0 +1,39 @@
+format = 1
+id = "op-native-deadline-cancels-turn"
+row = "23"
+title = "The native deadline cancels the turn as an owner's cancel would"
+
+[[step]]
+action = "config"
+input = { native_deadline = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 999 }
+expect = {}
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1 }
+expect = { sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.cancelling t1 cause=op_deadline"]] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }

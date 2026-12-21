@@ -15,7 +15,7 @@ a working copy of its own). And the Work tab (slice 3, below).
 | Path | What |
 |---|---|
 | `src/data/` | The data layer. No components. `gateway.ts` (plain requests), `events.ts` (the kernel's events by cursor), `refusals.ts` (display text), `store.ts` (sign-in state) |
-| `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's commands, `describe.ts` gives the words for states and reasons |
+| `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's messages and stops, `outbox.ts` holds the gateway's outbox and its changes, `describe.ts` gives the words for states and reasons |
 | `src/data/open/` | Opening a chat. `picker.ts` turns the kernel's admitted manifests and enrolled accounts into the picker's choices, each unusable account with its reason; `store.ts` reads them, asks the gateway for a working copy, makes the `session.open`, and says which capabilities a chat's harness lacks |
 | `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
@@ -54,8 +54,43 @@ Commands carry the owner and generation from `/api/me` and the identifiers
 from the events. A command whose answer was lost is sent again unchanged,
 with the same ID, only when the owner asks ("Send again").
 
-Not here yet: the gateway's outbox and holds (messages waiting behind a
-pending steer, Stop's hold, "Stop everything"), changing
+## The owner's messages and stops
+
+A message written goes to the gateway's outbox (`POST /api/messages`), not to
+the kernel: the gateway holds it until the session can take it, and decides
+whether it goes as a turn or a steer. `src/data/chat/outbox.ts` holds the
+wire's shapes (a message's state, a stop's hold) and folds the changes:
+outbox `events` on the list's stream, and `GET /api/messages` again at every
+stream connection, an event newer than the listing winning.
+
+- A message is posted under one device-made ID; a post that fails is posted
+  again, with the same ID, when the connection returns — and tried again
+  shortly, a bounded number of times, while it stays — so it is stored once.
+  A message waiting, kept back by a stop, or refused is shown below the
+  transcript with what became of it, and can be taken back into the composer
+  (if it was certainly never sent) or sent again. A take-back returns the text
+  to the composer however the device learns it happened — the answer, an
+  event, or a retry — so a lost answer cannot lose it; a message that
+  finishes at the gateway without its take-back settled (taken back and sent
+  look alike in a listing) is asked which way it went, for the gateway
+  answers an already-taken-back message the same again; while a take-back of
+  a not-yet-stored message is unresolved, no post of it goes out, so it
+  cannot be both taken back and sent. An expired approval's "Ask again" is
+  the owner writing too: it goes through the outbox under an ID made from its
+  operation (`ask.<session>.<op>`), so it is stored once, lifts a stop's hold
+  and waits its turn behind other waiting messages.
+- A steer not delivered goes as the next turn by itself; one discarded, or
+  whose delivery is unknown, goes again as a new message only when the owner
+  asks, under an ID made from the steer (`again.<session>.<steer>`), the same
+  on every device. A resend taken back spends its ID: the next ask goes under
+  the next (`...` `.2`, `.3`, ...), until one is unused.
+- Stop is a request to the gateway (`POST /api/stop`) that holds the session
+  and cancels the running turn (or restarts the instance for "Stop
+  everything"). The hold and its commands' answers are shown in words, with
+  "Complete the stop", "Stop again" and "Lift the hold" as they apply, and it
+  lifts when the owner next writes.
+
+Not here yet: changing
 the mode, paging a long chat backwards, and a desktop shell.
 
 ## Rules for porting a screen
@@ -150,23 +185,22 @@ reads it.
    download `AuthKey_<KEYID>.p8` (offered once). An APNs key you already have
    for today's app works too: one key serves every app of the team. Note the
    Key ID and the Team ID.
-3. **Give it to the gateway**, readable by you only:
+3. **Give it to the gateway**, where the gateway can always read it: it runs
+   as a LaunchAgent, so it must not depend on macOS privacy access to
+   `~/Downloads`, and neither should a file you might clean out later. Put
+   the key in the installation's secrets (yours alone), then run the push
+   step on that path (`docs/install.md`, "Push notifications"):
 
    ```
    install -m 600 ~/Downloads/AuthKey_<KEYID>.p8 ~/.mitzo-app/secrets/apns.p8
+   scripts/app-install/app-install.sh push ~/.mitzo-app/secrets/apns.p8 \
+     --team-id <TEAMID> --key-id <KEYID>
    ```
 
-   add to `~/.mitzo-app/gateway/gateway.json`:
-
-   ```json
-   "push": {"apns": {
-     "key_file": "/Users/<you>/.mitzo-app/secrets/apns.p8",
-     "key_id": "<KEYID>", "team_id": "<TEAMID>",
-     "topic": "dev.mitzo.core", "environment": "development"
-   }}
-   ```
-
-   and restart the gateway (`scripts/app-install/app-install.sh restart gateway`).
+   The push step adds the `push` section to the existing `gateway.json`
+   (only the key's path is recorded) and prints the restart:
+   `scripts/app-install/app-install.sh restart gateway`. `--topic` defaults
+   to `dev.mitzo.core` (your App ID).
 4. **Build.** In `apps/client`, with Xcode installed:
 
    ```
@@ -186,7 +220,8 @@ reads it.
    Capabilities: choose your team, and set the bundle identifier to your App
    ID (it must equal `topic` above).
    Connect the phone, choose it, and Run. A build run from Xcode uses APNs's
-   development environment, hence `"environment": "development"`.
+   development environment, hence step 3's default `--environment
+   development` (`production` for TestFlight or the App Store).
 5. **On the phone.** Allow notifications when asked, and sign in.
 6. **Check it.**
 

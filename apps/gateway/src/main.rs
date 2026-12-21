@@ -182,6 +182,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
         needs_you.clone(),
         kernel.clone(),
         Arc::new(IndexStore::Postgres(PgIndex::new(store.connection()))),
+        push.clone(),
         diag.clone(),
     ));
     let dismissals = Arc::new(DismissStore::Postgres(store.connection()));

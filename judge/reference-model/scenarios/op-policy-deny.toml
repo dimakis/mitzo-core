@@ -1,0 +1,28 @@
+format = 1
+id = "op-policy-deny"
+row = "2"
+title = "A file edit outside the write roots is denied by policy"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", via = "hook", args = { outside = true } }
+expect = { sent = ["harness deny c1 hook policy"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed c1 tool=Edit"],
+  ["op.denied c1 reason=policy"],
+] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "denied" }
