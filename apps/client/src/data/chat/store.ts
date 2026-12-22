@@ -9,7 +9,7 @@
 
 import { create } from 'zustand';
 import { openEventStream, type EventSourceFactory, type KernelEvent } from '../events';
-import { createGateway, type Gateway, type Refusal, type Result } from '../gateway';
+import { createGateway, type Gateway, type Refusal, type Result, type TurnStart } from '../gateway';
 import { useSession } from '../store';
 import { steerNeedsOwner } from './describe';
 import {
@@ -116,11 +116,43 @@ export type OutboxRead =
   /** The last listing failed; the waiting messages shown may be out of date. */
   | { state: 'failed'; refusal: Refusal };
 
-/** A chat's transcript: its own session's events, read from the start of the log. */
+/** Whether a transcript has turns before its first page still to read. */
+export type EarlierState =
+  /** It starts at the start of the log: nothing comes before it. */
+  | { state: 'none' }
+  /** Earlier turns can be read ("Earlier"). */
+  | { state: 'more' }
+  | { state: 'loading' }
+  /** The earlier page could not be read; shown with its reason. */
+  | { state: 'failed'; refusal: Refusal };
+
+/**
+ * A chat's transcript: its own session's events. A long chat opens at its
+ * end: the events after one of its last turn starts, on the session's read
+ * (docs/app.md section 4.5). "Earlier" reads the page before, whole turns at a
+ * time, and puts it in front; at the start of the log it is the fold from
+ * the start.
+ */
 export interface Transcript {
   chats: Chats;
   stream: StreamState;
+  /** Where the folded events start: `start`, or the cursor its first page was read after. */
+  from: string;
+  /** The session's turn starts as the gateway's index gave them when the chat opened, oldest first. */
+  turns: TurnStart[];
+  /** The index in `turns` of the turn the transcript's first page begins with (when `from` is not `start`). */
+  first: number;
+  /** The session's read the fold starts from when `from` is not `start`. */
+  base?: Chats;
+  /** The events folded since `from`, kept to fold again behind an earlier page (none from `start`). */
+  events: KernelEvent[];
+  earlier: EarlierState;
 }
+
+/** How many turns a page of a transcript holds: the last page on opening, and each "Earlier". */
+export const PAGE_TURNS = 5;
+/** The longest an earlier page's read may take before it is shown as failed. */
+const PAGE_READ_TIMEOUT_MS = 30_000;
 
 export interface ChatState extends Chats {
   /**
@@ -146,8 +178,14 @@ export interface ChatState extends Chats {
    * read's cursor. Returns a function that stops.
    */
   follow(): () => void;
-  /** Follows one chat's own events, from the start of the log or where it stopped. */
+  /**
+   * Follows one chat's own events where it stopped; at its first opening, a
+   * long chat from one of its last turns (its end), else from the start of
+   * the log.
+   */
   openChat(session: string): () => void;
+  /** Reads the page of turns before the transcript's first, and puts it in front. */
+  earlier(session: string): Promise<void>;
   /**
    * Puts the owner's message in this device's outbox and hands it to the
    * gateway, which sends it as a turn or a steer when the session can take
@@ -972,6 +1010,160 @@ export function createChatStore(deps: ChatDeps = {}) {
     /** How many callers keep each chat's stream open (openChat's count). */
     const transcriptOpens = new Map<string, number>();
 
+    const newTranscript = (): Transcript => ({
+      chats: { sessions: {}, cursor: 'start' },
+      stream: { state: 'idle' },
+      from: 'start',
+      turns: [],
+      first: 0,
+      events: [],
+      earlier: { state: 'none' },
+    });
+
+    function setTranscriptOf(session: string, t: Partial<Transcript>) {
+      set((s) => {
+        const prev = s.transcripts[session] ?? newTranscript();
+        return { transcripts: { ...s.transcripts, [session]: { ...prev, ...t } } };
+      });
+    }
+
+    /**
+     * Before a chat's first stream: a long chat opens at its end (docs/app.md
+     * section 4.5). With more than a page of turns in the gateway's index, the
+     * transcript starts after the last page's first turn start, on the
+     * session's read, so its state is right though its earlier events are not
+     * folded. A chat with fewer turns, or one whose turns or read cannot be
+     * had, is read from the start of the log, as before: never less than the
+     * whole chat. A transcript that has folded anything resumes where it was.
+     */
+    async function positionTranscript(session: string, isStopped: () => boolean): Promise<Refusal | null> {
+      const t = get().transcripts[session];
+      if (t && (t.chats.cursor !== 'start' || t.from !== 'start')) return null;
+      const fallBack = (stage: string, r: Refusal) => {
+        console.warn('[mitzo] transcript read from the start', {
+          stage,
+          source: r.source,
+          code: r.code,
+          session,
+        });
+        return loginGone(r) ? r : null;
+      };
+      const turns = await gateway.turns(session);
+      if (isStopped()) return null;
+      if (!turns.ok) return fallBack('transcript_turns', turns.refusal);
+      const list = turns.value.value;
+      if (list.length <= PAGE_TURNS) return null;
+      const read = await gateway.session(session);
+      if (isStopped()) return null;
+      if (!read.ok) return fallBack('transcript_read', read.refusal);
+      const parsed = parseSessionRead(read.value.value);
+      if (!parsed || parsed.view.session !== session) {
+        return fallBack('transcript_read', { source: 'network', code: 'unexpected_answer' });
+      }
+      // Events may have been folded while these were read (another caller):
+      // then it resumes where it is.
+      const now = get().transcripts[session];
+      if (now && (now.chats.cursor !== 'start' || now.from !== 'start')) return null;
+      const first = list.length - PAGE_TURNS;
+      const from = list[first].after;
+      const base = applyRead({ sessions: {}, cursor: from }, parsed, from).chats;
+      setTranscriptOf(session, {
+        chats: base,
+        base,
+        from,
+        turns: list,
+        first,
+        events: [],
+        earlier: { state: 'more' },
+      });
+      return null;
+    }
+
+    /**
+     * Reads a transcript's session again, when its fold cannot settle a flag
+     * on its own (an operation from before its first page): its view only;
+     * its rows stay.
+     */
+    async function readTranscript(session: string, attempt = 1): Promise<void> {
+      const r = await gateway.session(session);
+      const t = get().transcripts[session];
+      if (!t) return;
+      if (!r.ok) {
+        console.warn('[mitzo] transcript session read failed', {
+          stage: 'transcript_read',
+          source: r.refusal.source,
+          code: r.refusal.code,
+          session,
+          attempt,
+        });
+        if (transient(r.refusal) && attempt < SESSION_READ_ATTEMPTS) {
+          setTimeout(() => void readTranscript(session, attempt + 1), SESSION_READ_RETRY_MS * attempt);
+        }
+        return;
+      }
+      const read = parseSessionRead(r.value.value);
+      if (!read || read.view.session !== session) {
+        console.warn('[mitzo] unreadable session read', { stage: 'transcript_read', code: 'unexpected_answer', session });
+        return;
+      }
+      const applied = applyRead(t.chats, read, r.value.cursor);
+      if (applied.stale) {
+        if (attempt < SESSION_READ_ATTEMPTS) void readTranscript(session, attempt + 1);
+        return;
+      }
+      // The stream's cursor stays: a read moves no event.
+      setTranscriptOf(session, { chats: { ...applied.chats, cursor: t.chats.cursor } });
+    }
+
+    /**
+     * One earlier page: the session's events after `after` and before
+     * `until`, read on a stream of their own that closes at `until`.
+     */
+    function readPage(session: string, after: string, until: string): Promise<Result<KernelEvent[]>> {
+      return new Promise((resolve) => {
+        const got: KernelEvent[] = [];
+        let done = false;
+        let close: () => void = () => {};
+        const finish = (r: Result<KernelEvent[]>) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          close();
+          resolve(r);
+        };
+        const timer = setTimeout(
+          () => finish({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
+          PAGE_READ_TIMEOUT_MS,
+        );
+        close = openEventStream(
+          after,
+          {
+            onEvent(e) {
+              if (done) return;
+              if (isAfter(until, e.cursor)) got.push(e);
+              else finish({ ok: true, value: got });
+            },
+            onStatus: (s) => useSession.getState().setKernel(s),
+            onEnd(end) {
+              if (end.kind === 'login') {
+                const refusal: Refusal = { source: 'gateway', code: end.code };
+                useSession.getState().loginEnded(refusal);
+                finish({ ok: false, refusal });
+              } else if (end.kind === 'refused') {
+                finish({ ok: false, refusal: end.refusal });
+              } else {
+                finish({ ok: false, refusal: { source: 'network', code: 'unreachable' } });
+              }
+            },
+          },
+          deps.factory,
+          session,
+        );
+        // A stream that ended while it was being opened.
+        if (done) close();
+      });
+    }
+
     /** Reads the list once: the sessions, and the cursor to follow from. */
     async function readList(isStopped: () => boolean): Promise<Refusal | null> {
       if (get().listed) return null;
@@ -1053,14 +1245,7 @@ export function createChatStore(deps: ChatDeps = {}) {
       },
 
       openChat(session) {
-        const setTranscript = (t: Partial<Transcript>) =>
-          set((s) => {
-            const prev = s.transcripts[session] ?? {
-              chats: { sessions: {}, cursor: 'start' },
-              stream: { state: 'idle' as const },
-            };
-            return { transcripts: { ...s.transcripts, [session]: { ...prev, ...t } } };
-          });
+        const setTranscript = (t: Partial<Transcript>) => setTranscriptOf(session, t);
         if (!get().transcripts[session]) setTranscript({});
         // Every caller keeps the chat's stream open, and the last one gone
         // closes it: two Needs-you items of one chat do not replace each
@@ -1072,9 +1257,17 @@ export function createChatStore(deps: ChatDeps = {}) {
             session,
             cursor: () => get().transcripts[session]?.chats.cursor ?? 'start',
             setStream: (stream) => setTranscript({ stream }),
+            // At the first opening only: where a long chat's end begins.
+            prepare: (isStopped) => positionTranscript(session, isStopped),
             fold(events) {
-              const prev = get().transcripts[session]?.chats ?? { sessions: {}, cursor: 'start' };
-              setTranscript({ chats: applyEvents(prev, events) });
+              const prev = get().transcripts[session] ?? newTranscript();
+              const reads = new Set<string>();
+              setTranscript({
+                chats: applyEvents(prev.chats, events, reads),
+                // From the start nothing is put in front later, so nothing is kept.
+                events: prev.from === 'start' ? [] : [...prev.events, ...events],
+              });
+              if (prev.from !== 'start' && reads.has(session)) void readTranscript(session);
             },
           });
           stopTranscript.set(session, () => {
@@ -1098,6 +1291,50 @@ export function createChatStore(deps: ChatDeps = {}) {
           stopTranscript.delete(session);
           close?.();
         };
+      },
+
+      async earlier(session) {
+        const t = get().transcripts[session];
+        if (!t || t.from === 'start' || t.earlier.state === 'loading') return;
+        const target = t.turns[t.first]?.at;
+        if (target === undefined) return;
+        // Whole turns: the page before begins at a turn start, or at the start
+        // of the log, which also holds what came before the first turn.
+        const next = t.first - PAGE_TURNS;
+        const after = next <= 0 ? 'start' : t.turns[next].after;
+        setTranscriptOf(session, { earlier: { state: 'loading' } });
+        const page = await readPage(session, after, target);
+        const cur = get().transcripts[session];
+        if (!cur || cur.from !== t.from) return;
+        if (!page.ok) {
+          console.warn('[mitzo] earlier page read failed', {
+            stage: 'transcript_page',
+            source: page.refusal.source,
+            code: page.refusal.code,
+            session,
+            after,
+          });
+          setTranscriptOf(session, { earlier: { state: 'failed', refusal: page.refusal } });
+          return;
+        }
+        const events = [...page.value, ...cur.events];
+        const reads = new Set<string>();
+        // At the start of the log the transcript is the fold from the start,
+        // exactly as a chat that opened there; otherwise it is folded again on
+        // the session's read, the earlier page first.
+        const folded =
+          after === 'start' ? applyEvents(EMPTY_CHATS, events) : applyEvents(cur.base ?? EMPTY_CHATS, events, reads);
+        // Every event here is at or before the stream's cursor, which stays.
+        const chats = { ...folded, cursor: cur.chats.cursor };
+        setTranscriptOf(session, {
+          chats,
+          from: after,
+          first: Math.max(next, 0),
+          events: after === 'start' ? [] : events,
+          earlier: after === 'start' ? { state: 'none' } : { state: 'more' },
+          ...(after === 'start' ? { base: undefined } : {}),
+        });
+        if (after !== 'start' && reads.has(session)) void readTranscript(session);
       },
 
 
