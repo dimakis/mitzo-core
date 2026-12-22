@@ -66,7 +66,7 @@ network but the model relay, and it is marked a prototype.
 | 2.1 | The admission suites run in CI on macOS for the pinned Claude Code (2.1.322) | merged (#76) | |
 | 2.2 | The suites are code-owner protected (decision D11, option A) | merged (#52); kept by the narrowing in #141 | |
 | 2.3 | Suite 6's last row, a planting that survives a restart (`6.self-planted.restart`), is on `main` | merged (#104, the port of #54) | |
-| 2.4 | **Suite 5 covers compaction.** The kernel note's suite 5 row requires a session long enough to compact, with the compaction carried as content and the session not stopped. `crates/admission/src/suite5.rs` has one check, `5.full-session`, a short turn that does not compact. The kernel's record and the daemon's events have a compaction content kind, and the client draws it, but the Claude Code codec reads `compact_boundary` as an unknown system subtype (`crates/claude-protocol/src/output.rs`), so nothing produces that kind. Whether a session survives compaction today is not known | Not covered. Two slices: the codec and adapter carry `compact_boundary` as compaction content (not protected); then a suite 5 row with a captured compaction (`crates/admission/`, the owner's merge) | in flight: MVP 1 gaps builder A (kernel and launcher) |
+| 2.4 | **Suite 5 covers compaction.** The kernel note's suite 5 row requires a session long enough to compact, with the compaction carried as content and the session not stopped. `crates/admission/src/suite5.rs` has one check, `5.full-session`, a short turn that does not compact. The kernel's record and the daemon's events have a compaction content kind, and the client draws it, but the Claude Code codec reads `compact_boundary` as an unknown system subtype (`crates/claude-protocol/src/output.rs`), so nothing produces that kind. Whether a session survives compaction today is not known | Not covered. Two slices, both touching the containment boundary: the codec, the adapter, the harness event and the driver carry `compact_boundary` as compaction content, with a two-line mapping in the Claude seam `crates/admission/src/claude/seam.rs` that the driver depends on (the owner's merge, in a pull request that says why); then a suite 5 row with a captured compaction (`crates/admission/`, the owner's merge) | in flight: MVP 1 gaps builder A (kernel and launcher) |
 | 2.5 | One full run passes suites 1, 2 and 4 to 8 for that harness under the profile, with 2.3 and 2.4 in it. Run 49342628694 passed 48 of 48 for suites 4 to 6 on #48's branch, before #49 and #54. Suite 2's Claude Code profile test is marked ignored in CI (`crates/relay/tests/claude_code_capture.rs`), so its content is not covered | Partly | in flight: MVP 1 gaps builder A, to run and record it against the deployed manifest's digest |
 | 2.6 | The manifest is marked a prototype, and a session under it has no proxy port and no network profile | The mark merged (#111). The relay's network front merged (#47), but `mitzo-kerneld` starts no network port ("this build starts no network port", `crates/kerneld/src/session.rs`), which holds today by absence, not by a check | |
 | 2.7 | The approval expiry is no longer than the hold suite 4 showed to work, for both a native tool and a Mitzo tool (kernel note, section 4.6), and the daemon enforces that cap | The cap merged (#111) and per-tool expiry merged (#125): `approval_expiry_ms` defaults to an hour and `approval_expiry_by_tool` sets each tool, both capped at the admitted hold, which is suite 4's 150 seconds today. The one-hour hold run is step 3a in open #122, which the owner approved on 2026-12-22 (it lands after #141 and #29) | The landing worker; **owner's step**: the one-hour run (section 5, step 2). A pull request then raises the admitted hold to the run's result |
@@ -81,7 +81,7 @@ network but the model relay, and it is marked a prototype.
 | 3.1 | The chat list, a chat's transcript resumed from its cursor, write, steer, answer an approval, Stop, refusals in words | merged (#101) | |
 | 3.2 | The list read from the kernel's current state, with each chat's name, not folded from the log (slice 11) | merged (#99, #128, #129). Nesting a worker under its opener moves to slice 22 | |
 | 3.3 | Opening a chat, gateway half: a working copy of its own, made before the session opens | merged (#103) | |
-| 3.3b | **The harness starts in the chat's working copy.** `crates/launcher/src/mac.rs` launches the harness with `cwd` set to the kernel's per-session work directory and adds the working copy as one more write root. Claude Code loads instruction files from its working directory upwards, and its shell starts there, so a chat today does not see its repository's instructions and runs `git` outside the repository unless it changes directory. Line 2.8 depends on it | Not built. A launcher change (not a protected path): the working copy, when there is one, is the harness's working directory; every containment row still passes | in flight: MVP 1 gaps builder A |
+| 3.3b | **The harness starts in the chat's working copy.** `crates/launcher/src/mac.rs` launches the harness with `cwd` set to the kernel's per-session work directory and adds the working copy as one more write root. Claude Code loads instruction files from its working directory upwards, and its shell starts there, so a chat today does not see its repository's instructions and runs `git` outside the repository unless it changes directory. Line 2.8 depends on it | open #147 (a launcher change, not a protected path): the harness starts in the one granted write root that holds a `.git` directory; with none or several it starts in its own work directory, and several are reported as `workspace_undecided`. The profile and policy are unchanged | MVP 1 gaps builder A |
 | 3.4 | Opening a chat, client half: the sheet, the account and model, controls by the harness's capabilities | merged (#105) | |
 | 3.5 | One steer at a time, messages waiting behind it, held messages taken back, Stop's hold (slice 10) | merged: gateway (#108), client (#131) | |
 | 3.6 | Changing Ask, Agent and Auto from the chat's header | Kernel side merged (#62). The header shows the mode as text. The only control that sends a mode change is "Switch this chat to Auto" on an approval card (#114) | in flight: MVP 1 gaps builder B |
@@ -138,8 +138,9 @@ produces `opened_for`. Slice 9 (the transcript) does not meet its
 acceptance until 3.8 lands.
 
 The owner's own steps are section 5's sitting, plus his merges of the
-containment-boundary pull requests: #96 (`.github/`), #122 and the suite 5
-row behind 2.4 (`crates/admission/`), and #141 (`.github/`).
+containment-boundary pull requests: #96 (`.github/`); #122 and both
+slices behind 2.4, the Claude seam and the suite 5 row (`crates/admission/`);
+and #141 (`.github/`).
 
 ## 3. MVP 2: switching for daily coding
 
@@ -262,7 +263,7 @@ numbers of section 9 are kept where a slice is already there.
 (`contract/`, `schemas/`, `crates/admission/`, the containment suite rows,
 `.github/`) goes in its own pull request and waits for the owner's merge,
 as `AGENTS.md` requires. In MVP 2 those are N8, the flows design's slices 1a
-and 1b (`schemas/`), and MVP 1's suite 5 row (line 2.4). `judge/` changes
+and 1b (`schemas/`), and MVP 1's two compaction slices (line 2.4). `judge/` changes
 (N6a) still go in a pull request of their own, and merge after the normal
 gate once #141 lands.
 
