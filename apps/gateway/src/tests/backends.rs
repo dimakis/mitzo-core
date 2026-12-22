@@ -65,9 +65,12 @@
 //!   `a_failed_read_is_tried_again_while_the_kernel_stays_connected`
 //!   (`needs_you.rs`).
 //!
-//! Slices 2, 3, 13 and 14's own suites (`deliver.rs`, `work.rs`,
-//! `working_copies.rs`, and the tests above with no session) stay on the
-//! fake as well.
+//! Outside slices 5 to 11, these stay on the fake as well: the device tests
+//! of slice 2 (`tests.rs`, listed above), slice 3's `work.rs`, slice 13's
+//! `working_copies.rs`, and `deliver.rs`, which tests the deliverer's rules
+//! over its own fake kernel. Slice 14's notification tests in
+//! `needs_you.rs` run on both. Its push-device registration test is listed
+//! above.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -470,9 +473,11 @@ pub(super) const ACCOUNT: &str = "acct-a";
 const ACCOUNT_KIND: &str = "anthropic-api";
 pub(super) const MODEL: &str = "model-a";
 
-/// How long an approval waits. Shorter than every other deadline, so a
-/// clock moved on to an approval's expiry ends nothing else.
-const APPROVAL_EXPIRY_MS: u64 = 60_000;
+/// How long an approval waits: long enough for the longest test's steps
+/// while it waits (Centaur CEN-00F947262D44), and shorter than every other
+/// deadline (600 s), so a clock moved on to an approval's expiry ends
+/// nothing else.
+const APPROVAL_EXPIRY_MS: u64 = 300_000;
 
 /// The daemon tests' kernel configuration, with a shell tool: in Agent mode
 /// its call waits for the owner's approval.
@@ -794,8 +799,23 @@ impl RealRig {
         })
     }
 
+    /// The log's head, from one read at the head rather than the whole log:
+    /// a long loop of steps stays linear.
     fn head(&self) -> Position {
-        self.log().last().expect("the log is not empty").position
+        tokio::task::block_in_place(|| {
+            let (c, _) = self.kerneld.client();
+            let page = c
+                .read(&ReadParams {
+                    after: After::Head,
+                    filter: None,
+                    limit: Some(1),
+                })
+                .unwrap();
+            match page.head {
+                Cursor::At(p) => p,
+                Cursor::Start => panic!("the log is empty"),
+            }
+        })
     }
 
     /// Waits until the log holds an event that `found` accepts.
