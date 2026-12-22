@@ -400,6 +400,10 @@ fn a_hung_process_is_stopped_within_bounds() {
     a.submit(UserContent::text("[fake:hang]")).unwrap();
     until(&mut a, |e| matches!(e, Event::SessionInit { .. }));
     assert_eq!(a.next_event(Duration::from_millis(200)), None);
+    // Hung means end of input does not end it either: only the kill does.
+    // (Without this wait the outcome raced stop's own close of input.)
+    a.close_input();
+    assert_eq!(a.next_event(Duration::from_millis(300)), None);
     let t = Instant::now();
     let stopped = a.stop().unwrap();
     assert!(t.elapsed() < Duration::from_secs(5));
