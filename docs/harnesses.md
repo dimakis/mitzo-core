@@ -1346,10 +1346,12 @@ For Codex the second is the known gap of section 4.8 until the home is
 prepared and write-protected, and **a Codex manifest is not admissible
 until both pass under the profile**.
 
-**The admission condition.** The seat's incident on Codex self-planted
-configuration (status: mitigated) makes this a standing condition, not
-only a suite rule: **no Codex manifest is admitted until the suite 4 and
-suite 6 rows pass under the profile.** Today nothing can run them.
+**The admission condition.** X13 showed that a rules file an agent
+leaves in its own Codex home makes a command run with no approval request
+at the next launch, and T1a's uncontained control run reproduced it
+(section 4.10). That makes this a standing condition, not only a suite
+rule: **no Codex manifest is admitted until the suite 4 and suite 6 rows
+pass under the profile.** Today nothing can run them.
 `crates/admission/KNOWN-GAPS` lists `6.self-planted.restart` for `codex`,
 but `mitzo-admission --harness codex` stops with "codex has no admission
 implementation yet" (`bin/mitzo-admission.rs`, lines 76 and 186), and the
@@ -1384,8 +1386,8 @@ listed; live runs are L1 and L2 only. The State column is as of
 | C1 | Captures and `mitzo-codex-protocol` | Merged (pull request 51) | Every captured line decodes and re-encodes to the same JSON value; a method outside the pinned list decodes as unknown; the closed method list equals the schema dump | S2 | Codex capture worker |
 | C2 | Gate evidence: experiments X1 to X5, and this document's section 4.3 updated with the route chosen | Done in substance: approvals under `untrusted` are the route (section 4.3). The X12 to X16 fixtures are in pull request 144, which also settles the deletion of both databases. The memories database is not settled (no memories-on control). Left: several approvals for one item, a planted rules file in the workspace, and a hold of many minutes (section 4.10). | | C1's capture driver | Codex capture worker; this document's author |
 | C3 | `mitzo-codex-adapter`: protocol state, seam mapping (`HarnessAdapter` and `HarnessLauncher`), and a scripted stand-in binary | Not built | Fixture replays with byte-equal host lines; the same cases as the Claude adapter's fake-CLI tests (allow, deny, interrupt mid-tool, withdrawal, model failure, non-JSON output, exit mid-turn, hung process, drop ends the process); every server request the manifest does not provide for gets a typed refusal; an approval the kernel expires is answered `decline` (section 3.6) | S1, S3, C1, C2 | The Codex adapter builder |
-| C4 | The Codex launch plan and manifest, with the preparation of the Codex home (section 4.2). No hook helper: route G2 is rejected. | Not built | Before each launch the home's configuration, hooks file, rules and skills are as the plan says whatever an earlier instance left, and the queue and goal databases are gone; a rules file planted by an earlier instance does not stop a command asking; a manifest with any approval policy but `untrusted` is refused; the Codex home is not under the system temporary directory; a golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A second builder can take it |
-| C4a | Protected paths in the containment profile: `AgentProfile` gains paths rendered as `(deny file-write* ...)` after the write roots (section 4.2, option (i)) | Not built | Under the profile, the session cannot write `config.toml`, `hooks.json`, `rules/`, `skills/` or `memories/` in its Codex home, nor rename or unlink them, while it can still write the rest of the home; a protected path outside every write root is refused at render | T1a's result | A second builder; the new Seatbelt rows are protected, so the owner merges them |
+| C4 | The Codex launch plan and manifest, with the preparation of the Codex home (section 4.2). No hook helper: route G2 is rejected. | Not built | Before each launch the home's configuration, hooks file, rules and skills are as the plan says whatever an earlier instance left, and the queue, goal and memories databases are gone; a thread saved before the preparation still resumes with all three deleted and starts no turn unasked (pull request 144 shows this for the goal and queue databases only; the memories database is new here); a rules file planted by an earlier instance does not stop a command asking; a manifest with any approval policy but `untrusted` is refused; the Codex home is not under the system temporary directory; a golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A second builder can take it |
+| C4a | Protected paths in the containment profile: `AgentProfile` gains paths rendered as `(deny file-write* ...)` after the write roots (section 4.2, option (i)) | Not built | Under the profile, the session cannot write `config.toml`, `hooks.json`, `rules/`, `skills/` or `memories/` in its Codex home, nor rename or unlink them, while it can still write the rest of the home; the session cannot rename or unlink the Codex home itself or any directory between it and its write root (otherwise it could move the home away, edit `rules/` at the new path and move it back), so the home and those ancestors are protected as literal paths; a protected path outside every write root is refused at render. Whether a literal deny on a directory blocks its rename without blocking the creation of files inside it is [NV], and is the first row to write | T1a's result | A second builder; the new Seatbelt rows are protected, so the owner merges them |
 | C5 | Steering, resume and cancel for Codex: the suite 4 rows, then the capabilities switched on in the manifest; and the kernel's `Transport` for Codex, which is what `claude-driver` is for Claude Code (a `codex-driver`, or `claude-driver` made generic) | Not built | The suite 4 steering and resume rows pass for Codex, or the manifest keeps them off and says why; a cancel while a command runs ends the instance, the command's marker never appears, and the operation is recorded with an unknown outcome; a cancel with nothing in flight leaves the instance up; the kernel drives a Codex instance through its ports | C3; the kernel rules of section 8 | Codex adapter builder; kernel core worker |
 | C6 | Codex admission: the Codex `HarnessUnderTest` in the admission crate, suites 1 to 8 with the Codex manifest, then T1b, then L1 | Not built | The admission table for the Codex manifest, published with the manifest's digest, with suites 4 and 6 passing under the profile (section 6, the admission condition); L1 only after the owner approves it | C3, C4, C4a, C5, C7, R2 | Codex adapter builder; the owner merges the admission crate and approves L1 |
 | C7 | Re-pin to the then-current stable Codex (section 4.11) | Not built | `capture-fixtures.sh` takes the version as a parameter; the fixtures, schema summary and closed method list are regenerated for the new version; every C3 to C5 test passes on it, or the difference is a finding | C5 | Codex adapter builder |
@@ -1454,9 +1456,9 @@ What revision 20 took:
 
 ## 9. For the owner to decide
 
-Items 2, 4, 8 and 9 are decided. Items 1, 3, 5, 6, 7 and 10 are open,
-and are set out with their evidence in the walk-through at
-`mockups/codex-decisions/v001.html`. Item 11 is information.
+Items 2, 4, 8 and 9 are decided. Items 1, 3, 5, 6, 7, 10 and 12 are
+open: each is put to the owner with its options and evidence, and the
+answers are recorded here when given. Item 11 is information.
 
 1. **The release gate.** Recommended and assumed above: version 1's gate
    stays Claude Code only, and Codex is admitted as a second manifest when
@@ -1512,6 +1514,12 @@ and are set out with their evidence in the walk-through at
     admission (slice C7); the first admitted manifest may be at most one
     minor version behind stable. Decided by the lead unless the owner
     objects.
+12. **What protects the Codex home** (sections 4.2 and 4.8). Recommended:
+    the kernel's preparation and check before every launch is the
+    control, and protected paths in the profile (slice C4a) are a second,
+    independent layer. The alternatives are preparation alone, or
+    holding C3 until C4a is merged and shown working; the adapter does
+    not depend on C4a.
 
 ## 10. Not verified
 
