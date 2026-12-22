@@ -102,7 +102,7 @@ stream connection, an event newer than the listing winning.
   kernel's mode, changing on its `session.mode_changed` event, not on the
   tap. A closed or abandoned chat shows its mode as text.
 
-Not here yet: paging a long chat backwards, and a desktop shell.
+Not here yet: a desktop shell.
 
 ## Rules for porting a screen
 
