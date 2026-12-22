@@ -104,14 +104,14 @@ network but the model relay, and it is marked a prototype.
 |---|---|---|---|
 | 5.1 | The Work tab: tree, search, an item's page, edits with expected revisions (slice 3) | merged (#127), against a stub | **owner's step**: one hand run against the real service, once 5.2 is true (section 5, step 8) |
 | 5.2 | The Work tab reads and writes the real work-item service, inside today's app, through the gateway with a credential of its own. This is a gateway route, the owner's own; it needs neither tool providers nor the service lifted out (slice 29), and it is not slice 16 | The gateway's pass-through merged (#127). It cannot reach the real service yet: today's app serves four of the six operations over HTTP, and those ask for a live session of today's app; list, search and edit are in-process only (#127's description, not re-checked since 2026-12-18). Today's app must serve the six at one path for the gateway's credential, with a ranged artifact read (decision 10) | **none**: decision 10 |
-| 5.3 | Agents read and update work items (slice 16) **(proposed out, to MVP 2)** | Needs Mitzo tools dispatched to a provider. `mitzo-kerneld` refuses them: "this build has no provider connections for Mitzo tools" (`crates/kerneld/src/session.rs`). `kerneld.json` has no `providers` field, and the services process does not exist | **none** |
+| 5.3 | Agents read and update work items (slice 16) **(moved to MVP 2, decision 1)** | Needs Mitzo tools dispatched to a provider. `mitzo-kerneld` refuses them: "this build has no provider connections for Mitzo tools" (`crates/kerneld/src/session.rs`). `kerneld.json` has no `providers` field, and the services process does not exist | **none** |
 
 ### 2.6 Pipelines
 
 | # | Must be true | Status | Owner |
 |---|---|---|---|
-| 6.1a | **The Pipelines tab, first cut (slice 4a, proposed):** the background runs that exist on the kernel today. The memory-maintenance client opens a kernel session as a service, and each session records who opened it (`opened_by`, `service:<name>`). The tab lists the sessions a service opened, with state, last activity and budget, opens a run's transcript read-only, and offers the owner's Stop and the recovery controls Needs you already has. The chat list stops showing them as chats | Not built. Needs nothing new from the kernel or the gateway (`/api/sessions` carries `opened_by`) | MVP 1 gaps builder B, once decision 1 is answered |
-| 6.1b | The tab against the orchestrator's commands and events (slice 4 as written) **(proposed out, past MVP 2)** | The orchestrator interface does not exist. No slice of the orchestrator ([orchestration.md](orchestration.md), section 10) is built; its slice 11, commands and events, follows slices 1 and 2; its slice 18, hosting it on the kernel, is not a build slice yet. The client's tab bar says "Pipelines joins when it is built", and the gateway has no route for it | **none** |
+| 6.1a | **The Pipelines tab, first cut (slice 4a, decision 1):** the background runs that exist on the kernel today. The memory-maintenance client opens a kernel session as a service, and each session records who opened it (`opened_by`, `service:<name>`). The tab lists the sessions a service opened, with state, last activity and budget, opens a run's transcript read-only, and offers the owner's Stop and the recovery controls Needs you already has. The chat list stops showing them as chats | Not built. Needs nothing new from the kernel or the gateway (`/api/sessions` carries `opened_by`) | MVP 1 gaps builder B |
+| 6.1b | The tab against the orchestrator's commands and events (slice 4 as written) **(moved past MVP 2, decision 1)** | The orchestrator interface does not exist. No slice of the orchestrator ([orchestration.md](orchestration.md), section 10) is built; its slice 11, commands and events, follows slices 1 and 2; its slice 18, hosting it on the kernel, is not a build slice yet. The client's tab bar says "Pipelines joins when it is built", and the gateway has no route for it | **none** |
 
 The owner decided on 2026-12-11 that the Pipelines tab is built once, in
 the new application, first. Slice 4a keeps that: it is the tab, built once,
@@ -127,11 +127,9 @@ Builder A (kernel and launcher) has compaction in the codec and in suite 5
 the harness in the chat's working copy (3.3b). Builder B (client and
 gateway) has the mode control in the chat header, closing from the chat
 screen, slice 12's recovery tests and device management (3.6, 3.7, 3.9 and
-1.6, in that order), then the Pipelines tab's first cut (6.1a) if decision 1
-is (a). Nobody owns today's app serving the work-item operations to the
+1.6, in that order), then the Pipelines tab's first cut (6.1a). Nobody owns today's app serving the work-item operations to the
 gateway (5.2, decision 10), or chats following their repository's
-instructions (3.3c, decision 12). Lines 5.3 and 6.1b have no owner either;
-decision 1 proposes moving them out.
+instructions (3.3c, decision 12). Lines 5.3 and 6.1b left MVP 1 by decision 1.
 
 Of the chat-screen slices, slice 11 (the list and names) meets its
 acceptance on `main`. Its test that a worker is nested under the chat that
@@ -205,7 +203,7 @@ What each step waits for, taken from the slice tables of section 3.3
 | N6b kernel write rows | N6a |
 | N7 push and pull-request grammar | N6b, N5 |
 | N8 suite 3 | N4, N5, N7, N10; the owner's merge (`crates/admission/`) |
-| N9 network prototype | N8, MVP 1's manifest, decision 4 |
+| N9 network prototype | N8, MVP 1's manifest |
 | 15 services as a provider | P1, P2 |
 | Seats, inbox, work-item tools, outside reads | 15 |
 | C3 Codex manifest admitted | C1, C2, N8 |
@@ -297,7 +295,7 @@ N10. Each lands in that order, one at a time, and the next is updated from
 | N6b | **The write rows in the kernel** | After N6a | Nothing | The Judge passes the kernel on every new row. A held push is raised as one operation of its session, approved, and dispatched once. A kill at each step reconciles with no write repeated, and a write whose upstream answer is unknown is never sent again. A grant or mode change while a write is held, a session stopped, and a client that disconnects or times out before the approval each cancel the write. |
 | N7 | **The push and pull-request grammar**: `git` receive-pack with a cap per push; `gh` create a pull request, comment, reply to a review | After N6b and N5 | Nothing | A push to a granted repository is held, asked, and forwarded once. A push of several refs where one is refused reports each ref in `git`'s own report. A body that changes after approval is refused. Merge, ruleset and secret routes are refused whatever the approval says. A credential that can carry administrator rights is refused at enrolment. |
 | N8 | **Suite 3** in `crates/admission`, under the profile, on macOS, with the pinned `gh`, `git` and `npm` | After N4, N5, N7 and N10 | The owner's merge (`crates/admission/`) | Every row of N2's suite 3 passes for Claude Code, including the negative histories of N4, N6b, N7 and N10. A narrowed run is reported partial and not admitted. |
-| N9 | **A network prototype admitted** (decision 4), and the first real pull request | After N8 and MVP 1's manifest | Decision 4 | Every suite, 3 included, passes for the exact network-enabled manifest. On the owner's Mac, a chat clones a repository, installs its dependencies, runs its tests, commits, pushes a branch and opens a pull request authored by the App, with every write asked. |
+| N9 | **A network prototype admitted** (decision 4, answered (a)), and the first real pull request | After N8 and MVP 1's manifest | Nothing | Every suite, 3 included, passes for the exact network-enabled manifest. On the owner's Mac, a chat clones a repository, installs its dependencies, runs its tests, commits, pushes a branch and opens a pull request authored by the App, with every write asked. |
 
 **Track P: tool providers and seats**
 
@@ -362,7 +360,7 @@ and the network chain, which stays the longest.
 | R-7 | The room view, from recorded entries | Now, against fixtures (the owner decided the mock's questions on 2026-12-22) | R-1 | #29 slice 7. |
 | R-1 to R-6, R-8 | Walking skeleton; agent routing and the turn budget; tool durability; delivery under restarts and the owner's post; cancel, stop and remove; pins and verdicts; stops and Needs you | After 18, in #29's order | Nothing | #29 slices 1 to 6 and 8. |
 | R-9 | A Codex member | After R-1 to R-6 and C3 | Nothing | #29 slice 9. |
-| R-10 | The build cycle in a room: commit and pull-request objects, the pull-request chip, opening a pull request (asked in Ask and Agent, not asked in Auto) | After R-1 to R-6, N7 and G2 | N2's Auto-mode row | #29 slice 10. |
+| R-10 | The build cycle in a room: commit and pull-request objects, the pull-request chip, opening a pull request (asked in Ask and Agent, not asked in Auto) | After R-1 to R-6, N7 and G2 | N2's Auto-mode row; N9 for a real pull request, and C3 for its Codex half (decision 4: no session has network before suite 3 passes) | #29 slice 10. |
 
 Tracks G, P, A, C, F and R run in parallel with N. Within N: N2, N5 and (after
 G1) N3 start at once; N4 and N10 can be built now and integrate after N2;
