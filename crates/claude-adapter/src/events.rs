@@ -11,7 +11,8 @@ use mitzo_claude_protocol::control::{
     SetPermissionModeAck,
 };
 use mitzo_claude_protocol::output::{
-    ApiRetry, AssistantMessage, ResultMessage, StreamEvent, SystemInit, UserMessage,
+    ApiRetry, AssistantMessage, CompactBoundary, ResultMessage, StreamEvent, SystemInit,
+    UserMessage,
 };
 use mitzo_claude_protocol::{CommandState, DecodeError, PermissionMode};
 use serde_json::{Map, Value};
@@ -217,6 +218,13 @@ pub enum Event {
     SessionInit { turn: TurnId, init: Box<SystemInit> },
     /// `system/api_retry`: a model request failed and will be retried.
     ApiRetry { turn: TurnId, retry: ApiRetry },
+    /// `system/compact_boundary`: Claude Code compacted the conversation's
+    /// context. `turn` is the running turn, if any; a compaction never
+    /// starts a turn. Display-only: the session goes on.
+    Compacted {
+        turn: Option<TurnId>,
+        boundary: Box<CompactBoundary>,
+    },
     /// An `assistant` message. `error` is set on a failed model request.
     Assistant {
         turn: TurnId,

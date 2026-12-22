@@ -304,6 +304,15 @@ fn a_failed_model_request_and_a_retry() {
     let ev = until(&mut a, ended);
     assert!(ev.iter().any(|e| matches!(e, Event::ApiRetry { .. })));
     assert_eq!(outcome(&ev), TurnOutcome::Completed);
+    // A compaction is reported in its turn, and the turn still completes.
+    a.submit(UserContent::text("[fake:compact]")).unwrap();
+    let ev = until(&mut a, ended);
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, Event::Compacted { turn: Some(_), .. })),
+        "{ev:?}"
+    );
+    assert_eq!(outcome(&ev), TurnOutcome::Completed);
     // The last turn succeeded, so end of input exits 0.
     a.close_input();
     until(&mut a, |e| *e == Event::Exited(ProcessExit::Code(0)));

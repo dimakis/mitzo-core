@@ -637,6 +637,12 @@ impl Protocol {
                 let turn = self.current_turn(events);
                 events.push_back(Event::ApiRetry { turn, retry });
             }
+            OutputMessage::System(SystemMessage::CompactBoundary(boundary)) => {
+                events.push_back(Event::Compacted {
+                    turn: self.turn.as_ref().map(|t| t.id),
+                    boundary: Box::new(boundary),
+                });
+            }
             OutputMessage::System(SystemMessage::Unknown(map)) => {
                 let mode = match (map.get("subtype"), map.get("permissionMode")) {
                     (Some(Value::String(s)), Some(Value::String(m))) if s == "status" => {
@@ -1238,6 +1244,44 @@ mod tests {
             violations(&ev)[..],
             [Violation::TooMany { limit: 1, .. }]
         ));
+    }
+
+    #[test]
+    fn a_compaction_is_reported_in_its_turn_and_never_starts_one() {
+        let boundary = r#"{"type":"system","subtype":"compact_boundary","session_id":"s","uuid":"c","compact_metadata":{"trigger":"auto","pre_tokens":9}}"#;
+        let mut p = ready(Limits::default());
+        // Between turns: reported with no turn, and no turn starts.
+        let ev = feed(&mut p, boundary);
+        let [
+            Event::Compacted {
+                turn: None,
+                boundary: b,
+            },
+        ] = &ev[..]
+        else {
+            panic!("{ev:?}")
+        };
+        assert_eq!(
+            b.compact_metadata
+                .as_ref()
+                .and_then(|m| m.trigger.as_deref()),
+            Some("auto")
+        );
+        // Inside a turn: reported in it, and the session goes on.
+        let ev = feed(
+            &mut p,
+            r#"{"type":"assistant","message":{"id":"m","model":"x","role":"assistant","stop_reason":null,"content":[{"type":"text","text":"hi"}]},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}"#,
+        );
+        let Some(Event::TurnStarted { turn, .. }) = ev.first() else {
+            panic!("{ev:?}")
+        };
+        let turn = *turn;
+        let ev = feed(&mut p, boundary);
+        assert!(
+            matches!(ev[..], [Event::Compacted { turn: Some(t), .. }] if t == turn),
+            "{ev:?}"
+        );
+        assert_eq!(p.status().lifecycle(), Lifecycle::TurnRunning(turn));
     }
 
     #[test]
