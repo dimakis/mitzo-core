@@ -2,8 +2,11 @@
 //! against `schemas/flows/v1`, write its canonical form and digest, and
 //! show the change between two versions with widening changes marked.
 //!
-//! This is slice 2 of that document's section 11. It runs nothing: the
-//! step machine, the run ledger and the runner are later slices.
+//! This is slices 2 and 4a of that document's section 11. It also holds
+//! the step machine ([`machine`]), which decides a run's next actions as a
+//! pure function of its definition and recorded events. It keeps no
+//! storage and sends nothing: the run ledger and the runner are later
+//! slices.
 //!
 //! ```text
 //! TOML ─► parse (schema layer) ─► validate (the validator's rules,

@@ -1,10 +1,12 @@
 # mitzo-flows
 
-Flow definitions (`docs/flows.md`, slice 2 of its section 11): a library
-that reads a flow definition, checks it, writes its canonical form and
-digest, and shows the change between two versions. It runs nothing. The
-step machine, the run ledger and the runner are later slices. It is an
-application crate: nothing under `crates/` may depend on it.
+Flow definitions (`docs/flows.md`, slices 2 and 4a of its section 11): a
+library that reads a flow definition, checks it, writes its canonical form
+and digest, and shows the change between two versions, and the step
+machine that decides a run's next actions from its recorded events. It
+keeps no storage and sends nothing; the run ledger and the runner are
+later slices. It is an application crate: nothing under `crates/` may
+depend on it.
 
 | Function | What it does |
 |---|---|

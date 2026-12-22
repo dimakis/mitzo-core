@@ -17,6 +17,8 @@ fn h(c: char) -> String {
 struct Run {
     m: Machine<'static>,
     actions: Vec<Action>,
+    /// Gate readings sent so far: each new reading gets its own identity.
+    readings: u64,
 }
 
 fn v1() -> &'static Definition {
@@ -38,7 +40,11 @@ fn v1_with(edits: &[(&str, &str)]) -> &'static Definition {
 impl Run {
     fn new(def: &'static Definition, class: TaskClass) -> Self {
         let (m, actions) = Machine::start(def, "run-1", class);
-        Run { m, actions }
+        Run {
+            m,
+            actions,
+            readings: 0,
+        }
     }
 
     fn ev(&mut self, e: Event) -> &mut Self {
@@ -113,12 +119,31 @@ impl Run {
         })
     }
 
+    /// A new reading of `gate` for `head`.
     fn gate(&mut self, gate: Gate, head: &str, state: GateState) -> &mut Self {
+        self.readings += 1;
+        let fact = format!("reading-{}", self.readings);
+        self.gate_fact(gate, head, state, &fact)
+    }
+
+    /// A reading with a given identity (the same one twice is a re-send).
+    fn gate_fact(&mut self, gate: Gate, head: &str, state: GateState, fact: &str) -> &mut Self {
         self.ev(Event::Gate {
             gate,
             head: head.into(),
             state,
+            fact: fact.into(),
         })
+    }
+
+    fn asked(&self, step: &str) -> Vec<String> {
+        self.actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::AskOwner { execution, step: s } if s == step => Some(execution.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn green(&mut self, head: &str) -> &mut Self {
@@ -776,4 +801,193 @@ fn globs() {
     assert!(!glob_match("docs/*.md", "docs/a/b.md"));
     assert!(glob_match("**/*.rs", "src/x/y.rs"));
     assert!(!glob_match("src/**", "docs/a.md"));
+    assert!(glob_match("src/**", "src"));
+    assert!(glob_match("**", "a/b/c"));
+    assert!(glob_match("src/**/test?.rs", "src/a/b/test1.rs"));
+    assert!(!glob_match("src/**/test?.rs", "src/a/b/test12.rs"));
+    assert!(glob_match("a*b*c", "aXXbYYc"));
+    assert!(!glob_match("a*b*c", "aXXbYY"));
+    assert!(glob_match("é?", "éü"));
+}
+
+#[test]
+fn a_glob_with_many_stars_against_a_long_path_is_cheap() {
+    // Exponential with naive backtracking; bounded here by the lengths.
+    let long = "a".repeat(1024);
+    let stars = format!("{}b", "a*".repeat(30));
+    assert!(!glob_match(&stars, &long));
+    let deep = vec!["a"; 512].join("/");
+    let doubles = format!("{}z", "**/".repeat(30));
+    assert!(!glob_match(&doubles, &deep));
+    let mixed = format!("{}*z*", "**/*a*/".repeat(20));
+    assert!(!glob_match(&mixed, &deep));
+}
+
+// ----- Gate returns, readings and the owner's pick -----
+
+#[test]
+fn a_flow_whose_first_step_is_in_a_loop_counts_from_entry_and_round_one() {
+    let def = v1_with(&[(
+        r#"steps = ["review", "address"]"#,
+        r#"steps = ["design", "implement", "review", "address"]"#,
+    )]);
+    let r = Run::new(def, TaskClass::Server);
+    let (exec, _) = r.delivered("design");
+    assert!(exec.contains("/design/e1/r1/g0/"), "{exec}");
+    r.assert_unique_executions();
+}
+
+#[test]
+fn a_declined_centaur_fix_is_another_return_until_max_returns() {
+    let mut r = to_open_pr(v1());
+    r.review(Verdict::Approve);
+    assert_eq!(r.waiting(), ("merge_gate".into(), Waiting::Gate));
+    // Centaur asks for a fix on head A; it is never re-reviewed, since the
+    // head does not change.
+    r.gate(Gate::CentaurClean, &h('a'), GateState::Fails);
+    for g in 1..=3 {
+        let (exec, _) = r.delivered("address");
+        assert!(exec.contains(&format!("/g{g}/")), "{exec}");
+        // The implementer declines the findings and pushes nothing: the gate
+        // is still red at once, which is the next return (or the stop).
+        r.done("address", &h('a'));
+    }
+    assert_eq!(
+        r.m.terminal(),
+        Some(&Terminal::Stopped {
+            rule: StopRule::GateReturns
+        })
+    );
+    assert_eq!(r.deliveries_of("address"), 3);
+    r.assert_unique_executions();
+}
+
+#[test]
+fn ci_and_centaur_both_red_the_check_is_spent_and_centaur_returns_again() {
+    let mut r = to_open_pr(v1());
+    // Both readings arrive while the review runs.
+    r.ci_red(&h('a'));
+    r.gate(Gate::CentaurClean, &h('a'), GateState::Fails);
+    r.review(Verdict::Approve);
+    // Return 1, on the first red gate the step reads (its gates are sorted).
+    // The implementer re-runs the check and pushes nothing: Centaur is
+    // still red, so that is return 2 at once.
+    r.done("address", &h('a'));
+    assert_eq!(r.deliveries_of("address"), 2);
+    // A new Centaur reading is clean (its threads were resolved), and the
+    // implementer pushes nothing again.
+    r.gate(Gate::CentaurClean, &h('a'), GateState::Holds);
+    r.done("address", &h('a'));
+    // The red check was spent by return 1 although Centaur failed first: the
+    // gate waits for the re-run's result instead of returning on it.
+    assert_eq!(r.waiting(), ("merge_gate".into(), Waiting::Gate));
+    assert_eq!(r.deliveries_of("address"), 2);
+    // The re-run is red: return 3.
+    r.ci_red(&h('a'));
+    let fail = |code: &str| Outcome::Failed { code: code.into() };
+    assert_eq!(
+        r.outcomes("merge_gate"),
+        vec![
+            fail("centaur_clean"),
+            fail("centaur_clean"),
+            fail("ci_green")
+        ]
+    );
+    assert_eq!(r.deliveries_of("address"), 3);
+    r.assert_unique_executions();
+}
+
+#[test]
+fn a_red_check_sent_again_is_not_a_new_reading() {
+    let mut r = to_open_pr(v1());
+    r.review(Verdict::Approve);
+    r.gate_fact(Gate::CiGreen, &h('a'), GateState::Fails, "check-run-1");
+    // Return 1; the implementer re-runs the check and pushes nothing.
+    r.done("address", &h('a'));
+    assert_eq!(r.waiting(), ("merge_gate".into(), Waiting::Gate));
+    // The watch sends the same red reading again (at recovery, say): it is
+    // spent, and the gate keeps waiting for the re-run's result.
+    r.gate_fact(Gate::CiGreen, &h('a'), GateState::Fails, "check-run-1");
+    assert_eq!(r.waiting(), ("merge_gate".into(), Waiting::Gate));
+    assert_eq!(r.deliveries_of("address"), 1);
+    // The re-run's own reading, still red: return 2.
+    r.gate_fact(Gate::CiGreen, &h('a'), GateState::Fails, "check-run-2");
+    let (exec, _) = r.delivered("address");
+    assert!(exec.contains("/g2/"), "{exec}");
+}
+
+fn owner_pick_flow() -> &'static Definition {
+    v1_with(&[(
+        r#"gate = ["ci_green", "centaur_clean", "repository_gate"]"#,
+        r#"gate = ["owner_pick", "ci_green", "centaur_clean", "repository_gate"]"#,
+    )])
+}
+
+#[test]
+fn an_owner_pick_gate_asks_its_own_question_and_holds_once_answered() {
+    let mut r = to_open_pr(owner_pick_flow());
+    r.review(Verdict::Approve);
+    // The gate step asks the owner, once.
+    let asked = r.asked("merge_gate");
+    assert_eq!(asked.len(), 1, "{:#?}", r.actions);
+    r.green(&h('a'));
+    assert_eq!(r.waiting(), ("merge_gate".into(), Waiting::Gate));
+    assert_eq!(r.asked("merge_gate").len(), 1);
+    // Another execution's answer is not this question's.
+    r.ev(Event::OwnerAnswered {
+        execution: "run-1/merge_gate/e0/r0/g9/a1".into(),
+    });
+    assert_eq!(r.waiting(), ("merge_gate".into(), Waiting::Gate));
+    r.ev(Event::OwnerAnswered {
+        execution: asked[0].clone(),
+    });
+    assert_eq!(r.m.terminal(), Some(&Terminal::ReadyToLand));
+    // The gate's execution is the one its question was asked under.
+    let gate_exec =
+        r.m.trace()
+            .iter()
+            .find(|t| t.step == "merge_gate")
+            .map(|t| t.execution.clone());
+    assert_eq!(gate_exec, Some(asked[0].clone()));
+    r.assert_unique_executions();
+}
+
+#[test]
+fn an_owner_s_answer_counts_for_its_gate_execution_only() {
+    let mut r = to_open_pr(owner_pick_flow());
+    r.review(Verdict::Approve);
+    let first = r.asked("merge_gate");
+    r.ev(Event::OwnerAnswered {
+        execution: first[0].clone(),
+    });
+    // The check is red: a return, though the owner had answered.
+    r.ci_red(&h('a'));
+    r.done("address", &h('b')).push(&h('b'));
+    r.review(Verdict::Approve);
+    // Back at the gate: a new question, and the old answer does not hold it.
+    let asked = r.asked("merge_gate");
+    assert_eq!(asked.len(), 2);
+    assert_ne!(asked[0], asked[1]);
+    r.green(&h('b'));
+    r.ev(Event::OwnerAnswered {
+        execution: asked[0].clone(),
+    });
+    assert_eq!(r.waiting(), ("merge_gate".into(), Waiting::Gate));
+    r.ev(Event::OwnerAnswered {
+        execution: asked[1].clone(),
+    });
+    assert_eq!(r.m.terminal(), Some(&Terminal::ReadyToLand));
+    r.assert_unique_executions();
+}
+
+#[test]
+fn an_owner_pick_gate_does_not_ask_while_another_gate_is_red() {
+    let mut r = to_open_pr(owner_pick_flow());
+    // The check is red before the gate is reached: the gate returns at once
+    // and asks nothing.
+    r.ci_red(&h('a'));
+    r.review(Verdict::Approve);
+    assert!(r.asked("merge_gate").is_empty(), "{:#?}", r.actions);
+    let (exec, _) = r.delivered("address");
+    assert!(exec.contains("/g1/"), "{exec}");
 }

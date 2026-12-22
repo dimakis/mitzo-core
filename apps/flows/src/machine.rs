@@ -22,11 +22,23 @@
 //!   entry.
 //! - Every execution has an ID that is never reused:
 //!   `<run>/<step>/e<entry>/r<round>/g<returns>/a<attempt>`.
-//! - A gate fact that caused a return is spent: after the return, the gate
-//!   waits for a new fact for that gate and head (a re-run's result), so a
-//!   check re-run without a push passes if green and returns again if still
-//!   red (section 4.2's fifth trace). The flow's own `review_approved` is
-//!   read from verdicts, not spent.
+//! - Each gate fact carries the identity of the reading it reports (a check
+//!   run, a Centaur report, a gate evaluation), so a reading sent again (at
+//!   recovery, say) is not taken for a new one. Only a red `ci_green`
+//!   reading is spent by the return it causes, because only a check can be
+//!   renewed without a push: after the return, `ci_green` waits for a new
+//!   reading for that head, so a check re-run without a push passes if green
+//!   and returns again if still red (section 4.2's fifth trace). Every other
+//!   red gate (`centaur_clean`, `repository_gate`, `review_approved`) is
+//!   read as it stands: still red at the next read is another return at
+//!   once, bounded by `max_returns` (section 4.2, "a gate that is still red
+//!   is another return"), never a wait for a reading that may not come. A
+//!   `repository_gate` that is red only because of the check may therefore
+//!   cost one more return when its new reading has not arrived by then.
+//! - `owner_pick` holds when the owner answered the gate step's own
+//!   question (section 4.4): each gate execution that needs it asks once,
+//!   when no other gate of the step is red, and the answer counts for that
+//!   execution only.
 //! - Pull-request facts that this machine reads arrive as events; it never
 //!   polls. A step past the last one, in a flow that does not end with a
 //!   hand-off, fails the run with `no_next_step`.
@@ -82,7 +94,9 @@ impl ReportFacts {
 
 /// The events of section 4.5, as the runner records them. Pull-request
 /// watch's `ci_result`, `centaur_report`, `threads_changed` and
-/// `gate_changed` arrive as [`Event::Gate`] for the gate each one decides.
+/// `gate_changed` arrive as [`Event::Gate`] for the gate each one decides,
+/// with `fact` naming the reading (for example a check suite's run, or a
+/// Centaur report), so the same reading sent twice is one fact.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     RoleReported {
@@ -104,6 +118,7 @@ pub enum Event {
         gate: Gate,
         head: String,
         state: GateState,
+        fact: String,
     },
     OwnerAnswered {
         execution: String,
@@ -232,11 +247,16 @@ pub struct Machine<'d> {
     pr_open: bool,
     head: Option<String>,
     diff: Option<DiffFacts>,
-    gate_facts: BTreeMap<(Gate, String), GateState>,
-    spent_failures: BTreeSet<(Gate, String)>,
+    /// The latest reading for each gate and head, with its identity.
+    gate_facts: BTreeMap<(Gate, String), (GateState, String)>,
+    /// Red `ci_green` readings that caused a return: (gate, head, fact).
+    spent_failures: BTreeSet<(Gate, String, String)>,
     reviewed_heads: BTreeSet<String>,
     verdict_by_head: BTreeMap<String, Verdict>,
-    owner_answered: bool,
+    /// The current gate execution's `owner_pick` question, once asked, and
+    /// whether the owner has answered it.
+    gate_ask: Option<String>,
+    gate_answered: bool,
     // Budgets and records.
     deliveries: BTreeMap<String, u64>,
     executions: BTreeSet<String>,
@@ -292,12 +312,20 @@ impl<'d> Machine<'d> {
             spent_failures: BTreeSet::new(),
             reviewed_heads: BTreeSet::new(),
             verdict_by_head: BTreeMap::new(),
-            owner_answered: false,
+            gate_ask: None,
+            gate_answered: false,
             deliveries: BTreeMap::new(),
             executions: BTreeSet::new(),
             trace: Vec::new(),
         };
         let mut out = Vec::new();
+        // A flow whose first step begins a loop enters that loop here: its
+        // first entry and round count from 1, as every other entry's do.
+        if let Some(&j) = m.loop_of.get(&0)
+            && m.loop_first[j] == 0
+        {
+            m.new_entry(j);
+        }
         m.enter(0, &mut out);
         (m, out)
     }
@@ -350,11 +378,23 @@ impl<'d> Machine<'d> {
                     self.progress(&mut out);
                 }
             }
-            Event::Gate { gate, head, state } => {
-                // A new fact for a gate and head replaces the old one, and is
-                // not spent.
-                self.spent_failures.remove(&(gate, head.clone()));
-                self.gate_facts.insert((gate, head), state);
+            Event::Gate {
+                gate,
+                head,
+                state,
+                fact,
+            } => {
+                let key = (gate, head);
+                // The same reading sent again changes nothing; a spent one
+                // stays spent. A new reading replaces the old one.
+                if self
+                    .gate_facts
+                    .get(&key)
+                    .is_some_and(|(s, f)| *s == state && *f == fact)
+                {
+                    return Ok(out);
+                }
+                self.gate_facts.insert(key, (state, fact));
                 self.progress(&mut out);
             }
             Event::OwnerAnswered { execution } => {
@@ -363,9 +403,11 @@ impl<'d> Machine<'d> {
                     .as_ref()
                     .is_some_and(|a| a.execution == execution)
                 {
-                    self.owner_answered = true;
                     let a = self.active.take().expect("checked above");
                     self.pass(a.step, a.execution, false, &mut out);
+                } else if self.gate_ask.as_deref() == Some(execution.as_str()) {
+                    self.gate_answered = true;
+                    self.progress(&mut out);
                 }
             }
         }
@@ -502,6 +544,9 @@ impl<'d> Machine<'d> {
     fn enter(&mut self, i: usize, out: &mut Vec<Action>) {
         self.step = i;
         self.active = None;
+        // A new step execution: an earlier gate's question is not this one's.
+        self.gate_ask = None;
+        self.gate_answered = false;
         if self
             .left_by_no_change
             .is_some_and(|j| i != self.loop_last[j] + 1)
@@ -835,7 +880,7 @@ impl<'d> Machine<'d> {
     fn gate_state(&self, g: Gate) -> GateState {
         match g {
             Gate::OwnerPick => {
-                if self.owner_answered {
+                if self.gate_answered {
                     GateState::Holds
                 } else {
                     GateState::Pending
@@ -849,19 +894,18 @@ impl<'d> Machine<'d> {
                 }
             }
             g => match &self.head {
-                Some(h) => {
-                    let key = (g, h.clone());
-                    match self.gate_facts.get(&key).copied() {
-                        // A failure that already caused a return is spent:
-                        // the gate waits for a new fact for this head, such
-                        // as a re-run's result.
-                        Some(GateState::Fails) if self.spent_failures.contains(&key) => {
-                            GateState::Pending
-                        }
-                        Some(s) => s,
-                        None => GateState::Pending,
+                Some(h) => match self.gate_facts.get(&(g, h.clone())) {
+                    // A red check that already caused a return is spent: the
+                    // gate waits for a new reading for this head, such as a
+                    // re-run's result.
+                    Some((GateState::Fails, fact))
+                        if self.spent_failures.contains(&(g, h.clone(), fact.clone())) =>
+                    {
+                        GateState::Pending
                     }
-                }
+                    Some((s, _)) => *s,
+                    None => GateState::Pending,
+                },
                 None => GateState::Pending,
             },
         }
@@ -877,10 +921,19 @@ impl<'d> Machine<'d> {
         let states: Vec<(Gate, GateState)> =
             gates.iter().map(|&g| (g, self.gate_state(g))).collect();
         if let Some(&(failed, _)) = states.iter().find(|s| s.1 == GateState::Fails) {
-            if let Some(h) = &self.head {
-                self.spent_failures.insert((failed, h.clone()));
+            // Only a red check can be renewed without a push, so only it is
+            // spent; every red check reading of this head is, whichever gate
+            // failed first.
+            if let Some(h) = self.head.clone()
+                && states
+                    .iter()
+                    .any(|s| s.0 == Gate::CiGreen && s.1 == GateState::Fails)
+                && let Some((_, fact)) = self.gate_facts.get(&(Gate::CiGreen, h.clone()))
+            {
+                let fact = fact.clone();
+                self.spent_failures.insert((Gate::CiGreen, h, fact));
             }
-            let execution = self.execution_id(i);
+            let execution = self.gate_execution(i);
             self.trace.push(TraceEntry {
                 execution,
                 step: self.def.steps[i].id.clone(),
@@ -889,10 +942,31 @@ impl<'d> Machine<'d> {
                 },
             });
             self.gate_return(i, on_fail, None, out);
-        } else if states.iter().all(|s| s.1 == GateState::Holds) {
+            return;
+        }
+        // Nothing is red: ask the owner this execution's question, once.
+        if gates.contains(&Gate::OwnerPick) && self.gate_ask.is_none() {
             let execution = self.execution_id(i);
+            out.push(Action::AskOwner {
+                execution: execution.clone(),
+                step: self.def.steps[i].id.clone(),
+            });
+            self.gate_ask = Some(execution);
+        }
+        if states.iter().all(|s| s.1 == GateState::Holds) {
+            let execution = self.gate_execution(i);
             self.left_by_no_change = None;
             self.pass(i, execution, false, out);
+        }
+    }
+
+    /// The gate execution's ID: the one its owner question was asked under,
+    /// or a new one.
+    fn gate_execution(&mut self, i: usize) -> String {
+        self.gate_answered = false;
+        match self.gate_ask.take() {
+            Some(execution) => execution,
+            None => self.execution_id(i),
         }
     }
 
@@ -951,25 +1025,53 @@ impl<'d> Machine<'d> {
 
 /// A glob over `/`-separated paths: `*` matches within a segment, `**`
 /// matches any number of segments, `?` one character.
+///
+/// Both levels use the iterative wildcard match that backtracks only to the
+/// latest star, so the cost is bounded by the product of the lengths (paths
+/// come from the pull request, globs from the owner's definition), never
+/// exponential in the number of stars.
 pub fn glob_match(glob: &str, path: &str) -> bool {
-    fn seg(p: &[u8], s: &[u8]) -> bool {
-        match (p.first(), s.first()) {
-            (None, None) => true,
-            (Some(b'*'), _) => seg(&p[1..], s) || (!s.is_empty() && seg(p, &s[1..])),
-            (Some(b'?'), Some(_)) => seg(&p[1..], &s[1..]),
-            (Some(a), Some(b)) if a == b => seg(&p[1..], &s[1..]),
-            _ => false,
-        }
-    }
-    fn segs(p: &[&str], s: &[&str]) -> bool {
-        match (p.first(), s.first()) {
-            (None, None) => true,
-            (Some(&"**"), _) => segs(&p[1..], s) || (!s.is_empty() && segs(p, &s[1..])),
-            (Some(a), Some(b)) => seg(a.as_bytes(), b.as_bytes()) && segs(&p[1..], &s[1..]),
-            _ => false,
-        }
-    }
     let p: Vec<&str> = glob.split('/').collect();
     let s: Vec<&str> = path.split('/').collect();
-    segs(&p, &s)
+    wildcard(
+        &p,
+        &s,
+        |x| *x == "**",
+        |a, b| {
+            let a: Vec<char> = a.chars().collect();
+            let b: Vec<char> = b.chars().collect();
+            wildcard(&a, &b, |c| *c == '*', |x, y| *x == '?' || x == y)
+        },
+    )
+}
+
+/// Whether `pattern` matches all of `text`, where an element for which
+/// `is_star` holds matches any run of elements (none included) and any other
+/// element matches one element by `matches`.
+fn wildcard<P, T>(
+    pattern: &[P],
+    text: &[T],
+    is_star: impl Fn(&P) -> bool,
+    matches: impl Fn(&P, &T) -> bool,
+) -> bool {
+    let (mut p, mut t) = (0, 0);
+    // The latest star's position, and the text position it was tried from.
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        if p < pattern.len() && is_star(&pattern[p]) {
+            star = Some((p, t));
+            p += 1;
+        } else if p < pattern.len() && matches(&pattern[p], &text[t]) {
+            p += 1;
+            t += 1;
+        } else if let Some((sp, st)) = star {
+            // Let the latest star take one more element, and try again.
+            star = Some((sp, st + 1));
+            p = sp + 1;
+            t = st + 1;
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(is_star)
 }
