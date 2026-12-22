@@ -4,18 +4,23 @@
 // shown stopped with Retry and Abandon, and the rest of the kernel's rows.
 // These are the Needs-you list's own items for this session, from the same
 // store and with the same controls, so the chat and the list never disagree
-// and nothing is sent again without the owner. A waiting approval is the
-// approval card's, and is left out here.
+// and nothing is sent again without the owner. Approvals already have their
+// place in the chat, so nothing is listed twice: a waiting one is the
+// approval card's, and an expired one is its transcript row's ("Expired,
+// not answered" with Ask again).
 
 import { useMemo } from 'react';
 import { useNeedsYou } from '../../data/needs-you/store';
 import { Item } from '../needs-you/Item';
 import '../../styles/needs-you.css';
 
+/** The kinds the chat already shows elsewhere. */
+const SHOWN_ELSEWHERE = new Set(['approval_waiting', 'approval_expired']);
+
 export function ChatNeedsYou({ session }: { session: string }) {
   const items = useNeedsYou((s) => s.view?.items);
   const mine = useMemo(
-    () => (items ?? []).filter((i) => i.session === session && i.kind !== 'approval_waiting'),
+    () => (items ?? []).filter((i) => i.session === session && !SHOWN_ELSEWHERE.has(i.kind)),
     [items, session],
   );
   if (mine.length === 0) return null;

@@ -810,6 +810,24 @@ describe('recovery in the chat itself', () => {
     await vi.waitFor(() => expect(useNeedsYou.getState().view?.items).toHaveLength(2));
     expect(screen.queryByRole('region', { name: 'Needs you in this chat' })).toBeNull();
   });
+
+  it('leaves an expired approval to its transcript row, so Ask again is offered once', async () => {
+    const expired = {
+      ...approvalItem('1'),
+      id: 'approval_expired:1:g1.1',
+      kind: 'approval_expired',
+      group: 'decision' as const,
+      reason: 'expired',
+      resolve: [
+        { by: 'application' as const, action: 'ask_again' },
+        { by: 'application' as const, action: 'not_needed' },
+      ],
+    };
+    needsItems = [expired];
+    await openIdle();
+    await vi.waitFor(() => expect(useNeedsYou.getState().view?.items).toHaveLength(1));
+    expect(screen.queryByRole('region', { name: 'Needs you in this chat' })).toBeNull();
+  });
 });
 
 describe('a long chat', () => {
