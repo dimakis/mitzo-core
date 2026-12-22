@@ -1,0 +1,297 @@
+{
+  "about": "Every definition fixture and what a validator must say about it. Each file in definitions/valid is accepted, by the schema and by the validator's rules, given manifest.json. Each file in definitions/invalid is refused with the code and field given. layer says which check refuses it: schema (definition.schema.json alone; the code is always definition_invalid) or validator (a rule in README.md the schema cannot express; the file fits the schema). Every invalid file is one edit from a valid one. definitions/valid/version-1.toml is docs/flows.md section 8 with each inline table on one line, as TOML 1.0 requires.",
+  "valid": [
+    "definitions/valid/minimal.toml",
+    "definitions/valid/stop-on-exhausted.toml",
+    "definitions/valid/version-1.toml"
+  ],
+  "invalid": [
+    {
+      "file": "definitions/invalid/role-without-requests.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "roles.reviewer.budget.requests",
+      "why": "A role the run opens has no request budget (section 4.1)."
+    },
+    {
+      "file": "definitions/invalid/requests-not-a-number.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "roles.reviewer.budget.requests",
+      "why": "The request budget must be a number (section 4.1)."
+    },
+    {
+      "file": "definitions/invalid/grant-without-flow-report.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "roles.implementer.grant.tools",
+      "why": "Every opened role's grant includes flow_report (section 4.1)."
+    },
+    {
+      "file": "definitions/invalid/role-without-grant.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "roles.planner.grant",
+      "why": "Every opened role has a grant (section 4.1)."
+    },
+    {
+      "file": "definitions/invalid/unknown-predicate.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "steps[0].skip_if.model_thinks_trivial",
+      "why": "Skip rules are a closed list; a model's opinion is not one (section 4.2)."
+    },
+    {
+      "file": "definitions/invalid/unknown-predicate-nested.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "steps[0].skip_if.all[1].touches",
+      "why": "A combinator's members are predicates from the closed list too."
+    },
+    {
+      "file": "definitions/invalid/two-predicates-in-one-table.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "steps[0].skip_if",
+      "why": "One predicate per table; combine with all or any."
+    },
+    {
+      "file": "definitions/invalid/unknown-task-class.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "steps[0].skip_if.task_class[1]",
+      "why": "Task classes are a closed list (section 4.7)."
+    },
+    {
+      "file": "definitions/invalid/step-with-two-kinds.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "steps[4]",
+      "why": "A step is exactly one of a role turn, a gate, an owner's choice or a hand-off."
+    },
+    {
+      "file": "definitions/invalid/unknown-gate.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "steps[4].gate[3]",
+      "why": "Gates are a closed list; base freshness is the landing's (section 4.4)."
+    },
+    {
+      "file": "definitions/invalid/gate-with-skip-rule.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "steps[4].skip_if",
+      "why": "A gate step takes no skip rule."
+    },
+    {
+      "file": "definitions/invalid/on-fail-without-max-returns.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "steps[4].max_returns",
+      "why": "A gate that returns into a loop bounds its returns."
+    },
+    {
+      "file": "definitions/invalid/external-role-with-route.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "roles.lander.route",
+      "why": "The runner opens nothing for an external role, so it has no route (section 4.1)."
+    },
+    {
+      "file": "definitions/invalid/diff-not-at-head.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "recipes.review.sources[2].at",
+      "why": "Every code source is read at the head the step started for (section 4.3)."
+    },
+    {
+      "file": "definitions/invalid/exit-when-expression.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "loops[0].exit_when",
+      "why": "exit_when is one equality over a reported field; there is no expression language."
+    },
+    {
+      "file": "definitions/invalid/unknown-top-level-key.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "fallback_account",
+      "why": "No fallback route exists (section 4.1); unknown keys are refused."
+    },
+    {
+      "file": "definitions/invalid/scorecard-schema-2.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "scorecard_schema",
+      "why": "This is version 1 of the flows schemas, with scorecard schema 1."
+    },
+    {
+      "file": "definitions/invalid/land-without-repository-gate.toml",
+      "layer": "validator",
+      "code": "land_without_repository_gate",
+      "field": "steps[5]",
+      "why": "The hand-off is not preceded by a gate step that includes repository_gate (section 4.2)."
+    },
+    {
+      "file": "definitions/invalid/land-after-role-step.toml",
+      "layer": "validator",
+      "code": "land_without_repository_gate",
+      "field": "steps[3]",
+      "why": "A role turn between the repository's gate and the hand-off could change the head after the gate held."
+    },
+    {
+      "file": "definitions/invalid/continue-to-gate-without-centaur.toml",
+      "layer": "validator",
+      "code": "continue_to_gate_without_centaur",
+      "field": "loops[0].on_exhausted",
+      "why": "continue_to_gate needs centaur_clean in the gate step after the loop (section 4.2)."
+    },
+    {
+      "file": "definitions/invalid/continue-to-gate-review-approved.toml",
+      "layer": "validator",
+      "code": "continue_to_gate_without_centaur",
+      "field": "loops[0].on_exhausted",
+      "why": "review_approved does not count: the flow's own reviewer has just said changes."
+    },
+    {
+      "file": "definitions/invalid/images-on-text-only-route.toml",
+      "layer": "validator",
+      "code": "images_on_text_only_route",
+      "field": "roles.implementer.images",
+      "why": "The implementer's route is text-only in manifest.json (section 4.1)."
+    },
+    {
+      "file": "definitions/invalid/grant-names-opening-tool.toml",
+      "layer": "validator",
+      "code": "grant_names_opening_tool",
+      "field": "roles.implementer.grant.tools[1]",
+      "why": "A grant never names the tool that opens a session (section 4.1); manifest.json marks it."
+    },
+    {
+      "file": "definitions/invalid/unknown-role.toml",
+      "layer": "validator",
+      "code": "unknown_role",
+      "field": "steps[2].role",
+      "why": "A step's role must be one of the definition's roles."
+    },
+    {
+      "file": "definitions/invalid/unknown-recipe.toml",
+      "layer": "validator",
+      "code": "unknown_recipe",
+      "field": "roles.reviewer.recipe",
+      "why": "A role's recipe must be one of the definition's recipes."
+    },
+    {
+      "file": "definitions/invalid/hand-off-to-opened-role.toml",
+      "layer": "validator",
+      "code": "hand_off_not_external",
+      "field": "steps[5].hand_off",
+      "why": "A hand-off is to an external role; nothing is delivered (section 4.2)."
+    },
+    {
+      "file": "definitions/invalid/role-turn-for-external.toml",
+      "layer": "validator",
+      "code": "role_turn_external",
+      "field": "steps[2].role",
+      "why": "The runner delivers nothing to an external role."
+    },
+    {
+      "file": "definitions/invalid/duplicate-step-id.toml",
+      "layer": "validator",
+      "code": "duplicate_name",
+      "field": "steps[1].id",
+      "why": "Step and loop IDs are unique: they are part of execution IDs."
+    },
+    {
+      "file": "definitions/invalid/loop-steps-not-contiguous.toml",
+      "layer": "validator",
+      "code": "loop_steps_not_contiguous",
+      "field": "loops[0].steps",
+      "why": "A loop's steps are consecutive in the step order, in the loop's order."
+    },
+    {
+      "file": "definitions/invalid/step-in-two-loops.toml",
+      "layer": "validator",
+      "code": "step_in_two_loops",
+      "field": "loops[1].steps[0]",
+      "why": "A step is in at most one loop."
+    },
+    {
+      "file": "definitions/invalid/options-from-unknown-step.toml",
+      "layer": "validator",
+      "code": "unknown_step",
+      "field": "steps[1].owner_choice.options_from",
+      "why": "An owner's choice takes its options from a step of the definition."
+    },
+    {
+      "file": "definitions/invalid/loop-unknown-step.toml",
+      "layer": "validator",
+      "code": "unknown_step",
+      "field": "loops[0].steps[1]",
+      "why": "A loop names steps of the definition."
+    },
+    {
+      "file": "definitions/invalid/on-fail-at-outside-loop.toml",
+      "layer": "validator",
+      "code": "on_fail_not_in_loop",
+      "field": "steps[4].on_fail.at",
+      "why": "A gate return enters the named loop at one of its steps."
+    },
+    {
+      "file": "definitions/invalid/on-fail-unknown-loop.toml",
+      "layer": "validator",
+      "code": "unknown_loop",
+      "field": "steps[4].on_fail.enter",
+      "why": "on_fail names a loop of the definition."
+    },
+    {
+      "file": "definitions/invalid/exit-when-unknown-field.toml",
+      "layer": "validator",
+      "code": "exit_when_invalid",
+      "field": "loops[0].exit_when",
+      "why": "exit_when compares a field of the named step's report schema, with a value that field can take."
+    },
+    {
+      "file": "definitions/invalid/exit-when-step-outside-loop.toml",
+      "layer": "validator",
+      "code": "exit_when_invalid",
+      "field": "loops[0].exit_when",
+      "why": "exit_when reads a step of its own loop."
+    },
+    {
+      "file": "definitions/invalid/last-verdict-outside-loop.toml",
+      "layer": "validator",
+      "code": "last_verdict_outside_review_loop",
+      "field": "steps[0].skip_if.last_verdict",
+      "why": "last_verdict reads the current loop entry's review verdict, so it needs a loop with a review_verdict step."
+    },
+    {
+      "file": "definitions/invalid/consultant-with-write-access.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "roles.reviewer.grant.working_copy",
+      "why": "A consultant has read access only (section 4.1)."
+    },
+    {
+      "file": "definitions/invalid/consultant-with-network.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "roles.reviewer.grant.network",
+      "why": "A consultant has read access only: no network (section 4.1)."
+    },
+    {
+      "file": "definitions/invalid/options-from-a-gate.toml",
+      "layer": "validator",
+      "code": "step_kind_mismatch",
+      "field": "steps[1].owner_choice.options_from",
+      "why": "An owner's choice takes its options from a role step whose report is a plan."
+    },
+    {
+      "file": "definitions/invalid/findings-from-an-implementer.toml",
+      "layer": "validator",
+      "code": "step_kind_mismatch",
+      "field": "recipes.implement.sources[2].from",
+      "why": "Findings come from a step whose report is a review verdict."
+    }
+  ]
+}
