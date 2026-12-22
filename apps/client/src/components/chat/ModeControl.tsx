@@ -4,7 +4,7 @@
 // `session.mode_changed` event arrives. A closed or abandoned session takes no
 // mode change, so it shows the mode as text.
 
-import { actionKey, useChat } from '../../data/chat/store';
+import { modeChanging, useChat } from '../../data/chat/store';
 import type { Mode, SessionState } from '../../data/chat/model';
 
 export const MODE_NAMES: Record<Mode, string> = { ask: 'Ask', agent: 'Agent', auto: 'Auto' };
@@ -26,7 +26,8 @@ export function ModeControl({
   state: SessionState;
 }) {
   const setMode = useChat((s) => s.setMode);
-  const sending = useChat((s) => s.actions[actionKey.mode(session)]?.state === 'sending');
+  // A change from here or from an approval card: one mode change at a time.
+  const sending = useChat((s) => modeChanging(s, session));
   if (!takesModeChange(state)) return <span className="chat-mode">{MODE_NAMES[mode]}</span>;
   return (
     <select
