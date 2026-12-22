@@ -314,6 +314,42 @@ impl std::fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
+/// What [`HarnessLauncher::prepare`] did, for the launch's record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preparation {
+    /// Each entry found and removed, relative to the session directory it
+    /// was in, in the order removed. What an earlier instance left behind.
+    pub removed: Vec<PathBuf>,
+    /// Each file written, relative to its root.
+    pub written: Vec<PathBuf>,
+}
+
+/// Why the session's directories could not be made ready. A launch with
+/// any is refused, and the instance never starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareError {
+    /// The step that failed, for example `remove`, `write` or `verify`.
+    pub step: &'static str,
+    /// The path it failed on.
+    pub path: PathBuf,
+    /// Why.
+    pub cause: String,
+}
+
+impl std::fmt::Display for PrepareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "preparing {} failed at {}: {}",
+            self.path.display(),
+            self.step,
+            self.cause
+        )
+    }
+}
+
+impl std::error::Error for PrepareError {}
+
 /// One harness kind at one pinned version.
 pub trait HarnessLauncher {
     fn identity(&self) -> &HarnessIdentity;
@@ -337,6 +373,29 @@ pub trait HarnessLauncher {
         inputs: &LaunchInputs,
         saved: &SavedState,
     ) -> Result<LaunchPlan, PlanError>;
+    /// Make the session's directories ready for `plan`, before **every**
+    /// launch, fresh or resumed (harness design section 3.5, rule 9). The
+    /// directories are the session's own and an earlier instance could
+    /// write them, so an implementation treats them as hostile: it follows
+    /// no links, writes the plan's files afresh and checks what it wrote.
+    /// The kernel calls it with no instance of the session running. An
+    /// error refuses the launch.
+    ///
+    /// By default there is nothing to prepare: a plan with files is refused,
+    /// so no launcher's files are silently left unwritten.
+    fn prepare(&self, plan: &LaunchPlan, dirs: &SessionDirs) -> Result<Preparation, PrepareError> {
+        match plan.files.first() {
+            None => Ok(Preparation::default()),
+            Some(f) => Err(PrepareError {
+                step: "plan",
+                path: f.path.clone(),
+                cause: format!(
+                    "this launcher's plan has files but it does not prepare them ({})",
+                    dirs.config.display()
+                ),
+            }),
+        }
+    }
     /// Drive a launched instance. The plan tells the adapter which tools to
     /// declare in-band and which hooks to register.
     fn open(
@@ -490,6 +549,29 @@ mod tests {
         assert_eq!(claude.relay_delivery(), Some(RelayDelivery::claude_code()));
         let codex = Fake(&CODEX, id(HarnessKind::Codex));
         assert_eq!(codex.relay_delivery(), Some(RelayDelivery::codex()));
+
+        // By default there is nothing to prepare, and a plan with files is
+        // refused rather than left unwritten.
+        let dirs = SessionDirs {
+            home: "/h".into(),
+            config: "/h/c".into(),
+            work: "/w".into(),
+            tmp: "/t".into(),
+        };
+        let mut plan = LaunchPlan {
+            argv: vec!["h".into()],
+            env: vec![],
+            cwd: PathBuf::from("w"),
+            files: vec![],
+            tools: vec![],
+            in_band: vec![],
+            instructions: None,
+            resume: None,
+        };
+        assert_eq!(claude.prepare(&plan, &dirs), Ok(Preparation::default()));
+        plan.files
+            .push(ConfigFile::new(FileRoot::Config, "x".into(), vec![]).unwrap());
+        assert_eq!(claude.prepare(&plan, &dirs).unwrap_err().step, "plan");
     }
 
     #[test]

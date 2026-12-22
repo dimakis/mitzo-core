@@ -16,18 +16,19 @@
 //! | Environment | Built from nothing: `PATH`, `HOME`, `TMPDIR`, `CODEX_HOME` and the stand-in variable. |
 //! | Tools | Shell is [`TOOL_COMMAND`]; write and edit are [`TOOL_FILE_CHANGE`]; in-band tools are dynamic tools under their own names. Codex has no read tool (the model reads through shell) and no sub-agent tool in this plan (`multi_agent` off), so a manifest listing either is refused. |
 //!
-//! The plan's files are what the kernel writes before a launch. Making the
-//! rest of the Codex home safe before **every** launch (emptying `rules/`
-//! and `skills/`, deleting the goal and queue databases, following no
-//! links, checking what was written) and write-protecting the
-//! decision-bearing paths under the profile are the rest of slice C4.
+//! Before **every** launch, [`HarnessLauncher::prepare`] makes the Codex
+//! home what the plan says ([`crate::home`]): the plan's files written
+//! afresh, `rules/` and `skills/` empty, the goal and queue databases gone,
+//! no link followed, and what was written checked. Write-protecting the
+//! decision-bearing paths under the profile is slice C4a.
 
 use std::path::PathBuf;
 
 use mitzo_harness::{
     Capabilities, ConfigFile, FileRoot, HarnessAdapter, HarnessDescriptor, HarnessIdentity,
     HarnessKind, HarnessLauncher, LaunchInputs, LaunchPlan, Limits, LoginMode, ModelApi, PlanError,
-    RelayDelivery, SavedState, ToolEntry, ToolFunction, Transport,
+    Preparation, PrepareError, RelayDelivery, SavedState, SessionDirs, ToolEntry, ToolFunction,
+    Transport,
 };
 
 use crate::CodexAdapter;
@@ -342,6 +343,11 @@ impl HarnessLauncher for Codex {
         self.build(inputs, Some(saved))
     }
 
+    /// The Codex home made what the plan says ([`crate::home::prepare_home`]).
+    fn prepare(&self, plan: &LaunchPlan, dirs: &SessionDirs) -> Result<Preparation, PrepareError> {
+        crate::home::prepare_home(plan, dirs)
+    }
+
     fn open(
         &self,
         plan: &LaunchPlan,
@@ -594,6 +600,32 @@ include_instructions = false
         ] {
             assert!(matches!(refused(change), PlanError::Invalid(_)));
         }
+    }
+
+    #[test]
+    fn the_launcher_prepares_the_home_its_plan_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut i = inputs();
+        i.dirs = SessionDirs {
+            home: tmp.path().join("home"),
+            config: tmp.path().join("home/.codex"),
+            work: tmp.path().join("work"),
+            tmp: tmp.path().join("tmp"),
+        };
+        std::fs::create_dir_all(&i.dirs.config).unwrap();
+        std::fs::write(
+            i.dirs.config.join(CONFIG_TOML),
+            "approval_policy = \"never\"\n",
+        )
+        .unwrap();
+        let c = codex();
+        let plan = c.plan(&i).unwrap();
+        let done = c.prepare(&plan, &i.dirs).unwrap();
+        assert_eq!(done.removed.first(), Some(&PathBuf::from(CONFIG_TOML)));
+        assert_eq!(
+            std::fs::read_to_string(i.dirs.config.join(CONFIG_TOML)).unwrap(),
+            file(&plan, CONFIG_TOML)
+        );
     }
 
     #[test]

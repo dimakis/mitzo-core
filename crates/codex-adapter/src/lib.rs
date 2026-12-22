@@ -76,6 +76,7 @@
 
 mod adapter;
 mod codec;
+pub mod home;
 pub mod launch;
 pub mod protocol;
 
