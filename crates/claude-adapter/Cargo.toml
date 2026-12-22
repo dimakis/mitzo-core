@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 mitzo-claude-protocol = { path = "../claude-protocol" }
+# The shared stdio driver and the seam's process types.
+mitzo-harness = { path = "../harness" }
 mitzo-session-harness = { path = "../session-harness" }
 serde_json = "1"
 
