@@ -1,0 +1,33 @@
+format = 1
+id = "restart-discards-torn-tail"
+row = "R0"
+title = "A torn final record is discarded: the operation it would have created does not exist"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "torn" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleanup s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "none" }

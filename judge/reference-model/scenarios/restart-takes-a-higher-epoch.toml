@@ -1,0 +1,27 @@
+format = 1
+id = "restart-takes-a-higher-epoch"
+row = "R0"
+title = "Every start takes an epoch higher than any in the log"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleanup s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=3"] }

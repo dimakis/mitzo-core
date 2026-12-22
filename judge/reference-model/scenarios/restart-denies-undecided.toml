@@ -1,0 +1,29 @@
+format = 1
+id = "restart-denies-undecided"
+row = "R2"
+title = "An operation awaiting approval at a crash is denied kernel_restart: no dispatch record exists"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "op.denied c1 reason=kernel_restart", "session.cleanup s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "stale" }

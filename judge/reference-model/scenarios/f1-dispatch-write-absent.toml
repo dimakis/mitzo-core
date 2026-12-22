@@ -1,0 +1,37 @@
+format = 1
+id = "f1-dispatch-write-absent"
+row = "F1"
+title = "The dispatch write fails before reaching the disk: the caller hears storage_failed, nothing is sent, and recovery denies"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "absent", after = 1 }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["op.proposed c1 tool=Bash"] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "op.denied c1 reason=kernel_restart", "session.cleanup s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "denied" }

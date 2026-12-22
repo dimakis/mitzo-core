@@ -1,0 +1,32 @@
+format = 1
+id = "f1-dispatch-write-kept"
+row = "F1"
+title = "The dispatch write reached the disk though its flush failed: recovery follows the disk, not the reply"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "kept", after = 1 }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["op.dispatching c1", "op.proposed c1 tool=Bash"] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "op.outcome_unknown c1 reason=kernel_restart scope=local", "session.cleanup s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
