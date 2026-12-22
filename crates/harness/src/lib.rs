@@ -40,6 +40,6 @@ pub use kind::{
 };
 pub use launch::{
     ConfigFile, FileRoot, HarnessLauncher, InBandTool, LaunchInputs, LaunchPlan, LoginMode,
-    PlanError, RelayEndpoint, SavedState, SessionDirs, ToolEntry,
+    PlanError, RelayDelivery, RelayEndpoint, SavedState, SessionDirs, ToolEntry,
 };
 pub use wire::{Command, Event, GateRoute, InputId, InputPart, InputState, Origin};

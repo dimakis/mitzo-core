@@ -103,8 +103,8 @@ jobs:
           MITZO_GATEWAY_TEST_DATABASE: host=localhost port=5432 user=postgres dbname=postgres
         run: cargo test -p mitzo-gateway --locked -- --ignored
 
-      # The judge's runner is its own workspace under the protected judge/
-      # path, so the workspace steps above do not cover it.
+      # The judge's runner is its own workspace under judge/,
+      # so the workspace steps above do not cover it.
       - name: Judge runner (format, clippy, tests)
         working-directory: judge/runner
         run: |
