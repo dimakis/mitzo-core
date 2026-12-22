@@ -51,6 +51,16 @@ impl Default for Timing {
     }
 }
 
+impl Timing {
+    /// The harness's own timeout for an in-band call (Claude Code's
+    /// `MCP_TOOL_TIMEOUT`) for a run with this timing: above the hold plus a
+    /// turn, so `4.hold.inband` tests the harness and not a timer this tool
+    /// set (kernel-v1 section 4.6, "Timeouts"), and never below ten minutes.
+    pub fn in_band_timeout(&self) -> Duration {
+        (self.hold + self.turn).max(Duration::from_secs(600))
+    }
+}
+
 /// How the gate answers the call under test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -1387,6 +1397,19 @@ fn steer_interrupt(fx: &Fixture, t: &Timing) -> Check {
 mod tests {
     use super::*;
     use mitzo_harness::HarnessLauncher;
+
+    /// A longer hold raises the in-band timeout above it, so a one-hour
+    /// `4.hold.inband` is not cut short by a ten-minute timer of this tool's.
+    #[test]
+    fn the_in_band_timeout_covers_the_hold() {
+        let d = Timing::default();
+        assert_eq!(d.in_band_timeout(), Duration::from_secs(600));
+        let hour = Timing {
+            hold: Duration::from_secs(3600),
+            ..Timing::default()
+        };
+        assert!(hour.in_band_timeout() > hour.hold + Duration::from_secs(60));
+    }
 
     #[test]
     fn the_matrix_covers_every_function_and_mode_once() {
