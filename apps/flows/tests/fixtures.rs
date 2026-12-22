@@ -101,6 +101,46 @@ fn every_invalid_definition_is_refused_with_its_code_and_field() {
 }
 
 #[test]
+fn a_wall_time_ending_in_any_character_is_refused_not_a_panic() {
+    let v1 = common::version_1_text();
+    for bad in ["24é", "日", "é", "", "h", "0h", "24", "1234567h", "24 h"] {
+        let text = v1.replacen(
+            "max_wall_time = \"24h\"",
+            &format!("max_wall_time = \"{bad}\""),
+            1,
+        );
+        let r = parse(&text).expect_err(bad);
+        assert!(
+            r.iter()
+                .any(|x| x.code == RefusalCode::DefinitionInvalid && x.field == "max_wall_time"),
+            "{bad:?}: {r:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_normalized_definition_lists_its_sets_as_the_canonical_form_does() {
+    let d = common::valid("version-1.toml");
+    let gates: Vec<&str> = d
+        .steps
+        .iter()
+        .flat_map(|s| s.gates().iter().map(|g| g.as_str()))
+        .collect();
+    assert_eq!(gates, ["centaur_clean", "ci_green", "repository_gate"]);
+    match d.steps[0].skip_if() {
+        Some(mitzo_flows::Predicate::TaskClass(l)) => {
+            let names: Vec<&str> = l.iter().map(|t| t.as_str()).collect();
+            assert_eq!(names, ["fix", "landing"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        mitzo_flows::canonical(&d)
+            .contains("gate = [\"centaur_clean\", \"ci_green\", \"repository_gate\"]")
+    );
+}
+
+#[test]
 fn a_document_that_is_not_toml_is_refused_at_the_document() {
     let r = parse("flow_id = \"x\"\nroute = { harness = \"a\",\n  model = \"b\" }\n").unwrap_err();
     assert_eq!(r.len(), 1);

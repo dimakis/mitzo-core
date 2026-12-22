@@ -84,12 +84,16 @@ fn is_path(s: &str) -> bool {
 
 /// `^[1-9][0-9]{0,5}(m|h|d)$`
 fn duration(s: &str) -> Option<Duration> {
-    let (num, unit) = s.split_at(s.len().checked_sub(1)?);
-    let unit = match unit {
-        "m" => DurationUnit::Minutes,
-        "h" => DurationUnit::Hours,
-        "d" => DurationUnit::Days,
-        _ => return None,
+    // Split off the unit by suffix, not by byte index: owner input may end
+    // in any character.
+    let (num, unit) = if let Some(n) = s.strip_suffix('m') {
+        (n, DurationUnit::Minutes)
+    } else if let Some(n) = s.strip_suffix('h') {
+        (n, DurationUnit::Hours)
+    } else if let Some(n) = s.strip_suffix('d') {
+        (n, DurationUnit::Days)
+    } else {
+        return None;
     };
     let ok = !num.is_empty()
         && num.len() <= 6

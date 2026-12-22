@@ -32,7 +32,7 @@ impl Definition {
         }
         for step in &mut self.steps {
             match &mut step.kind {
-                StepKind::Gate { gates, .. } => gates.sort(),
+                StepKind::Gate { gates, .. } => gates.sort_by_key(|g| g.as_str()),
                 StepKind::RoleTurn {
                     skip_if: Some(p), ..
                 }
@@ -49,7 +49,7 @@ impl Definition {
 impl Predicate {
     fn normalize(&mut self) {
         match self {
-            Predicate::TaskClass(l) => l.sort(),
+            Predicate::TaskClass(l) => l.sort_by_key(|t| t.as_str()),
             Predicate::PathsOnly(l) => l.sort(),
             Predicate::All(ps) | Predicate::Any(ps) => ps.iter_mut().for_each(Predicate::normalize),
             Predicate::DiffLinesAtMost(_) | Predicate::LastVerdict(_) => {}
