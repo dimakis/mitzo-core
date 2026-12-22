@@ -1,0 +1,362 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/flows/v1/record.schema.json",
+  "title": "Flows, version 1: a record of the flow runner's run ledger",
+  "description": "One record of the run ledger (docs/flows.md section 6.4). The runner is the ledger's only writer. Every action outside the ledger has an intent written first, with a stable ID: each open and grant at start, each hand-over (keyed by its execution ID), each fresh start, and each stop. Recovery settles every intent without an outcome before anything new starts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["seq", "at", "run", "record", "data"],
+  "properties": {
+    "seq": {"type": "integer", "minimum": 0, "description": "The record's place in the ledger."},
+    "at": {"type": "integer", "minimum": 0, "description": "The runner's clock, in milliseconds since the Unix epoch. Information only; order is seq."},
+    "run": {"$ref": "common.schema.json#/$defs/run_id"},
+    "record": {"$ref": "#/$defs/record_type"},
+    "data": {"type": "object"}
+  },
+  "allOf": [
+    {"if": {"properties": {"record": {"const": "run_started"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/run_started"}}}},
+    {"if": {"properties": {"record": {"const": "start_outcome"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/start_outcome"}}}},
+    {"if": {"properties": {"record": {"const": "step_intent"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/step_intent"}}}},
+    {"if": {"properties": {"record": {"const": "handover_intent"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/handover_intent"}}}},
+    {"if": {"properties": {"record": {"const": "handover_outcome"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/handover_outcome"}}}},
+    {"if": {"properties": {"record": {"const": "report_accepted"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/report_accepted"}}}},
+    {"if": {"properties": {"record": {"const": "step_ended"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/step_ended"}}}},
+    {"if": {"properties": {"record": {"const": "gate_read"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/gate_read"}}}},
+    {"if": {"properties": {"record": {"const": "restart_intent"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/restart_intent"}}}},
+    {"if": {"properties": {"record": {"const": "restart_outcome"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/restart_outcome"}}}},
+    {"if": {"properties": {"record": {"const": "stop_intent"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/stop_intent"}}}},
+    {"if": {"properties": {"record": {"const": "cancel_settled"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/cancel_settled"}}}},
+    {"if": {"properties": {"record": {"const": "override"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/override"}}}},
+    {"if": {"properties": {"record": {"const": "run_state"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/run_state"}}}},
+    {"if": {"properties": {"record": {"const": "scorecard"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/scorecard"}}}},
+    {"if": {"properties": {"record": {"const": "late_field"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/late_field"}}}}
+  ],
+  "$defs": {
+    "record_type": {
+      "enum": [
+        "run_started",
+        "start_outcome",
+        "step_intent",
+        "handover_intent",
+        "handover_outcome",
+        "report_accepted",
+        "step_ended",
+        "gate_read",
+        "restart_intent",
+        "restart_outcome",
+        "stop_intent",
+        "cancel_settled",
+        "override",
+        "run_state",
+        "scorecard",
+        "late_field"
+      ]
+    },
+    "failure_code": {
+      "enum": [
+        "no_report",
+        "context_unavailable",
+        "context_over_cap",
+        "head_mismatch",
+        "report_invalid",
+        "report_conflict",
+        "report_stale",
+        "route_unavailable",
+        "start_incomplete",
+        "no_next_step",
+        "ci_green",
+        "centaur_clean",
+        "repository_gate",
+        "owner_pick",
+        "review_approved"
+      ],
+      "description": "Why a step or a run failed. A gate step fails with the code of the gate that failed. report_invalid, report_conflict and report_stale are refusals of a report; only an invalid report fails its step (section 6.3)."
+    },
+    "start_failure_code": {
+      "enum": ["route_unavailable", "start_incomplete"],
+      "description": "The failure codes of a run's start (sections 4.1 and 6.2). They come before any step has run, so a run that failed with one names no step."
+    },
+    "waiting_reason": {
+      "enum": ["start_unconfirmed", "delivery_unknown"],
+      "description": "Why a run is waiting on something other than its step (sections 6.2 and 6.4)."
+    },
+    "stable_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$",
+      "description": "An intent's ID, used unchanged as the kernel command's or the inbox hand-over's ID, so a repeat has one effect."
+    },
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "run_started": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["flow_id", "version", "digest", "work_item", "task_class", "repository", "assignment", "deadline_at", "opens"],
+      "description": "The start intent (section 6.2, step 0), pinned to its version and digest, with a stable ID for each open and each grant. Nothing outside the ledger has happened yet.",
+      "properties": {
+        "flow_id": {"$ref": "common.schema.json#/$defs/flow_id"},
+        "version": {"type": "integer", "minimum": 1},
+        "digest": {"$ref": "#/$defs/digest"},
+        "work_item": {"type": "string", "minLength": 1, "maxLength": 200},
+        "task_class": {"$ref": "common.schema.json#/$defs/task_class"},
+        "repository": {"$ref": "common.schema.json#/$defs/repository"},
+        "assignment": {"enum": ["default", "trial_draw", "picked"]},
+        "trial": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["seed", "block", "draw"],
+          "description": "The recorded draw of a trial assignment (section 9).",
+          "properties": {
+            "seed": {"type": "string", "minLength": 1, "maxLength": 200},
+            "block": {"type": "integer", "minimum": 0},
+            "draw": {"type": "integer", "minimum": 0}
+          }
+        },
+        "deadline_at": {"type": "integer", "minimum": 0, "description": "The run's one due time (section 4.5)."},
+        "opens": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["role", "open_id", "grant_id"],
+            "properties": {
+              "role": {"$ref": "common.schema.json#/$defs/local_name"},
+              "open_id": {"$ref": "#/$defs/stable_id"},
+              "grant_id": {"$ref": "#/$defs/stable_id"}
+            }
+          }
+        }
+      },
+      "if": {"properties": {"assignment": {"const": "trial_draw"}}},
+      "then": {"required": ["trial"]}
+    },
+    "start_outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "outcome"],
+      "description": "The gateway's report of one open's or grant's outcome, against its stable ID.",
+      "properties": {
+        "id": {"$ref": "#/$defs/stable_id"},
+        "outcome": {"enum": ["confirmed", "refused", "not_received"]},
+        "session": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 500}
+      },
+      "allOf": [
+        {"if": {"properties": {"outcome": {"const": "refused"}}}, "then": {"required": ["reason"]}}
+      ]
+    },
+    "step_intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["execution", "step", "kind"],
+      "description": "Written and flushed before the step is taken.",
+      "properties": {
+        "execution": {"$ref": "common.schema.json#/$defs/execution_id"},
+        "step": {"$ref": "common.schema.json#/$defs/local_name"},
+        "kind": {"$ref": "common.schema.json#/$defs/step_kind"},
+        "round": {"type": "integer", "minimum": 0},
+        "head": {"$ref": "common.schema.json#/$defs/commit"},
+        "recipe_digest": {"$ref": "#/$defs/digest"},
+        "source_bytes": {
+          "type": "object",
+          "propertyNames": {"$ref": "common.schema.json#/$defs/source_kind"},
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "handover_intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["execution", "session"],
+      "description": "Before a hand-over to the inbox. The key is the execution ID.",
+      "properties": {
+        "execution": {"$ref": "common.schema.json#/$defs/execution_id"},
+        "session": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"}
+      }
+    },
+    "handover_outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["execution", "outcome"],
+      "properties": {
+        "execution": {"$ref": "common.schema.json#/$defs/execution_id"},
+        "outcome": {"enum": ["accepted", "refused", "unknown"]},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 500}
+      },
+      "allOf": [
+        {"if": {"properties": {"outcome": {"const": "refused"}}}, "then": {"required": ["reason"]}}
+      ]
+    },
+    "report_accepted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["execution", "report", "digest"],
+      "properties": {
+        "execution": {"$ref": "common.schema.json#/$defs/execution_id"},
+        "report": {"$ref": "common.schema.json#/$defs/report_schema"},
+        "digest": {"$ref": "#/$defs/digest"},
+        "head": {"$ref": "common.schema.json#/$defs/commit"}
+      }
+    },
+    "step_ended": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["execution", "state"],
+      "properties": {
+        "execution": {"$ref": "common.schema.json#/$defs/execution_id"},
+        "state": {"enum": ["passed", "failed", "skipped"]},
+        "no_change": {"type": "boolean"},
+        "code": {"$ref": "#/$defs/failure_code"},
+        "rule": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["name", "value"],
+            "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 100}, "value": {"type": "string", "maxLength": 4000}}
+          }
+        }
+      },
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "failed"}}}, "then": {"required": ["code"]}},
+        {"if": {"properties": {"state": {"const": "skipped"}}}, "then": {"required": ["rule", "facts"]}}
+      ]
+    },
+    "gate_read": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["execution", "head", "facts"],
+      "properties": {
+        "execution": {"$ref": "common.schema.json#/$defs/execution_id"},
+        "head": {"$ref": "common.schema.json#/$defs/commit"},
+        "facts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["gate", "state", "event"],
+            "properties": {
+              "gate": {"$ref": "common.schema.json#/$defs/gate"},
+              "state": {"enum": ["holds", "fails", "pending"]},
+              "event": {"$ref": "common.schema.json#/$defs/event"}
+            }
+          }
+        }
+      }
+    },
+    "restart_intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["restart_id", "role", "session"],
+      "properties": {
+        "restart_id": {"$ref": "#/$defs/stable_id"},
+        "role": {"$ref": "common.schema.json#/$defs/local_name"},
+        "session": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"}
+      }
+    },
+    "restart_outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["restart_id", "outcome"],
+      "properties": {
+        "restart_id": {"$ref": "#/$defs/stable_id"},
+        "outcome": {"enum": ["done", "refused", "not_received"]},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 500}
+      },
+      "allOf": [
+        {"if": {"properties": {"outcome": {"const": "refused"}}}, "then": {"required": ["reason"]}}
+      ]
+    },
+    "stop_intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stop_id"],
+      "description": "Final: after it, nothing of the run is handed over or restarted. Carries the stop rule, or the owner's cancel with the ID of the owner command that cancelled (section 6.4).",
+      "properties": {
+        "stop_id": {"$ref": "#/$defs/stable_id"},
+        "rule": {"$ref": "common.schema.json#/$defs/stop_rule"},
+        "cancel": {"const": "owner"},
+        "command": {"type": "string", "minLength": 1, "maxLength": 256}
+      },
+      "oneOf": [
+        {"required": ["rule"], "not": {"required": ["cancel"]}},
+        {"required": ["cancel", "command"], "not": {"required": ["rule"]}}
+      ]
+    },
+    "cancel_settled": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["execution", "answer"],
+      "description": "The inbox's answer to cancelling one hand-over by its key. A run is cancelled or stopped only when every answer is prevented or delivered.",
+      "properties": {
+        "execution": {"$ref": "common.schema.json#/$defs/execution_id"},
+        "answer": {"enum": ["prevented", "delivered", "unknown"]}
+      }
+    },
+    "override": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "field", "from", "to"],
+      "properties": {
+        "command": {"type": "string", "minLength": 1, "maxLength": 256},
+        "field": {"type": "string", "minLength": 1, "maxLength": 300},
+        "from": {"type": "integer", "minimum": 0},
+        "to": {"type": "integer", "minimum": 0}
+      }
+    },
+    "run_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state"],
+      "description": "A change of the run's state (section 3).",
+      "properties": {
+        "state": {"enum": ["starting", "running", "waiting", "ready_to_land", "stopped", "cancelled", "failed"]},
+        "step": {"$ref": "common.schema.json#/$defs/local_name"},
+        "reason": {"$ref": "#/$defs/waiting_reason"},
+        "rule": {"$ref": "common.schema.json#/$defs/stop_rule"},
+        "code": {"$ref": "#/$defs/failure_code"},
+        "by": {"enum": ["owner"]}
+      },
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "running"}}}, "then": {"required": ["step"]}},
+        {"if": {"properties": {"state": {"const": "waiting"}}}, "then": {"required": ["reason"]}},
+        {"if": {"properties": {"state": {"const": "stopped"}}}, "then": {"required": ["rule"]}},
+        {"if": {"properties": {"state": {"const": "cancelled"}}}, "then": {"required": ["by"]}},
+        {"if": {"properties": {"state": {"const": "failed"}}}, "then": {"required": ["code"]}},
+        {
+          "description": "A step failure names its step; a start failure comes before any step and names none.",
+          "if": {"properties": {"state": {"const": "failed"}}, "required": ["code"]},
+          "then": {
+            "if": {"properties": {"code": {"$ref": "#/$defs/start_failure_code"}}},
+            "then": {"not": {"required": ["step"]}},
+            "else": {"required": ["step"]}
+          }
+        }
+      ]
+    },
+    "scorecard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scorecard"],
+      "properties": {"scorecard": {"$ref": "scorecard.schema.json"}}
+    },
+    "late_field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "value"],
+      "description": "A late scorecard field recorded after the run ended, as a later record, never by rewriting (section 4.5).",
+      "properties": {
+        "field": {"enum": ["landed", "late_quality", "to_landed_ms"]},
+        "value": {}
+      },
+      "allOf": [
+        {
+          "description": "An observed value only: pending and unobservable are a scorecard's placeholders, never recorded late.",
+          "if": {"properties": {"field": {"const": "landed"}}},
+          "then": {"properties": {"value": {"oneOf": [
+            {"const": "not_landed"},
+            {"type": "object", "additionalProperties": false, "required": ["at"], "properties": {"at": {"$ref": "scorecard.schema.json#/$defs/timestamp"}}}
+          ]}}}
+        },
+        {"if": {"properties": {"field": {"const": "late_quality"}}}, "then": {"properties": {"value": {"enum": ["reverted", "fixed_forward", "none_seen"]}}}},
+        {"if": {"properties": {"field": {"const": "to_landed_ms"}}}, "then": {"properties": {"value": {"type": "integer", "minimum": 0}}}}
+      ]
+    }
+  }
+}
