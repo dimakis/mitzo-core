@@ -103,6 +103,16 @@ jobs:
           MITZO_GATEWAY_TEST_DATABASE: host=localhost port=5432 user=postgres dbname=postgres
         run: cargo test -p mitzo-gateway --locked -- --ignored
 
+      # The services process's store and its checks of each role's rights
+      # (the gateway's role reads its schema and cannot write it, its own
+      # role has no right on the gateway's). Skipped until apps/services
+      # exists, so this can land before the crate does.
+      - name: Services store (PostgreSQL)
+        if: hashFiles('apps/services/**') != ''
+        env:
+          MITZO_SERVICES_TEST_DATABASE: host=localhost port=5432 user=postgres dbname=postgres
+        run: cargo test -p mitzo-services --locked -- --ignored
+
       # The judge's runner is its own workspace under judge/,
       # so the workspace steps above do not cover it.
       - name: Judge runner (format, clippy, tests)
@@ -246,11 +256,11 @@ jobs:
       # Formatting does not depend on the platform; Linux has checked it.
       - name: Clippy
         if: steps.scope.outputs.kernel == 'true'
-        run: cargo clippy --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --exclude mitzo-services --all-targets --locked -- -D warnings
 
       - name: Test
         if: steps.scope.outputs.kernel == 'true'
-        run: cargo test --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --locked
+        run: cargo test --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --exclude mitzo-services --locked
 
       # The Judge runs on Linux, so its entry point and containment are tested
       # in the Linux job only.
