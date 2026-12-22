@@ -1,10 +1,13 @@
 # Judge
 
-Everything that decides whether a kernel change is correct lives here. It is
-not code-owned (the owner's decision of 2026-12-22; see the README,
-"Protected paths"): a change goes in its own pull request, never as a side
-effect of kernel work, and merges after the normal gate. A pull request is
-always judged by the judge pinned on the default branch, not its own.
+Everything that decides whether a kernel change is correct lives here. Two
+parts are code-owned and need the owner's approval: `waivers/` and the
+`JUDGING_REVISION` marker, the only files by which a merge changes what the
+judge enforces on later pull requests. The rest is not code-owned (the
+owner's decision of 2026-12-22; see the README, "Protected paths"): a change
+goes in its own pull request, never as a side effect of kernel work, and
+merges after the normal gate. A pull request is always judged by the judge
+pinned on the default branch, not its own.
 
 | Path | Contents |
 |---|---|

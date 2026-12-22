@@ -112,7 +112,10 @@ judge/                scenario runner, scenarios, reference model,
 ## Protected paths
 
 Code-owner protection covers the containment boundary: `contract/`,
-`schemas/` and `.github/`, and the launch manifest's admission suites, which decide whether a release may carry real
+`schemas/` and `.github/`; the judge's waivers (`judge/waivers/`) and its
+judging marker (`judge/JUDGING_REVISION`), the only two judge files by which
+a merge changes what the judge enforces on later pull requests; and the
+launch manifest's admission suites, which decide whether a release may carry real
 sessions: `crates/admission/` (suites 4 to 6) and the scripted stub model
 they read as a witness (`crates/session-harness/src/script.rs`), and the
 containment suite rows in `crates/containment/tests/` (suites 1, 7 and 8),
@@ -123,16 +126,21 @@ table. `.github/CODEOWNERS` lists every path:
   ruleset on `main` requires code-owner review. A change there needs the
   owner's approval, and still has to pass every check.
 - The **Judge** check runs from the default branch (`workflow_run` after CI). It
-  reads the judging revision from the marker `judge/JUDGING_REVISION` on the
-  default branch and judges the pull request with `judge/` at that revision.
+  reads the judging revision from the code-owned marker
+  `judge/JUDGING_REVISION` on the default branch and judges the pull request with `judge/` at that revision.
   Whatever a pull request changes under `judge/`, it is judged by the pinned
   judge, not its own. See [`judge/README.md`](judge/README.md).
-- `judge/` and `docs/kernel.md` are not code-owned (the owner's decision of
-  2026-12-22). A change to either goes in its own pull request and merges
+- The rest of `judge/`, and `docs/kernel.md`, are not code-owned (the
+  owner's decision of 2026-12-22). A change to either goes in its own pull request and merges
   after the normal gate: CI green, the Judge, and the reviewer's clean final
   approval for the exact head. `docs/kernel.md`, the public copy of the
   kernel contract, still changes only by a reviewed copy of a later accepted
   revision of the kernel design note.
+- **`docs/kernel.md` predates this.** Its sections 7 and 13 still say the
+  judge's paths need the owner's approval and list all of `judge/` among the
+  paths `.github/CODEOWNERS` names. They describe the rule as it stood before the
+  2026-12-22 decision; a later revision of the note will reflect it. Until
+  then, `.github/CODEOWNERS` and this section are the current rule.
 
 The judge's runner is in place, but no scenarios are defined yet, so the judge
 only checks that the candidate builds and says plainly that this is not

@@ -6,13 +6,14 @@ the layout and the protected-path rule.
 ## Rules
 
 - **Protected paths: the containment boundary.** Do not change `contract/`,
-  `schemas/`, `.github/` or the admission suites (`crates/admission/`, the
-  suite rows in `crates/containment/tests/` and the files they rely on; the
-  full list is in `.github/CODEOWNERS`) as a side effect of kernel work. Such
-  a change goes in its own pull request, says why in the description, and
-  waits for the owner's approval. `judge/` is not code-owned, but a change to
-  it still goes in its own pull request and merges only after the normal
-  gate. Never weaken a scenario, checker, schema, suite or gate to make a
+  `schemas/`, `.github/`, the judge's waivers and judging marker
+  (`judge/waivers/`, `judge/JUDGING_REVISION`) or the admission suites
+  (`crates/admission/`, the suite rows in `crates/containment/tests/` and
+  the files they rely on; the full list is in `.github/CODEOWNERS`) as a
+  side effect of kernel work. Such a change goes in its own pull request,
+  says why in the description, and waits for the owner's approval. The rest
+  of `judge/` is not code-owned, but a change to it still goes in its own
+  pull request and merges only after the normal gate. Never weaken a scenario, checker, schema, suite or gate to make a
   kernel change pass. (The owner narrowed protection to the containment
   boundary on 2026-12-22.)
 - **The judge is not yours to pick.** The Judge check uses the revision named by

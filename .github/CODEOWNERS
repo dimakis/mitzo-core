@@ -1,13 +1,19 @@
 # Protected paths: the containment boundary. A change to any of these needs
 # the owner's approval. The branch ruleset on main requires code-owner
 # review, so these lines are enforced, not advisory. See README.md,
-# "Protected paths". judge/ and docs/kernel.md are not listed: the owner
-# narrowed protection to the containment boundary on 2026-12-22, and they
-# merge after the normal gate.
+# "Protected paths". The owner narrowed protection to the containment
+# boundary on 2026-12-22: the rest of judge/, and docs/kernel.md, merge
+# after the normal gate.
 #
 # The kernel contract and the shared schemas:
 /contract/      @dimakis
 /schemas/       @dimakis
+#
+# The two judge files by which a merge changes what the judge enforces on
+# later pull requests: its waivers, and the marker that pins the judging
+# revision. Every other change under judge/ is judged by the pinned judge.
+/judge/waivers/            @dimakis
+/judge/JUDGING_REVISION    @dimakis
 #
 # The launch manifest's admission suites (kernel-v1 section 4.6), which
 # decide whether a release may carry real sessions:
