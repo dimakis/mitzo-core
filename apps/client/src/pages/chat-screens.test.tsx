@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { EMPTY_CHATS } from '../data/chat/model';
-import { useChat } from '../data/chat/store';
+import { PAGE_TURNS, useChat } from '../data/chat/store';
 import {
   assistant,
   CHAT_RESET,
@@ -45,12 +45,15 @@ let answer: (e: Envelope) => Response;
 /** What the gateway's `/api/sessions` answers, as of `listCursor`. */
 let views: ReturnType<typeof wireView>[];
 let listCursor: string;
+/** What the gateway's `/api/sessions/ID/turns` answers, by session (none by default). */
+let turnStarts: Record<string, { at: string; after: string; turn: string }[]>;
 
 /** The gateway's outbox and holds. */
 let outbox: FakeOutbox;
 
 beforeEach(() => {
   commands = [];
+  turnStarts = {};
   answer = admitted;
   views = [wireView('1', { name: 'List the files', name_source: 'first_input' })];
   listCursor = 'start';
@@ -73,6 +76,10 @@ beforeEach(() => {
       }
       if (url === '/api/sessions') {
         return json(200, { result: { cursor: listCursor, sessions: views } });
+      }
+      const turned = /^\/api\/sessions\/([^/]+)\/turns$/.exec(url);
+      if (turned) {
+        return json(200, { cursor: listCursor, turns: turnStarts[turned[1]] ?? [] });
       }
       const one = /^\/api\/sessions\/(.+)$/.exec(url);
       if (one) {
@@ -520,5 +527,215 @@ describe('a chat', () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.closed', {})]);
     expect(await screen.findByLabelText('Message Mitzo')).toBeDisabled();
+  });
+});
+
+describe('a long chat', () => {
+  /** A chat of `n` turns, each a question, an answer and its end. */
+  function longChat(n: number) {
+    const s = script();
+    const events: Wire[] = [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })];
+    const starts: { at: string; after: string; turn: string }[] = [];
+    for (let i = 1; i <= n; i += 1) {
+      const turn = i.toString(16).padStart(32, '0');
+      const before = events[events.length - 1].cursor;
+      const started = s.ev('turn.started', prompt(turn, `Question ${i}`));
+      // As the gateway's index has it: the turn's first event, after the event before it.
+      starts.push({ at: started.cursor, after: before, turn });
+      events.push(
+        started,
+        s.ev('turn.content', assistant(turn, `Answer ${i}`)),
+        s.ev('turn.ended', { turn, reason: 'completed' }),
+      );
+    }
+    return { events, starts };
+  }
+
+  /** The events after `cursor` (all of them after `start`). */
+  const eventsAfter = (events: Wire[], cursor: string) =>
+    cursor === 'start' ? events : events.slice(events.findIndex((e) => e.cursor === cursor) + 1);
+
+  const chatUrl = (after: string) => `/api/events?after=${after}&session=1`;
+
+  /** The open stream whose URL is `url`. */
+  async function streamAt(url: string): Promise<FakeSource> {
+    let found: FakeSource | undefined;
+    await vi.waitFor(() => {
+      found = FakeSource.opened.find((o) => o.url === url && o.readyState !== 2);
+      expect(found).toBeDefined();
+    });
+    return found!;
+  }
+
+  async function send(source: FakeSource, events: Wire[]) {
+    await act(async () => {
+      source.send(...events);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+  }
+
+  /** The questions the transcript shows, in order. */
+  const questions = () =>
+    within(screen.getByRole('log', { name: 'Conversation' }))
+      .queryAllByLabelText('Message from you')
+      .map((m) => /Question \d+/.exec(m.textContent ?? '')?.[0]);
+
+  const range = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => `Question ${from + i}`);
+
+  it('a long chat opens at its end and pages backwards', async () => {
+    const { events, starts } = longChat(12);
+    turnStarts = { '1': starts };
+    views = [wireView('1', { name: 'Question 1', name_source: 'first_input' })];
+    window.history.pushState({}, '', '/chats/1');
+    render(<App />);
+
+    // It opens at its end: the last page of turns, read after its first turn's start.
+    const last = starts[12 - PAGE_TURNS];
+    const chat = await streamAt(chatUrl(last.after));
+    expect(FakeSource.opened.some((o) => o.url === chatUrl('start'))).toBe(false);
+    await send(chat, eventsAfter(events, last.after));
+    expect(questions()).toEqual(range(13 - PAGE_TURNS, 12));
+    expect(screen.queryByText(`Answer ${12 - PAGE_TURNS}`)).toBeNull();
+    // Its state is the session's, from the read and the events after it.
+    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Idle');
+
+    // Earlier: the page before, whole turns, read on a stream of its own up to the page shown.
+    await userEvent.click(screen.getByRole('button', { name: 'Earlier messages' }));
+    const middle = starts[12 - 2 * PAGE_TURNS];
+    const page = await streamAt(chatUrl(middle.after));
+    expect(screen.getByText('Reading earlier messages…')).toBeInTheDocument();
+    // The gateway sends everything after the cursor; the page stops at the first event shown.
+    await send(page, eventsAfter(events, middle.after));
+    expect(page.readyState).toBe(2);
+    expect(questions()).toEqual(range(13 - 2 * PAGE_TURNS, 12));
+
+    // Earlier again: the rest, from the start of the log.
+    await userEvent.click(screen.getByRole('button', { name: 'Earlier messages' }));
+    const first = await streamAt(chatUrl('start'));
+    await send(first, events);
+    expect(first.readyState).toBe(2);
+    // No gap and no duplicate.
+    expect(questions()).toEqual(range(1, 12));
+    expect(screen.queryByRole('button', { name: 'Earlier messages' })).toBeNull();
+    const paged = screen.getByRole('log', { name: 'Conversation' }).innerHTML;
+
+    // The same chat folded from the start renders the same.
+    cleanup();
+    useChat.setState({ ...EMPTY_CHATS, ...CHAT_RESET });
+    FakeSource.opened = [];
+    turnStarts = {};
+    window.history.pushState({}, '', '/');
+    await open('/chats/1', events);
+    expect(questions()).toEqual(range(1, 12));
+    expect(screen.getByRole('log', { name: 'Conversation' }).innerHTML).toBe(paged);
+  });
+
+  it('a page that can no longer be read says so, and one that failed can be tried again', async () => {
+    const { events, starts } = longChat(12);
+    turnStarts = { '1': starts };
+    views = [wireView('1', { name: 'Question 1', name_source: 'first_input' })];
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    window.history.pushState({}, '', '/chats/1');
+    render(<App />);
+    const last = starts[12 - PAGE_TURNS];
+    await send(await streamAt(chatUrl(last.after)), eventsAfter(events, last.after));
+    const pageUrl = chatUrl(starts[12 - 2 * PAGE_TURNS].after);
+
+    // The stream closed before the page was read: shown with its reason, and tried again.
+    await userEvent.click(screen.getByRole('button', { name: 'Earlier messages' }));
+    const lost = await streamAt(pageUrl);
+    await act(async () => {
+      lost.closeFromServer();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(screen.getByText(/Earlier messages could not be read:/)).toBeInTheDocument();
+    expect(console.warn).toHaveBeenCalledWith(
+      '[mitzo] earlier page read failed',
+      expect.objectContaining({ stage: 'transcript_page', session: '1' }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    // The kernel no longer keeps that page: said so, and the page shown stays.
+    const rotated = await streamAt(pageUrl);
+    await act(async () => {
+      rotated.emit('refused', JSON.stringify({ code: 'history_rotated' }));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(screen.getByText('Earlier messages are no longer kept.')).toBeInTheDocument();
+    expect(questions()).toEqual(range(13 - PAGE_TURNS, 12));
+  });
+
+  it('a chat whose last page the log no longer keeps is read from the oldest event still kept', async () => {
+    const { events, starts } = longChat(12);
+    turnStarts = { '1': starts };
+    views = [wireView('1', { name: 'Question 1', name_source: 'first_input', mode: 'auto' })];
+    listCursor = events[events.length - 1].cursor;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    window.history.pushState({}, '', '/chats/1');
+    render(<App />);
+    // The gateway's turn starts outlive a rotation: the last page's start is gone.
+    const last = starts[12 - PAGE_TURNS];
+    const page = await streamAt(chatUrl(last.after));
+    await act(async () => {
+      page.emit('refused', JSON.stringify({ code: 'history_rotated' }));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    // Read from the start instead: the log now begins at turn 10, without the opening.
+    const whole = await streamAt(chatUrl('start'));
+    const kept = eventsAfter(events, starts[9].after);
+    await send(whole, kept);
+    expect(questions()).toEqual(range(10, 12));
+    expect(screen.queryByRole('button', { name: 'Earlier messages' })).toBeNull();
+    expect(screen.queryByText('Earlier messages are no longer kept.')).toBeNull();
+    // Its view is the session's read, not one made up for a missing opening.
+    await vi.waitFor(() => expect(useChat.getState().transcripts['1'].chats.sessions['1'].view.mode).toBe('auto'));
+    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Idle');
+    expect(console.warn).toHaveBeenCalledWith(
+      '[mitzo] transcript page rotated out; read from the start',
+      expect.objectContaining({ stage: 'transcript_page', code: 'history_rotated', session: '1' }),
+    );
+  });
+
+  it('paging back to a log that rotated past the opening keeps the session read', async () => {
+    const { events, starts } = longChat(8);
+    turnStarts = { '1': starts };
+    // A mode the fold could only guess without the opening.
+    views = [wireView('1', { name: 'Question 1', name_source: 'first_input', mode: 'auto' })];
+    // A read is as of the log's end, after every event the chat shows.
+    listCursor = events[events.length - 1].cursor;
+    window.history.pushState({}, '', '/chats/1');
+    render(<App />);
+    const last = starts[8 - PAGE_TURNS];
+    await send(await streamAt(chatUrl(last.after)), eventsAfter(events, last.after));
+    expect(questions()).toEqual(range(9 - PAGE_TURNS, 8));
+    // Earlier reads from the start, where the log now begins at turn 2.
+    await userEvent.click(screen.getByRole('button', { name: 'Earlier messages' }));
+    const first = await streamAt(chatUrl('start'));
+    await send(first, eventsAfter(events, starts[1].after));
+    expect(questions()).toEqual(range(2, 8));
+    // The view is the session's read again, not one guessed for the missing opening.
+    await vi.waitFor(() => expect(useChat.getState().transcripts['1'].chats.sessions['1'].view.mode).toBe('auto'));
+    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Idle');
+  });
+
+  it('a chat whose turn starts cannot be read is read from the start, as before', async () => {
+    const { events } = longChat(8);
+    views = [wireView('1', { name: 'Question 1', name_source: 'first_input' })];
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchMock = vi.mocked(fetch);
+    const answerOf = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url, init) =>
+      String(url).endsWith('/turns')
+        ? json(503, { gateway: { code: 'store_unavailable' } })
+        : answerOf(url, init),
+    );
+    await open('/chats/1', events);
+    expect(questions()).toEqual(range(1, 8));
+    expect(screen.queryByRole('button', { name: 'Earlier messages' })).toBeNull();
+    expect(console.warn).toHaveBeenCalledWith(
+      '[mitzo] transcript read from the start',
+      expect.objectContaining({ stage: 'transcript_turns', code: 'store_unavailable' }),
+    );
   });
 });
