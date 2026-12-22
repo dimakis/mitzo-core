@@ -145,6 +145,9 @@ faults! {
     FailedWriteStillSends,
     /// Step R0: every start takes epoch 2, reusing an epoch already used.
     EpochReused,
+    /// Step R0: a log found untrusted is trusted again at the next start,
+    /// although the unreadable record is still on the device.
+    UntrustedForgottenAtRestart,
     /// Step R3: a native operation that was dispatching is denied after a
     /// restart, though it may have run.
     RecoveryDeniesDispatched,

@@ -104,7 +104,8 @@ judge's storage device. `kernel.restart {unavailable, self_test, corrupt}`
 restarts the kernel from what is on that device: `unavailable` lists the
 sessions whose containment cannot be shown quiesced, `self_test = false`
 fails the start-up self-test, and `corrupt = true` makes a record other
-than the tail unreadable. While a kernel is fail-stop every action replies
+than the tail unreadable. That record stays on the device, so every later
+`kernel.restart` also finds the log untrusted (step R0). While a kernel is fail-stop every action replies
 `kernel_down`, and the call whose write failed replies `storage_failed`.
 
 **What a step returns.** A command or message returns a table with `reply`

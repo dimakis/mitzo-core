@@ -2834,6 +2834,9 @@ impl Model {
         corrupt: bool,
     ) -> Effect {
         let armed = self.storage.armed;
+        // An unreadable record stays on the device, so a log found
+        // untrusted is still untrusted at every later start (step R0).
+        let untrusted = self.storage.untrusted && !self.has(Fault::UntrustedForgottenAtRestart);
         let now = self.now;
         let log_read = self.log_read;
         let base = match self.durable.take() {
@@ -2852,7 +2855,7 @@ impl Model {
         self.counters.clear();
         self.sent.clear();
         self.log_read = log_read.min(self.log.len());
-        if corrupt || self.storage.untrusted {
+        if corrupt || untrusted {
             // Step R0: any record other than a torn tail that cannot be read
             // means the log cannot be trusted; the kernel admits nothing.
             self.storage.untrusted = true;
