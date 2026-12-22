@@ -97,9 +97,10 @@ pub fn compact_window(_model: &str) -> u32 {
     200_000
 }
 
-/// The input-token usage that makes Claude Code compact at its next
-/// request under the plan's window for `model`: past the window less its
-/// reserve, still below the window itself.
+/// The input-token usage that makes Claude Code compact before its next
+/// turn under the plan's window for `model`: past the window less its
+/// reserve, still below the window itself. 2.1.322 does not act on its
+/// session's first reply, so the reply must be a later turn's.
 pub fn compaction_usage(model: &str) -> u64 {
     u64::from(compact_window(model)) - 5_000
 }

@@ -28,9 +28,10 @@ pub fn checks() -> Vec<Planned> {
     ]
 }
 
-/// A session long enough to compact (MVP 1 line 2.4): a reply reports
-/// nearly the plan's whole window, the next prompt compacts first, and the
-/// compaction arrives as compaction content while the session goes on.
+/// A session long enough to compact (MVP 1 line 2.4): the second turn's
+/// reply reports nearly the plan's whole window, the third prompt compacts
+/// first, and the compaction arrives as compaction content while the
+/// session goes on.
 fn compaction(fx: &Fixture, t: &Timing) -> Check {
     let check = Check::new(
         COMPACTION_CHECK,
@@ -49,9 +50,13 @@ fn compaction(fx: &Fixture, t: &Timing) -> Check {
         );
     }
     let name = "5-compaction";
-    // Only the scene's first reply reports the full context. Everything
-    // later, the summary requests included, reports the usual 10 tokens, so
-    // the session compacts once.
+    // 2.1.322 does not act on the session's first reply's usage: a full
+    // context reported there never compacts (seen under the pinned build
+    // and a stub, 2026-12-22). So the scene starts at the second prompt,
+    // and only its first reply reports the full context. The summary
+    // request may get that reply too, since it still ends at the scene's
+    // prompt; 2.1.322 then still compacts once and goes on. Every later
+    // request reports the usual 10 tokens.
     let marker = format!("[scene:{name}]");
     let script = ModelScript::new(Reply::text("after-compaction")).scene(
         &marker,
@@ -65,9 +70,11 @@ fn compaction(fx: &Fixture, t: &Timing) -> Check {
         Err(e) => return check.fail(format!("launch: {e}")),
     };
     let mut turns = Vec::new();
-    let mut compactions = 0;
+    // Compactions seen in each turn, in order.
+    let mut compacted = Vec::new();
     let mut errs = Vec::new();
     for (id, text) in [
+        ("p-compaction-first", "Start.".to_string()),
         ("p-compaction-fill", format!("{marker} Fill the context.")),
         ("p-compaction-next", "Carry on.".to_string()),
     ] {
@@ -76,12 +83,13 @@ fn compaction(fx: &Fixture, t: &Timing) -> Check {
             break;
         }
         let mut result = None;
+        let mut here = 0;
         d.pump(t.turn, |_, e| match e {
             Event::Content {
                 kind: ContentKind::Compaction,
                 ..
             } => {
-                compactions += 1;
+                here += 1;
                 false
             }
             Event::TurnResult { is_error, .. } => {
@@ -92,6 +100,7 @@ fn compaction(fx: &Fixture, t: &Timing) -> Check {
             _ => false,
         });
         turns.push(result);
+        compacted.push(here);
         if d.exited() {
             break;
         }
@@ -119,8 +128,11 @@ fn compaction(fx: &Fixture, t: &Timing) -> Check {
         && refused.is_empty();
     let conditions = [
         ("under the profile", contained),
-        ("both turns completed", turns == [Some(true), Some(true)]),
-        ("compacted once, as compaction content", compactions == 1),
+        ("every turn completed", turns == [Some(true); 3]),
+        (
+            "compacted once, in the turn after the full context, as compaction content",
+            compacted == [0, 0, 1],
+        ),
         ("the session went on", !stopped_early && invalid == 0),
         ("every model request through the relay", through_relay),
         (
@@ -137,13 +149,13 @@ fn compaction(fx: &Fixture, t: &Timing) -> Check {
     check.decide(
         failed.is_empty(),
         format!(
-            "failed: {failed:?}; reported {usage} input tokens; turns {turns:?}; compactions {compactions}; invalid {invalid}; stub saw {model_requests} model requests, relay forwarded {} and refused {refused:?}; end {:?}; errors {errs:?}; events: {summary}",
+            "failed: {failed:?}; reported {usage} input tokens; turns {turns:?}; compactions by turn {compacted:?}; invalid {invalid}; stub saw {model_requests} model requests, relay forwarded {} and refused {refused:?}; end {:?}; errors {errs:?}; events: {summary}",
             ended.relay_forwarded, ended.stopped.containment
         ),
     )
 }
 
-/// The suite's one check. Its evidence names every condition that failed.
+/// The full-session check. Its evidence names every condition that failed.
 fn full_session(fx: &Fixture, t: &Timing) -> Check {
     let check = Check::new(
         "5.full-session",
