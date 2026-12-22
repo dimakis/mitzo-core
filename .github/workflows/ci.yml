@@ -103,6 +103,22 @@ jobs:
           MITZO_GATEWAY_TEST_DATABASE: host=localhost port=5432 user=postgres dbname=postgres
         run: cargo test -p mitzo-gateway --locked -- --ignored
 
+      # The services process's store and its checks of each role's rights
+      # (the gateway's role reads its schema and cannot write it, its own
+      # role has no right on the gateway's). Skips only while mitzo-services
+      # is not a workspace member; once it is one the step runs on every
+      # build, so a renamed or missing crate fails here instead of passing
+      # with nothing run, whatever directory it lives in.
+      - name: Services store (PostgreSQL)
+        env:
+          MITZO_SERVICES_TEST_DATABASE: host=localhost port=5432 user=postgres dbname=postgres
+        run: |
+          if cargo metadata --no-deps --format-version 1 | grep -q '"name":"mitzo-services"'; then
+            cargo test -p mitzo-services --locked -- --ignored
+          else
+            echo "mitzo-services is not a workspace member yet; skipping"
+          fi
+
       # The judge's runner is its own workspace under judge/,
       # so the workspace steps above do not cover it.
       - name: Judge runner (format, clippy, tests)
@@ -246,11 +262,11 @@ jobs:
       # Formatting does not depend on the platform; Linux has checked it.
       - name: Clippy
         if: steps.scope.outputs.kernel == 'true'
-        run: cargo clippy --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --exclude mitzo-services --all-targets --locked -- -D warnings
 
       - name: Test
         if: steps.scope.outputs.kernel == 'true'
-        run: cargo test --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --locked
+        run: cargo test --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --exclude mitzo-services --locked
 
       # The Judge runs on Linux, so its entry point and containment are tested
       # in the Linux job only.
