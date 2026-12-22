@@ -85,7 +85,17 @@ export function CloseConfirm({
 }
 
 /** The two halves share whether the owner is being asked. */
-export function useCloseAsk(): [boolean, () => void, () => void] {
-  const [asking, setAsking] = useState(false);
-  return [asking, () => setAsking((a) => !a), () => setAsking(false)];
+/**
+ * Whether the owner is being asked to close this chat, and the two actions.
+ * The question belongs to the chat it was asked on: the chat page stays
+ * mounted when the route moves to another chat, so the open question is
+ * kept by session and is never shown on a chat the owner did not choose.
+ */
+export function useCloseAsk(session: string): [boolean, () => void, () => void] {
+  const [askingFor, setAskingFor] = useState<string | null>(null);
+  return [
+    askingFor === session,
+    () => setAskingFor((a) => (a === session ? null : session)),
+    () => setAskingFor(null),
+  ];
 }
