@@ -23,6 +23,14 @@ import {
   type Wire,
 } from '../data/chat/test-fixtures';
 import { sendAgainId } from '../data/chat/outbox';
+import type { NeedsYouItem } from '../data/gateway';
+import {
+  approvalItem,
+  recoveryHoldItem,
+  unavailableItem,
+  unknownItem,
+} from '../data/needs-you/test-fixtures';
+import { useNeedsYou } from '../data/needs-you/store';
 import { useSession } from '../data/store';
 
 interface Envelope {
@@ -48,6 +56,8 @@ let listCursor: string;
 
 /** The gateway's outbox and holds. */
 let outbox: FakeOutbox;
+/** What the gateway's Needs-you list holds. */
+let needsItems: NeedsYouItem[];
 
 beforeEach(() => {
   commands = [];
@@ -55,6 +65,7 @@ beforeEach(() => {
   views = [wireView('1', { name: 'List the files', name_source: 'first_input' })];
   listCursor = 'start';
   outbox = new FakeOutbox();
+  needsItems = [];
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -82,7 +93,7 @@ beforeEach(() => {
           : json(404, { refused: { code: 'unknown_session' } });
       }
       if (url.startsWith('/api/needs-you')) {
-        return json(200, { needs_you: { sources: [], items: [] } });
+        return json(200, { needs_you: { sources: [], items: needsItems } });
       }
       const routed = outbox.route(url, init);
       if (routed) return json(routed.status, routed.body);
@@ -107,6 +118,7 @@ afterEach(() => {
     ...CHAT_RESET,
   });
   useSession.setState({ auth: { state: 'checking' }, kernel: null });
+  useNeedsYou.setState({ view: null, failure: null });
   window.history.pushState({}, '', '/');
 });
 
@@ -665,5 +677,76 @@ describe('closing a chat from its screen', () => {
     await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.closed', {})]);
     expect(await screen.findByLabelText('Message Mitzo')).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+  });
+});
+
+describe('recovery in the chat itself', () => {
+  const openIdle = async () => {
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
+    return s;
+  };
+  const section = () => screen.findByRole('region', { name: 'Needs you in this chat' });
+
+  it('an unknown outcome is shown with its operation, and Acknowledge sends one acknowledgement', async () => {
+    needsItems = [unknownItem('1', 'g1.1')];
+    await openIdle();
+    const here = await section();
+    expect(here).toHaveTextContent('Outcome unknown');
+    expect(here).toHaveTextContent(
+      'It is not known whether Bash took effect: the agent’s process was lost.',
+    );
+    // In its own chat: no link back to the chat.
+    expect(within(here).queryByRole('link')).toBeNull();
+    // Nothing is sent again by itself.
+    expect(commands).toHaveLength(0);
+    await userEvent.click(within(here).getByRole('button', { name: 'Acknowledge' }));
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0].command).toEqual({ method: 'op.acknowledge', session: '1', op: 'g1.1' });
+  });
+
+  it('a chat that could not be shown stopped offers Retry and Abandon, at the revision', async () => {
+    needsItems = [unavailableItem('1', 7)];
+    await openIdle();
+    const here = await section();
+    expect(here).toHaveTextContent(
+      'The chat cannot go on: its processes could not be shown stopped.',
+    );
+    expect(within(here).getByRole('button', { name: 'Abandon' })).toBeInTheDocument();
+    await userEvent.click(within(here).getByRole('button', { name: 'Retry' }));
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0].command).toEqual({
+      method: 'session.retry_containment',
+      session: '1',
+      expect: 7,
+    });
+  });
+
+  it('a refused recovery command is shown in words in the chat', async () => {
+    needsItems = [unavailableItem('1', 7)];
+    answer = () => json(409, { refused: { code: 'stale' } });
+    await openIdle();
+    const here = await section();
+    await userEvent.click(within(here).getByRole('button', { name: 'Retry' }));
+    expect(await within(here).findByRole('alert')).toHaveTextContent(
+      'The session changed since this screen was drawn.',
+    );
+  });
+
+  it('a recovery hold says what the owner does, with no command', async () => {
+    needsItems = [recoveryHoldItem('1')];
+    await openIdle();
+    const here = await section();
+    expect(here).toHaveTextContent('Something may have been left half done.');
+    expect(here).toHaveTextContent('Answer the next approval in this chat.');
+    expect(within(here).queryByRole('button')).toBeNull();
+  });
+
+  it("shows only this chat's items, and leaves a waiting approval to its card", async () => {
+    needsItems = [approvalItem('1'), unknownItem('2', 'g2.1')];
+    await openIdle();
+    // Wait for the list to be read before saying nothing is shown.
+    await vi.waitFor(() => expect(useNeedsYou.getState().view?.items).toHaveLength(2));
+    expect(screen.queryByRole('region', { name: 'Needs you in this chat' })).toBeNull();
   });
 });

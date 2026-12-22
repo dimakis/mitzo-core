@@ -97,6 +97,11 @@ stream connection, an event newer than the listing winning.
   the chat" then sends one `session.close` with the session's revision. The
   chat shows "Closed" from the kernel's `session.closed` event, not from the
   answer.
+- What the chat needs from the owner is shown in the chat, above the
+  composer: the Needs-you list's own items for that session (an unknown
+  outcome with Acknowledge, a recovery hold, a chat that could not be shown
+  stopped with Retry and Abandon, and the rest), drawn by the same component
+  from the same store. A waiting approval stays the approval card's.
 
 Not here yet: paging a long chat backwards, and a desktop shell.
 

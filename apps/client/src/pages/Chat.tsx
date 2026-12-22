@@ -6,6 +6,7 @@ import { useEffect, useMemo } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ActionOutcome } from '../components/chat/ActionOutcome';
 import { ApprovalCard, offersAuto } from '../components/chat/ApprovalCard';
+import { ChatNeedsYou } from '../components/chat/ChatNeedsYou';
 import { CloseButton, CloseConfirm, useCloseAsk } from '../components/chat/CloseChat';
 import { Composer } from '../components/chat/Composer';
 import { Icon } from '../components/chat/Icon';
@@ -83,6 +84,7 @@ export function Chat() {
           {chat ? 'Loading this chat…' : 'Loading this chat, or it does not exist…'}
         </p>
       )}
+      <ChatNeedsYou session={session} />
       {approvals[0] && (
         <ApprovalCard
           session={session}
