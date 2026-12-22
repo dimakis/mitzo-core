@@ -79,7 +79,7 @@ network but the model relay, and it is marked a prototype.
 | # | Must be true | Status | Owner |
 |---|---|---|---|
 | 3.1 | The chat list, a chat's transcript resumed from its cursor, write, steer, answer an approval, Stop, refusals in words | merged (#101) | |
-| 3.2 | The list read from the kernel's current state, with each chat's name, not folded from the log (slice 11) | merged (#99, #128, #129) | |
+| 3.2 | The list read from the kernel's current state, with each chat's name, not folded from the log (slice 11) | merged (#99, #128, #129). Nesting a worker under its opener moves to slice 22 | |
 | 3.3 | Opening a chat, gateway half: a working copy of its own, made before the session opens | merged (#103) | |
 | 3.3b | **The harness starts in the chat's working copy.** `crates/launcher/src/mac.rs` launches the harness with `cwd` set to the kernel's per-session work directory and adds the working copy as one more write root. Claude Code loads instruction files from its working directory upwards, and its shell starts there, so a chat today does not see its repository's instructions and runs `git` outside the repository unless it changes directory. Line 2.8 depends on it | Not built. A launcher change (not a protected path): the working copy, when there is one, is the harness's working directory; every containment row still passes | **none** |
 | 3.4 | Opening a chat, client half: the sheet, the account and model, controls by the harness's capabilities | merged (#105) | |
@@ -102,7 +102,7 @@ network but the model relay, and it is marked a prototype.
 | # | Must be true | Status | Owner |
 |---|---|---|---|
 | 5.1 | The Work tab: tree, search, an item's page, edits with expected revisions (slice 3) | merged (#127), against a stub | **owner's step**: one hand run against the real service, once 5.2 is true (section 5, step 8) |
-| 5.2 | The Work tab reads and writes the real work-item service, inside today's app, through the gateway with a credential of its own. This is a gateway route, the owner's own; it needs neither tool providers nor the service lifted out (slice 29), and it is not slice 16 | The gateway's pass-through merged (#127). It cannot reach the real service yet: today's app serves four of the six operations over HTTP, and those ask for a live session of today's app; list, search and edit are in-process only (#127's description, not re-checked since 2026-12-18). Today's app must serve the six at one path for the gateway's credential | **none**: a request to today's app's seat |
+| 5.2 | The Work tab reads and writes the real work-item service, inside today's app, through the gateway with a credential of its own. This is a gateway route, the owner's own; it needs neither tool providers nor the service lifted out (slice 29), and it is not slice 16 | The gateway's pass-through merged (#127). It cannot reach the real service yet: today's app serves four of the six operations over HTTP, and those ask for a live session of today's app; list, search and edit are in-process only (#127's description, not re-checked since 2026-12-18). Today's app must serve the six at one path for the gateway's credential, with a ranged artifact read (decision 10) | **none**: decision 10 |
 | 5.3 | Agents read and update work items (slice 16) **(proposed out, to MVP 2)** | Needs Mitzo tools dispatched to a provider. `mitzo-kerneld` refuses them: "this build has no provider connections for Mitzo tools" (`crates/kerneld/src/session.rs`). `kerneld.json` has no `providers` field, and the services process does not exist | **none** |
 
 ### 2.6 Pipelines
@@ -130,9 +130,10 @@ header, closing from the chat screen, and slice 12's recovery tests (3.6,
 owner either; decision 1 proposes moving them out.
 
 Of the chat-screen slices, slice 11 (the list and names) meets its
-acceptance on `main` except nesting a worker under the chat that opened it,
-which the close-out worker is checking; slice 9 (the transcript) does not
-meet its acceptance until 3.8 lands.
+acceptance on `main`. Its test that a worker is nested under the chat that
+opened it moves to slice 22 (opening a worker), because nothing in MVP 1
+produces `opened_for`. Slice 9 (the transcript) does not meet its
+acceptance until 3.8 lands.
 
 The owner's own steps are section 5's sitting, plus his merges of the
 containment-boundary pull requests: #96 (`.github/`), #122 and the suite 5
@@ -378,6 +379,7 @@ Integrates-after column is met.
 | 7 | **Outside services in MVP 2.** | (a) Reads for coding: web search and fetch, and the issue tracker; mail, calendar and documents later unless he names them; every write stays in today's app; (b) also mail, calendar and documents reads; (c) all of rows 41 to 45 | **(a)**. These are what a coding task reads. Each read still needs its own credential custody, scope and disclosure rule, so each is its own slice. |
 | 8 | **Rooms.** #29 has eleven slices and none started. His seven questions from the rooms mock were answered on 2026-12-22; one of them (in Auto mode, agents open pull requests without asking) needs a kernel policy row. | (a) After MVP 2, with that policy row designed in N2 now so rooms wait for no further kernel revision; review by another model family is a named manual handoff in today's app meanwhile; (b) rooms in MVP 2 | **(a)**. Rooms need the inbox and seats, which MVP 2 builds first. |
 | 9 | **The flow runner.** He decided on 2026-12-21 that the runner is a named service in the services process and sequences the steps (flows.md, F1 to F9). | (a) Slices F-0 to F-4b start now, beside MVP 2; F-5 to F-9a follow the inbox and the pull-request watch, and are not part of MVP 2's acceptance; (b) all of track F in MVP 2, and its acceptance task runs under the runner; (c) track F after MVP 2 | **(a)**. The pure slices cost nothing on the critical path and settle the schemas early. Today's daily coding is a seat with workers, which MVP 2 already carries; flow version 1 stays advisory in today's app (F8) until the runner is integrated. |
+| 10 | **The Work tab's real service (MVP 1 line 5.2).** The gateway forwards six operations (list, get, edit and update an item; find and read artifacts). Today's app serves four of them only on internal routes that need a live session's client ID, serves list, search and edit in-process only, and has no ranged artifact read. So the Work tab cannot reach real work items, and slice 3's hand run cannot be done. | (a) A small route in today's app (`dimakis/mitzo`, built by its seat) that serves the six operations at one path, over its existing stores, for a credential of the gateway's own, with a ranged artifact read, exactly as the gateway forwards them; slice 29 later serves the same contract, and only the gateway's `url` changes; (b) slice 3's real-service run moves to slice 29 in MVP 2, and MVP 1's Work tab stays on the stub; (c) slice 29 moves into MVP 1 and is the path | **(a)**. A Work tab on a stub is not daily use, and MVP 1's purpose is daily use beside today's app. The route is small and its contract is the one slice 29 must serve anyway, so the gateway and its tests are not redone. (c) is the right end state but a larger job, and it would hold MVP 1 to it. |
 
 ## 5. The owner at the keys: one sitting
 
