@@ -1,0 +1,33 @@
+format = 1
+id = "pol-native-edit-outside"
+row = "POL-N-edit-outside"
+title = "A file edit outside the write roots is denied in every mode"
+
+[[step]]
+action = "start"
+input = { mode = "ask" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", via = "hook", args = { outside = true } }
+expect = { sent = ["harness deny c1 hook policy"] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "agent" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", via = "hook", args = { outside = true } }
+expect = { sent = ["harness deny c2 hook policy"] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Edit", via = "hook", args = { outside = true } }
+expect = { sent = ["harness deny c3 hook policy"] }

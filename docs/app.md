@@ -27,11 +27,13 @@ mechanism in preference to adding one. Section 7 is therefore as much a part
 of the design as section 4.
 
 **Sources.** Revision 20 of the kernel design note, accepted, at commit
-2e4f6ef0. The note is kept in the owner's private workspace, and its
-public copy is `docs/kernel.md` (pull request 58). A citation here by
-revision 20 and section number is to that copy. Revision 21 has no public
-copy yet, so it is cited as text, by revision and commit (sections 3.10
-and 13). Where this document
+2e4f6ef0, which this document was written against; and revision 21,
+accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
+note is kept in the owner's private workspace, and its public copy is
+`docs/kernel.md`, now of revision 21 (pull requests 58 and 126). A
+citation here by section number is to that copy: the two revisions
+number their sections alike, and where revision 21 changed a rule the
+copy marks it "revision 21" and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
 existing application: a capability audit, a survival map of its server, and
@@ -594,9 +596,8 @@ a long-lived session, run by `apps/maintenance` (section 3.9). The owner
 chose that on 2026-12-14 (section 12.2), as option E2(b) of revision 21 of
 the kernel design note. The owner accepted revision 21 that day, and it
 landed in his private workspace at commit 9c485aec, where it supersedes
-revision 20. The public copy, `docs/kernel.md`, is still revision 20
-until a copy of revision 21 is reviewed, so this point cites revision 21
-as text. How it runs:
+revision 20. The public copy, `docs/kernel.md`, carries it (section
+14.1, E2). How it runs:
 
 - **The owner opens one session for the work**, in Agent mode, with the
   exchange directory as a write root, and grants the job's service
@@ -2160,9 +2161,8 @@ says where this document follows it.
      by the owner on 2026-12-11: a public document cites the note as text,
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
-     58, `docs/kernel.md`, pinned to accepted revision 20), so this
-     document cites it for revision 20, and cites revision 21 as text
-     until a reviewed copy of it replaces `docs/kernel.md`.
+     58, `docs/kernel.md`), and since pull request 126 it is the copy
+     of revision 21, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2200,14 +2200,18 @@ says where this document follows it.
   watching anyone use it** (section 4.12). Nobody has installed the new
   application, and the installer it assumes does not exist yet. How long
   each step takes is not measured.
-- **Revision 21 of the kernel design note has landed; its public copy has
-  not.** It merged in the owner's private workspace at commit 9c485aec and
-  supersedes revision 20. The decision on the knowledge store's upkeep
-  (section 12.2) is one of its options. This document was written against
-  revision 20 and cites revision 21 only there; `docs/kernel.md` is still
-  the copy of revision 20. Where revision 21 changed a rule this document
-  relies on, the note governs, and this document is corrected when a
-  reviewed copy of revision 21 replaces `docs/kernel.md`.
+- **Revision 21 of the kernel design note has landed, and so has its
+  public copy.** It merged in the owner's private workspace at commit
+  9c485aec, was amended on 2026-12-17, and supersedes revision 20;
+  `docs/kernel.md` is its reviewed copy (pull request 126). The decision
+  on the knowledge store's upkeep (section 12.2) is one of its options.
+  This document was written against revision 20. Its citations by
+  section number still find the same sections, and where revision 21
+  changed a rule this document relies on, the copy governs: for example,
+  a service's sessions are now named by the owner's recorded grants
+  (kernel section 3.5), not by configuration, and approval expiry is set
+  per tool (kernel section 3.8). A pass over this document against
+  revision 21 has not been made.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.

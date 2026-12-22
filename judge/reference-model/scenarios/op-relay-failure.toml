@@ -1,0 +1,27 @@
+format = 1
+id = "op-relay-failure"
+row = "30"
+title = "A relay failure stops the session and makes native work in flight unknown"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.fail"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.outcome_unknown c1 reason=session_stopped scope=local", "session.stopping s1 cause=relay_failed", "turn.ended t1 reason=failed"]] }

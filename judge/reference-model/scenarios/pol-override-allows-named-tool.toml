@@ -1,0 +1,28 @@
+format = 1
+id = "pol-override-allows-named-tool"
+row = "POL-override"
+title = "A named-tool override allows that Mitzo tool in every mode"
+
+[[step]]
+action = "start"
+input = { mode = "ask", overrides = ["mitzo.note"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.note", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "session.overrides"
+input = { tools = [] }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.note", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c2" }
+expect = { state = "awaiting_approval" }

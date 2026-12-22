@@ -1,0 +1,27 @@
+format = 1
+id = "op-subagent-has-no-native-deadline"
+row = "23"
+title = "A sub-agent start has no native deadline"
+
+[[step]]
+action = "config"
+input = { native_deadline = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Task", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 5000 }
+expect = {}
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }

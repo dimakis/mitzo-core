@@ -1,0 +1,42 @@
+format = 1
+id = "op-provider-contradicting-result-drops-connection"
+row = "20"
+title = "A provider that contradicts its own recorded result gets one violation record and its connection is dropped; the operation is unchanged"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "provider.result"
+input = { call = "c1", digest = "a" }
+expect = { sent = ["harness result c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "provider.result"
+input = { call = "c1", digest = "b" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["protocol_violation sender=provider:mitzo"]] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "completed" }
+
+# The connection was dropped: the next Mitzo tool call fails revalidation
+# with provider_unavailable (row 5).
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["harness deny c2 inband provider_unavailable"] }
