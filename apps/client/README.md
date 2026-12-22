@@ -111,7 +111,7 @@ stream connection, an event newer than the listing winning.
   stopped with Retry and Abandon, and the rest), drawn by the same component
   from the same store. A waiting approval stays the approval card's.
 
-Not here yet: paging a long chat backwards, and a desktop shell.
+Not here yet: a desktop shell.
 
 ## Rules for porting a screen
 
