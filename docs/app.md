@@ -53,6 +53,7 @@ separate design session and is referenced here, not designed (section 5.4).
 | Cache | The last reading of an outside source that has no log to follow, kept with the time it was read, and safe to delete. |
 | Session inbox | The one queue of inputs waiting for a session that did not come from the owner (section 5.1). |
 | Wake | One inbox row: one input for one existing session, delivered once. |
+| Flow | A versioned sequence of agent turns, by named roles in sessions the owner opened, for one work item, that the owner starts and that never recurs (section 5.2; `docs/flows.md`). |
 | Seat | A lasting role with a charter and an address, held by one session. |
 | Worker | A session opened on behalf of a seat's session. |
 | Today's app | The existing Mitzo application. |
@@ -1449,26 +1450,39 @@ arrives, it is handed over the same way:
 - **Delivered is not applied.** The sender learns that its message was
   recorded and written. Nothing claims the recipient acted on it.
 
-### 5.2 Wakes and pipelines: one line
+### 5.2 Wakes, flows and pipelines: one line
 
-The orchestration proposal and this document state the same test, in the
-same words: if it targets exactly one existing session, delivers exactly one
-turn and repeats on no schedule, it is a wake; otherwise it is a pipeline. A
-wake never gains a stage or a schedule, and anything recurring is a
-pipeline, so there is one scheduler.
+The orchestration proposal, the flows design (`docs/flows.md`, section 2)
+and this document state the same test, in the same words: if it targets
+exactly one existing session, delivers exactly one turn and repeats on no
+schedule, it is a wake; if it is a sequence of agent turns, by named roles
+in sessions the owner opened, for one work item, that never recurs and runs
+no programs, it is a flow; anything else is a pipeline. A wake never gains
+a stage or a schedule, a flow never gains a schedule, and anything recurring
+is a pipeline, so there is one scheduler. The owner decided that flows are
+this third thing, not a kind of pipeline (`docs/flows.md`, decision F5).
 
 A wake is an inbox row, and its optional time is a single due time. If it
-ever needs to repeat, it is no longer a wake. A pipeline belongs to the
-orchestrator: anything recurring, anything with more than one stage,
-anything that runs a program or a brokered model call. A pipeline's agent
-stage produces a wake and hands it to the same inbox, so there is one
-deliverer too. The orchestrator never submits a turn itself: two deliverers
-would each need the rules of section 5.1, and would race on them.
+ever needs to repeat, it is no longer a wake. A flow belongs to the flow
+runner, a named service in the services process (`docs/flows.md`, section
+6): nothing but the owner starts one, it runs no program or brokered model
+call, and it waits for each role's turn to end before it goes on. A
+pipeline belongs to the orchestrator: anything recurring, anything else
+with more than one stage, anything that runs a program or a brokered model
+call. A pipeline's agent stage produces a wake and hands it to the same
+inbox, and the flow runner hands each role's turn to that inbox too, so
+there is one deliverer. Neither the orchestrator nor the flow runner
+submits a turn itself: two deliverers would each need the rules of section
+5.1, and would race on them.
 
 So "wake me at three", set by an agent, is a wake, and so is a pull-request
-event for the session that owns the pull request. "Every weekday at seven,
-ask the seat for the morning brief" is a pipeline. The application has no
-scheduler.
+event for the session that owns the pull request. "Plan, implement and
+review this work item, then hand it to the merge queue", started by the
+owner, is a flow. "Every weekday at seven, ask the seat for the morning
+brief" is a pipeline, and so is "every Monday, update dependencies on each
+repository": recurring work that would start flows is not a flow, and at
+most a pipeline wakes a session to suggest one, which the owner starts. The
+application has no scheduler.
 
 **Seats drop their check-in on a clock.** The owner decided it. Today's
 seats are woken by a timer to look for changes, and most of those turns find
