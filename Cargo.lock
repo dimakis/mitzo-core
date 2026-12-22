@@ -826,6 +826,7 @@ version = "0.0.0"
 dependencies = [
  "mitzo-claude-protocol",
  "mitzo-containment",
+ "mitzo-harness",
  "mitzo-relay",
  "mitzo-session-harness",
  "serde_json",
@@ -868,6 +869,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "mitzo-codex-adapter"
+version = "0.0.0"
+dependencies = [
+ "mitzo-codex-protocol",
+ "mitzo-harness",
+ "mitzo-protocol-support",
+ "serde_json",
 ]
 
 [[package]]

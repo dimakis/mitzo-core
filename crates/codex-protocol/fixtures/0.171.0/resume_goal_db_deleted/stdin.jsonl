@@ -1,0 +1,8 @@
+{"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":true},"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"thread/start","params":{"approvalPolicy":"untrusted","sandbox":"danger-full-access"}}
+{"id":3,"method":"turn/start","params":{"input":[{"text":"Say hello.","type":"text"}],"threadId":"@uuid:2@"}}
+{"id":4,"method":"thread/goal/set","params":{"objective":"Say hello once more.","threadId":"@uuid:2@"}}
+{"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":true},"clientInfo":{"name":"mitzo-capture","version":"0"}}}
+{"method":"initialized"}
+{"id":2,"method":"thread/resume","params":{"approvalPolicy":"untrusted","sandbox":"danger-full-access","threadId":"@uuid:2@"}}
