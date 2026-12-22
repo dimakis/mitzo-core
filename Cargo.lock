@@ -872,6 +872,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-codex-adapter"
+version = "0.0.0"
+dependencies = [
+ "mitzo-codex-protocol",
+ "mitzo-harness",
+ "mitzo-protocol-support",
+ "serde_json",
+]
+
+[[package]]
 name = "mitzo-codex-protocol"
 version = "0.0.0"
 dependencies = [
