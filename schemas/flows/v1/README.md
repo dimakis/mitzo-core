@@ -83,6 +83,9 @@ reviewed change here:
   `owner_choice = { options_from = "<step>" }`, naming the step whose
   `plan` report carries the options. Steps and loops have separate
   namespaces: version 1 has a loop and a step both called `review`.
+- **Consultants.** A consultant has read access only (section 4.1): its
+  grant's working copy is `read` and its network `none`. A session role
+  may have either.
 - **Skip rules.** One predicate per table; several combine only through
   `all` or `any`. A gate step takes no skip rule, so no rule can skip the
   repository's gate.
@@ -125,10 +128,17 @@ among them.
 | `continue_to_gate_without_centaur` | A loop with `on_exhausted = "continue_to_gate"` is followed directly by a gate step that includes `centaur_clean`. `review_approved` and `repository_gate` alone do not count | Section 4.2, "An unapproved change needs a reviewer at the gate" |
 | `images_on_text_only_route` | `images = true` only on a route whose model the admitted manifest says takes images | Section 4.1 |
 | `grant_names_opening_tool` | A grant's tools never include one the admitted manifest marks as opening a session | Section 4.1; the kernel refuses such a named-tool allowance too |
+| `step_kind_mismatch` | An `options_from` names a role step whose recipe's output is `plan`, and a `findings` source's `from` names a role step whose recipe's output is `review_verdict`, so the options and findings exist at run time | Sections 4.2 and 4.3 |
 
 Whether a route can be used at all is not the validator's: a run whose
 route the manifest does not admit fails its start with `route_unavailable`
 (section 4.1), and the settings editor shows unusable routes disabled.
+
+## Report rules
+
+One rule of a report cannot be said in JSON Schema: a plan's option IDs are
+unique, since the owner's answer names one. The runner refuses a repeated
+ID. Its sample in `examples/reports.json` is marked `"layer": "runner"`.
 
 ## What checks this
 

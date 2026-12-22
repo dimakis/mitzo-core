@@ -25,7 +25,7 @@
           "type": "array",
           "minItems": 2,
           "maxItems": 10,
-          "description": "Options for an owner_choice step that names this step in options_from.",
+          "description": "Options for an owner_choice step that names this step in options_from. Option IDs are unique within a report, which JSON Schema cannot say: the runner refuses a repeated ID (README, 'Report rules').",
           "items": {
             "type": "object",
             "additionalProperties": false,

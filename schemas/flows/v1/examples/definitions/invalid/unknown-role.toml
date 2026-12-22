@@ -1,3 +1,4 @@
+# Refused (validator: unknown_role at steps[2].role): A step's role must be one of the definition's roles.
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1

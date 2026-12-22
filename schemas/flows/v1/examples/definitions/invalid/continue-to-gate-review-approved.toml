@@ -1,3 +1,4 @@
+# Refused (validator: continue_to_gate_without_centaur at loops[0].on_exhausted): review_approved does not count: the flow's own reviewer has just said changes.
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1

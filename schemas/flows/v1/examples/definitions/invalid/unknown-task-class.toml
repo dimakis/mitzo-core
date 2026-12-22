@@ -1,3 +1,4 @@
+# Refused (schema: definition_invalid at steps[0].skip_if.task_class[1]): Task classes are a closed list (section 4.7).
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1

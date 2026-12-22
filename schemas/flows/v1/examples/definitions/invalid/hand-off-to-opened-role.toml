@@ -1,3 +1,4 @@
+# Refused (validator: hand_off_not_external at steps[5].hand_off): A hand-off is to an external role; nothing is delivered (section 4.2).
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1

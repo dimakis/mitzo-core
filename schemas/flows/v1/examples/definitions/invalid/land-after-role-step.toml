@@ -1,4 +1,4 @@
-# The smallest runnable flow: one implementer, the repository's gate, landing.
+# Refused (validator: land_without_repository_gate at steps[3]): A role turn between the repository's gate and the hand-off could change the head after the gate held.
 flow_id = "implement-only"
 version = 1
 scorecard_schema = 1

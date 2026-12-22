@@ -1,41 +1,270 @@
 {
-  "about": "Samples of report.schema.json, the argument of flow_report: every one in valid is accepted, every one in invalid is refused, for the reason given. $HEAD_A stands for a 40-digit and $HEAD_B for a 64-digit lower-case hex commit ID: replace them before validating. Literal ones would trip the public-safety scan, which treats any 32-hex string as a private identifier.",
+  "about": "Samples of report.schema.json, the argument of flow_report: every one in valid is accepted, every one in invalid is refused, for the reason given. A refused sample with layer \"runner\" fits the schema and is refused by a rule JSON Schema cannot express (README, 'Report rules'); every other refused sample is refused by the schema.",
   "valid": [
     {
       "name": "plan",
-      "report": {"report": "plan", "execution": "run-7/design/e0/r0/g0/a1", "base": "$HEAD_A", "plan": "Add the parser, then the validator, then the fixtures."}
+      "report": {
+        "report": "plan",
+        "execution": "run-7/design/e0/r0/g0/a1",
+        "base": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+        "plan": "Add the parser, then the validator, then the fixtures."
+      }
     },
     {
       "name": "plan with options for an owner's choice",
-      "report": {"report": "plan", "execution": "run-7/design/e0/r0/g0/a2", "base": "$HEAD_B", "plan": "Two ways.", "options": [{"id": "parser_first", "label": "Parser first"}, {"id": "schema_first", "label": "Schema first"}]}
+      "report": {
+        "report": "plan",
+        "execution": "run-7/design/e0/r0/g0/a2",
+        "base": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d",
+        "plan": "Two ways.",
+        "options": [
+          {
+            "id": "parser_first",
+            "label": "Parser first"
+          },
+          {
+            "id": "schema_first",
+            "label": "Schema first"
+          }
+        ]
+      }
     },
     {
       "name": "approve with no findings",
-      "report": {"report": "review_verdict", "execution": "run-7/review/e1/r1/g0/a1", "head": "$HEAD_A", "verdict": "approve", "findings": []}
+      "report": {
+        "report": "review_verdict",
+        "execution": "run-7/review/e1/r1/g0/a1",
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+        "verdict": "approve",
+        "findings": []
+      }
     },
     {
       "name": "changes with a blocking and another finding",
-      "report": {"report": "review_verdict", "execution": "run-7/review/e2/r2/g1/a1", "head": "$HEAD_A", "verdict": "changes", "findings": [{"severity": "blocking", "path": "src/lib.rs", "line": 12, "text": "The digest ignores the profile revision."}, {"severity": "other", "text": "Name the field in the error."}]}
+      "report": {
+        "report": "review_verdict",
+        "execution": "run-7/review/e2/r2/g1/a1",
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+        "verdict": "changes",
+        "findings": [
+          {
+            "severity": "blocking",
+            "path": "src/lib.rs",
+            "line": 12,
+            "text": "The digest ignores the profile revision."
+          },
+          {
+            "severity": "other",
+            "text": "Name the field in the error."
+          }
+        ]
+      }
     },
     {
       "name": "done",
-      "report": {"report": "done", "execution": "run-7/address/e1/r1/g0/a1", "pull_request": {"repository": "example/repo", "number": 12}, "head": "$HEAD_A", "summary": "Fixed both findings."}
+      "report": {
+        "report": "done",
+        "execution": "run-7/address/e1/r1/g0/a1",
+        "pull_request": {
+          "repository": "example/repo",
+          "number": 12
+        },
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+        "summary": "Fixed both findings."
+      }
     }
   ],
   "invalid": [
-    {"name": "no report kind", "why": "Each report says which schema it is", "report": {"execution": "run-7/design/e0/r0/g0/a1", "base": "$HEAD_A", "plan": "x"}},
-    {"name": "plan without its base", "why": "A plan names the commit it was made against", "report": {"report": "plan", "execution": "run-7/design/e0/r0/g0/a1", "plan": "x"}},
-    {"name": "plan with one option", "why": "An owner's choice needs at least two options", "report": {"report": "plan", "execution": "run-7/design/e0/r0/g0/a1", "base": "$HEAD_A", "plan": "x", "options": [{"id": "only", "label": "Only"}]}},
-    {"name": "verdict without a head", "why": "A verdict names the head it read (section 6.3)", "report": {"report": "review_verdict", "execution": "run-7/review/e1/r1/g0/a1", "verdict": "approve", "findings": []}},
-    {"name": "verdict with a short head", "why": "Heads are full commit IDs", "report": {"report": "review_verdict", "execution": "run-7/review/e1/r1/g0/a1", "head": "abc1234", "verdict": "approve", "findings": []}},
-    {"name": "unknown verdict", "why": "Verdicts are approve or changes", "report": {"report": "review_verdict", "execution": "run-7/review/e1/r1/g0/a1", "head": "$HEAD_A", "verdict": "lgtm", "findings": []}},
-    {"name": "changes with no findings", "why": "A changes verdict says what to change", "report": {"report": "review_verdict", "execution": "run-7/review/e1/r1/g0/a1", "head": "$HEAD_A", "verdict": "changes", "findings": []}},
-    {"name": "finding with a line and no path", "why": "A line is in a file", "report": {"report": "review_verdict", "execution": "run-7/review/e1/r1/g0/a1", "head": "$HEAD_A", "verdict": "changes", "findings": [{"severity": "blocking", "line": 3, "text": "x"}]}},
-    {"name": "finding with an unknown severity", "why": "Severities are blocking or other", "report": {"report": "review_verdict", "execution": "run-7/review/e1/r1/g0/a1", "head": "$HEAD_A", "verdict": "changes", "findings": [{"severity": "nit", "text": "x"}]}},
-    {"name": "verdict carrying free text the runner would have to read", "why": "Unknown members are refused; free text is never parsed for a decision", "report": {"report": "review_verdict", "execution": "run-7/review/e1/r1/g0/a1", "head": "$HEAD_A", "verdict": "approve", "findings": [], "skip_gate": true}},
-    {"name": "done without a pull request", "why": "done names the pull request and the head it left", "report": {"report": "done", "execution": "run-7/implement/e0/r0/g0/a1", "head": "$HEAD_A"}},
-    {"name": "done with a pull request number of 0", "why": "Pull request numbers start at 1", "report": {"report": "done", "execution": "run-7/implement/e0/r0/g0/a1", "pull_request": {"repository": "example/repo", "number": 0}, "head": "$HEAD_A"}},
-    {"name": "execution with attempt 0", "why": "Attempts count from 1", "report": {"report": "done", "execution": "run-7/implement/e0/r0/g0/a0", "pull_request": {"repository": "example/repo", "number": 1}, "head": "$HEAD_A"}},
-    {"name": "execution without its gate return count", "why": "An execution ID carries run, step, entry, round, gate returns and attempt", "report": {"report": "done", "execution": "run-7/implement/e0/r0/a1", "pull_request": {"repository": "example/repo", "number": 1}, "head": "$HEAD_A"}}
+    {
+      "name": "no report kind",
+      "why": "Each report says which schema it is",
+      "report": {
+        "execution": "run-7/design/e0/r0/g0/a1",
+        "base": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+        "plan": "x"
+      }
+    },
+    {
+      "name": "plan without its base",
+      "why": "A plan names the commit it was made against",
+      "report": {
+        "report": "plan",
+        "execution": "run-7/design/e0/r0/g0/a1",
+        "plan": "x"
+      }
+    },
+    {
+      "name": "plan with one option",
+      "why": "An owner's choice needs at least two options",
+      "report": {
+        "report": "plan",
+        "execution": "run-7/design/e0/r0/g0/a1",
+        "base": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+        "plan": "x",
+        "options": [
+          {
+            "id": "only",
+            "label": "Only"
+          }
+        ]
+      }
+    },
+    {
+      "name": "verdict without a head",
+      "why": "A verdict names the head it read (section 6.3)",
+      "report": {
+        "report": "review_verdict",
+        "execution": "run-7/review/e1/r1/g0/a1",
+        "verdict": "approve",
+        "findings": []
+      }
+    },
+    {
+      "name": "verdict with a short head",
+      "why": "Heads are full commit IDs",
+      "report": {
+        "report": "review_verdict",
+        "execution": "run-7/review/e1/r1/g0/a1",
+        "head": "abc1234",
+        "verdict": "approve",
+        "findings": []
+      }
+    },
+    {
+      "name": "unknown verdict",
+      "why": "Verdicts are approve or changes",
+      "report": {
+        "report": "review_verdict",
+        "execution": "run-7/review/e1/r1/g0/a1",
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+        "verdict": "lgtm",
+        "findings": []
+      }
+    },
+    {
+      "name": "changes with no findings",
+      "why": "A changes verdict says what to change",
+      "report": {
+        "report": "review_verdict",
+        "execution": "run-7/review/e1/r1/g0/a1",
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+        "verdict": "changes",
+        "findings": []
+      }
+    },
+    {
+      "name": "finding with a line and no path",
+      "why": "A line is in a file",
+      "report": {
+        "report": "review_verdict",
+        "execution": "run-7/review/e1/r1/g0/a1",
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+        "verdict": "changes",
+        "findings": [
+          {
+            "severity": "blocking",
+            "line": 3,
+            "text": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "finding with an unknown severity",
+      "why": "Severities are blocking or other",
+      "report": {
+        "report": "review_verdict",
+        "execution": "run-7/review/e1/r1/g0/a1",
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+        "verdict": "changes",
+        "findings": [
+          {
+            "severity": "nit",
+            "text": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "verdict carrying free text the runner would have to read",
+      "why": "Unknown members are refused; free text is never parsed for a decision",
+      "report": {
+        "report": "review_verdict",
+        "execution": "run-7/review/e1/r1/g0/a1",
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+        "verdict": "approve",
+        "findings": [],
+        "skip_gate": true
+      }
+    },
+    {
+      "name": "done without a pull request",
+      "why": "done names the pull request and the head it left",
+      "report": {
+        "report": "done",
+        "execution": "run-7/implement/e0/r0/g0/a1",
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e"
+      }
+    },
+    {
+      "name": "done with a pull request number of 0",
+      "why": "Pull request numbers start at 1",
+      "report": {
+        "report": "done",
+        "execution": "run-7/implement/e0/r0/g0/a1",
+        "pull_request": {
+          "repository": "example/repo",
+          "number": 0
+        },
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e"
+      }
+    },
+    {
+      "name": "execution with attempt 0",
+      "why": "Attempts count from 1",
+      "report": {
+        "report": "done",
+        "execution": "run-7/implement/e0/r0/g0/a0",
+        "pull_request": {
+          "repository": "example/repo",
+          "number": 1
+        },
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e"
+      }
+    },
+    {
+      "name": "execution without its gate return count",
+      "why": "An execution ID carries run, step, entry, round, gate returns and attempt",
+      "report": {
+        "report": "done",
+        "execution": "run-7/implement/e0/r0/a1",
+        "pull_request": {
+          "repository": "example/repo",
+          "number": 1
+        },
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e"
+      }
+    },
+    {
+      "name": "plan options with a repeated ID",
+      "why": "The owner's answer names one option, so option IDs are unique",
+      "layer": "runner",
+      "report": {
+        "report": "plan",
+        "execution": "run-7/design/e0/r0/g0/a1",
+        "base": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+        "plan": "x",
+        "options": [
+          {
+            "id": "same",
+            "label": "One"
+          },
+          {
+            "id": "same",
+            "label": "Two"
+          }
+        ]
+      }
+    }
   ]
 }
