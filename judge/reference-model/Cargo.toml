@@ -1,5 +1,5 @@
 # The reference model of the operation transition table. It lives under the
-# protected judge/ path and is a member of the judge runner's workspace, so CI's
+# judge/ path and is a member of the judge runner's workspace, so CI's
 # judge runner step formats, lints and tests it, and the candidate never builds
 # or links it.
 [package]
