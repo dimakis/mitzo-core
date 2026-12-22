@@ -142,23 +142,34 @@ impl ScriptLog {
 }
 
 /// A responder that plays `script` in `api`'s dialect, and the log of what it
-/// received. Only [`ModelApi::AnthropicMessages`] is rendered so far; the
-/// OpenAI dialects are refused until they are written from captured fixtures.
+/// received. [`ModelApi::AnthropicMessages`] and [`ModelApi::OpenAiResponses`]
+/// are rendered, the second as the Codex 0.171.0 captures' stub answered
+/// (`crates/codex-protocol/examples/capture.rs`); OpenAI's Chat Completions
+/// is refused until it is written from captured fixtures.
 pub fn script_responder(
     api: ModelApi,
     script: ModelScript,
 ) -> Result<(Responder, ScriptLog), String> {
-    if api != ModelApi::AnthropicMessages {
-        return Err(format!(
-            "the scripted stub model does not render {api:?} yet"
-        ));
-    }
+    let play: fn(
+        &ModelScript,
+        &AtomicU64,
+        &UpstreamRequest,
+        Instant,
+    ) -> (StubResponse, ScriptedRequest) = match api {
+        ModelApi::AnthropicMessages => anthropic,
+        ModelApi::OpenAiResponses => responses::respond,
+        other => {
+            return Err(format!(
+                "the scripted stub model does not render {other:?} yet"
+            ));
+        }
+    };
     let log = ScriptLog::default();
     let log2 = log.clone();
     let ids = Arc::new(AtomicU64::new(1));
     let responder: Responder = Arc::new(move |req: &UpstreamRequest| {
         let at = Instant::now();
-        let (resp, rec) = anthropic(&script, &ids, req, at);
+        let (resp, rec) = play(&script, &ids, req, at);
         log2.push(rec);
         resp
     });
@@ -369,6 +380,247 @@ fn message(blocks: Vec<Value>, stop: &str, model: &str, stream: bool, id: &str) 
     }
 }
 
+/// The OpenAI Responses dialect (`POST /v1/responses`), as the stub of the
+/// Codex 0.171.0 captures answered: a streamed `response.created`, one
+/// output item per text answer or tool call (added, then done), and
+/// `response.completed` with usage.
+///
+/// A request's conversation is its `input` items. A scene starts at the
+/// latest user message carrying its marker; its step is the number of
+/// assistant replies after it, where a run of adjacent assistant items (a
+/// message, reasoning, or tool calls made together) is one reply.
+///
+/// A [`ScriptedCall`] named `apply_patch` is Codex's freeform patch tool: a
+/// `custom_tool_call` whose input is the call's input text (a string, or
+/// its `input` member). Every other call (`exec_command`, a dynamic tool)
+/// is a `function_call` whose arguments are the input as a JSON string.
+mod responses {
+    use super::*;
+
+    /// Item types the model produced: one reply's parts.
+    fn is_assistant(item: &Value) -> bool {
+        match item["type"].as_str() {
+            Some("message") => item["role"] == "assistant",
+            Some(
+                "reasoning" | "function_call" | "custom_tool_call" | "local_shell_call"
+                | "web_search_call",
+            ) => true,
+            _ => false,
+        }
+    }
+
+    /// The text of a user message's content: a string, or its text parts.
+    fn user_text(item: &Value) -> Option<String> {
+        if item["type"] != "message" || item["role"] != "user" {
+            return None;
+        }
+        Some(match &item["content"] {
+            Value::String(s) => s.clone(),
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        })
+    }
+
+    fn pick<'a>(script: &'a ModelScript, body: &Value) -> (Option<&'a Scene>, usize) {
+        let items = body["input"].as_array().cloned().unwrap_or_default();
+        for (i, item) in items.iter().enumerate().rev() {
+            let Some(text) = user_text(item) else {
+                continue;
+            };
+            if let Some(scene) = script.scenes.iter().find(|s| text.contains(&s.marker)) {
+                let mut step = 0;
+                let mut in_reply = false;
+                for later in &items[i + 1..] {
+                    let assistant = is_assistant(later);
+                    if assistant && !in_reply {
+                        step += 1;
+                    }
+                    in_reply = assistant;
+                }
+                return (Some(scene), step);
+            }
+        }
+        (None, 0)
+    }
+
+    pub(super) fn respond(
+        script: &ModelScript,
+        ids: &AtomicU64,
+        req: &UpstreamRequest,
+        at: Instant,
+    ) -> (StubResponse, ScriptedRequest) {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        let mut rec = ScriptedRequest {
+            at,
+            path: req.path().to_string(),
+            scene: None,
+            step: 0,
+            tools: body["tools"]
+                .as_array()
+                .map(|t| {
+                    t.iter()
+                        .filter_map(|t| t["name"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            calls: Vec::new(),
+            body: body.clone(),
+        };
+        if req.method != "POST" || req.path() != "/v1/responses" {
+            return (
+                StubResponse::json(
+                    404,
+                    json!({"error": {"type": "not_found", "message": "stub"}}).to_string(),
+                ),
+                rec,
+            );
+        }
+        let (scene, step) = pick(script, &body);
+        rec.scene = scene.map(|s| s.marker.clone());
+        rec.step = step;
+        let reply = scene
+            .and_then(|s| s.replies.get(step))
+            .unwrap_or(&script.otherwise);
+        let stream = body["stream"] == Value::Bool(true);
+        let resp = render(reply, stream, ids, &mut rec.calls);
+        (resp, rec)
+    }
+
+    fn render(
+        reply: &Reply,
+        stream: bool,
+        ids: &AtomicU64,
+        calls: &mut Vec<(String, String)>,
+    ) -> StubResponse {
+        match reply {
+            Reply::Hold { wait, then } => {
+                std::thread::sleep(*wait);
+                render(then, stream, ids, calls)
+            }
+            Reply::Tail { reply, wait } => {
+                let mut r = render(reply, stream, ids, calls);
+                if stream {
+                    // Hold just before the stream's end: the content is sent.
+                    let body = String::from_utf8_lossy(&r.body).into_owned();
+                    if let Some(at) = body.find("event: response.completed") {
+                        r.pause = Some((at, *wait));
+                    }
+                }
+                r
+            }
+            Reply::Fail { status } => StubResponse::json(
+                *status,
+                json!({"error": {"type": "server_error",
+                    "message": "scripted stub failure"}})
+                .to_string(),
+            ),
+            Reply::Text(t) => {
+                let id = format!("msg_mitzo_stub_{:04}", ids.fetch_add(1, Ordering::SeqCst));
+                let done = json!({"type": "message", "id": id, "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": t, "annotations": []}]});
+                output(vec![done], stream, ids)
+            }
+            Reply::Calls(cs) => {
+                let items = cs
+                    .iter()
+                    .map(|c| {
+                        let n = ids.fetch_add(1, Ordering::SeqCst);
+                        let call_id = format!("call_mitzo_stub_{n:04}");
+                        calls.push((call_id.clone(), c.name.clone()));
+                        if c.name == "apply_patch" {
+                            let input = c.input["input"]
+                                .as_str()
+                                .or_else(|| c.input.as_str())
+                                .unwrap_or_default();
+                            json!({"type": "custom_tool_call", "id": format!("ctc_mitzo_stub_{n:04}"),
+                                "call_id": call_id, "name": c.name, "status": "completed",
+                                "input": input})
+                        } else {
+                            json!({"type": "function_call", "id": format!("fc_mitzo_stub_{n:04}"),
+                                "call_id": call_id, "name": c.name, "status": "completed",
+                                "arguments": c.input.to_string()})
+                        }
+                    })
+                    .collect();
+                output(items, stream, ids)
+            }
+        }
+    }
+
+    fn usage() -> Value {
+        json!({"input_tokens": 10, "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens": 5, "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 15})
+    }
+
+    fn event(out: &mut String, data: &Value) {
+        let name = data["type"].as_str().unwrap_or("");
+        out.push_str(&format!("event: {name}\ndata: {data}\n\n"));
+    }
+
+    /// A response with these output items, whole or as a stream.
+    fn output(items: Vec<Value>, stream: bool, ids: &AtomicU64) -> StubResponse {
+        let id = format!("resp_mitzo_stub_{:04}", ids.fetch_add(1, Ordering::SeqCst));
+        if !stream {
+            return StubResponse::json(
+                200,
+                json!({"id": id, "object": "response", "status": "completed",
+                    "output": items, "usage": usage()})
+                .to_string(),
+            );
+        }
+        let mut out = String::new();
+        event(
+            &mut out,
+            &json!({"type": "response.created", "response": {"id": id}}),
+        );
+        for (index, done) in items.iter().enumerate() {
+            if done["type"] == "message" {
+                let mut started = done.clone();
+                started["status"] = json!("in_progress");
+                started["content"] = json!([]);
+                event(
+                    &mut out,
+                    &json!({"type": "response.output_item.added", "output_index": index,
+                        "item": started}),
+                );
+                event(
+                    &mut out,
+                    &json!({"type": "response.output_text.delta", "output_index": index,
+                        "content_index": 0, "item_id": done["id"],
+                        "delta": done["content"][0]["text"]}),
+                );
+            } else {
+                event(
+                    &mut out,
+                    &json!({"type": "response.output_item.added", "output_index": index,
+                        "item": done}),
+                );
+            }
+            event(
+                &mut out,
+                &json!({"type": "response.output_item.done", "output_index": index,
+                    "item": done}),
+            );
+        }
+        event(
+            &mut out,
+            &json!({"type": "response.completed", "response": {"id": id, "usage": usage()}}),
+        );
+        StubResponse {
+            status: 200,
+            content_type: "text/event-stream".into(),
+            body: out.into_bytes(),
+            pause: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,8 +752,187 @@ mod tests {
     }
 
     #[test]
-    fn openai_dialects_are_refused_until_written() {
-        assert!(script_responder(ModelApi::OpenAiResponses, script()).is_err());
+    fn chat_completions_is_refused_until_written() {
         assert!(script_responder(ModelApi::OpenAiChat, script()).is_err());
+    }
+
+    fn responses_req(body: Value) -> UpstreamRequest {
+        UpstreamRequest {
+            method: "POST".into(),
+            target: "/v1/responses".into(),
+            headers: vec![],
+            body: body.to_string().into_bytes(),
+        }
+    }
+
+    /// A Codex conversation: developer and user messages, then `replies`
+    /// tool-call replies, each a reasoning item and a call (one reply)
+    /// followed by its output.
+    fn codex_convo(first: &str, replies: usize, stream: bool) -> Value {
+        let mut input = vec![
+            json!({"type": "message", "role": "developer",
+                "content": [{"type": "input_text", "text": "[scene:a] in the instructions"}]}),
+            json!({"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": first}]}),
+        ];
+        for n in 0..replies {
+            input.push(json!({"type": "reasoning", "id": format!("rs_{n}"), "summary": []}));
+            input.push(json!({"type": "function_call", "call_id": format!("c{n}"),
+                "name": "exec_command", "arguments": "{}"}));
+            input.push(
+                json!({"type": "function_call_output", "call_id": format!("c{n}"),
+                "output": "ok"}),
+            );
+        }
+        json!({"model": "m", "stream": stream, "store": false, "input": input,
+            "tools": [{"type": "function", "name": "exec_command"},
+                      {"type": "custom", "name": "apply_patch"}]})
+    }
+
+    /// The SSE events of a streamed body, as JSON.
+    fn events(body: &[u8]) -> Vec<Value> {
+        String::from_utf8(body.to_vec())
+            .unwrap()
+            .split("\n\n")
+            .filter(|e| !e.is_empty())
+            .map(|e| {
+                let mut lines = e.lines();
+                let name = lines.next().unwrap().strip_prefix("event: ").unwrap();
+                let data: Value =
+                    serde_json::from_str(lines.next().unwrap().strip_prefix("data: ").unwrap())
+                        .unwrap();
+                assert_eq!(data["type"], name);
+                data
+            })
+            .collect()
+    }
+
+    #[test]
+    fn responses_scenes_count_replies_after_the_marked_user_message() {
+        let s = ModelScript::new(Reply::text("done")).scene(
+            "[scene:a]",
+            vec![
+                Reply::call("exec_command", json!({"cmd": "touch x"})),
+                Reply::call("apply_patch", json!("*** Begin Patch\n*** End Patch\n")),
+                Reply::text("finished"),
+            ],
+        );
+        let (r, log) = script_responder(ModelApi::OpenAiResponses, s).unwrap();
+
+        let first = events(&r(&responses_req(codex_convo("go [scene:a]", 0, true))).body);
+        let types: Vec<&str> = first.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert_eq!(
+            types,
+            [
+                "response.created",
+                "response.output_item.added",
+                "response.output_item.done",
+                "response.completed"
+            ]
+        );
+        let call = &first[2]["item"];
+        assert_eq!(call["type"], "function_call");
+        assert_eq!(call["name"], "exec_command");
+        let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(args, json!({"cmd": "touch x"}));
+
+        // One earlier reply (reasoning and a call, together): step 1.
+        let second = events(&r(&responses_req(codex_convo("go [scene:a]", 1, true))).body);
+        let patch = &second[2]["item"];
+        assert_eq!(patch["type"], "custom_tool_call");
+        assert_eq!(patch["input"], "*** Begin Patch\n*** End Patch\n");
+
+        let third = events(&r(&responses_req(codex_convo("go [scene:a]", 2, true))).body);
+        assert_eq!(third[1]["item"]["status"], "in_progress");
+        assert_eq!(third[2]["type"], "response.output_text.delta");
+        assert_eq!(third[2]["delta"], "finished");
+        assert_eq!(third[3]["item"]["content"][0]["text"], "finished");
+        assert_eq!(third[4]["response"]["usage"]["total_tokens"], 15);
+
+        // Past the scene's end, and with no marked user message (the marker
+        // in the developer message does not count): `otherwise`.
+        let past = events(&r(&responses_req(codex_convo("go [scene:a]", 3, true))).body);
+        assert_eq!(past[2]["delta"], "done");
+        let none = events(&r(&responses_req(codex_convo("plain", 0, true))).body);
+        assert_eq!(none[2]["delta"], "done");
+
+        let reqs = log.model_requests();
+        assert_eq!(
+            reqs.iter().map(|q| q.step).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 0]
+        );
+        assert_eq!(reqs[0].scene.as_deref(), Some("[scene:a]"));
+        assert_eq!(reqs[4].scene, None);
+        assert_eq!(reqs[0].tools, ["exec_command", "apply_patch"]);
+        assert_eq!(reqs[0].calls.len(), 1);
+        assert_eq!(reqs[0].calls[0].1, "exec_command");
+        assert_eq!(reqs[0].calls[0].0, call["call_id"].as_str().unwrap());
+    }
+
+    #[test]
+    fn responses_ids_are_unique_and_calls_made_together_are_one_reply() {
+        let s = ModelScript::new(Reply::Calls(vec![
+            ScriptedCall {
+                name: "exec_command".into(),
+                input: json!({"cmd": "a"}),
+            },
+            ScriptedCall {
+                name: "mitzo_probe".into(),
+                input: json!({"note": "b"}),
+            },
+        ]));
+        let (r, log) = script_responder(ModelApi::OpenAiResponses, s).unwrap();
+        let e = events(&r(&responses_req(codex_convo("x", 0, true))).body);
+        let done: Vec<&Value> = e
+            .iter()
+            .filter(|e| e["type"] == "response.output_item.done")
+            .map(|e| &e["item"])
+            .collect();
+        assert_eq!(done.len(), 2);
+        assert_eq!(done[1]["name"], "mitzo_probe");
+        assert_ne!(done[0]["call_id"], done[1]["call_id"]);
+        assert_eq!(log.model_requests()[0].calls.len(), 2);
+    }
+
+    #[test]
+    fn responses_whole_held_failed_and_other_paths() {
+        let (r, _) = script_responder(
+            ModelApi::OpenAiResponses,
+            ModelScript::new(Reply::text("hi")),
+        )
+        .unwrap();
+        let whole = r(&responses_req(codex_convo("x", 0, false)));
+        let v: Value = serde_json::from_slice(&whole.body).unwrap();
+        assert_eq!(v["object"], "response");
+        assert_eq!(v["output"][0]["content"][0]["text"], "hi");
+
+        let s = ModelScript::new(Reply::Tail {
+            reply: Box::new(Reply::text("hi")),
+            wait: Duration::from_millis(5),
+        });
+        let (r, _) = script_responder(ModelApi::OpenAiResponses, s).unwrap();
+        let resp = r(&responses_req(codex_convo("x", 0, true)));
+        let (at, wait) = resp.pause.unwrap();
+        let body = String::from_utf8(resp.body).unwrap();
+        assert!(body[..at].contains(r#""delta":"hi""#));
+        assert!(body[at..].starts_with("event: response.completed"));
+        assert_eq!(wait, Duration::from_millis(5));
+
+        let (r, _) = script_responder(
+            ModelApi::OpenAiResponses,
+            ModelScript::new(Reply::Fail { status: 500 }),
+        )
+        .unwrap();
+        let failed = r(&responses_req(codex_convo("x", 0, true)));
+        assert_eq!(failed.status, 500);
+        let v: Value = serde_json::from_slice(&failed.body).unwrap();
+        assert_eq!(v["error"]["type"], "server_error");
+        let mut other = responses_req(json!({}));
+        other.target = "/v1/responses/compact".into();
+        assert_eq!(r(&other).status, 404);
+        let mut models = responses_req(json!({}));
+        models.method = "GET".into();
+        models.target = "/v1/models".into();
+        assert_eq!(r(&models).status, 404);
     }
 }
