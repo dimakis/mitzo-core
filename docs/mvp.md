@@ -155,8 +155,8 @@ runs the tests and the build, commits, pushes a branch and opens a pull
 request as the agents' principal; a review is answered with fixes; the
 pull-request watch wakes the worker on each change; and the owner merges
 from the merge view with his own login. With decision 6 at (a), the same
-task runs once on Claude Code and once on Codex. Review by another model
-family is the manual handoff of today's app until rooms exist (decision 8).
+task runs once on Claude Code and once on Codex, and its review by the
+other model family happens in a room (decision 8, track R).
 A clone, commit and push alone does not meet it.
 
 It covers section 8.3's flows 5 to 8:
@@ -166,7 +166,7 @@ It covers section 8.3's flows 5 to 8:
 | 5. Two or more model accounts, with usage | The picker and accounts page (slice 24): spent budget and refused credential in Needs you, "sign in again", "continue on another account", the daily cap; an OpenAI account with decision 6 at (a) |
 | 6. A seat with workers | Seats, the open-worker card, the session inbox, questions, fresh context (slices 15 to 23), and the seat's ledgers (slice 31, which needs the work-item service lifted out, slice 29) |
 | 7. Coding that ends in a pull request, watched to merge | Fetch, push and package installs through the network relay as the agents' own GitHub principal; the pull-request watch (slice 25); the merge view (slice 26) |
-| 8. Outside services | The provider framework, and the read providers decision 7 names; anything that writes outside always asks |
+| 8. Outside services | The provider framework, and reads (decision 7): web search and fetch, the issue tracker, mail, calendar and documents; anything that writes outside stays in today's app |
 
 And the parity checklist's use-1 rows (section 8.4 of `app.md`) that neither MVP 1 nor
 flows 5 to 8 cover:
@@ -177,11 +177,12 @@ flows 5 to 8 cover:
 | 14 | Context in use, and compaction | Slice 9's header figure; carrying compaction is MVP 1 line 2.4 |
 | 38 | Published knowledge in a session's instructions, and read by agents | Slice 17 |
 
-Row 50, the phone app, is MVP 1's (line 1.5), by decision 3. Plus 5.3, if
-decision 1 moves it here.
+Row 50, the phone app, is MVP 1's (line 1.5), by decision 3. Line 5.3,
+agents' work-item tools, moves here by decision 1.
 
-MVP 2 leaves out: the orchestrator and slice 4b (decision 1); rooms
-(decision 8); the flow runner's integration, unless decision 9 puts it in;
+MVP 2 leaves out: the orchestrator and slice 4b (decision 1); the flow
+runner's integration (decision 9); rooms' slice 11, agents proposing
+members, which #29 does not build;
 the work items' migration to PostgreSQL and the production database's
 operations (slices 27, 28 and 30); and every use-2 and use-3 row. Each stays
 in section 8.4, required for the switch.
@@ -325,7 +326,7 @@ N10. Each lands in that order, one at a time, and the next is updated from
 | 25 | The pull-request watch, a named service in P1 | Now, against a stub | P1; 18 for its wake; N9 for a real pull request | Section 9. Its credential is a token of the App minted with read permissions only. |
 | 26 | The merge view | Now, against a stub | N9 and G2 | Section 9. A merge is made with the owner's own login, from a signed-in device. |
 
-**Track C: Codex (decision 6, recommended in)**
+**Track C: Codex (decision 6)**
 
 | # | Slice | Build | Integrates after | Acceptance tests |
 |---|---|---|---|---|
@@ -348,7 +349,22 @@ P1, the inbox and the pull-request watch.
 | F-5 to F-8 | Recipes, starting a run, delivery and reports, scorecards | After F-4b | P1 (the runner is its named service), 18, 25; `flow_report` in the admitted manifest's tool table | flows.md slices 5 to 8. |
 | F-9a | The client's picker and run page | After F-2 and F-8 | Nothing | flows.md slice 9a. |
 
-Tracks G, P, A, C and F run in parallel with N. Within N: N2, N5 and (after
+**Track R: rooms ([#29](https://github.com/dimakis/mitzo-core/pull/29), section 9; decision 8)**
+
+Rooms cannot start before the session inbox: #29's slice 1 needs the
+services process, provider dispatch, the inbox and the gateway forwarding
+member sessions' state. So the route to rooms runs through P1, P2, 15 and 18,
+which can all start now or follow them. After that, rooms run beside seats
+and the network chain, which stays the longest.
+
+| # | Slice | Build | Integrates after | Acceptance tests |
+|---|---|---|---|---|
+| R-7 | The room view, from recorded entries | Now, against fixtures (the owner decided the mock's questions on 2026-12-22) | R-1 | #29 slice 7. |
+| R-1 to R-6, R-8 | Walking skeleton; agent routing and the turn budget; tool durability; delivery under restarts and the owner's post; cancel, stop and remove; pins and verdicts; stops and Needs you | After 18, in #29's order | Nothing | #29 slices 1 to 6 and 8. |
+| R-9 | A Codex member | After R-1 to R-6 and C3 | Nothing | #29 slice 9. |
+| R-10 | The build cycle in a room: commit and pull-request objects, the pull-request chip, opening a pull request (asked in Ask and Agent, not asked in Auto) | After R-1 to R-6, N7 and G2 | N2's Auto-mode row | #29 slice 10. |
+
+Tracks G, P, A, C, F and R run in parallel with N. Within N: N2, N5 and (after
 G1) N3 start at once; N4 and N10 can be built now and integrate after N2;
 N6a, N6b, N7, N8 and N9 are serial.
 
@@ -366,12 +382,18 @@ is a design or owner's step that blocks others:
 | 24 | No dependency |
 | 29 | No dependency |
 | C1, C2 | No dependency, with decision 6 at (a) |
-| F-0, F-1a | No dependency, with decision 9 at (a) or (b) |
+| F-0, F-1a | No dependency |
+| R-7 | Against fixtures; R-1 follows 18 |
 
 N4, N10, 25 and 26 can be built against stubs now and land when their
 Integrates-after column is met.
 
 ## 4. Decisions for the owner
+
+**The owner answered on 2026-12-22**: (a) for decisions 1, 4, 5, 6, 9, 10,
+11 and 12; for 7, (b), reads of mail, calendar and documents too; for 8,
+(b), rooms in MVP 2 (track R), because their real blocker is the session
+inbox, not MVP 2's end. The table keeps each question as it was put.
 
 | # | Question | Options | Recommendation |
 |---|---|---|---|
