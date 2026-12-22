@@ -113,7 +113,8 @@ impl std::error::Error for UnsupportedModelApi {}
 /// are to be written from captured fixtures (the Responses provider is slice
 /// R2), and a harness launched against a stub it cannot read would fail for
 /// a reason that is not the one under test. The scripted stub
-/// ([`crate::script_responder`]) makes the same choice.
+/// ([`crate::script_responder`]) renders Responses, from the Codex captures'
+/// stub, and refuses Chat Completions.
 pub fn stub_responder(api: ModelApi, reply: &str) -> Result<Responder, UnsupportedModelApi> {
     match api {
         ModelApi::AnthropicMessages => Ok(messages_responder(reply)),
