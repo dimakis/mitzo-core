@@ -111,9 +111,13 @@ export function Devices() {
   const list = useDevices((s) => s.list);
   const readRefusal = useDevices((s) => s.readRefusal);
   const load = useDevices((s) => s.load);
+  const reset = useDevices((s) => s.reset);
+  // Read on opening; forgotten on closing, so the next visit (after a
+  // sign-out or not) never shows this list or its messages again.
   useEffect(() => {
     void load();
-  }, [load]);
+    return reset;
+  }, [load, reset]);
   return (
     <div className="session-list-page workspace-page conversation-library">
       <header className="session-list-header">
