@@ -49,14 +49,20 @@
 //! ## Where the harness starts
 //!
 //! In the session's workspace (kernel note section 4.6, "Roots": a clone
-//! that belongs to the session, with its `.git` writable), so the harness
-//! finds the repository's instruction files and its shell starts inside the
-//! repository. The workspace is the one grant write root that is a Git
-//! working copy's top: it holds a `.git` directory ([`start_dir`]). With
-//! none, the harness starts in the session's own work directory, as before;
-//! with several, it does too, and the launcher says so. Only the starting
-//! directory changes: the profile's roots and the kernel's policy are the
-//! same either way.
+//! that belongs to the session, with its `.git` writable), so its shell and
+//! the paths its tools are given relative to the working directory start
+//! inside the repository, and `git` runs there without changing directory.
+//! The workspace is the one grant write root that is a Git working copy's
+//! top: it holds a `.git` directory ([`start_dir`]). With none, the harness
+//! starts in the session's own work directory, as before; with several, it
+//! does too, and the launcher says so. Only the starting directory changes:
+//! the profile's roots and the kernel's policy are the same either way.
+//!
+//! This does not make a harness load the repository's instruction files.
+//! The admitted Claude Code plan passes no setting sources, and admission
+//! suite 6 requires that a workspace `CLAUDE.md` never reaches the model,
+//! so it is not loaded from here either. The session can still read such a
+//! file with its own tools, like any file in its workspace.
 
 use std::path::PathBuf;
 use std::sync::Arc;

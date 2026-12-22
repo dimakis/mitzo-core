@@ -51,8 +51,10 @@ mod mac {
     const WAIT: Duration = Duration::from_secs(60);
     /// The hung program's child writes its PID here, in the working directory.
     const CHILD_PID: &str = "child.pid";
-    /// The repository instruction file a harness reads from where it starts.
-    const INSTRUCTIONS: &str = "AGENTS.md";
+    /// A file at the top of the working copy, read by a path relative to the
+    /// starting directory. Only a file: no harness loads it as instructions
+    /// here (see the crate documentation).
+    const REPO_FILE: &str = "AGENTS.md";
 
     /// The blocks the kernel passes to a launch: one model credential, the
     /// stub upstream's.
@@ -162,20 +164,21 @@ mod mac {
                 let mut line = String::new();
                 let _rest = std::io::stdin().lock().read_line(&mut line);
             }
-            // Say where the program started, what the repository's
-            // instruction file there says (read by a relative path, as a
-            // harness reads it), and whether it can write there and in the
-            // session's own work directory.
+            // Say where the program started, what a file at the top of the
+            // working copy says (read by a path relative to the starting
+            // directory, as a shell command or tool path would be), and
+            // whether it can write there and in the session's own work
+            // directory.
             "cwd" => {
                 let cwd = std::env::current_dir()
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|e| format!("error:{e}"));
-                let instructions = std::fs::read_to_string(INSTRUCTIONS)
+                let file = std::fs::read_to_string(REPO_FILE)
                     .map(|s| s.trim().to_owned())
                     .unwrap_or_else(|_| "none".into());
                 let wrote = std::fs::write("witness", "x").is_ok();
                 let own = std::fs::write(Path::new(arg(1)).join("own-witness"), "x").is_ok();
-                println!("cwd={cwd} instructions={instructions} wrote={wrote} own={own}");
+                println!("cwd={cwd} file={file} wrote={wrote} own={own}");
                 let _flush = std::io::stdout().flush();
                 let mut line = String::new();
                 let _rest = std::io::stdin().lock().read_line(&mut line);
@@ -579,8 +582,8 @@ mod mac {
     }
 
     /// The harness starts in the session's working copy, the one grant root
-    /// holding `.git`, and reads the repository's instruction file there
-    /// under the profile. The roots are unchanged: the session's own work
+    /// holding `.git`, and reads a file there by a relative path under the
+    /// profile. The roots are unchanged: the session's own work
     /// directory stays writable. With no working copy among the roots, or
     /// several, it starts in its own work directory, and several are
     /// reported.
@@ -595,7 +598,7 @@ mod mac {
             std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
             if copy {
                 std::fs::create_dir_all(d.join(".git")).map_err(|e| e.to_string())?;
-                std::fs::write(d.join(INSTRUCTIONS), format!("instructions-of-{name}\n"))
+                std::fs::write(d.join(REPO_FILE), format!("file-of-{name}\n"))
                     .map_err(|e| e.to_string())?;
             }
             resolve(&d)
@@ -618,7 +621,7 @@ mod mac {
         r.self_test()?;
 
         let line = cwd_launch(&mut r, I, &[copy.as_str(), exchange.as_str()])?;
-        let expect = format!("cwd={copy} instructions=instructions-of-copy wrote=true own=true");
+        let expect = format!("cwd={copy} file=file-of-copy wrote=true own=true");
         if line != expect {
             return Err(format!(
                 "working copy: session said {line:?}, expected {expect:?}"
@@ -629,7 +632,7 @@ mod mac {
         }
 
         let line = cwd_launch(&mut r, InstanceNo(2), &[exchange.as_str()])?;
-        let expect = format!("cwd={work} instructions=none wrote=true own=true");
+        let expect = format!("cwd={work} file=none wrote=true own=true");
         if line != expect {
             return Err(format!(
                 "no working copy: session said {line:?}, expected {expect:?}"
@@ -643,7 +646,7 @@ mod mac {
         }
 
         let line = cwd_launch(&mut r, InstanceNo(3), &[copy.as_str(), second.as_str()])?;
-        let expect = format!("cwd={work} instructions=none wrote=true own=true");
+        let expect = format!("cwd={work} file=none wrote=true own=true");
         if line != expect {
             return Err(format!(
                 "two working copies: session said {line:?}, expected {expect:?}"
