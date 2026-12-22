@@ -29,6 +29,7 @@ function setup(
     dismissNeedsYou: dismissed,
     sessions: unreachable,
     session: unreachable,
+    turns: unreachable,
     registerPush: unreachable,
     devices: unreachable,
     removeDevice: unreachable,

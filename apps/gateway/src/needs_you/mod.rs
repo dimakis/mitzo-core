@@ -159,7 +159,10 @@ pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
 /// 3: the stored index carries the chats; a format-2 index, which has none,
 /// is read again from the start so that every chat still in the log is
 /// named.
-pub const FORMAT: i32 = 3;
+/// 4: each chat also carries where its turns start; a format-3 index is
+/// read again from the start, its chats carried over, so that every turn
+/// still in the log is found.
+pub const FORMAT: i32 = 4;
 
 /// The kernel source's code before the index's first read.
 pub const NOT_STARTED: &str = "not_started";
@@ -926,7 +929,9 @@ impl Follower {
         for e in events {
             if Cursor::At(e.position) > self.cursor {
                 self.fold.apply(e);
-                if Chats::concerns(e) && Arc::make_mut(&mut self.chats).apply(e) {
+                // The cursor is the event before `e` in the log: the follower
+                // reads every event, unfiltered, in order.
+                if Chats::concerns(e) && Arc::make_mut(&mut self.chats).apply(e, self.cursor) {
                     self.names_unsaved = true;
                 }
                 self.cursor = Cursor::At(e.position);

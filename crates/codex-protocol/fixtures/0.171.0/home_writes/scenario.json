@@ -1,0 +1,151 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "approval_requests": {
+      "after_resume": 1,
+      "first_run": 1
+    },
+    "first_run_writes": {
+      "created": [
+        ".sandbox_migration",
+        ".tmp/.staging.lock",
+        ".tmp/plugins.sync.lock",
+        "goals_1.sqlite",
+        "goals_1.sqlite-shm",
+        "goals_1.sqlite-wal",
+        "installation_id",
+        "logs_2.sqlite",
+        "memories_1.sqlite",
+        "memories_1.sqlite-shm",
+        "memories_1.sqlite-wal",
+        "queue_1.sqlite",
+        "queue_1.sqlite-shm",
+        "queue_1.sqlite-wal",
+        "sessions/2026/12/11/rollout-2026-12-11T14-04-52-@uuid:2@.jsonl",
+        "skills/.system/.codex-system-skills.marker",
+        "skills/.system/create-statusline/SKILL.md",
+        "skills/.system/create-statusline/agents/openai.yaml",
+        "skills/.system/create-statusline/assets/statusline.py",
+        "skills/.system/create-statusline/references/statusline.d.ts",
+        "skills/.system/imagegen/LICENSE.txt",
+        "skills/.system/imagegen/SKILL.md",
+        "skills/.system/imagegen/agents/openai.yaml",
+        "skills/.system/imagegen/assets/imagegen-small.svg",
+        "skills/.system/imagegen/assets/imagegen.png",
+        "skills/.system/imagegen/references/cli.md",
+        "skills/.system/imagegen/references/codex-network.md",
+        "skills/.system/imagegen/references/image-api.md",
+        "skills/.system/imagegen/references/prompting.md",
+        "skills/.system/imagegen/references/sample-prompts.md",
+        "skills/.system/imagegen/scripts/image_gen.py",
+        "skills/.system/imagegen/scripts/remove_chroma_key.py",
+        "skills/.system/openai-docs/LICENSE.txt",
+        "skills/.system/openai-docs/SKILL.md",
+        "skills/.system/openai-docs/agents/openai.yaml",
+        "skills/.system/openai-docs/assets/openai-small.svg",
+        "skills/.system/openai-docs/assets/openai.png",
+        "skills/.system/openai-docs/references/codex-self-knowledge.md",
+        "skills/.system/openai-docs/references/latest-model.md",
+        "skills/.system/openai-docs/references/mcp-diagnostics.md",
+        "skills/.system/openai-docs/references/model-migration.md",
+        "skills/.system/openai-docs/references/model-selection.md",
+        "skills/.system/openai-docs/references/official-docs.md",
+        "skills/.system/openai-docs/references/prompting-guide.md",
+        "skills/.system/openai-docs/references/upgrade-guide.md",
+        "skills/.system/openai-docs/references/upgrading-to-gpt-6-astra.md",
+        "skills/.system/openai-docs/scripts/fetch-codex-manual.mjs",
+        "skills/.system/openai-docs/scripts/resolve-latest-model-info",
+        "skills/.system/openai-docs/scripts/resolve-latest-model-info.cjs",
+        "skills/.system/review-agent/SKILL.md",
+        "skills/.system/review-agent/agents/openai.yaml",
+        "skills/.system/skill-creator/SKILL.md",
+        "skills/.system/skill-creator/agents/openai.yaml",
+        "skills/.system/skill-creator/assets/skill-creator-small.svg",
+        "skills/.system/skill-creator/assets/skill-creator.png",
+        "skills/.system/skill-creator/license.txt",
+        "skills/.system/skill-creator/references/openai_yaml.md",
+        "skills/.system/skill-creator/scripts/generate_openai_yaml.py",
+        "skills/.system/skill-creator/scripts/init_skill.py",
+        "skills/.system/skill-creator/scripts/quick_validate.py",
+        "skills/.system/skill-installer/LICENSE.txt",
+        "skills/.system/skill-installer/SKILL.md",
+        "skills/.system/skill-installer/agents/openai.yaml",
+        "skills/.system/skill-installer/assets/skill-installer-small.svg",
+        "skills/.system/skill-installer/assets/skill-installer.png",
+        "skills/.system/skill-installer/scripts/github_utils.py",
+        "skills/.system/skill-installer/scripts/install-skill-from-github.py",
+        "skills/.system/skill-installer/scripts/list-skills.py",
+        "state_5.sqlite",
+        "state_5.sqlite-shm",
+        "state_5.sqlite-wal",
+        "thread-writer-locks/.coordination.lock",
+        "thread_history_1.sqlite",
+        "thread_history_1.sqlite-shm",
+        "thread_history_1.sqlite-wal"
+      ],
+      "deleted": [],
+      "modified": []
+    },
+    "resume_run_writes": {
+      "created": [
+        ".tmp/.staging-cleanup.lock",
+        ".tmp/.staging/marketplace-macos-Xrtv5J/.lock",
+        ".tmp/.staging/marketplace-macos-Xrtv5J/checkout/HEAD",
+        "logs_2.sqlite-shm",
+        "logs_2.sqlite-wal"
+      ],
+      "deleted": [],
+      "modified": [
+        "goals_1.sqlite-shm",
+        "memories_1.sqlite-shm",
+        "queue_1.sqlite-shm",
+        "sessions/2026/12/11/rollout-2026-12-11T14-04-52-@uuid:2@.jsonl",
+        "state_5.sqlite-shm",
+        "state_5.sqlite-wal",
+        "thread_history_1.sqlite-shm",
+        "thread_history_1.sqlite-wal"
+      ]
+    }
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 5,
+      "stdout": 24
+    },
+    {
+      "exit_code": 0,
+      "stdin": 5,
+      "stdout": 27
+    }
+  ],
+  "scenario": "Protection: a turn with a command, a restart and a resume with a command; every path under the Codex home written",
+  "stderr": [
+    [],
+    []
+  ]
+}
