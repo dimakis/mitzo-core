@@ -49,8 +49,8 @@ Each kernel crate lives in `crates/<name>/`, inherits `[workspace.package]` and
 `[lints] workspace = true`, and is named `mitzo-<name>`. The workspace picks up
 new kernel crates automatically (`members = ["crates/*", …]`).
 
-The application built on the kernel lives in `apps/`: `apps/gateway` and
-`apps/maintenance` (Rust crates, each listed in `members` by name, and each
+The application built on the kernel lives in `apps/`: `apps/gateway`,
+`apps/maintenance` and `apps/flows` (Rust crates, each listed in `members` by name, and each
 excluded from the macOS job) and `apps/client` (the web client, not a
 crate; `apps/client/ios` is the same client as the Capacitor phone app,
 built by the owner in Xcode, not by CI). An application crate may depend on kernel crates; no kernel crate may
