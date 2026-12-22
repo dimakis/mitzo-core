@@ -36,6 +36,8 @@ export interface SessionState {
   signOut(): Promise<boolean>;
   /** This device's login ended (for example, the event stream said so). */
   loginEnded(reason: Refusal): void;
+  /** This device's login was renewed (the Devices screen) and now lasts until `expiresAt`. */
+  loginRenewed(expiresAt: number): void;
   setKernel(status: KernelStatus): void;
 }
 
@@ -101,6 +103,11 @@ export function createSessionStore(gateway: Gateway = createGateway()) {
 
     loginEnded(reason) {
       set({ auth: { state: 'signed_out', reason }, kernel: null });
+    },
+
+    loginRenewed(expiresAt) {
+      const auth = get().auth;
+      if (auth.state === 'signed_in') set({ auth: { ...auth, expiresAt } });
     },
 
     setKernel(status) {
