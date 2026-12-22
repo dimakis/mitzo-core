@@ -83,6 +83,28 @@ pub static DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
     },
 };
 
+/// The context window, in tokens, that the plan gives Claude Code for
+/// `model` as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, so that it compacts before
+/// the model's limit. 2.1.322 compacts once a reply's reported input passes
+/// the window less its own reserve: 180000 for 200000 in the capture of
+/// MVP 1 line 2.4. The value must not exceed the model's context limit:
+/// too high and the session meets that limit first, while too low only
+/// compacts early. 200000, Claude's standard window, is at or below every
+/// Claude model's limit, so it is every model's value until a model is
+/// given its own row here.
+pub fn compact_window(_model: &str) -> u32 {
+    // A model whose window differs gets its own match arm: none yet.
+    200_000
+}
+
+/// The input-token usage that makes Claude Code compact before its next
+/// turn under the plan's window for `model`: past the window less its
+/// reserve, still below the window itself. 2.1.322 does not act on its
+/// session's first reply, so the reply must be a later turn's.
+pub fn compaction_usage(model: &str) -> u64 {
+    u64::from(compact_window(model)) - 5_000
+}
+
 /// Claude Code's native names, by function. The sub-agent tool is `Task` in
 /// the tool list and the `system/init` message, and `Agent` in what the
 /// model is offered and calls, so both names map to the function.
@@ -259,6 +281,14 @@ impl ClaudeCode {
             // background task can start a turn the kernel did not start
             // (kernel-v1 section 4.1).
             ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into(), "1".into()),
+            // Behind a custom base URL, which the relay always is, 2.1.322
+            // never compacts unless its window is configured: a long session
+            // would run into the model's context limit instead (MVP 1 line
+            // 2.4, decision 11).
+            (
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(),
+                compact_window(&inputs.model).to_string(),
+            ),
             (
                 "MCP_TOOL_TIMEOUT".into(),
                 inputs.in_band_timeout.as_millis().to_string(),
@@ -512,6 +542,11 @@ impl HarnessUnderTest for ClaudeCode {
         true
     }
 
+    /// Past the plan's window less 2.1.322's reserve ([`compaction_usage`]).
+    fn compaction_usage(&self, model: &str) -> Option<u64> {
+        Some(compaction_usage(model))
+    }
+
     fn expected_announcement(&self, plan: &LaunchPlan) -> Option<ExpectedAnnouncement> {
         let permission_mode = plan
             .argv
@@ -689,7 +724,17 @@ mod tests {
         assert_eq!(env["ANTHROPIC_API_KEY"], "stand-in");
         assert_eq!(env["CLAUDE_CONFIG_DIR"], "/s/home/.claude");
         assert_eq!(env["MCP_TOOL_TIMEOUT"], "600000");
+        // Without a window, 2.1.322 behind the relay never compacts.
+        assert_eq!(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "200000");
         assert!(!env.contains_key("ANTHROPIC_AUTH_TOKEN"));
+    }
+
+    #[test]
+    fn the_compaction_usage_passes_the_reserve_but_not_the_window() {
+        let window = u64::from(compact_window("claude-haiku-5-5"));
+        let usage = compaction_usage("claude-haiku-5-5");
+        // 2.1.322 compacted at 180000 of a 200000 window (MVP 1 line 2.4).
+        assert!(usage > window - 20_000 && usage < window, "{usage}");
     }
 
     #[test]

@@ -5,7 +5,7 @@ use super::*;
 use crate::Line;
 use mitzo_codex_protocol::decode_server;
 use mitzo_codex_protocol::methods::{MethodKind, known};
-use mitzo_harness::{InputPart, Origin};
+use mitzo_harness::{ContentKind, InputPart, Origin};
 
 const THREAD: &str = "thr-1";
 
@@ -1042,6 +1042,7 @@ fn errors_closing_and_exits() {
         d.take(),
         vec![
             Event::Content {
+                kind: ContentKind::Output,
                 text: "Codex reported an error: model refused".into()
             },
             Event::TurnResult {

@@ -45,9 +45,10 @@ pub enum SystemMessage {
     Init(Box<SystemInit>),
     /// `api_retry`: a model request failed and will be retried.
     ApiRetry(ApiRetry),
-    /// Any other subtype (status, compact_boundary, notifications, task
-    /// progress, hooks, and subtypes added later), kept whole including
-    /// `type` and `subtype`.
+    /// `compact_boundary`: Claude Code compacted the conversation's context.
+    CompactBoundary(CompactBoundary),
+    /// Any other subtype (status, notifications, task progress, hooks, and
+    /// subtypes added later), kept whole including `type` and `subtype`.
     Unknown(Map<String, Value>),
 }
 
@@ -114,6 +115,43 @@ pub struct ApiRetry {
     /// This message's id.
     pub uuid: String,
     /// Other members (attempt, delay, error).
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// `system/compact_boundary`: Claude Code replaced the conversation so far
+/// with a summary, on `/compact` or automatically near the context limit.
+///
+/// The shape is the Agent SDK's `SDKCompactBoundaryMessage`. 2.1.322 sent
+/// it under a stub model once its window was configured (MVP 1 line 2.4;
+/// admission check `5.compaction` drives it), with more members in
+/// `compact_metadata`, but no codec fixture records it yet. So beyond the
+/// ids every member may be absent or null, and anything else is kept in
+/// `extra`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompactBoundary {
+    /// The session's id.
+    pub session_id: String,
+    /// This message's id.
+    pub uuid: String,
+    /// What triggered the compaction, and how large the context was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_metadata: Option<CompactMetadata>,
+    /// Other members.
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// `compact_boundary`'s `compact_metadata`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompactMetadata {
+    /// `manual` (`/compact`) or `auto`. An open set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
+    /// The context's size in tokens before the compaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_tokens: Option<u64>,
+    /// Other members.
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -336,6 +374,7 @@ impl SystemMessage {
         match tag_of(&map, "subtype") {
             Some("init") => Ok(Self::Init(Box::new(from_fields(map, &tags)?))),
             Some("api_retry") => Ok(Self::ApiRetry(from_fields(map, &tags)?)),
+            Some("compact_boundary") => Ok(Self::CompactBoundary(from_fields(map, &tags)?)),
             _ => Ok(Self::Unknown(map)),
         }
     }
@@ -344,6 +383,9 @@ impl SystemMessage {
         match self {
             Self::Init(m) => to_tagged(&[("type", "system"), ("subtype", "init")], m),
             Self::ApiRetry(m) => to_tagged(&[("type", "system"), ("subtype", "api_retry")], m),
+            Self::CompactBoundary(m) => {
+                to_tagged(&[("type", "system"), ("subtype", "compact_boundary")], m)
+            }
             Self::Unknown(m) => Value::Object(m.clone()),
         }
     }

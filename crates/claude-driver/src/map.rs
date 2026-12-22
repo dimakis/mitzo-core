@@ -171,8 +171,11 @@ pub(crate) fn event(e: Event) -> Result<HarnessEvent, String> {
         Event::InterruptLeftQueued { inputs } => HarnessEvent::StillQueued {
             inputs: inputs.into_iter().map(turn).collect::<Result<_, _>>()?,
         },
-        Event::Content { text } => HarnessEvent::Content {
-            kind: ContentKind::Output,
+        Event::Content { kind, text } => HarnessEvent::Content {
+            kind: match kind {
+                mitzo_harness::ContentKind::Output => ContentKind::Output,
+                mitzo_harness::ContentKind::Compaction => ContentKind::Compaction,
+            },
             text,
         },
         Event::Exited => HarnessEvent::Exited,
@@ -407,10 +410,24 @@ mod tests {
             Ok(HarnessEvent::StillQueued { inputs: vec![T] })
         );
         assert_eq!(
-            event(Event::Content { text: "hi".into() }),
+            event(Event::Content {
+                kind: mitzo_harness::ContentKind::Output,
+                text: "hi".into()
+            }),
             Ok(HarnessEvent::Content {
                 kind: ContentKind::Output,
                 text: "hi".into()
+            })
+        );
+        // A compaction is carried as compaction content, never as output.
+        assert_eq!(
+            event(Event::Content {
+                kind: mitzo_harness::ContentKind::Compaction,
+                text: "{}".into()
+            }),
+            Ok(HarnessEvent::Content {
+                kind: ContentKind::Compaction,
+                text: "{}".into()
             })
         );
         assert_eq!(event(Event::TurnAnnounced), Ok(HarnessEvent::TurnAnnounced));

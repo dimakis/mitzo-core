@@ -47,6 +47,12 @@ pub enum Reply {
     /// Only a streamed request can be held this way; a whole one is sent at
     /// once.
     Tail { reply: Box<Reply>, wait: Duration },
+    /// `reply`, reporting `input_tokens` of input in its usage instead of
+    /// the usual 10: a conversation that has filled this much context.
+    Usage {
+        input_tokens: u64,
+        reply: Box<Reply>,
+    },
 }
 
 impl Reply {
@@ -239,7 +245,7 @@ fn anthropic(
         .unwrap_or(&script.otherwise);
     let model = body["model"].as_str().unwrap_or("stub-model");
     let stream = body["stream"] == Value::Bool(true);
-    let resp = render(reply, model, stream, ids, &mut rec.calls);
+    let resp = render(reply, model, stream, 10, ids, &mut rec.calls);
     (resp, rec)
 }
 
@@ -247,16 +253,17 @@ fn render(
     reply: &Reply,
     model: &str,
     stream: bool,
+    input_tokens: u64,
     ids: &AtomicU64,
     calls: &mut Vec<(String, String)>,
 ) -> StubResponse {
     match reply {
         Reply::Hold { wait, then } => {
             std::thread::sleep(*wait);
-            render(then, model, stream, ids, calls)
+            render(then, model, stream, input_tokens, ids, calls)
         }
         Reply::Tail { reply, wait } => {
-            let mut r = render(reply, model, stream, ids, calls);
+            let mut r = render(reply, model, stream, input_tokens, ids, calls);
             if stream {
                 // Hold just before the stream's end: the content is sent.
                 let body = String::from_utf8_lossy(&r.body).into_owned();
@@ -266,6 +273,10 @@ fn render(
             }
             r
         }
+        Reply::Usage {
+            input_tokens,
+            reply,
+        } => render(reply, model, stream, *input_tokens, ids, calls),
         Reply::Fail { status } => StubResponse::json(
             *status,
             json!({"type": "error", "error": {"type": "api_error",
@@ -277,6 +288,7 @@ fn render(
             "end_turn",
             model,
             stream,
+            input_tokens,
             &msg_id(ids),
         ),
         Reply::Calls(cs) => {
@@ -288,7 +300,14 @@ fn render(
                     json!({"type": "tool_use", "id": id, "name": c.name, "input": c.input})
                 })
                 .collect();
-            message(blocks, "tool_use", model, stream, &msg_id(ids))
+            message(
+                blocks,
+                "tool_use",
+                model,
+                stream,
+                input_tokens,
+                &msg_id(ids),
+            )
         }
     }
 }
@@ -305,13 +324,20 @@ fn sse(out: &mut String, name: &str, data: &Value) {
 }
 
 /// A Messages API response with `blocks`, whole or as a stream.
-fn message(blocks: Vec<Value>, stop: &str, model: &str, stream: bool, id: &str) -> StubResponse {
+fn message(
+    blocks: Vec<Value>,
+    stop: &str,
+    model: &str,
+    stream: bool,
+    input_tokens: u64,
+    id: &str,
+) -> StubResponse {
     if !stream {
         return StubResponse::json(
             200,
             json!({"id": id, "type": "message", "role": "assistant", "model": model,
                 "content": blocks, "stop_reason": stop, "stop_sequence": null,
-                "usage": {"input_tokens": 10, "output_tokens": 5}})
+                "usage": {"input_tokens": input_tokens, "output_tokens": 5}})
             .to_string(),
         );
     }
@@ -322,7 +348,7 @@ fn message(blocks: Vec<Value>, stop: &str, model: &str, stream: bool, id: &str) 
         &json!({"type": "message_start", "message": {
             "id": id, "type": "message", "role": "assistant", "model": model,
             "content": [], "stop_reason": null, "stop_sequence": null,
-            "usage": {"input_tokens": 10, "output_tokens": 1}}}),
+            "usage": {"input_tokens": input_tokens, "output_tokens": 1}}}),
     );
     for (i, b) in blocks.iter().enumerate() {
         let (start, delta) = if b["type"] == "tool_use" {
@@ -358,7 +384,7 @@ fn message(blocks: Vec<Value>, stop: &str, model: &str, stream: bool, id: &str) 
         &mut out,
         "message_delta",
         &json!({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": null},
-            "usage": {"output_tokens": 5}}),
+            "usage": {"input_tokens": input_tokens, "output_tokens": 5}}),
     );
     sse(&mut out, "message_stop", &json!({"type": "message_stop"}));
     StubResponse {
@@ -484,6 +510,29 @@ mod tests {
         assert!(body[..at].contains(r#""text":"hi""#));
         assert!(body[at..].starts_with("event: message_delta"));
         assert_eq!(wait, Duration::from_millis(5));
+    }
+
+    #[test]
+    fn a_usage_reply_reports_its_input_whole_or_streamed_and_others_report_10() {
+        let s = ModelScript::new(Reply::text("low")).scene(
+            "[scene:full]",
+            vec![Reply::Usage {
+                input_tokens: 195_000,
+                reply: Box::new(Reply::text("full")),
+            }],
+        );
+        let (r, _) = script_responder(ModelApi::AnthropicMessages, s).unwrap();
+        let whole: Value =
+            serde_json::from_slice(&r(&req(convo("[scene:full]", 0, false))).body).unwrap();
+        assert_eq!(whole["usage"]["input_tokens"], 195_000);
+        assert_eq!(whole["content"][0]["text"], "full");
+        let streamed = String::from_utf8(r(&req(convo("[scene:full]", 0, true))).body).unwrap();
+        // In message_start and in message_delta.
+        assert_eq!(streamed.matches(r#""input_tokens":195000"#).count(), 2);
+        // A later step falls through to the low reply.
+        let later = String::from_utf8(r(&req(convo("[scene:full]", 1, true))).body).unwrap();
+        assert!(!later.contains("195000"));
+        assert_eq!(later.matches(r#""input_tokens":10"#).count(), 2);
     }
 
     #[test]

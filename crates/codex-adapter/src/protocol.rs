@@ -38,8 +38,8 @@ use mitzo_codex_protocol::{
 };
 use mitzo_harness::driver::{Protocol, SendFault, Violation};
 use mitzo_harness::{
-    Command, Event, GateRoute, InBandTool, InputId, InputState, LaunchPlan, ProcessExit,
-    SavedState, SendError, frame,
+    Command, ContentKind, Event, GateRoute, InBandTool, InputId, InputState, LaunchPlan,
+    ProcessExit, SavedState, SendError, frame,
 };
 use serde_json::{Value, json};
 
@@ -1092,6 +1092,7 @@ impl CodexProtocol {
                     ""
                 };
                 out.push_back(Fact::Event(Event::Content {
+                    kind: ContentKind::Output,
                     text: format!("Codex reported an error{retry}: {}", n.error.message),
                 }));
             }
@@ -1216,7 +1217,10 @@ impl CodexProtocol {
             }
             ThreadItem::AgentMessage(m) => {
                 if !m.text.is_empty() {
-                    out.push_back(Fact::Event(Event::Content { text: m.text }));
+                    out.push_back(Fact::Event(Event::Content {
+                        kind: ContentKind::Output,
+                        text: m.text,
+                    }));
                 }
                 return;
             }
