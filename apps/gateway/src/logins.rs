@@ -1,4 +1,4 @@
-//! Device logins: the gateway's one table (`migrations/0001_device_logins.sql`).
+//! Device logins (`migrations/0001_device_logins.sql`).
 //!
 //! A login is a random 256-bit token handed to the device once, in an
 //! `HttpOnly` cookie. The table keeps only the token's SHA-256, the device's
@@ -11,20 +11,11 @@
 
 use std::sync::Arc;
 
+use crate::DiagnosticSink;
+use crate::pg::Lazy;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ring::digest::{SHA256, digest};
-use ring::rand::{SecureRandom, SystemRandom};
-use tokio_postgres::NoTls;
-
-use crate::{Diagnostic, DiagnosticSink};
-
-/// The migration, applied at start-up. Idempotent.
-pub const MIGRATION: &str = include_str!("../migrations/0001_device_logins.sql");
-
-/// The push registrations' migration, applied after [`MIGRATION`].
-/// Idempotent.
-pub const MIGRATION_PUSH: &str = include_str!("../migrations/0002_push_devices.sql");
+use mitzo_crypto_provider::digest::sha256;
 
 /// One device's push registration: its login and its APNs device token.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +51,22 @@ pub struct Login {
     pub device: String,
     /// When it expires, in milliseconds since the Unix epoch.
     pub expires_at_ms: i64,
+}
+
+/// One device's login, as the owner's list of devices shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceRow {
+    /// Its login's row.
+    pub id: i64,
+    /// The device's name, as the owner gave it.
+    pub device: String,
+    /// When its login expires (or expired), in milliseconds since the Unix epoch.
+    pub expires_at_ms: i64,
+    /// Whether its login is live; an expired one is listed until a sign-in
+    /// deletes it ([`EXPIRED_KEPT_DAYS`]).
+    pub live: bool,
+    /// Whether it is registered for push.
+    pub push: bool,
 }
 
 /// What a presented token is.
@@ -115,8 +122,7 @@ impl std::fmt::Debug for Logins {
 
 fn new_token() -> Result<(String, [u8; 32]), StoreError> {
     let mut raw = [0u8; 32];
-    SystemRandom::new()
-        .fill(&mut raw)
+    mitzo_crypto_provider::rand::fill(&mut raw)
         .map_err(|_| StoreError("the system's random source failed".into()))?;
     let token = URL_SAFE_NO_PAD.encode(raw);
     Ok((token.clone(), token_digest(&token)))
@@ -124,10 +130,7 @@ fn new_token() -> Result<(String, [u8; 32]), StoreError> {
 
 /// The stored form of a token.
 pub fn token_digest(token: &str) -> [u8; 32] {
-    let d = digest(&SHA256, token.as_bytes());
-    let mut out = [0u8; 32];
-    out.copy_from_slice(d.as_ref());
-    out
+    sha256(token.as_bytes())
 }
 
 impl Logins {
@@ -168,6 +171,26 @@ impl Logins {
             Self::Postgres(p) => p.state(id).await,
             #[cfg(test)]
             Self::Memory(m) => Ok(m.state(id)),
+        }
+    }
+
+    /// Every device's login, live or expired, oldest first.
+    pub async fn devices(&self) -> Result<Vec<DeviceRow>, StoreError> {
+        match self {
+            Self::Postgres(p) => p.devices().await,
+            #[cfg(test)]
+            Self::Memory(m) => Ok(m.devices()),
+        }
+    }
+
+    /// Moves live login `id`'s expiry to `hours` from now, keeping its
+    /// token. `None`: the login is not live (expired or gone), and nothing
+    /// changed; an expired login is renewed by signing in again.
+    pub async fn renew(&self, id: i64, hours: u32) -> Result<Option<Login>, StoreError> {
+        match self {
+            Self::Postgres(p) => p.renew(id, hours).await,
+            #[cfg(test)]
+            Self::Memory(m) => Ok(m.renew(id, hours)),
         }
     }
 
@@ -221,66 +244,35 @@ impl Logins {
 }
 
 /// The PostgreSQL store. Reconnects when its connection has closed.
+#[derive(Debug)]
 pub struct PgLogins {
-    config: String,
-    client: tokio::sync::Mutex<Option<Arc<tokio_postgres::Client>>>,
-    diag: DiagnosticSink,
-}
-
-impl std::fmt::Debug for PgLogins {
-    /// The connection string is not shown: it may hold a password.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PgLogins").finish_non_exhaustive()
-    }
+    conn: Arc<Lazy>,
 }
 
 impl PgLogins {
     /// A store over `config` (a libpq-style connection string). Connects on
     /// first use.
     pub fn new(config: impl Into<String>, diag: DiagnosticSink) -> Self {
-        Self {
-            config: config.into(),
-            client: tokio::sync::Mutex::new(None),
-            diag,
-        }
+        Self::over(Arc::new(Lazy::new(config, diag)))
+    }
+
+    /// A store over a connection it shares.
+    pub fn over(conn: Arc<Lazy>) -> Self {
+        Self { conn }
+    }
+
+    /// The connection, to share with the gateway's other tables.
+    pub fn connection(&self) -> Arc<Lazy> {
+        self.conn.clone()
     }
 
     async fn client(&self) -> Result<Arc<tokio_postgres::Client>, StoreError> {
-        let mut slot = self.client.lock().await;
-        if let Some(c) = slot.as_ref()
-            && !c.is_closed()
-        {
-            return Ok(c.clone());
-        }
-        *slot = None;
-        let (client, connection) = tokio_postgres::connect(&self.config, NoTls)
-            .await
-            .map_err(|e| StoreError(format!("connect: {e}")))?;
-        let diag = self.diag.clone();
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                diag(Diagnostic {
-                    stage: "store_connection",
-                    code: "store_connection_closed",
-                    detail: e.to_string(),
-                });
-            }
-        });
-        let client = Arc::new(client);
-        *slot = Some(client.clone());
-        Ok(client)
+        self.conn.client().await.map_err(StoreError)
     }
 
-    /// Applies the migration, holding a transaction-scoped advisory lock so
-    /// that two starting gateways do not race.
+    /// Applies every migration of the gateway's store ([`crate::pg::MIGRATIONS`]).
     pub async fn migrate(&self) -> Result<(), StoreError> {
-        let c = self.client().await?;
-        let sql = format!(
-            "BEGIN; SELECT pg_advisory_xact_lock(hashtext('mitzo-gateway')); {MIGRATION} {MIGRATION_PUSH} COMMIT;"
-        );
-        c.batch_execute(&sql)
-            .await
-            .map_err(|e| StoreError(format!("migrate: {e}")))
+        self.conn.migrate().await.map_err(StoreError)
     }
 
     async fn sign_in(&self, device: &str, hours: u32) -> Result<Issued, StoreError> {
@@ -367,6 +359,51 @@ impl PgLogins {
             }),
             Some(_) => Check::Expired,
         })
+    }
+
+    async fn devices(&self) -> Result<Vec<DeviceRow>, StoreError> {
+        let c = self.client().await?;
+        let rows = c
+            .query(
+                "SELECT l.id, l.device, (extract(epoch FROM l.expires_at) * 1000)::bigint, \
+                        l.expires_at > now(), p.login_id IS NOT NULL \
+                 FROM gateway.device_logins l \
+                 LEFT JOIN gateway.push_devices p ON p.login_id = l.id \
+                 ORDER BY l.id",
+                &[],
+            )
+            .await
+            .map_err(|e| StoreError(format!("devices: {e}")))?;
+        Ok(rows
+            .iter()
+            .map(|r| DeviceRow {
+                id: r.get(0),
+                device: r.get(1),
+                expires_at_ms: r.get(2),
+                live: r.get(3),
+                push: r.get(4),
+            })
+            .collect())
+    }
+
+    async fn renew(&self, id: i64, hours: u32) -> Result<Option<Login>, StoreError> {
+        let hours = i32::try_from(hours).map_err(|_| StoreError("hours out of range".into()))?;
+        let c = self.client().await?;
+        let row = c
+            .query_opt(
+                "UPDATE gateway.device_logins \
+                 SET expires_at = now() + make_interval(hours => $2) \
+                 WHERE id = $1 AND expires_at > now() \
+                 RETURNING device, (extract(epoch FROM expires_at) * 1000)::bigint",
+                &[&id, &hours],
+            )
+            .await
+            .map_err(|e| StoreError(format!("renew: {e}")))?;
+        Ok(row.map(|r| Login {
+            id,
+            device: r.get(0),
+            expires_at_ms: r.get(1),
+        }))
     }
 
     /// Ends a login now, as its expiry would. For tests and for the owner's
@@ -464,8 +501,16 @@ impl PgLogins {
     }
 }
 
+/// The lock every PostgreSQL test of the gateway holds: each recreates the
+/// `gateway` schema.
 #[cfg(test)]
-mod pg_tests {
+pub(crate) const fn pg_serial() -> &'static tokio::sync::Mutex<()> {
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    &SERIAL
+}
+
+#[cfg(test)]
+pub(crate) mod pg_tests {
     //! The PostgreSQL store against a real server, run with
     //! `MITZO_GATEWAY_TEST_DATABASE` set to a connection string whose role
     //! may create the `gateway` schema: `cargo test -p mitzo-gateway --
@@ -477,9 +522,9 @@ mod pg_tests {
     use super::{Check, EXPIRED_KEPT_DAYS, Logins, PgLogins};
 
     /// One test at a time: each recreates the `gateway` schema.
-    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(crate) static SERIAL: &tokio::sync::Mutex<()> = super::pg_serial();
 
-    async fn store() -> PgLogins {
+    pub(crate) async fn store() -> PgLogins {
         let url = std::env::var("MITZO_GATEWAY_TEST_DATABASE")
             .expect("MITZO_GATEWAY_TEST_DATABASE names the test database");
         let (c, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
@@ -584,6 +629,20 @@ mod pg_tests {
 
     #[tokio::test]
     #[ignore = "needs PostgreSQL: set MITZO_GATEWAY_TEST_DATABASE"]
+    async fn devices_are_listed_renewed_and_removed() {
+        let _one = SERIAL.lock().await;
+        super::tests::devices_are_listed_renewed_and_removed(
+            Logins::Postgres(store().await),
+            async |l: &Logins, id| match l {
+                Logins::Postgres(p) => p.expire(id).await.unwrap(),
+                Logins::Memory(_) => unreachable!("a PostgreSQL store"),
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set MITZO_GATEWAY_TEST_DATABASE"]
     async fn push_stops_once_a_login_has_been_expired_for_the_kept_days() {
         let _one = SERIAL.lock().await;
         let logins = Logins::Postgres(store().await);
@@ -642,7 +701,7 @@ pub mod memory {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicI64, Ordering};
 
-    use super::{Check, Issued, Login, PushDevice, StoreError, new_token, token_digest};
+    use super::{Check, DeviceRow, Issued, Login, PushDevice, StoreError, new_token, token_digest};
 
     #[derive(Debug)]
     pub struct MemoryLogins {
@@ -769,13 +828,107 @@ pub mod memory {
         pub fn forget_push_token(&self, token: &str) {
             self.live_push().retain(|_, t| t != token);
         }
+
+        pub fn devices(&self) -> Vec<DeviceRow> {
+            let now = self.now_ms.load(Ordering::SeqCst);
+            let push: Vec<i64> = self.live_push().keys().copied().collect();
+            let mut rows: Vec<DeviceRow> = self
+                .rows
+                .lock()
+                .unwrap()
+                .values()
+                .map(|l| DeviceRow {
+                    id: l.id,
+                    device: l.device.clone(),
+                    expires_at_ms: l.expires_at_ms,
+                    live: l.expires_at_ms > now,
+                    push: push.contains(&l.id),
+                })
+                .collect();
+            rows.sort_by_key(|r| r.id);
+            rows
+        }
+
+        pub fn renew(&self, id: i64, hours: u32) -> Option<Login> {
+            let now = self.now_ms.load(Ordering::SeqCst);
+            let mut rows = self.rows.lock().unwrap();
+            let l = rows
+                .values_mut()
+                .find(|l| l.id == id && l.expires_at_ms > now)?;
+            l.expires_at_ms = now + i64::from(hours) * 3_600_000;
+            Some(l.clone())
+        }
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{Logins, PushDevice, is_push_token};
+    use super::{Check, Logins, PushDevice, is_push_token};
     use crate::logins::memory::MemoryLogins;
+
+    /// Shared by the in-memory store's test and the PostgreSQL one: the
+    /// devices are listed with their push, a live login is renewed with its
+    /// token kept, and removing one device ends its login and push and no
+    /// other. `expire` ends a login now, as its expiry would.
+    pub(crate) async fn devices_are_listed_renewed_and_removed(
+        logins: Logins,
+        expire: impl AsyncFn(&Logins, i64),
+    ) {
+        let phone = logins.sign_in("phone", 1).await.unwrap();
+        let laptop = logins.sign_in("laptop", 1).await.unwrap().login.id;
+        let token = "d4".repeat(32);
+        assert!(logins.register_push(phone.login.id, &token).await.unwrap());
+        let rows = logins.devices().await.unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.id, r.device.as_str(), r.live, r.push))
+                .collect::<Vec<_>>(),
+            [
+                (phone.login.id, "phone", true, true),
+                (laptop, "laptop", true, false)
+            ]
+        );
+
+        // Renewed: a later expiry, the same token still signs it in.
+        let renewed = logins.renew(phone.login.id, 48).await.unwrap().unwrap();
+        assert_eq!(renewed.device, "phone");
+        assert!(renewed.expires_at_ms > phone.login.expires_at_ms);
+        assert!(matches!(
+            logins.check(&phone.token).await.unwrap(),
+            Check::Live(l) if l.expires_at_ms == renewed.expires_at_ms
+        ));
+
+        // Removing the phone ends its login and its push; the laptop stays.
+        logins.sign_out(phone.login.id).await.unwrap();
+        assert_eq!(logins.check(&phone.token).await.unwrap(), Check::Unknown);
+        assert!(logins.push_devices().await.unwrap().is_empty());
+        let rows = logins.devices().await.unwrap();
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [laptop]);
+        // Removing it again changes nothing, and a gone login renews nothing.
+        logins.sign_out(phone.login.id).await.unwrap();
+        assert_eq!(logins.devices().await.unwrap().len(), 1);
+        assert_eq!(logins.renew(phone.login.id, 48).await.unwrap(), None);
+
+        // An expired login is listed as expired and is not renewed.
+        expire(&logins, laptop).await;
+        let rows = logins.devices().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].live);
+        assert_eq!(logins.renew(laptop, 48).await.unwrap(), None);
+        assert!(!logins.devices().await.unwrap()[0].live);
+    }
+
+    #[tokio::test]
+    async fn devices_are_listed_renewed_and_removed_in_memory() {
+        devices_are_listed_renewed_and_removed(
+            Logins::Memory(MemoryLogins::default()),
+            async |l: &Logins, id| match l {
+                Logins::Memory(m) => m.expire(id),
+                Logins::Postgres(_) => unreachable!("a memory store"),
+            },
+        )
+        .await;
+    }
 
     /// Shared by the in-memory store's test and the PostgreSQL one.
     pub(crate) async fn push_token_follows_its_login(logins: Logins) {

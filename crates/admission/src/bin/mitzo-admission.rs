@@ -12,9 +12,11 @@
 //! an unsandboxed macOS process. `--unsandboxed` is for development on a
 //! machine that cannot apply a profile, and its verdict is never admission.
 //!
-//! Exit codes: 0 admit (or, with `--unsandboxed`, every check passed),
-//! 1 refuse, admit only with steering off, or a partial run (`--suites` or
-//! `--only` left out a check admission needs), 2 usage or setup error.
+//! Exit codes: 0 admit, or not admitted with known gaps only (the verdict
+//! line says which; neither hides another failure), or, with
+//! `--unsandboxed`, every check passed; 1 refuse, admit only with steering
+//! off, or a partial run (`--suites` or `--only` left out a check admission
+//! needs); 2 usage or setup error.
 
 use std::io::Read as _;
 use std::path::PathBuf;
@@ -107,7 +109,7 @@ fn parse() -> Result<Args, String> {
 /// `sha256:<hex>` of a file.
 fn digest(path: &std::path::Path) -> Result<String, String> {
     let mut f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut ctx = mitzo_crypto_provider::digest::Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let n = f.read(&mut buf).map_err(|e| format!("read: {e}"))?;
@@ -116,12 +118,7 @@ fn digest(path: &std::path::Path) -> Result<String, String> {
         }
         ctx.update(&buf[..n]);
     }
-    let hex: String = ctx
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex: String = ctx.finish().iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("sha256:{hex}"))
 }
 
@@ -165,6 +162,10 @@ fn in_band_tools() -> Vec<InBandTool> {
 }
 
 fn main() -> ExitCode {
+    if let Err(e) = mitzo_crypto_provider::check() {
+        eprintln!("mitzo-admission: {e}");
+        return ExitCode::from(2);
+    }
     let args = match parse() {
         Ok(a) => a,
         Err(e) => return usage(&e),
@@ -293,6 +294,9 @@ fn main() -> ExitCode {
     let all_pass = results.iter().all(|c| holds(c, &capabilities));
     match verdict {
         RunVerdict::Admit => ExitCode::SUCCESS,
+        // Not admitted, but nothing failed that was not expected to: the
+        // verdict line says so, and the job is not red for a known gap.
+        RunVerdict::KnownGapsOnly => ExitCode::SUCCESS,
         RunVerdict::NotAdmissionEvidence if all_pass => ExitCode::SUCCESS,
         _ => ExitCode::from(1),
     }

@@ -1,0 +1,53 @@
+format = 1
+id = "op-deny-wins-over-hold"
+row = "2"
+title = "A recovery hold never turns a policy deny into an ask"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", error = true }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "interrupted" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", via = "hook", args = { outside = true } }
+expect = { sent = ["harness deny c2 hook policy"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed c2 tool=Edit"],
+  ["op.denied c2 reason=policy"],
+] }

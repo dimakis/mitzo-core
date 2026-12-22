@@ -1,0 +1,37 @@
+[package]
+name = "mitzo-crypto-provider"
+description = "The one place the workspace picks its cryptography: the rustls provider (hybrid post-quantum key exchange first), SHA-256, the system random source and PBKDF2, from aws-lc-rs or, with the fips feature, its FIPS module"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# A backend is chosen here and nowhere else (tests/backend_isolation.rs
+# fails if another workspace crate depends on a cryptography backend or
+# selects one through rustls or rcgen). The backends add to each other:
+# `fips` is `aws-lc-rs` built against the AWS-LC FIPS module.
+[features]
+default = ["aws-lc-rs"]
+# aws-lc-rs over AWS-LC (aws-lc-sys).
+aws-lc-rs = ["dep:aws-lc-rs", "aws-lc-rs/aws-lc-sys", "rustls?/aws_lc_rs", "rcgen?/aws_lc_rs"]
+# aws-lc-rs over the AWS-LC FIPS module (aws-lc-fips-sys), with rustls's
+# FIPS provider. A binary built with it refuses to start unless the module
+# reports FIPS mode (see `check`).
+fips = ["aws-lc-rs", "aws-lc-rs/fips", "rustls?/fips", "rcgen?/fips"]
+# The rustls provider (`tls_provider`, `install_default`).
+tls = ["dep:rustls"]
+# rcgen, for crates that make test certificates, re-exported with its key
+# generation on this crate's backend.
+rcgen = ["dep:rcgen"]
+
+[dependencies]
+aws-lc-rs = { version = "1.20", default-features = false, optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["pem"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
+
+[dev-dependencies]
+serde_json = "1"

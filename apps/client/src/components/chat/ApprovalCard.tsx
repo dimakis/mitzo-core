@@ -3,32 +3,55 @@
 // no timer of its own: it shows when the kernel will deny it, and goes away on
 // the event that answers it, from this device or another (docs/app.md 4.3).
 
-import { useChat, actionKey } from '../../data/chat/store';
-import type { TranscriptItem } from '../../data/chat/model';
+import { useChat, actionKey, modeChanging } from '../../data/chat/store';
+import type { Mode, TranscriptItem } from '../../data/chat/model';
 import { asText } from './Transcript';
 import { ActionOutcome } from './ActionOutcome';
 
 type OpRow = Extract<TranscriptItem, { kind: 'op' }>;
 
-function expiry(at: number): string {
+/**
+ * When the kernel will deny it. Approvals wait a day by policy, so the day is
+ * shown whenever it is not today: "Expires 14:05" would read as already past.
+ */
+export function expiry(at: number, now: Date = new Date()): string {
   if (!at) return '';
-  return `Expires ${new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
+  const when = new Date(at);
+  const time = when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  if (when.toDateString() === now.toDateString()) return `Expires ${time}`;
+  const day = when.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  return `Expires ${day}, ${time}`;
+}
+
+/** The harnesses' shell tools: a native call of one of these runs a shell command. */
+const SHELL_TOOLS = new Set(['Bash', 'shell', 'exec_command', 'local_shell']);
+
+/** Whether the card offers "Switch this chat to Auto" (docs/app.md section 4.3). */
+export function offersAuto(op: OpRow, mode: Mode): boolean {
+  return mode === 'agent' && op.native && SHELL_TOOLS.has(op.tool);
 }
 
 export function ApprovalCard({
   session,
   op,
   count,
+  mode,
 }: {
   session: string;
   op: OpRow;
   /** How many approvals are waiting in this session. */
   count: number;
+  /** The chat's mode. */
+  mode: Mode;
 }) {
   const key = actionKey.op(session, op.op);
+  const modeKey = actionKey.modeCard(session);
   const action = useChat((s) => s.actions[key]);
   const approve = useChat((s) => s.approve);
   const reject = useChat((s) => s.reject);
+  const setMode = useChat((s) => s.setMode);
+  // A change from the header or from here: one mode change at a time.
+  const switching = useChat((s) => modeChanging(s, session));
   const sending = action?.state === 'sending';
   const args = op.arguments === undefined ? undefined : asText(op.arguments);
   return (
@@ -75,6 +98,20 @@ export function ApprovalCard({
         >
           Reject
         </button>
+        {offersAuto(op, mode) && (
+          <>
+            {/* A mode change: the kernel then revalidates this approval under Auto. */}
+            <button
+              type="button"
+              className="perm-banner-btn"
+              disabled={sending || switching}
+              onClick={() => void setMode(session, 'auto', modeKey)}
+            >
+              Switch this chat to Auto
+            </button>
+            <ActionOutcome actionKey={modeKey} className="perm-banner-response" />
+          </>
+        )}
       </div>
     </section>
   );

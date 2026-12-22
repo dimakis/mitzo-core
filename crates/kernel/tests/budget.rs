@@ -329,6 +329,7 @@ fn b3_upstream_refused_once_for_each_reason_in_a_turn_and_in_a_launch() {
             Outcome::UpstreamRefused {
                 reason,
                 upstream_status: 401,
+                reset_at: None,
             },
         );
     }
@@ -340,6 +341,7 @@ fn b3_upstream_refused_once_for_each_reason_in_a_turn_and_in_a_launch() {
         Outcome::UpstreamRefused {
             reason: UpstreamRefusal::CredentialRefused,
             upstream_status: 401,
+            reset_at: None,
         },
     );
     assert_eq!(
@@ -355,6 +357,34 @@ fn b3_upstream_refused_once_for_each_reason_in_a_turn_and_in_a_launch() {
         r,
         Record::UpstreamRefused {
             resets_at: Some(_),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn b3_limit_reached_carries_its_reset_time() {
+    let (mut rig, s, t) = ready(100);
+    let mut relay = Relay::of(&rig, s);
+    assert_eq!(relay.ask(&mut rig), Answer::Yes);
+    relay.report(
+        &mut rig,
+        1,
+        Outcome::UpstreamRefused {
+            reason: UpstreamRefusal::LimitReached,
+            upstream_status: 429,
+            reset_at: Some(1_800_000_000),
+        },
+    );
+    assert_eq!(
+        upstream(&rig),
+        vec![(Some(t), UpstreamReason::LimitReached)]
+    );
+    assert!(records(&rig).iter().any(|r| matches!(
+        r,
+        Record::UpstreamRefused {
+            reason: UpstreamReason::LimitReached,
+            resets_at: Some(1_800_000_000),
             ..
         }
     )));
@@ -681,6 +711,7 @@ fn calls_on_an_ended_launch(rig: &mut Rig, relay: &mut Relay, unreported: u64) {
         Outcome::UpstreamRefused {
             reason: UpstreamRefusal::CredentialRefused,
             upstream_status: 401,
+            reset_at: None,
         },
     );
     relay.expired(rig);

@@ -45,7 +45,7 @@ use mitzo_client_events::{HubConfig, Name};
 use mitzo_client_transport::ServerConfig;
 use mitzo_journal::FailStop;
 use mitzo_kernel::Config;
-use mitzo_kernel::ids::{OwnerId, ProviderName, SessionId};
+use mitzo_kernel::ids::{OwnerId, ProviderName, SessionId, ToolName};
 use mitzo_kernel::ports::Secret;
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::admin::{Rotated, rotate};
@@ -89,6 +89,17 @@ struct FileConfig {
     /// the owner's, recorded in the log.
     #[serde(default)]
     services: Vec<String>,
+    /// Section 3.8, row 9: how long an approval lasts, in milliseconds,
+    /// unless its tool has a value below. The kernel caps it, for each
+    /// session, at the hold its manifest's admission showed to work
+    /// (section 4.6): for `claude-code`, `session::admitted_hold_ms`.
+    #[serde(default = "default_approval_expiry_ms")]
+    approval_expiry_ms: u64,
+    /// Section 3.8: an expiry for named tools, by their name in the
+    /// manifest's tool table (`Bash`, `Edit`, `Write`, …), capped at the
+    /// same hold. A name the manifest does not have stops the start.
+    #[serde(default)]
+    approval_expiry_by_tool: BTreeMap<String, u64>,
     /// Real sessions (macOS): the launcher, the harness and the relay.
     /// Absent: this daemon launches nothing and its self-test does not pass.
     #[serde(default)]
@@ -97,6 +108,12 @@ struct FileConfig {
 
 fn default_budget_interval() -> u64 {
     100
+}
+
+/// One hour: the owner's default (note section 14.22). Until a longer hold
+/// is admitted, the manifest's hold caps it.
+fn default_approval_expiry_ms() -> u64 {
+    3_600_000
 }
 
 /// The configured service names, each checked as the client wire names it
@@ -140,10 +157,15 @@ fn kernel_config(
         provider_deadline_ms: 60_000,
         native_deadline_ms: 600_000,
         cancel_deadline_ms: 30_000,
-        // Row 9: the policy value. The kernel caps it, for each session, at
-        // the hold its manifest's admission showed to work (sections 3.8
+        // Row 9: the policy values. The kernel caps each, for each session,
+        // at the hold its manifest's admission showed to work (sections 3.8
         // and 4.6): for `claude-code`, `session::admitted_hold_ms`.
-        approval_expiry_ms: 3_600_000,
+        approval_expiry_ms: f.approval_expiry_ms,
+        approval_expiry_by_tool: f
+            .approval_expiry_by_tool
+            .iter()
+            .map(|(t, ms)| (ToolName::new(t.clone()), *ms))
+            .collect(),
         max_in_flight: 16,
         max_pending_approvals: 8,
         max_steers_per_turn: 4,
@@ -416,6 +438,10 @@ fn store(args: &[String], dir: &Path) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    if let Err(e) = mitzo_crypto_provider::check() {
+        eprintln!("mitzo-kerneld: {e}");
+        return ExitCode::FAILURE;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("serve") => data_dir(&args).and_then(serve),
@@ -470,6 +496,40 @@ mod tests {
                 r#"{"owner": "o", "capacity": 1, "services": "maintenance"}"#
             )
             .is_err()
+        );
+    }
+
+    fn file(json: &str) -> FileConfig {
+        serde_json::from_str(json).unwrap()
+    }
+
+    /// Section 3.8: without the keys, the default is one hour and no tool
+    /// has its own value; the kernel caps both at the admitted hold.
+    #[test]
+    fn approval_expiry_defaults_to_an_hour_with_no_tool_values() {
+        let c = kernel_config(
+            &file(r#"{"owner":"o","capacity":1}"#),
+            BTreeSet::new(),
+            BTreeMap::new(),
+        );
+        assert_eq!(c.approval_expiry_ms, 3_600_000);
+        assert!(c.approval_expiry_by_tool.is_empty());
+    }
+
+    /// `kerneld.json` carries the default and the per-tool values by name.
+    #[test]
+    fn approval_expiry_and_per_tool_values_are_read_from_kerneld_json() {
+        let c = kernel_config(
+            &file(
+                r#"{"owner":"o","capacity":1,"approval_expiry_ms":120000,"approval_expiry_by_tool":{"Bash":30000}}"#,
+            ),
+            BTreeSet::new(),
+            BTreeMap::new(),
+        );
+        assert_eq!(c.approval_expiry_ms, 120_000);
+        assert_eq!(
+            c.approval_expiry_by_tool,
+            BTreeMap::from([(ToolName::new("Bash"), 30_000)])
         );
     }
 }

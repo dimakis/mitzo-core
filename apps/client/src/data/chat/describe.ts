@@ -5,6 +5,14 @@
 
 import { describeRefusal } from '../refusals';
 import type { ChatSession, OpStatus, SteerStatus, TranscriptItem } from './model';
+import {
+  stopMethod,
+  stopOutcome,
+  type Hold,
+  type OutboxMessage,
+  type PendingMessage,
+  type StopCommand,
+} from './outbox';
 import type { StreamState } from './store';
 
 /** The stream's state in words, when it is not simply live. */
@@ -101,7 +109,7 @@ export function steerSentence(status: SteerStatus, cause?: string): string {
     case 'became_turn':
       return 'Read. It is now the next turn.';
     case 'not_delivered':
-      return 'Not sent: the turn ended first.';
+      return 'Not sent: the turn ended first. It goes as the next turn.';
     case 'discarded':
       return pick(DISCARD_CAUSES, cause, 'Not read, for a reason');
     case 'delivery_unknown':
@@ -109,9 +117,203 @@ export function steerSentence(status: SteerStatus, cause?: string): string {
   }
 }
 
-/** Whether a steer's outcome leaves the owner to decide whether to send it again. */
+/**
+ * Whether a steer's outcome leaves the owner to decide whether to send it
+ * again. One not delivered is certain, and the gateway sends it as the next
+ * turn by itself; one discarded, or whose delivery is unknown, only the owner
+ * sends again (docs/app.md section 4.5).
+ */
 export function steerNeedsOwner(status: SteerStatus): boolean {
-  return status === 'discarded' || status === 'delivery_unknown' || status === 'not_delivered';
+  return status === 'discarded' || status === 'delivery_unknown';
+}
+
+/** "less than a minute", "12 min", "2 h 5 min". */
+export function durationText(ms: number): string {
+  const m = Math.floor(Math.max(0, ms) / 60_000);
+  if (m < 1) return 'less than a minute';
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+}
+
+/** The operation in flight in a chat, if one is: its tool and since when. */
+export function opInFlight(s: ChatSession): { tool: string; since: number } | undefined {
+  for (let i = s.items.length - 1; i >= 0; i--) {
+    const row = s.items[i];
+    if (row.kind === 'op' && (row.status === 'dispatching' || row.status === 'awaiting_approval')) {
+      return { tool: row.tool, since: row.at };
+    }
+    if (row.kind === 'turn_end') return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * What a waiting message waits on in the chat: the operation in flight, since
+ * when, and when the kernel last heard from the chat. A long-running tool is
+ * shown as running, not as a stuck chat.
+ */
+export function inFlightText(s: ChatSession | undefined, now: number): string | null {
+  if (!s) return null;
+  const op = opInFlight(s);
+  const heard = s.lastAt ? ` Last heard from ${relativeTime(s.lastAt, now)}.` : '';
+  if (op) return `The agent is running ${op.tool}, for ${durationText(now - op.since)}.${heard}`;
+  const turn = s.view.turn;
+  if (turn && turn.state !== 'ended') return `The agent is working.${heard}`;
+  return null;
+}
+
+/** The kernel's refusals a waiting message waits out (`Behind::Kernel`). */
+const KERNEL_WAITS: Table = {
+  busy: 'the session is busy, and it is sent when it can take it',
+  stale: 'the session changed as it was sent; it is sent again',
+  steer_pending: 'your earlier steer has not been read yet',
+  no_running_turn: 'the turn ended as it was sent; it goes as the next turn',
+};
+
+/** Why a message waits (docs/app.md section 4.5, "(held by the gateway)"). */
+function behindText(m: Extract<OutboxMessage, { state: 'waiting' }>): string {
+  const b = m.behind;
+  if (m.as_turn && b.reason === 'queued') {
+    return 'Not sent: the turn ended first. It goes as the next turn.';
+  }
+  switch (b.reason) {
+    case 'queued':
+      return 'Waiting to be sent.';
+    case 'earlier_message':
+      return 'Waiting behind your earlier message.';
+    case 'pending_steer':
+      return 'Waiting behind your earlier message: the agent takes one steer at a time.';
+    case 'turn':
+      return 'Waiting for the current turn to end: it cannot take a message now.';
+    case 'kernel':
+      return Object.hasOwn(KERNEL_WAITS, b.code)
+        ? `Waiting: ${KERNEL_WAITS[b.code]}.`
+        : `Waiting: ${describeRefusal({ source: 'command', code: b.code }).text}`;
+    case 'gateway':
+      return `Waiting: ${describeRefusal({ source: 'gateway', code: b.code }).text}`;
+  }
+}
+
+/** How a sent message ended. */
+const OUTCOMES: Table = {
+  turn: 'Sent.',
+  taken: 'Read during this turn',
+  became_turn: 'Read. It is now the next turn.',
+  discarded: 'Not read: the agent was restarted.',
+  delivery_unknown: 'The kernel restarted while sending.',
+  not_followed: 'Sent. The chat shows what became of it.',
+};
+
+/** What became of one of the owner's messages, in words (docs/app.md section 4.5's table). */
+export function messageSentence(m: OutboxMessage): string {
+  switch (m.state) {
+    case 'waiting':
+      return behindText(m);
+    case 'sending':
+      return m.lost
+        ? 'Sending: the answer was lost, so it is sent again. It cannot arrive twice.'
+        : 'Sending';
+    case 'steered':
+      return 'Sent. The agent takes it at its next step.';
+    case 'sent':
+      return pick(OUTCOMES, m.outcome, 'Sent, with an outcome');
+    case 'kept':
+      return m.unsettled
+        ? 'Kept back by your stop. It may already have been sent: send it to settle it.'
+        : 'Kept back by your stop. Send it, or take it back.';
+    case 'refused':
+      return m.code === 'no_effect'
+        ? 'Not sent: the kernel had nothing to do with it.'
+        : `Not sent: ${describeRefusal({ source: 'command', code: m.code }).text}`;
+    case 'taken_back':
+      return 'Taken back.';
+  }
+}
+
+/** A message this device has not yet handed to the gateway, in words. */
+export function pendingSentence(p: PendingMessage): string {
+  if (!p.refusal) return 'Sending';
+  const { text } = describeRefusal(p.refusal);
+  return p.retries
+    ? `Not sent yet: ${text} It is sent when the connection returns.`
+    : `Not sent: ${text}`;
+}
+
+/** A stop and its hold, in words, with what the owner can do next. */
+export interface StopReport {
+  lines: string[];
+  /** Some command has no answer, or its answer was lost: sending the stop again completes it. */
+  canComplete: boolean;
+  /** The kernel refused a command: a new stop is needed. */
+  refused: boolean;
+  /** "Stop everything" was asked for. */
+  everything: boolean;
+  /** Complete: the turn has ended (or the instance is stopped) and the hold is recorded. */
+  complete: boolean;
+}
+
+/** What one stop command is, for its sentence. */
+const stopWhat = (c: StopCommand) =>
+  stopMethod(c) === 'session.restart' ? 'the restart' : 'the cancel of the turn';
+
+export function describeStop(h: Hold, s: ChatSession | undefined): StopReport {
+  const lines = [
+    'Held: nothing from other chats or services starts this chat, and your waiting messages are kept back, until you write or lift the hold.',
+  ];
+  let canComplete = false;
+  let refused = false;
+  let forwarded = true;
+  const everything = h.commands.some((c) => stopMethod(c) === 'session.restart');
+  if (!h.recorded) {
+    lines.push('Stop incomplete: the hold is not recorded in the gateway’s store yet.');
+  }
+  for (const c of h.commands) {
+    const o = stopOutcome(c.answer);
+    switch (o.kind) {
+      case 'none':
+        forwarded = false;
+        canComplete = true;
+        lines.push(`Stop incomplete: ${stopWhat(c)} has not been sent to the kernel.`);
+        break;
+      case 'gateway':
+        forwarded = false;
+        canComplete = true;
+        lines.push(`Stop incomplete: ${stopWhat(c)} did not reach the kernel. ${describeRefusal(o.refusal).text}`);
+        break;
+      case 'refused':
+        refused = true;
+        lines.push(`Stop incomplete: the kernel refused ${stopWhat(c)}. ${describeRefusal(o.refusal).text}`);
+        break;
+      case 'no_effect':
+        if (stopMethod(c) === 'turn.cancel') lines.push('The turn had already ended: nothing was cancelled.');
+        break;
+      case 'admitted':
+        break;
+    }
+  }
+  let complete = false;
+  const v = s?.view;
+  if (everything) {
+    if (v?.state === 'quiesced') {
+      complete = forwarded && !refused && h.recorded;
+      lines.push('Stopped: the agent and every process it started have ended.');
+    } else if (v?.state === 'unavailable') {
+      lines.push(
+        `Could not be shown stopped: ${pick(UNAVAILABLE_REASONS, v.unavailable_reason, 'a reason')}.`,
+      );
+    } else if (forwarded && !refused) {
+      lines.push('Stopping: waiting for the kernel to show every process stopped.');
+    }
+  } else if (!v?.turn || v.turn.state === 'ended') {
+    complete = forwarded && !refused && h.recorded;
+    if (forwarded && !refused) {
+      lines.push('Stopped talking. Processes an interrupted tool started may still be running.');
+    }
+  } else if (forwarded && !refused) {
+    lines.push('Stopping the turn…');
+  }
+  return { lines, canComplete, refused, everything, complete };
 }
 
 const OP_STATUS: Record<OpStatus, string> = {

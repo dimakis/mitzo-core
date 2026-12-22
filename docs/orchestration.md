@@ -963,10 +963,27 @@ agent set for itself. Wakes belong to the application, which keeps them in
 the session's inbox and delivers each as one turn. A wake has no stages, no
 run, no binding and runs no code. The test is this: **if it targets exactly
 one existing session, delivers exactly one turn and repeats on no schedule,
-it is a wake; otherwise it is a pipeline.** A wake never gains a stage or a
-schedule, and anything recurring is a pipeline, so there is one scheduler.
-A pipeline's agent stage produces a wake and hands it to the same inbox, so
-there is one deliverer too.
+it is a wake; if it is a sequence of agent turns, by named roles in
+sessions the owner opened, for one work item, that never recurs and runs no
+programs, it is a flow; anything else is a pipeline.** A wake never gains a
+stage or a schedule, a flow never gains a schedule, and anything recurring
+is a pipeline, so there is one scheduler. A pipeline's agent stage produces
+a wake and hands it to the same inbox, and so does the flow runner for each
+role's turn, so there is one deliverer too. The application spec (section
+5.2) states the same three-way test.
+
+**A flow is not a pipeline.** Flows are specified in `docs/flows.md`, and
+the owner decided they are a third thing beside wakes and pipelines
+(its decision F5). A flow is started only by the owner, on a work item; it
+waits for each role's turn to end, which an agent stage does not (decision
+A of the application spec); it runs no code or model stage; and its state is
+the flow runner's run ledger, not this orchestrator's. The flow runner is a
+named service in the application's services process, and shares only this
+document's ledger storage rules (section 2.3), as a library
+(`docs/flows.md`, decision F1). Recurring work that would start flows is
+not a flow: at most a pipeline's agent stage wakes a session to suggest
+one, and the owner starts each run. The weekly review of flow versions is a
+pipeline (`docs/flows.md`, section 9).
 
 **Rooms are not pipelines.** A room is a conversation between sessions; a
 pipeline is a fixed sequence that ends. They meet at one point only: an

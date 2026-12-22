@@ -1,0 +1,30 @@
+format = 1
+id = "op-pending-cancelled-with-turn"
+row = "10"
+title = "Cancelling the turn cancels a pending approval in the same step and denies it before the interrupt"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness deny c1 hook cancelled", "harness interrupt t1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.cancelled c1 reason=turn_cancelled", "turn.cancelling t1 cause=owner"]] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "stale" }

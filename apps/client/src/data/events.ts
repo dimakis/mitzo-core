@@ -4,6 +4,7 @@
 // stream starts after the cursor the caller keeps. No acknowledgements, no
 // snapshots and no polling.
 
+import { parseUpdate, type OutboxUpdate } from './chat/outbox';
 import type { KernelStatus, Refusal } from './gateway';
 
 /** Every event type in the kernel's closed list (schemas/client/v1/event.schema.json). */
@@ -117,6 +118,14 @@ export interface StreamHandlers {
   onEvent(e: KernelEvent): void;
   onStatus(s: KernelStatus): void;
   onUnknown?(e: KernelEvent): void;
+  /**
+   * The stream connected: at its first opening and at every reconnection,
+   * including one the EventSource makes by itself. The gateway's `outbox`
+   * events carry no cursor, so a device lists the messages again here.
+   */
+  onConnect?(): void;
+  /** A change to the owner's messages or holds (`outbox` events); `null` for one that could not be read. */
+  onOutbox?(u: OutboxUpdate | null): void;
   onEnd(end: StreamEnd): void;
 }
 
@@ -140,8 +149,11 @@ export function openEventStream(
   after: string,
   handlers: StreamHandlers,
   factory: EventSourceFactory = (url) => new EventSource(url, { withCredentials: true }),
+  /** Only this session's events. */
+  session?: string,
 ): () => void {
-  const source = factory(`/api/events?after=${encodeURIComponent(after)}`);
+  const filter = session === undefined ? '' : `&session=${encodeURIComponent(session)}`;
+  const source = factory(`/api/events?after=${encodeURIComponent(after)}${filter}`);
   let ended = false;
   const end = (e: StreamEnd) => {
     if (ended) return;
@@ -156,6 +168,17 @@ export function openEventStream(
       handlers.onUnknown?.(e);
     }
     handlers.onEvent(e);
+  });
+  source.addEventListener('open', () => {
+    if (!ended) handlers.onConnect?.();
+  });
+  source.addEventListener('outbox', (m) => {
+    const u = parseUpdate(m.data);
+    if (!u) {
+      // Reported, and the handler lists the messages again rather than miss it.
+      console.warn('[mitzo] unreadable outbox event', { stage: 'event_stream', code: 'unexpected_answer' });
+    }
+    handlers.onOutbox?.(u);
   });
   source.addEventListener('status', (m) => {
     try {

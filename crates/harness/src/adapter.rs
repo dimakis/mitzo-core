@@ -1,8 +1,10 @@
 //! One live harness instance, and the process behind it.
 //!
-//! [`Transport`], [`Process`] and [`Stopped`] have the same shape as the
-//! Claude adapter's (`mitzo-claude-adapter`'s `process` module), which moves
-//! here in a later change without changing these signatures.
+//! [`Transport`], [`Process`] and [`Stopped`] are what the
+//! [`crate::driver`] runs on. [`ProcessExit`] and [`Containment`] are the
+//! Claude adapter's too (`mitzo-claude-adapter` re-exports them); its own
+//! `Process` and `Stopped` add the session harness's report, which this
+//! crate cannot name.
 
 use std::io::{Read, Write};
 use std::time::Duration;
@@ -145,6 +147,9 @@ pub struct Announced {
     /// (for example `ANTHROPIC_API_KEY`). Never a credential or any other
     /// value.
     pub credential_source: String,
+    /// The permission mode the harness says it runs in, in its own words
+    /// (for Claude Code, `default`). A name, like `credential_source`.
+    pub permission_mode: String,
 }
 
 /// One live harness instance, as neutral commands and events.

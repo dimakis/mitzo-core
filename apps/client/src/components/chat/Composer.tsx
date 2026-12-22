@@ -1,12 +1,18 @@
 // The composer, as today's ChatInput core: the status rail, the text field,
 // and Send, or Steer and Stop while a turn runs. It selects only the few
 // values it shows, so events in the transcript do not re-render it (FE-03).
-// Its text is kept until the kernel admits the message.
+// A message written goes to the device's outbox and is shown below the
+// transcript with what became of it; the gateway decides whether it goes as
+// a turn or a steer (docs/app.md section 4.5). The text is the store's, so a
+// message taken back returns here.
 
-import { memo, useState, type KeyboardEvent } from 'react';
+import { memo, type KeyboardEvent } from 'react';
 import { chatStateText, streamText } from '../../data/chat/describe';
 import { wouldSteer } from '../../data/chat/model';
-import { actionKey, useChat } from '../../data/chat/store';
+import { actionKey, selectChat, useChat } from '../../data/chat/store';
+import { MISSING_CAPABILITY } from '../../data/open/picker';
+import { lacks, ownerOf, useOpen } from '../../data/open/store';
+import { useSession } from '../../data/store';
 import { Icon } from './Icon';
 import { ActionOutcome } from './ActionOutcome';
 
@@ -16,41 +22,51 @@ function enterSends(): boolean {
 }
 
 export const Composer = memo(function Composer({ session }: { session: string }) {
-  const [text, setText] = useState('');
+  const text = useChat((s) => s.drafts[session] ?? '');
+  const setDraft = useChat((s) => s.setDraft);
+  const setText = (t: string) => setDraft(session, t);
   const summary = useChat((s) => {
-    const c = s.sessions[session];
+    const c = selectChat(s, session);
     return c ? chatStateText(c) : 'Unknown chat';
   });
-  const turnState = useChat((s) => s.sessions[session]?.view.turn?.state);
+  const turnState = useChat((s) => selectChat(s, session)?.view.turn?.state);
+  // What this chat's harness cannot do (its manifest's capabilities):
+  // the control is not offered, and says why (docs/app.md section 4.9).
+  const owner = useSession((s) => ownerOf(s.kernel));
+  const noSteering = useOpen((s) => lacks(s, owner, session, 'steering'));
+  const stopLeavesUnknown = useOpen((s) => lacks(s, owner, session, 'interrupt_stops_tools'));
   const steers = useChat((s) => {
-    const v = s.sessions[session]?.view;
+    const v = selectChat(s, session)?.view;
     return v ? wouldSteer(v) : false;
-  });
+  }) && !noSteering;
   const closed = useChat((s) => {
-    const st = s.sessions[session]?.view.state;
+    const st = selectChat(s, session)?.view.state;
     return st === 'closed' || st === 'abandoned';
   });
-  const stream = useChat((s) => s.stream);
-  const composeKey = actionKey.compose(session);
-  const sending = useChat((s) => s.actions[composeKey]?.state === 'sending');
-  const cancelling = useChat((s) => s.actions[actionKey.cancel(session)]?.state === 'sending');
+  // The open chat's own stream when there is one (its rows come from it), else the list's.
+  const stream = useChat((s) => s.transcripts[session]?.stream ?? s.stream);
+  const stopKey = actionKey.stop(session);
+  const stopping = useChat((s) => s.actions[stopKey]?.state === 'sending');
   const send = useChat((s) => s.send);
-  const cancel = useChat((s) => s.cancel);
+  const stop = useChat((s) => s.stop);
 
   const running = turnState === 'running' || turnState === 'waiting' || turnState === 'cancelling';
   const streamLine = streamText(stream);
   const tone = streamLine ? 'warning' : summary.startsWith('Waiting for you') ? 'warning' : 'normal';
-  const canSend = text.trim().length > 0 && !sending && !closed;
+  const canSend = text.trim().length > 0 && !closed;
 
-  const submit = async () => {
+  const submit = () => {
     if (!canSend) return;
-    if (await send(session, text)) setText('');
+    // In the outbox now, shown below the transcript until it is sent; it is
+    // posted again when the connection returns.
+    setText('');
+    void send(session, text);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && enterSends()) {
       e.preventDefault();
-      void submit();
+      submit();
     }
   };
 
@@ -75,8 +91,17 @@ export const Composer = memo(function Composer({ session }: { session: string })
           {streamLine ?? summary}
         </span>
       </div>
-      <ActionOutcome actionKey={composeKey} className="composer-status" />
-      <ActionOutcome actionKey={actionKey.cancel(session)} className="composer-status" />
+      <ActionOutcome actionKey={stopKey} className="composer-status" />
+      {running && noSteering && (
+        <p className="composer-status" id={`${session}-no-steer`} role="note">
+          {MISSING_CAPABILITY.steering}
+        </p>
+      )}
+      {running && stopLeavesUnknown && (
+        <p className="composer-status" id={`${session}-stop-unknown`} role="note">
+          {MISSING_CAPABILITY.interrupt_stops_tools}
+        </p>
+      )}
       <div className="chat-input-row">
         <textarea
           className="chat-input-field"
@@ -98,7 +123,19 @@ export const Composer = memo(function Composer({ session }: { session: string })
                 className="chat-input-btn chat-input-btn--interrupt"
                 aria-label="Steer current turn"
                 disabled={!canSend}
-                onClick={() => void submit()}
+                onClick={submit}
+              >
+                <Icon name="interrupt" />
+              </button>
+            )}
+            {running && noSteering && (
+              <button
+                type="button"
+                className="chat-input-btn chat-input-btn--interrupt"
+                aria-label="Steer current turn"
+                aria-describedby={`${session}-no-steer`}
+                title={MISSING_CAPABILITY.steering}
+                disabled
               >
                 <Icon name="interrupt" />
               </button>
@@ -108,9 +145,10 @@ export const Composer = memo(function Composer({ session }: { session: string })
                 type="button"
                 className="chat-input-btn chat-input-btn--stop"
                 aria-label="Stop generation"
-                title="Stop generation"
-                disabled={cancelling || turnState === 'cancelling'}
-                onClick={() => void cancel(session)}
+                aria-describedby={stopLeavesUnknown ? `${session}-stop-unknown` : undefined}
+                title={stopLeavesUnknown ? MISSING_CAPABILITY.interrupt_stops_tools : 'Stop generation'}
+                disabled={stopping || turnState === 'cancelling'}
+                onClick={() => void stop(session)}
               >
                 <Icon name="stop" />
               </button>
@@ -122,7 +160,7 @@ export const Composer = memo(function Composer({ session }: { session: string })
                 className="chat-input-btn chat-input-btn--send"
                 aria-label="Send message"
                 disabled={!canSend}
-                onClick={() => void submit()}
+                onClick={submit}
               >
                 <Icon name="sendPrompt" />
               </button>

@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use mitzo_crypto_provider::rcgen;
 use mitzo_relay::Upstream;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
@@ -198,27 +199,27 @@ impl StubUpstream {
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).map_err(cert)?;
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         let ca = ca_params.self_signed(&ca_key).map_err(cert)?;
+        let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
         let leaf_key = rcgen::KeyPair::generate().map_err(cert)?;
         let leaf = rcgen::CertificateParams::new(vec!["localhost".to_string()])
             .map_err(cert)?
-            .signed_by(&leaf_key, &ca, &ca_key)
+            .signed_by(&leaf_key, &issuer)
             .map_err(cert)?;
         let ca_pem = ca.pem();
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(CertificateDer::from(ca.der().to_vec()))
             .map_err(StubError::Tls)?;
-        let server = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(StubError::Tls)?
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from(leaf.der().to_vec())],
-            PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
-        )
-        .map_err(StubError::Tls)?;
+        let provider = mitzo_crypto_provider::tls_provider();
+        let server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .map_err(StubError::Tls)?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(leaf.der().to_vec())],
+                PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+            )
+            .map_err(StubError::Tls)?;
         let server = Arc::new(server);
 
         let listener = TcpListener::bind("127.0.0.1:0").map_err(StubError::Io)?;

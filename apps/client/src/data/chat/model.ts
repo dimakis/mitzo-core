@@ -73,6 +73,8 @@ export type TranscriptItem =
       text?: string;
       at: number;
       started: boolean;
+      /** The ID of the command that made it: `gw.<message>.<n>` for one the gateway sent for the owner. */
+      command?: string;
     }
   | {
       kind: 'steer';
@@ -84,6 +86,8 @@ export type TranscriptItem =
       at: number;
       status: SteerStatus;
       cause?: string;
+      /** The ID of the command that made it. */
+      command?: string;
     }
   | {
       kind: 'content';
@@ -141,9 +145,24 @@ export interface ChatSession {
   steerRows: Record<string, number>;
   /** Index in `items` of each turn's input row. */
   inputRows: Record<string, number>;
+  /** Index in `items` of the input or steer row each command made. */
+  commandRows: Record<string, number>;
   /** How many operations are awaiting approval, and how many are outcome_unknown. */
   opsAwaiting: number;
   opsUnknown: number;
+  /** The cursor of the latest event folded into this session. */
+  lastCursor: string;
+  /** The session's name and where it came from, from the gateway's read (section 4.4). */
+  name?: string;
+  nameSource?: string;
+  /** An input made this client ask the gateway for the session's name once. */
+  nameAsked?: boolean;
+  /**
+   * The session was first read from the gateway's current state, not folded
+   * from its opening: operations from before the read are not in `opRows`, so
+   * the view's approval and outcome flags come from reads, not from counts.
+   */
+  fromRead?: boolean;
 }
 
 export interface Chats {
@@ -159,10 +178,11 @@ type Data = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined);
 
-function dataOf(e: KernelEvent): { data: Data; at: number } {
+function dataOf(e: KernelEvent): { data: Data; at: number; command?: string } {
   const raw = (typeof e.raw === 'object' && e.raw !== null ? e.raw : {}) as Data;
   const data = (typeof raw.data === 'object' && raw.data !== null ? raw.data : {}) as Data;
-  return { data, at: num(raw.at) ?? 0 };
+  const command = str(raw.command_id);
+  return { data, at: num(raw.at) ?? 0, ...(command ? { command } : {}) };
 }
 
 function contentOf(data: Data): Data | undefined {
@@ -203,12 +223,14 @@ function newSession(id: string, data: Data, at: number, revision: number): ChatS
     opRows: {},
     steerRows: {},
     inputRows: {},
+    commandRows: {},
     opsAwaiting: 0,
     opsUnknown: 0,
+    lastCursor: 'start',
   };
 }
 
-type RowMap = 'opRows' | 'steerRows' | 'inputRows';
+type RowMap = 'opRows' | 'steerRows' | 'inputRows' | 'commandRows';
 
 /**
  * A copy of a session that may be changed. Its array and maps are copied the
@@ -218,6 +240,8 @@ type RowMap = 'opRows' | 'steerRows' | 'inputRows';
 class Draft {
   readonly s: ChatSession;
   private copied = new Set<'items' | RowMap>();
+  /** Set when this session's view should be read again from the gateway. */
+  needsRead = false;
   constructor(prev: ChatSession) {
     this.s = { ...prev, view: { ...prev.view } };
   }
@@ -232,6 +256,9 @@ class Draft {
     const items = this.items();
     items.push(item);
     if (index) this.index(index.map, index.id, items.length - 1);
+    if ((item.kind === 'input' || item.kind === 'steer') && item.command) {
+      this.index('commandRows', item.command, items.length - 1);
+    }
   }
   index(map: RowMap, id: string, i: number) {
     if (!this.copied.has(map)) {
@@ -261,8 +288,20 @@ class Draft {
     if (from === 'outcome_unknown') s.opsUnknown -= 1;
     if (to === 'awaiting_approval') s.opsAwaiting += 1;
     if (to === 'outcome_unknown') s.opsUnknown += 1;
-    s.view.awaiting_approval = s.opsAwaiting > 0;
-    s.view.outcome_unknown = s.opsUnknown > 0;
+    if (!s.fromRead) {
+      s.view.awaiting_approval = s.opsAwaiting > 0;
+      s.view.outcome_unknown = s.opsUnknown > 0;
+      return;
+    }
+    // Operations from before the read may still wait: a flag is set at once,
+    // and cleared only by reading the session again.
+    if (to === 'awaiting_approval') s.view.awaiting_approval = true;
+    if (to === 'outcome_unknown') s.view.outcome_unknown = true;
+    if (from === 'awaiting_approval' || from === 'outcome_unknown') this.needsRead = true;
+  }
+  /** An event about an operation this session has no row for. */
+  unknownOp() {
+    if (this.s.fromRead) this.needsRead = true;
   }
 }
 
@@ -307,7 +346,7 @@ const SESSION_NOTICES = new Set([
   'adapter.protocol_violation',
 ]);
 
-function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
+function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, command?: string) {
   const s = d.s;
   const v = s.view;
   const turn = str(data.turn);
@@ -343,8 +382,29 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
       const origin = str(data.origin) ?? 'owner';
       if (origin === 'owner') s.lastOwnerInputAt = at;
       if (s.firstLine === undefined) s.firstLine = firstLineOf(text);
+      // A session named only by its number may now have a name: the gateway
+      // names it from the first input with a non-empty line, so read it
+      // again (section 4.4: one naming function). Once per session: "number"
+      // can be permanent, after a rebuilt index.
+      if (
+        (s.nameSource === undefined || s.nameSource === 'number') &&
+        !s.nameAsked &&
+        firstLineOf(text) !== undefined
+      ) {
+        s.nameAsked = true;
+        d.needsRead = true;
+      }
       d.push(
-        { kind: 'input', key: e.cursor, turn, origin, ...(text !== undefined ? { text } : {}), at, started },
+        {
+          kind: 'input',
+          key: e.cursor,
+          turn,
+          origin,
+          ...(text !== undefined ? { text } : {}),
+          at,
+          started,
+          ...(command ? { command } : {}),
+        },
         { map: 'inputRows', id: turn },
       );
       return;
@@ -374,6 +434,7 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
           ...(text !== undefined ? { text } : {}),
           at,
           status: 'accepted',
+          ...(command ? { command } : {}),
         },
         { map: 'steerRows', id: steer },
       );
@@ -419,11 +480,16 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
       const op = str(data.op);
       const approval = str(data.approval);
       if (!op || !approval) return;
-      d.update(s.opRows[op], 'op', (r) => ({
+      const known = d.update(s.opRows[op], 'op', (r) => ({
         ...r,
         status: 'awaiting_approval',
         approval: { id: approval, expiresAt: num(data.expires_at) ?? 0 },
       }));
+      if (!known) {
+        // Proposed before this client read the session: it waits all the same.
+        if (s.fromRead) v.awaiting_approval = true;
+        d.unknownOp();
+      }
       return;
     }
   }
@@ -448,7 +514,7 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
     const status = OP_OUTCOMES[e.type];
     const content = contentOf(data);
     const reason = str(data.reason) ?? str(data.cause);
-    d.update(s.opRows[op], 'op', (r) => {
+    const known = d.update(s.opRows[op], 'op', (r) => {
       const { approval: _answered, ...rest } = r;
       return {
         ...rest,
@@ -457,6 +523,7 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
         ...(reason ? { reason } : {}),
       };
     });
+    if (!known) d.unknownOp();
     return;
   }
   if (Object.hasOwn(SESSION_STATES, e.type)) {
@@ -496,8 +563,18 @@ function relaunch(d: Draft, e: KernelEvent, data: Data, at: number) {
   d.push({ kind: 'notice', key: e.cursor, type: e.type, at });
 }
 
-/** The state after `events`, in order. Sessions no event touched keep their identity. */
-export function applyEvents(state: Chats, events: readonly KernelEvent[]): Chats {
+/**
+ * The state after `events`, in order. Sessions no event touched keep their
+ * identity. `reads` collects the sessions whose view should be read again from
+ * the gateway: an event this fold cannot settle on its own (an operation from
+ * before the session was read, a flag that may have cleared, a name not yet
+ * known, or a session it has not seen).
+ */
+export function applyEvents(
+  state: Chats,
+  events: readonly KernelEvent[],
+  reads?: Set<string>,
+): Chats {
   if (events.length === 0) return state;
   // One draft per session for the whole burst, so each session's rows are
   // copied once however many of its events arrive together.
@@ -507,15 +584,23 @@ export function applyEvents(state: Chats, events: readonly KernelEvent[]): Chats
     cursor = e.cursor;
     const id = e.session;
     if (id === undefined) continue;
-    const { data, at } = dataOf(e);
+    const { data, at, command } = dataOf(e);
     let d = drafts.get(id);
     const prev = d?.s ?? state.sessions[id];
     if (!prev) {
       const fresh = newSession(id, data, at, e.sessionRevision ?? 0);
       // An event for a session whose opening this client did not read (the
-      // log was rotated). Keep it, with what this event says.
-      if (e.type !== 'session.opening') fresh.view.state = 'open';
-      d = new Draft(fresh);
+      // log was rotated). Keep it, with what this event says, and read it:
+      // operations from before this event are not in its rows, so its
+      // approval and outcome flags come from reads, as for the list's.
+      if (e.type !== 'session.opening') {
+        fresh.view.state = 'open';
+        fresh.fromRead = true;
+        d = new Draft(fresh);
+        d.needsRead = true;
+      } else {
+        d = new Draft(fresh);
+      }
       drafts.set(id, d);
     } else if (!d) {
       d = new Draft(prev);
@@ -523,15 +608,19 @@ export function applyEvents(state: Chats, events: readonly KernelEvent[]): Chats
     }
     if (e.sessionRevision !== undefined) d.s.view.session_revision = e.sessionRevision;
     d.s.lastAt = Math.max(d.s.lastAt, at);
+    d.s.lastCursor = e.cursor;
     if (e.type === 'session.opening') {
       if (prev) relaunch(d, e, data, at);
     } else {
-      applyToSession(d, e, data, at);
+      applyToSession(d, e, data, at, command);
     }
   }
   if (drafts.size === 0) return { ...state, cursor };
   const sessions = { ...state.sessions };
-  for (const [id, d] of drafts) sessions[id] = d.s;
+  for (const [id, d] of drafts) {
+    sessions[id] = d.s;
+    if (d.needsRead) reads?.add(id);
+  }
   return { sessions, cursor };
 }
 
@@ -542,7 +631,130 @@ export function applyEvent(state: Chats, e: KernelEvent): Chats {
 
 /** A chat's name: the first line of its first input, or its number (section 4.4). */
 export function chatName(s: ChatSession): string {
-  return s.firstLine ?? `Chat ${s.view.session}`;
+  // The gateway's name is the one naming function; a session it has not
+  // named yet (opened since the list was read) falls back the same way.
+  return s.name ?? s.firstLine ?? `Chat ${s.view.session}`;
+}
+
+/** One session as the gateway's `/api/sessions` reads give it: the kernel's `session_view`, named. */
+export interface SessionRead {
+  view: SessionView;
+  name: string;
+  nameSource: string;
+  lastInputAt?: number;
+}
+
+const SESSION_STATES_READ = new Set<string>([
+  'opening',
+  'open',
+  'stopping',
+  'quiesced',
+  'unavailable',
+  'closed',
+  'abandoned',
+]);
+const TURN_STATES = new Set<string>(['waiting', 'running', 'cancelling', 'ended']);
+
+/** Reads one `session_view` with its name, or null if it is not one. Never throws. */
+export function parseSessionRead(v: unknown): SessionRead | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const o = v as Data;
+  const session = str(o.session);
+  const state = str(o.state);
+  const mode = str(o.mode);
+  const name = str(o.name);
+  const nameSource = str(o.name_source);
+  if (
+    !session ||
+    !state ||
+    !SESSION_STATES_READ.has(state) ||
+    !mode ||
+    !MODES.has(mode) ||
+    !name ||
+    !nameSource ||
+    typeof o.session_revision !== 'number' ||
+    typeof o.instance !== 'number' ||
+    typeof o.steer_pending !== 'boolean' ||
+    typeof o.awaiting_approval !== 'boolean' ||
+    typeof o.outcome_unknown !== 'boolean'
+  ) {
+    return null;
+  }
+  let turn: SessionView['turn'];
+  if (o.turn !== undefined) {
+    const t = o.turn as Data;
+    if (typeof t !== 'object' || t === null || !str(t.turn) || !TURN_STATES.has(str(t.state) ?? '')) {
+      return null;
+    }
+    turn = { turn: str(t.turn)!, state: str(t.state) as TurnState };
+  }
+  const reason = str(o.unavailable_reason);
+  return {
+    view: {
+      session,
+      state: state as SessionState,
+      ...(reason ? { unavailable_reason: reason } : {}),
+      session_revision: o.session_revision,
+      instance: o.instance,
+      ...(turn ? { turn } : {}),
+      steer_pending: o.steer_pending,
+      mode: mode as Mode,
+      awaiting_approval: o.awaiting_approval,
+      outcome_unknown: o.outcome_unknown,
+    },
+    name,
+    nameSource,
+    ...(typeof o.last_input_at === 'number' ? { lastInputAt: o.last_input_at } : {}),
+  };
+}
+
+/** A cursor's position, `c1.<seq>.<index>`, or null for one this client cannot read. */
+function position(c: string): [bigint, bigint] | null {
+  const m = /^c1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.exec(c);
+  return m ? [BigInt(m[1]), BigInt(m[2])] : null;
+}
+
+/** Whether `cursor` is after `after`. A cursor this client cannot read is taken as after. */
+export function isAfter(cursor: string, after: string): boolean {
+  if (after === 'start') return cursor !== 'start';
+  if (cursor === 'start') return false;
+  const a = position(cursor);
+  const b = position(after);
+  if (!a || !b) return true;
+  return a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+}
+
+/**
+ * The chats with one session's read applied, as of `cursor`. A read older
+ * than an event this client already folded for the session is stale and
+ * changes nothing (`stale: true`), so state never goes backwards.
+ */
+export function applyRead(
+  chats: Chats,
+  read: SessionRead,
+  cursor: string,
+): { chats: Chats; stale: boolean } {
+  const id = read.view.session;
+  const prev = chats.sessions[id];
+  if (prev && isAfter(prev.lastCursor, cursor)) return { chats, stale: true };
+  const base = prev ?? { ...newSession(id, {}, 0, read.view.session_revision), fromRead: true };
+  const next: ChatSession = {
+    ...base,
+    view: read.view,
+    name: read.name,
+    nameSource: read.nameSource,
+    // Both only move forward (the gateway's index, and live events).
+    lastOwnerInputAt: Math.max(base.lastOwnerInputAt, read.lastInputAt ?? 0),
+    lastCursor: cursor,
+  };
+  return { chats: { ...chats, sessions: { ...chats.sessions, [id]: next } }, stale: false };
+}
+
+/** The chats as the gateway's `sessions.list` read them, at `cursor`: the start for following. */
+export function chatsFromList(reads: readonly SessionRead[], cursor: string): Chats {
+  let chats: Chats = { sessions: {}, cursor };
+  for (const r of reads) chats = applyRead(chats, r, cursor).chats;
+  return chats;
 }
 
 /** The approvals waiting in a session, oldest first. */

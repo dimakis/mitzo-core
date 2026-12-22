@@ -85,6 +85,7 @@ fn config(steering: bool) -> Config {
         native_deadline_ms: 10_000,
         cancel_deadline_ms: 3_000,
         approval_expiry_ms: 60_000,
+        approval_expiry_by_tool: Default::default(),
         max_in_flight: 8,
         max_pending_approvals: 4,
         max_steers_per_turn: 3,

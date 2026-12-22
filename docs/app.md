@@ -27,11 +27,13 @@ mechanism in preference to adding one. Section 7 is therefore as much a part
 of the design as section 4.
 
 **Sources.** Revision 20 of the kernel design note, accepted, at commit
-2e4f6ef0. The note is kept in the owner's private workspace, and its
-public copy is `docs/kernel.md` (pull request 58). A citation here by
-revision 20 and section number is to that copy. Revision 21 has no public
-copy yet, so it is cited as text, by revision and commit (sections 3.10
-and 13). Where this document
+2e4f6ef0, which this document was written against; and revision 21,
+accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
+note is kept in the owner's private workspace, and its public copy is
+`docs/kernel.md`, now of revision 21 (pull requests 58 and 126). A
+citation here by section number is to that copy: the two revisions
+number their sections alike, and where revision 21 changed a rule the
+copy marks it "revision 21" and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
 existing application: a capability audit, a survival map of its server, and
@@ -45,12 +47,13 @@ separate design session and is referenced here, not designed (section 5.4).
 | Kernel | The long-lived process this repository builds. It owns sessions, turns, operations, approvals and the log. |
 | Session, turn, operation, approval, grant, mode, origin | The kernel's own terms, used here exactly as the kernel design note defines them. |
 | Gateway | The application's first process. It signs the owner's devices in and relays the owner's commands and the kernel's events. |
-| Services | The application's second process. It provides the Mitzo tools to sessions and runs the session inbox and the pull-request watch. |
+| Services | The application's second process. It provides the Mitzo tools to sessions and runs the session inbox, the pull-request watch and the flow runner. |
 | Owned state | A fact that only the application knows, kept in one of the application's two stores. |
 | Derived state | A fact computed from someone else's log up to a cursor, kept only to be fast, and safe to delete. |
 | Cache | The last reading of an outside source that has no log to follow, kept with the time it was read, and safe to delete. |
 | Session inbox | The one queue of inputs waiting for a session that did not come from the owner (section 5.1). |
 | Wake | One inbox row: one input for one existing session, delivered once. |
+| Flow | A versioned sequence of agent turns, by named roles in sessions the owner opened, for one work item, that the owner starts and that never recurs (section 5.2; `docs/flows.md`). |
 | Seat | A lasting role with a charter and an address, held by one session. |
 | Worker | A session opened on behalf of a seat's session. |
 | Today's app | The existing Mitzo application. |
@@ -118,6 +121,7 @@ gateway ──► orchestrator        (pipeline events by cursor; his commands)
 gateway ──► work-item service   (the owner's own reads and edits)
 gateway ──► GitHub              (the owner's merge, with his own login)
 orchestrator ──► services       (a pipeline's last stage hands one wake to the inbox)
+flow runner ──► inbox           (both in services: each role's turn of a flow, by execution ID)
 ```
 
 Each process has its own store. The gateway reads the services' store and
@@ -129,7 +133,7 @@ never writes it. Services never open the gateway's store (section 3.4).
 | Orchestrator | Pipelines, triggers, the run ledger | No login and no model credential. A credential of its own that names it to the application's services, for its hand-overs (section 3.4). | Does not touch a session. |
 | Work-item service | Work items, briefs, artifacts, revisions | Nothing of the kernel's | Does not touch a session. |
 | Gateway | Sign-in, devices, the relay of commands and events, the owner's messages that are waiting to be sent, derived indexes | The owner's role at the kernel; the owner's GitHub login, used only for his own merge | Stops no turn. Devices reconnect and read from their cursors. While it is down the inbox delivers nothing (section 3.4). |
-| Services | Tool providers, the session inbox, pull-request watch, the rooms module | A provider's role and a service's role at the kernel; a read-only GitHub credential of its own for the pull-request watch | Stops no turn. A Mitzo tool call already sent waits for it to return, up to the call's deadline. |
+| Services | Tool providers, the session inbox, pull-request watch, the rooms module, the flow runner and its run ledger (`docs/flows.md`, section 6) | A provider's role and a service's role at the kernel; a read-only GitHub credential of its own for the pull-request watch | Stops no turn. A Mitzo tool call already sent waits for it to return, up to the call's deadline. |
 | Client | What is on screen, and an outbox | A device login | Nothing. |
 
 Two properties of the kernel make this arrangement simple, and the
@@ -594,9 +598,8 @@ a long-lived session, run by `apps/maintenance` (section 3.9). The owner
 chose that on 2026-12-14 (section 12.2), as option E2(b) of revision 21 of
 the kernel design note. The owner accepted revision 21 that day, and it
 landed in his private workspace at commit 9c485aec, where it supersedes
-revision 20. The public copy, `docs/kernel.md`, is still revision 20
-until a copy of revision 21 is reviewed, so this point cites revision 21
-as text. How it runs:
+revision 20. The public copy, `docs/kernel.md`, carries it (section
+14.1, E2). How it runs:
 
 - **The owner opens one session for the work**, in Agent mode, with the
   exchange directory as a write root, and grants the job's service
@@ -1288,14 +1291,16 @@ delivers it. The owner's own waiting messages have the same shape and obey
 the same rules, and the gateway delivers them (section 4.5), because only
 the gateway holds his credential (rule 5).
 
-Rows come from four places: the application's own tools (a message between
-agents, a wake an agent sets), the pull-request watch, rooms, and the
-orchestrator, whose pipelines can end by waking a session. However a row
-arrives, it is handed over the same way:
+Rows come from five places: the application's own tools (a message between
+agents, a wake an agent sets), the pull-request watch, rooms, the
+orchestrator, whose pipelines can end by waking a session, and the flow
+runner, which hands each role's turn of a flow to that role's session
+(`docs/flows.md`, section 6.3). However a row arrives, it is handed over
+the same way:
 
 - **By key, and in a group.** The creator gives the hand-over a key of its
-  own (a pipeline uses its run and stage) and a group it chose, such as a
-  pipeline or a room. A hand-over repeated with the same key returns the
+  own (a pipeline uses its run and stage, a flow its execution ID) and a
+  group it chose, such as a pipeline, a flow run or a room. A hand-over repeated with the same key returns the
   same row, also after either side has restarted. It never makes a second
   row.
 - **Accepted durably, or refused with a reason.** The answer comes only
@@ -1448,26 +1453,39 @@ arrives, it is handed over the same way:
 - **Delivered is not applied.** The sender learns that its message was
   recorded and written. Nothing claims the recipient acted on it.
 
-### 5.2 Wakes and pipelines: one line
+### 5.2 Wakes, flows and pipelines: one line
 
-The orchestration proposal and this document state the same test, in the
-same words: if it targets exactly one existing session, delivers exactly one
-turn and repeats on no schedule, it is a wake; otherwise it is a pipeline. A
-wake never gains a stage or a schedule, and anything recurring is a
-pipeline, so there is one scheduler.
+The orchestration proposal, the flows design (`docs/flows.md`, section 2)
+and this document state the same test, in the same words: if it targets
+exactly one existing session, delivers exactly one turn and repeats on no
+schedule, it is a wake; if it is a sequence of agent turns, by named roles
+in sessions the owner opened, for one work item, that never recurs and runs
+no programs, it is a flow; anything else is a pipeline. A wake never gains
+a stage or a schedule, a flow never gains a schedule, and anything recurring
+is a pipeline, so there is one scheduler. The owner decided that flows are
+this third thing, not a kind of pipeline (`docs/flows.md`, decision F5).
 
 A wake is an inbox row, and its optional time is a single due time. If it
-ever needs to repeat, it is no longer a wake. A pipeline belongs to the
-orchestrator: anything recurring, anything with more than one stage,
-anything that runs a program or a brokered model call. A pipeline's agent
-stage produces a wake and hands it to the same inbox, so there is one
-deliverer too. The orchestrator never submits a turn itself: two deliverers
-would each need the rules of section 5.1, and would race on them.
+ever needs to repeat, it is no longer a wake. A flow belongs to the flow
+runner, a named service in the services process (`docs/flows.md`, section
+6): nothing but the owner starts one, it runs no program or brokered model
+call, and it waits for each role's turn to end before it goes on. A
+pipeline belongs to the orchestrator: anything recurring, anything else
+with more than one stage, anything that runs a program or a brokered model
+call. A pipeline's agent stage produces a wake and hands it to the same
+inbox, and the flow runner hands each role's turn to that inbox too, so
+there is one deliverer. Neither the orchestrator nor the flow runner
+submits a turn itself: two deliverers would each need the rules of section
+5.1, and would race on them.
 
 So "wake me at three", set by an agent, is a wake, and so is a pull-request
-event for the session that owns the pull request. "Every weekday at seven,
-ask the seat for the morning brief" is a pipeline. The application has no
-scheduler.
+event for the session that owns the pull request. "Plan, implement and
+review this work item, then hand it to the merge queue", started by the
+owner, is a flow. "Every weekday at seven, ask the seat for the morning
+brief" is a pipeline, and so is "every Monday, update dependencies on each
+repository": recurring work that would start flows is not a flow, and at
+most a pipeline wakes a session to suggest one, which the owner starts. The
+application has no scheduler.
 
 **Seats drop their check-in on a clock.** The owner decided it. Today's
 seats are woken by a timer to look for changes, and most of those turns find
@@ -2156,9 +2174,8 @@ says where this document follows it.
      by the owner on 2026-12-11: a public document cites the note as text,
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
-     58, `docs/kernel.md`, pinned to accepted revision 20), so this
-     document cites it for revision 20, and cites revision 21 as text
-     until a reviewed copy of it replaces `docs/kernel.md`.
+     58, `docs/kernel.md`), and since pull request 126 it is the copy
+     of revision 21, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2196,14 +2213,18 @@ says where this document follows it.
   watching anyone use it** (section 4.12). Nobody has installed the new
   application, and the installer it assumes does not exist yet. How long
   each step takes is not measured.
-- **Revision 21 of the kernel design note has landed; its public copy has
-  not.** It merged in the owner's private workspace at commit 9c485aec and
-  supersedes revision 20. The decision on the knowledge store's upkeep
-  (section 12.2) is one of its options. This document was written against
-  revision 20 and cites revision 21 only there; `docs/kernel.md` is still
-  the copy of revision 20. Where revision 21 changed a rule this document
-  relies on, the note governs, and this document is corrected when a
-  reviewed copy of revision 21 replaces `docs/kernel.md`.
+- **Revision 21 of the kernel design note has landed, and so has its
+  public copy.** It merged in the owner's private workspace at commit
+  9c485aec, was amended on 2026-12-17, and supersedes revision 20;
+  `docs/kernel.md` is its reviewed copy (pull request 126). The decision
+  on the knowledge store's upkeep (section 12.2) is one of its options.
+  This document was written against revision 20. Its citations by
+  section number still find the same sections, and where revision 21
+  changed a rule this document relies on, the copy governs: for example,
+  a service's sessions are now named by the owner's recorded grants
+  (kernel section 3.5), not by configuration, and approval expiry is set
+  per tool (kernel section 3.8). A pass over this document against
+  revision 21 has not been made.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.
