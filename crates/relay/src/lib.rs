@@ -228,11 +228,14 @@
 //! sent, and switching code mode on changed nothing), and Codex's headers
 //! (`originator`, `session-id`, `thread-id`, `x-client-request-id`,
 //! `x-codex-beta-features`, `x-codex-turn-metadata`, `x-codex-window-id`,
-//! `x-openai-internal-codex-responses-lite`). Codex sent `store: false`,
-//! `include: ["reasoning.encrypted_content"]` and no other request. The
-//! shape, with every text string replaced, is recorded in
-//! `tests/fixtures/codex-0.171.0.json`, and `tests/codex_profile.rs` checks on
-//! every test run that the profile admits all of it, adds nothing else, and
+//! `x-openai-internal-codex-responses-lite`). Codex sent `store: false`
+//! in every request, `include: ["reasoning.encrypted_content"]` and no other
+//! request. The shape, with every text string replaced, is reduced by
+//! `examples/codex_profile_fixture.rs` into
+//! `tests/fixtures/codex-0.171.0.json` (`scripts/capture-codex-profile.sh`
+//! runs the capture and the reduction), and `tests/codex_profile.rs` checks
+//! on every test run that the profile admits all of it, including every
+//! recorded member of every item and part type, adds nothing else, and
 //! forwards the recorded requests. Not covered: images in tool output,
 //! compaction (`/v1/responses/compact` is refused) and a resumed thread.
 //!
@@ -293,9 +296,12 @@
 //!   - top-level fields: only [`provider::RESPONSES_FIELDS`] and the
 //!     profile's. `previous_response_id`, `conversation`, `prompt` (stored
 //!     references) and `background` are refused by name even if a policy
-//!     lists them ([`provider::RESPONSES_NEVER_FIELDS`]); `store` only as
-//!     `false` and `include` only with [`provider::RESPONSES_INCLUDE`]
-//!     (`reasoning.encrypted_content`), refused otherwise with
+//!     lists them ([`provider::RESPONSES_NEVER_FIELDS`]); `store` is
+//!     required and must be `false` (the provider stores a response when it
+//!     is left out, and the relay forwards the original bytes, so it cannot
+//!     add it), and `include` is allowed only with
+//!     [`provider::RESPONSES_INCLUDE`] (`reasoning.encrypted_content`); a
+//!     missing or `true` `store` or another `include` value is refused with
 //!     `value_not_allowed`;
 //!   - tools, wherever declared (top-level `tools`, inside a `namespace`,
 //!     and in Codex's `additional_tools` item): only `function`, `custom` and

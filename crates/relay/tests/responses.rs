@@ -167,6 +167,24 @@ fn provider_reaching_items_are_refused_with_typed_codes_and_reach_nobody() {
             "value_not_allowed",
             Some("store"),
         ),
+        // The provider stores a response by default: `store: false` must
+        // be sent, so a request without it is refused.
+        (
+            R,
+            "",
+            r#"{"model":"gpt-test","input":"hi"}"#.into(),
+            403,
+            "value_not_allowed",
+            Some("store"),
+        ),
+        (
+            R,
+            "",
+            r#"{"model":"gpt-test","input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]}],"stream":true}"#.into(),
+            403,
+            "value_not_allowed",
+            Some("store"),
+        ),
         (
             R,
             "",

@@ -12,8 +12,9 @@
 use crate::policy::{self, BodyRefusal, Refused, RequestPolicy};
 use serde_json::{Map, Value};
 
-/// Top-level fields allowed by default. `store` is allowed only as `false`
-/// and `include` only with [`RESPONSES_INCLUDE`] values. Everything else is
+/// Top-level fields allowed by default. `store` is required, and only as
+/// `false`: the provider stores a response when it is left out. `include`
+/// is allowed only with [`RESPONSES_INCLUDE`] values. Everything else is
 /// refused unless a profile adds it: `metadata`, `service_tier`, `user`,
 /// `safety_identifier`, `truncation`, `max_tool_calls`, `top_logprobs`,
 /// `prompt_cache_key`, `client_metadata` and any field added later.
@@ -182,13 +183,19 @@ pub(crate) fn check_responses_body(policy: &RequestPolicy, body: &[u8]) -> Resul
     if !policy.models.iter().any(|m| m == model) {
         return Err(Refused::named(BodyRefusal::ModelNotAllowed, Some(model)));
     }
-    match obj.get("store") {
-        None | Some(Value::Bool(false)) => {}
+    // The provider stores a response unless told not to, and the relay
+    // forwards the original bytes, so it cannot add `store: false` itself:
+    // the request must carry it. A missing `store` is refused once every
+    // other check has passed, so a request with a more specific fault is
+    // told that one.
+    let store_missing = match obj.get("store") {
+        None => true,
+        Some(Value::Bool(false)) => false,
         Some(Value::Bool(true)) => {
             return Err(Refused::named(BodyRefusal::ValueNotAllowed, Some("store")));
         }
         Some(_) => return Err(BodyRefusal::Malformed.into()),
-    }
+    };
     if let Some(include) = obj.get("include") {
         for i in include.as_array().ok_or(BodyRefusal::Malformed)? {
             let i = i.as_str().ok_or(BodyRefusal::Malformed)?;
@@ -218,6 +225,9 @@ pub(crate) fn check_responses_body(policy: &RequestPolicy, body: &[u8]) -> Resul
             }
         }
         Some(_) => return Err(BodyRefusal::Malformed.into()),
+    }
+    if store_missing {
+        return Err(Refused::named(BodyRefusal::ValueNotAllowed, Some("store")));
     }
     Ok(())
 }
@@ -425,9 +435,35 @@ mod tests {
         assert_eq!(
             check(
                 &base(),
-                r#"{"model":"gpt-test","instructions":"s","input":"hi","tools":[{"type":"function","name":"f","parameters":{}}],"tool_choice":{"type":"function","name":"f"}}"#
+                r#"{"model":"gpt-test","store":false,"instructions":"s","input":"hi","tools":[{"type":"function","name":"f","parameters":{}}],"tool_choice":{"type":"function","name":"f"}}"#
             ),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn a_request_without_store_false_is_refused() {
+        // The provider stores a response by default, so `store` must be
+        // present and false, with or without the profile.
+        for p in [base(), codex()] {
+            for body in [
+                r#"{"model":"gpt-test","input":"hi"}"#,
+                r#"{"model":"gpt-test","input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]}],"stream":true}"#,
+            ] {
+                assert_eq!(
+                    check(&p, body),
+                    refused(BodyRefusal::ValueNotAllowed, Some("store")),
+                    "{body}"
+                );
+            }
+        }
+        // A more specific fault is reported first.
+        assert_eq!(
+            check(
+                &codex(),
+                r#"{"model":"gpt-test","input":"hi","tools":[{"type":"web_search"}]}"#
+            ),
+            refused(BodyRefusal::ToolNotAllowed, Some("web_search"))
         );
     }
 
@@ -598,11 +634,13 @@ mod tests {
     #[test]
     fn inputs_by_file_id_or_url_are_refused() {
         let msg = |part: &str| {
-            format!(r#"{{"model":"gpt-test","input":[{{"role":"user","content":[{part}]}}]}}"#)
+            format!(
+                r#"{{"model":"gpt-test","store":false,"input":[{{"role":"user","content":[{part}]}}]}}"#
+            )
         };
         let out = |part: &str| {
             format!(
-                r#"{{"model":"gpt-test","input":[{{"type":"function_call_output","call_id":"c","output":[{part}]}}]}}"#
+                r#"{{"model":"gpt-test","store":false,"input":[{{"type":"function_call_output","call_id":"c","output":[{part}]}}]}}"#
             )
         };
         // Refused by default, wherever they appear.

@@ -40,8 +40,13 @@
 //! profile is written from: the headers of every model request and the
 //! shape of its body (`model_request_shapes`: every member and type, with
 //! all text replaced by `<string>`), with the launch plan's features off.
-//! Their output is not kept under `fixtures/`: it is reduced to the relay's
-//! `crates/relay/tests/fixtures/codex-0.171.0.json`.
+//! They run only when named, so a run that names no scenario (as
+//! `scripts/capture-fixtures.sh` does by default) never writes them under
+//! `fixtures/`. `crates/relay/scripts/capture-codex-profile.sh` names them,
+//! writes their output to a temporary directory, and reduces it to the
+//! relay's `crates/relay/tests/fixtures/codex-0.171.0.json` with
+//! `crates/relay/examples/codex_profile_fixture.rs`; nothing of theirs is
+//! kept here.
 //!
 //! Every line the host writes is a typed message of this crate that passes
 //! [`WireMessage::checked_line`], except the deliberately broken line of
@@ -3710,6 +3715,11 @@ fn run() -> i32 {
     let mut failed = 0;
     for sc in scenarios() {
         if !only.is_empty() && !only.iter().any(|o| o.as_str() == sc.name) {
+            continue;
+        }
+        // The relay's profile scenarios run only when named: their output
+        // is reduced into the relay's fixture, not kept with these.
+        if only.is_empty() && sc.bodies {
             continue;
         }
         let layout = Layout {

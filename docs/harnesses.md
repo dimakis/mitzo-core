@@ -824,14 +824,15 @@ provider, which the plan never uses.
 
 The relay's profile was then recorded from the request bodies as well
 [src: the `relay_*` scenarios of `crates/codex-protocol/examples/capture.rs`,
-reduced in `crates/relay/tests/fixtures/codex-0.171.0.json`]. Codex also
+run and reduced to `crates/relay/tests/fixtures/codex-0.171.0.json` by
+`crates/relay/scripts/capture-codex-profile.sh`]. Codex also
 sends `x-openai-internal-codex-responses-lite: true`, and declares its
 tools not in a top-level `tools` field but in an `additional_tools` input
 item with the developer role, as `namespace` tools holding `function` and
 `custom` tools (its code-mode `exec` tool among them). Switching
 `features.code_mode` or `features.code_mode_only` on changed nothing:
-0.171.0 already declares its tools this way. The body carries `store:
-false` and `include: ["reasoning.encrypted_content"]`, plus
+0.171.0 already declares its tools this way. Every request carries
+`store: false` and `include: ["reasoning.encrypted_content"]`, plus
 `client_metadata` and `prompt_cache_key`. Section 5.2 has what the relay
 allows.
 
@@ -938,8 +939,10 @@ the API's documentation.
 As built [src: `crates/relay/src/responses.rs`, the crate policy's section
 3b]: `previous_response_id`, `conversation`, `prompt` and `background` are
 refused by name (`field_not_allowed`) even if a policy lists them; `store`
-passes only as `false` and `include` only as
-`reasoning.encrypted_content` (`value_not_allowed` otherwise); the
+must be sent and be `false`, because the provider stores a response when
+it is left out and the relay forwards the request's own bytes, and
+`include` passes only as `reasoning.encrypted_content` (a missing or
+`true` `store`, or another `include` value, is `value_not_allowed`); the
 provider-run tools and `mcp` are refused by name (`tool_not_allowed`)
 wherever a tool is declared, including inside a `namespace` and Codex's
 `additional_tools` item; `item_reference` and every provider tool's call

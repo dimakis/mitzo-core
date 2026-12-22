@@ -1,5 +1,5 @@
 {
-  "about": "What Codex 0.171.0 sent to a stub Responses API, recorded by the relay_* scenarios of crates/codex-protocol/examples/capture.rs with the launch plan's features off. Names, types and fixed values only: every string that is text (prompts, instructions, tool descriptions, arguments, outputs, identifiers) is <string>. Re-record with those scenarios when the profile changes.",
+  "about": "What Codex 0.171.0 sent to a stub Responses API, recorded by the relay_* scenarios of crates/codex-protocol/examples/capture.rs with the launch plan's features off and reduced by crates/relay/examples/codex_profile_fixture.rs. Names, types and fixed values only: every string that is text (prompts, instructions, tool descriptions, arguments, outputs, identifiers) is <string>. Re-record with crates/relay/scripts/capture-codex-profile.sh when the profile changes.",
   "codex_cli_version": "0.171.0",
   "recorded": "2026-12-22",
   "scenarios": [

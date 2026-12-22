@@ -10,9 +10,11 @@
 //! check that the profile admits exactly that shape:
 //!
 //! - **complete**: every recorded header, field, item type, part type and
-//!   tool type is allowed, and each recorded request, sent with every
-//!   recorded header, is forwarded through a relay with the profile carrying
-//!   only the relay's credential, and is refused without the profile;
+//!   tool type is allowed; an item and a part of each recorded type carrying
+//!   all of its recorded members is forwarded; and each recorded request,
+//!   sent with every recorded header, is forwarded through a relay with the
+//!   profile carrying only the relay's credential, and is refused without
+//!   the profile;
 //! - **tight**: the profile adds nothing that was not recorded.
 
 mod common;
@@ -22,7 +24,7 @@ use mitzo_relay::control::{Ask, LocalBudget, Route};
 use mitzo_relay::policy::{self, CODEX_0_171_0};
 use mitzo_relay::provider::{self, RESPONSES_FIELDS};
 use mitzo_relay::{CredentialKind, Provider, RequestPolicy};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -142,7 +144,8 @@ fn every_recorded_item_is_allowed_by_the_profile() {
             "recorded include value {i} is refused"
         );
     }
-    // Codex sends `store: false`, which is allowed; `true` never is.
+    // Codex sends `store: false` in every request, which the relay requires;
+    // a missing or `true` `store` is refused.
     assert_eq!(v["fixed_values"]["store"], serde_json::json!([false]));
 }
 
@@ -222,4 +225,74 @@ fn each_recorded_request_is_forwarded_with_the_profile_and_refused_without_it() 
         assert_eq!(resp.status, 403, "{name}: {}", resp.body_text());
     }
     assert!(without.stub.seen().is_empty());
+}
+
+/// A value for one recorded member of an input item or content part.
+fn member_value(ty: &str, member: &str) -> Value {
+    match (ty, member) {
+        (_, "type") => json!(ty),
+        (_, "id") => json!("x"),
+        (_, "call_id") => json!("c"),
+        (_, "name") => json!("n"),
+        (_, "arguments") => json!("{}"),
+        (_, "input" | "output" | "text") => json!("x"),
+        (_, "status") => json!("completed"),
+        (_, "annotations") => json!([]),
+        (_, "tools") => json!([]),
+        (_, "encrypted_content") => Value::Null,
+        (_, "summary") => json!([{"type": "summary_text", "text": "x"}]),
+        ("reasoning", "content") => Value::Null,
+        (_, "content") => json!([{"type": "input_text", "text": "x"}]),
+        _ => panic!("no example for recorded member {ty}.{member}; add one"),
+    }
+}
+
+/// Every recorded member of every recorded item and part type, end to end:
+/// one request carrying an item of each type (once per recorded role) and
+/// a part of each type, each with all of its recorded members, is
+/// forwarded with the profile.
+#[test]
+fn every_recorded_member_of_every_item_and_part_type_is_allowed() {
+    let v = fixture_json();
+    let mut input = Vec::new();
+    for (ty, members) in v["item_types"].as_object().unwrap() {
+        let roles: Vec<Value> = match v["roles"][ty].as_array() {
+            Some(r) => r.clone(),
+            None => vec![Value::Null],
+        };
+        for role in roles {
+            let mut item = Map::new();
+            for m in set(members) {
+                let value = match m.as_str() {
+                    "role" => role.clone(),
+                    _ => member_value(ty, &m),
+                };
+                item.insert(m, value);
+            }
+            input.push(Value::Object(item));
+        }
+    }
+    for (ty, members) in v["part_types"].as_object().unwrap() {
+        let part: Map<String, Value> = set(members)
+            .into_iter()
+            .map(|m| {
+                let value = member_value(ty, &m);
+                (m, value)
+            })
+            .collect();
+        input.push(json!({"type": "message", "role": "user", "content": [part]}));
+    }
+    let body = json!({"model": model(&v), "store": false, "input": input});
+    let f = fixture(Options {
+        kind: CredentialKind::OpenAiApiKey,
+        secret: KEY,
+        policy: codex_policy(&v),
+        ..Default::default()
+    });
+    let req = recorded_request(&v, f.stand_in.expose(), &body);
+    let resp = raw(f.relay.local_addr(), &req);
+    assert_eq!(resp.status, 200, "{body}: {}", resp.body_text());
+    let seen = f.stub.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].body, serde_json::to_vec(&body).unwrap());
 }
