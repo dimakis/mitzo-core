@@ -1,3 +1,4 @@
+# Refused (validator: continue_to_gate_without_centaur at loops[0].on_exhausted): continue_to_gate needs centaur_clean in the gate step after the loop (section 4.2).
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1

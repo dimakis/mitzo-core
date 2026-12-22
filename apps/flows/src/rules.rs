@@ -90,6 +90,15 @@ pub(crate) fn check(d: &Definition, caps: &Capabilities) -> Vec<Refusal> {
 
     // Steps.
     let role_kind = |name: &str| d.roles.get(name);
+    // The report schema a step's role makes, if it is a role turn of an
+    // opened role with a known recipe.
+    let output_of = |s: &Step| -> Option<ReportKind> {
+        let StepKind::RoleTurn { role, .. } = &s.kind else {
+            return None;
+        };
+        let r = d.roles.get(role)?.opened()?;
+        Some(d.recipes.get(&r.recipe)?.output)
+    };
     for (i, s) in d.steps.iter().enumerate() {
         let path = field_index("steps", i);
         match &s.kind {
@@ -132,12 +141,19 @@ pub(crate) fn check(d: &Definition, caps: &Capabilities) -> Vec<Refusal> {
                 }
             }
             StepKind::OwnerChoice { options_from, .. } => {
-                if !step_index.contains_key(options_from.as_str()) {
-                    bad(
+                let field = field_key(&field_key(&path, "owner_choice"), "options_from");
+                match step_index.get(options_from.as_str()) {
+                    None => bad(
                         RefusalCode::UnknownStep,
-                        field_key(&field_key(&path, "owner_choice"), "options_from"),
+                        field,
                         format!("no step `{options_from}`"),
-                    );
+                    ),
+                    Some(&j) if output_of(&d.steps[j]) != Some(ReportKind::Plan) => bad(
+                        RefusalCode::StepKindMismatch,
+                        field,
+                        format!("options come from a plan, and `{options_from}` reports none"),
+                    ),
+                    Some(_) => {}
                 }
             }
             StepKind::Gate { .. } => {}
@@ -284,17 +300,21 @@ pub(crate) fn check(d: &Definition, caps: &Capabilities) -> Vec<Refusal> {
     // Recipes name steps that exist.
     for (name, rc) in &d.recipes {
         for (k, src) in rc.sources.iter().enumerate() {
-            if let SourceSpec::Findings { from } = &src.spec
-                && !step_index.contains_key(from.as_str())
-            {
-                bad(
-                    RefusalCode::UnknownStep,
-                    field_key(
-                        &field_index(&field_key(&field_key("recipes", name), "sources"), k),
-                        "from",
-                    ),
-                    format!("no step `{from}`"),
-                );
+            let SourceSpec::Findings { from } = &src.spec else {
+                continue;
+            };
+            let field = field_key(
+                &field_index(&field_key(&field_key("recipes", name), "sources"), k),
+                "from",
+            );
+            match step_index.get(from.as_str()) {
+                None => bad(RefusalCode::UnknownStep, field, format!("no step `{from}`")),
+                Some(&i) if output_of(&d.steps[i]) != Some(ReportKind::ReviewVerdict) => bad(
+                    RefusalCode::StepKindMismatch,
+                    field,
+                    format!("findings come from a review step, and `{from}` reports no verdict"),
+                ),
+                Some(_) => {}
             }
         }
     }

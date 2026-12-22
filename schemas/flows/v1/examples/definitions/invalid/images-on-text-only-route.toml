@@ -1,3 +1,4 @@
+# Refused (validator: images_on_text_only_route at roles.implementer.images): The implementer's route is text-only in manifest.json (section 4.1).
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1

@@ -264,6 +264,34 @@
       "code": "last_verdict_outside_review_loop",
       "field": "steps[0].skip_if.last_verdict",
       "why": "last_verdict reads the current loop entry's review verdict, so it needs a loop with a review_verdict step."
+    },
+    {
+      "file": "definitions/invalid/consultant-with-write-access.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "roles.reviewer.grant.working_copy",
+      "why": "A consultant has read access only (section 4.1)."
+    },
+    {
+      "file": "definitions/invalid/consultant-with-network.toml",
+      "layer": "schema",
+      "code": "definition_invalid",
+      "field": "roles.reviewer.grant.network",
+      "why": "A consultant has read access only: no network (section 4.1)."
+    },
+    {
+      "file": "definitions/invalid/options-from-a-gate.toml",
+      "layer": "validator",
+      "code": "step_kind_mismatch",
+      "field": "steps[1].owner_choice.options_from",
+      "why": "An owner's choice takes its options from a role step whose report is a plan."
+    },
+    {
+      "file": "definitions/invalid/findings-from-an-implementer.toml",
+      "layer": "validator",
+      "code": "step_kind_mismatch",
+      "field": "recipes.implement.sources[2].from",
+      "why": "Findings come from a step whose report is a review verdict."
     }
   ]
 }

@@ -1,3 +1,4 @@
+# Refused (validator: exit_when_invalid at loops[0].exit_when): exit_when compares a field of the named step's report schema, with a value that field can take.
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1

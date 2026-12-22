@@ -183,6 +183,7 @@ closed_list! {
         ContinueToGateWithoutCentaur = "continue_to_gate_without_centaur",
         ImagesOnTextOnlyRoute = "images_on_text_only_route",
         GrantNamesOpeningTool = "grant_names_opening_tool",
+        StepKindMismatch = "step_kind_mismatch",
     }
 }
 

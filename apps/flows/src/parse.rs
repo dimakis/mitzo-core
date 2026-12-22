@@ -441,6 +441,26 @@ impl Cx {
             .required(t, path, "grant")
             .and_then(|v| self.table(v, &p("grant")))
             .and_then(|g| self.grant(g, &p("grant")));
+        // A consultant has read access only (section 4.1).
+        let grant = match grant {
+            Some(g) if kind == OpenedKind::Consultant => {
+                let gp = p("grant");
+                let mut ok = true;
+                if g.working_copy != WorkingCopy::Read {
+                    self.bad(
+                        &field_key(&gp, "working_copy"),
+                        "a consultant's working copy is read",
+                    );
+                    ok = false;
+                }
+                if g.network != Network::None {
+                    self.bad(&field_key(&gp, "network"), "a consultant has no network");
+                    ok = false;
+                }
+                ok.then_some(g)
+            }
+            other => other,
+        };
         let recipe = self
             .required(t, path, "recipe")
             .and_then(|v| self.string(v, &p("recipe"), is_local_name, "a recipe name"));
