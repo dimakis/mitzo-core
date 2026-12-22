@@ -581,6 +581,30 @@ describe("the chat's mode, in its header", () => {
     await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 
+  it("with a card offering Auto, each control's outcome shows beside it and only there", async () => {
+    answer = () => json(409, { refused: { code: 'stale' } });
+    await open('/chats/1', waitingSession(script()));
+    const card = screen.getByRole('region', { name: 'Approval required' });
+    expect(within(card).getByRole('button', { name: 'Switch this chat to Auto' })).toBeInTheDocument();
+
+    // The header's change: one alert, under the header, none on the card.
+    await userEvent.selectOptions(modeControl(), 'ask');
+    await vi.waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(1));
+    expect(within(card).queryByRole('alert')).toBeNull();
+    const header = screen.getByRole('alert');
+    expect(header.closest('.chat-mobile-topbar')).not.toBeNull();
+    await userEvent.click(within(header).getByRole('button', { name: 'OK' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // The card's change: one alert, on the card, none under the header.
+    await userEvent.click(within(card).getByRole('button', { name: 'Switch this chat to Auto' }));
+    await vi.waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(1));
+    expect(within(card).getByRole('alert')).toHaveTextContent(
+      'The session changed since this screen was drawn.',
+    );
+    expect(commands.map((c) => c.command.mode)).toEqual(['ask', 'auto']);
+  });
+
   it('a closed chat shows its mode and offers no change', async () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening('ask')), s.ev('session.closed', {})]);
