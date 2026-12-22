@@ -1,5 +1,5 @@
 {
-  "about": "Samples of record.schema.json: every one in valid is accepted, every one in invalid is refused, for the reason given. $V1_DIGEST stands for a sha256:<64 hex> digest and $HEAD_A for a 40-digit lower-case hex commit; replace them before validating (literal ones would trip the public-safety scan).",
+  "about": "Samples of record.schema.json: every one in valid is accepted, every one in invalid is refused, for the reason given.",
   "valid": [
     {
       "seq": 0,
@@ -9,7 +9,7 @@
       "data": {
         "flow_id": "implement-review",
         "version": 1,
-        "digest": "$V1_DIGEST",
+        "digest": "sha256:0975cff035be838d289e4e772078ff29668d1593a9925e9ef2b9ecab5a5deec0",
         "work_item": "wi-12",
         "task_class": "server",
         "repository": "example/repo",
@@ -66,7 +66,7 @@
         "step": "review",
         "kind": "role_turn",
         "round": 1,
-        "head": "$HEAD_A",
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
         "recipe_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
         "source_bytes": {
           "brief": 1200,
@@ -103,7 +103,7 @@
         "execution": "run-7/review/e1/r1/g0/a1",
         "report": "review_verdict",
         "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-        "head": "$HEAD_A"
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e"
       }
     },
     {
@@ -140,7 +140,7 @@
       "record": "gate_read",
       "data": {
         "execution": "run-7/merge_gate/e0/r0/g0/a1",
-        "head": "$HEAD_A",
+        "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
         "facts": [
           {
             "gate": "ci_green",
@@ -236,7 +236,7 @@
             "run": "run-8",
             "flow_id": "implement-review",
             "version": 1,
-            "digest": "$V1_DIGEST",
+            "digest": "sha256:0975cff035be838d289e4e772078ff29668d1593a9925e9ef2b9ecab5a5deec0",
             "work_item": "wi-12",
             "task_class": "server",
             "repository": "example/repo",
@@ -504,7 +504,7 @@
         "data": {
           "flow_id": "implement-review",
           "version": 1,
-          "digest": "$V1_DIGEST",
+          "digest": "sha256:0975cff035be838d289e4e772078ff29668d1593a9925e9ef2b9ecab5a5deec0",
           "work_item": "wi-12",
           "task_class": "server",
           "repository": "example/repo",
@@ -658,7 +658,7 @@
         "record": "gate_read",
         "data": {
           "execution": "run-7/review/e1/r1/g0/a1",
-          "head": "$HEAD_A",
+          "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
           "facts": [
             {
               "gate": "ci_green",
