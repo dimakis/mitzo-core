@@ -72,6 +72,10 @@
       ],
       "description": "Why a step or a run failed. A gate step fails with the code of the gate that failed. report_invalid, report_conflict and report_stale are refusals of a report; only an invalid report fails its step (section 6.3)."
     },
+    "start_failure_code": {
+      "enum": ["route_unavailable", "start_incomplete"],
+      "description": "The failure codes of a run's start (sections 4.1 and 6.2). They come before any step has run, so a run that failed with one names no step."
+    },
     "waiting_reason": {
       "enum": ["start_unconfirmed", "delivery_unknown"],
       "description": "Why a run is waiting on something other than its step (sections 6.2 and 6.4)."
@@ -176,7 +180,10 @@
         "execution": {"$ref": "common.schema.json#/$defs/execution_id"},
         "outcome": {"enum": ["accepted", "refused", "unknown"]},
         "reason": {"type": "string", "minLength": 1, "maxLength": 500}
-      }
+      },
+      "allOf": [
+        {"if": {"properties": {"outcome": {"const": "refused"}}}, "then": {"required": ["reason"]}}
+      ]
     },
     "report_accepted": {
       "type": "object",
@@ -251,20 +258,26 @@
         "restart_id": {"$ref": "#/$defs/stable_id"},
         "outcome": {"enum": ["done", "refused", "not_received"]},
         "reason": {"type": "string", "minLength": 1, "maxLength": 500}
-      }
+      },
+      "allOf": [
+        {"if": {"properties": {"outcome": {"const": "refused"}}}, "then": {"required": ["reason"]}}
+      ]
     },
     "stop_intent": {
       "type": "object",
       "additionalProperties": false,
       "required": ["stop_id"],
-      "description": "Final: after it, nothing of the run is handed over or restarted. Carries the stop rule, or the owner's cancel.",
+      "description": "Final: after it, nothing of the run is handed over or restarted. Carries the stop rule, or the owner's cancel with the ID of the owner command that cancelled (section 6.4).",
       "properties": {
         "stop_id": {"$ref": "#/$defs/stable_id"},
         "rule": {"$ref": "common.schema.json#/$defs/stop_rule"},
         "cancel": {"const": "owner"},
         "command": {"type": "string", "minLength": 1, "maxLength": 256}
       },
-      "oneOf": [{"required": ["rule"]}, {"required": ["cancel"]}]
+      "oneOf": [
+        {"required": ["rule"], "not": {"required": ["cancel"]}},
+        {"required": ["cancel", "command"], "not": {"required": ["rule"]}}
+      ]
     },
     "cancel_settled": {
       "type": "object",
@@ -297,13 +310,24 @@
         "step": {"$ref": "common.schema.json#/$defs/local_name"},
         "reason": {"$ref": "#/$defs/waiting_reason"},
         "rule": {"$ref": "common.schema.json#/$defs/stop_rule"},
-        "code": {"$ref": "#/$defs/failure_code"}
+        "code": {"$ref": "#/$defs/failure_code"},
+        "by": {"enum": ["owner"]}
       },
       "allOf": [
         {"if": {"properties": {"state": {"const": "running"}}}, "then": {"required": ["step"]}},
         {"if": {"properties": {"state": {"const": "waiting"}}}, "then": {"required": ["reason"]}},
         {"if": {"properties": {"state": {"const": "stopped"}}}, "then": {"required": ["rule"]}},
-        {"if": {"properties": {"state": {"const": "failed"}}}, "then": {"required": ["step", "code"]}}
+        {"if": {"properties": {"state": {"const": "cancelled"}}}, "then": {"required": ["by"]}},
+        {"if": {"properties": {"state": {"const": "failed"}}}, "then": {"required": ["code"]}},
+        {
+          "description": "A step failure names its step; a start failure comes before any step and names none.",
+          "if": {"properties": {"state": {"const": "failed"}}, "required": ["code"]},
+          "then": {
+            "if": {"properties": {"code": {"$ref": "#/$defs/start_failure_code"}}},
+            "then": {"not": {"required": ["step"]}},
+            "else": {"required": ["step"]}
+          }
+        }
       ]
     },
     "scorecard": {
@@ -322,8 +346,15 @@
         "value": {}
       },
       "allOf": [
-        {"if": {"properties": {"field": {"const": "landed"}}}, "then": {"properties": {"value": {"$ref": "scorecard.schema.json#/$defs/landed"}}}},
-        {"if": {"properties": {"field": {"const": "late_quality"}}}, "then": {"properties": {"value": {"$ref": "scorecard.schema.json#/properties/late_quality"}}}},
+        {
+          "description": "An observed value only: pending and unobservable are a scorecard's placeholders, never recorded late.",
+          "if": {"properties": {"field": {"const": "landed"}}},
+          "then": {"properties": {"value": {"oneOf": [
+            {"const": "not_landed"},
+            {"type": "object", "additionalProperties": false, "required": ["at"], "properties": {"at": {"$ref": "scorecard.schema.json#/$defs/timestamp"}}}
+          ]}}}
+        },
+        {"if": {"properties": {"field": {"const": "late_quality"}}}, "then": {"properties": {"value": {"enum": ["reverted", "fixed_forward", "none_seen"]}}}},
         {"if": {"properties": {"field": {"const": "to_landed_ms"}}}, "then": {"properties": {"value": {"type": "integer", "minimum": 0}}}}
       ]
     }

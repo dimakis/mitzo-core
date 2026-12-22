@@ -43,13 +43,20 @@ schemas that need the owner's review.
   `deviated` (with how) or `unknown` (with why).
 - **Outcome and late fields.** `ready_to_land` follows the terminal state.
   A run that never reached it has `landed` and `late_quality` both
-  `unobservable`. `landed`, `late_quality` and `to_landed_ms` are `pending`
-  until the weekly review's code stage records them as `late_field` records,
-  never by rewriting a scorecard.
+  `unobservable`, and `to_landed_ms` `{"null": "not_applicable"}`.
+  `landed`, `late_quality` and `to_landed_ms` are `pending` until the weekly
+  review's code stage records them as `late_field` records, never by
+  rewriting a scorecard. A `late_field` holds an observed value only, never
+  `pending` or `unobservable`.
+- **Failures.** A step failure names its step and code. A start failure
+  (`start_incomplete`, `route_unavailable`) comes before any step, so it
+  names its code and no step.
 - **Ledger records** carry a `seq`, the runner's clock, the run and one
   record type from a closed list. The intents (start, hand-over, restart and
   stop) carry the stable IDs that the kernel commands and inbox hand-overs
-  reuse. A stop intent is either a stop rule or the owner's cancel.
+  reuse. A stop intent is either a stop rule or the owner's cancel, which
+  names its owner command; a cancelled run state says who cancelled. Every
+  refused outcome (start, hand-over, restart) says why.
 
 ## The data model
 

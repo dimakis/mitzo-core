@@ -187,9 +187,12 @@
   },
   "allOf": [
     {
-      "description": "A run that never landed has no late quality to observe.",
+      "description": "A run that never reached ready_to_land has no late quality to observe and no time to landing.",
       "if": {"properties": {"outcome": {"properties": {"ready_to_land": {"const": false}}}}},
-      "then": {"properties": {"late_quality": {"const": "unobservable"}}}
+      "then": {"properties": {
+        "late_quality": {"const": "unobservable"},
+        "time": {"properties": {"to_landed_ms": {"const": {"null": "not_applicable"}}}}
+      }}
     }
   ],
   "$defs": {
@@ -252,11 +255,23 @@
           "properties": {"state": {"const": "cancelled"}, "by": {"enum": ["owner"]}}
         },
         {
+          "description": "A step failed: the step and its code.",
           "type": "object", "additionalProperties": false, "required": ["state", "step", "code"],
           "properties": {
             "state": {"const": "failed"},
             "step": {"$ref": "common.schema.json#/$defs/local_name"},
-            "code": {"$ref": "record.schema.json#/$defs/failure_code"}
+            "code": {"allOf": [
+              {"$ref": "record.schema.json#/$defs/failure_code"},
+              {"not": {"$ref": "record.schema.json#/$defs/start_failure_code"}}
+            ]}
+          }
+        },
+        {
+          "description": "The start failed, before any step ran: its code and no step.",
+          "type": "object", "additionalProperties": false, "required": ["state", "code"],
+          "properties": {
+            "state": {"const": "failed"},
+            "code": {"$ref": "record.schema.json#/$defs/start_failure_code"}
           }
         }
       ]

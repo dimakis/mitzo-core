@@ -1,5 +1,5 @@
 {
-  "about": "Samples of scorecard.schema.json: every one in valid is accepted, every one in invalid is refused, for the reason given. The digest is version 1's pinned digest (apps/flows/fixtures/version-1.digest).",
+  "about": "Samples of scorecard.schema.json: every one in valid is accepted, every one in invalid is refused, for the reason given. The digest is version 1's pinned digest; its pinned file, apps/flows/fixtures/version-1.digest, arrives with slice 2 (pull request 155).",
   "valid": [
     {
       "name": "enforced, ready to land",
@@ -358,10 +358,10 @@
           "approvals_answered": 0,
           "stops": 0,
           "choices": 0,
-          "overrides": 0
+          "overrides": 1
         },
         "time": {
-          "wall_ms": 5400000,
+          "wall_ms": 3600000,
           "to_landed_ms": 90000000
         },
         "late_quality": "none_seen",
@@ -432,38 +432,32 @@
         "steps": [
           {
             "step": "design",
-            "execution": "run-7/design/e0/r0/g0/a1",
+            "execution": "run-8/design/e0/r0/g0/a1",
             "round": 0,
             "observed": "executed"
           },
           {
             "step": "implement",
-            "execution": "run-7/implement/e0/r0/g0/a1",
+            "execution": "run-8/implement/e0/r0/g0/a1",
             "round": 0,
             "observed": "executed"
           },
           {
             "step": "review",
-            "execution": "run-7/review/e1/r1/g0/a1",
+            "execution": "run-8/review/e1/r1/g0/a1",
             "round": 1,
             "observed": "executed"
           },
           {
             "step": "address",
-            "execution": "run-7/address/e1/r1/g0/a1",
+            "execution": "run-8/address/e1/r1/g0/a1",
             "round": 1,
             "observed": "skipped",
             "rule": "{ last_verdict = \"approve\" }"
           },
           {
             "step": "merge_gate",
-            "execution": "run-7/merge_gate/e0/r0/g0/a1",
-            "round": 0,
-            "observed": "executed"
-          },
-          {
-            "step": "land",
-            "execution": "run-7/land/e0/r0/g0/a1",
+            "execution": "run-8/merge_gate/e0/r0/g3/a1",
             "round": 0,
             "observed": "executed"
           }
@@ -540,7 +534,7 @@
         "gate": {
           "centaur_cycles": 1,
           "centaur_findings": 0,
-          "red_ci_runs": 0
+          "red_ci_runs": 4
         },
         "owner": {
           "messages": 0,
@@ -565,7 +559,7 @@
       }
     },
     {
-      "name": "enforced, failed before any model turn",
+      "name": "enforced, failed at review before its model turn",
       "scorecard": {
         "scorecard_schema": 1,
         "identity": {
@@ -580,7 +574,7 @@
             "null": "not_applicable"
           },
           "started_at": 1797000000000,
-          "ended_at": 1797003600000,
+          "ended_at": 1797001200000,
           "assignment": "default"
         },
         "executor": {
@@ -626,38 +620,13 @@
         "steps": [
           {
             "step": "design",
-            "execution": "run-7/design/e0/r0/g0/a1",
+            "execution": "run-9/design/e0/r0/g0/a1",
             "round": 0,
             "observed": "executed"
           },
           {
             "step": "implement",
-            "execution": "run-7/implement/e0/r0/g0/a1",
-            "round": 0,
-            "observed": "executed"
-          },
-          {
-            "step": "review",
-            "execution": "run-7/review/e1/r1/g0/a1",
-            "round": 1,
-            "observed": "executed"
-          },
-          {
-            "step": "address",
-            "execution": "run-7/address/e1/r1/g0/a1",
-            "round": 1,
-            "observed": "skipped",
-            "rule": "{ last_verdict = \"approve\" }"
-          },
-          {
-            "step": "merge_gate",
-            "execution": "run-7/merge_gate/e0/r0/g0/a1",
-            "round": 0,
-            "observed": "executed"
-          },
-          {
-            "step": "land",
-            "execution": "run-7/land/e0/r0/g0/a1",
+            "execution": "run-9/implement/e0/r0/g0/a1",
             "round": 0,
             "observed": "executed"
           }
@@ -708,32 +677,26 @@
             "account": "personal-claude",
             "model": "claude-opus-5-5",
             "effort": "medium",
-            "turns": 1,
-            "requests": 20,
-            "input_tokens": 120000,
-            "output_tokens": 9000,
+            "turns": 0,
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
             "cache_tokens": {
               "null": "not_reported"
             },
             "consultations": 0,
             "fresh_starts": 0,
             "tool_errors": 0,
-            "context_bytes": 30000
+            "context_bytes": 0
           }
         },
         "review": {
-          "rounds_used": 1,
-          "findings": [
-            {
-              "round": 1,
-              "blocking": 0,
-              "other": 2
-            }
-          ],
-          "last_verdict_named_head": true
+          "rounds_used": 0,
+          "findings": [],
+          "last_verdict_named_head": false
         },
         "gate": {
-          "centaur_cycles": 1,
+          "centaur_cycles": 0,
           "centaur_findings": 0,
           "red_ci_runs": 0
         },
@@ -746,8 +709,160 @@
           "overrides": 0
         },
         "time": {
-          "wall_ms": 3600000,
-          "to_landed_ms": "pending"
+          "wall_ms": 1200000,
+          "to_landed_ms": {
+            "null": "not_applicable"
+          }
+        },
+        "late_quality": "unobservable",
+        "cost": {
+          "github_requests": {
+            "null": "not_measured"
+          }
+        }
+      }
+    },
+    {
+      "name": "enforced, failed at start before any step",
+      "scorecard": {
+        "scorecard_schema": 1,
+        "identity": {
+          "run": "run-10",
+          "flow_id": "implement-review",
+          "version": 1,
+          "digest": "sha256:0975cff035be838d289e4e772078ff29668d1593a9925e9ef2b9ecab5a5deec0",
+          "work_item": "wi-12",
+          "task_class": "server",
+          "repository": "example/repo",
+          "pull_request": {
+            "null": "not_applicable"
+          },
+          "started_at": 1797000000000,
+          "ended_at": 1797000060000,
+          "assignment": "default"
+        },
+        "executor": {
+          "kind": "enforced",
+          "build": "runner 0.1.0",
+          "effective": {
+            "profiles": [
+              {
+                "role": "planner",
+                "id": "planner",
+                "revision": 2
+              },
+              {
+                "role": "implementer",
+                "id": "implementer",
+                "revision": 1
+              },
+              {
+                "role": "reviewer",
+                "id": "reviewer",
+                "revision": 2
+              }
+            ]
+          },
+          "budgets": {
+            "planner": {
+              "requests": 60,
+              "turns": 2,
+              "fresh_starts": 2
+            },
+            "implementer": {
+              "requests": 400,
+              "fresh_starts": 3
+            },
+            "reviewer": {
+              "requests": 80,
+              "turns": 9,
+              "fresh_starts": 9
+            }
+          },
+          "overrides": []
+        },
+        "steps": [],
+        "outcome": {
+          "state": {
+            "state": "failed",
+            "code": "start_incomplete"
+          },
+          "ready_to_land": false,
+          "landed": "unobservable"
+        },
+        "roles": {
+          "planner": {
+            "account": "personal-claude",
+            "model": "claude-opus-5-5",
+            "effort": "medium",
+            "turns": 0,
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_tokens": {
+              "null": "not_reported"
+            },
+            "consultations": 0,
+            "fresh_starts": 0,
+            "tool_errors": 0,
+            "context_bytes": 0
+          },
+          "implementer": {
+            "account": "open-models",
+            "model": "glm-5.3",
+            "effort": "default",
+            "turns": 0,
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_tokens": {
+              "null": "not_reported"
+            },
+            "consultations": 0,
+            "fresh_starts": 0,
+            "tool_errors": 0,
+            "context_bytes": 0
+          },
+          "reviewer": {
+            "account": "personal-claude",
+            "model": "claude-opus-5-5",
+            "effort": "medium",
+            "turns": 0,
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_tokens": {
+              "null": "not_reported"
+            },
+            "consultations": 0,
+            "fresh_starts": 0,
+            "tool_errors": 0,
+            "context_bytes": 0
+          }
+        },
+        "review": {
+          "rounds_used": 0,
+          "findings": [],
+          "last_verdict_named_head": false
+        },
+        "gate": {
+          "centaur_cycles": 0,
+          "centaur_findings": 0,
+          "red_ci_runs": 0
+        },
+        "owner": {
+          "messages": 0,
+          "approvals_asked": 0,
+          "approvals_answered": 0,
+          "stops": 0,
+          "choices": 0,
+          "overrides": 0
+        },
+        "time": {
+          "wall_ms": 60000,
+          "to_landed_ms": {
+            "null": "not_applicable"
+          }
         },
         "late_quality": "unobservable",
         "cost": {
@@ -2249,10 +2364,10 @@
           "approvals_answered": 0,
           "stops": 0,
           "choices": 0,
-          "overrides": 0
+          "overrides": 1
         },
         "time": {
-          "wall_ms": 5400000,
+          "wall_ms": 3600000,
           "to_landed_ms": 90000000
         },
         "late_quality": "none_seen",
@@ -2701,38 +2816,32 @@
         "steps": [
           {
             "step": "design",
-            "execution": "run-7/design/e0/r0/g0/a1",
+            "execution": "run-8/design/e0/r0/g0/a1",
             "round": 0,
             "observed": "executed"
           },
           {
             "step": "implement",
-            "execution": "run-7/implement/e0/r0/g0/a1",
+            "execution": "run-8/implement/e0/r0/g0/a1",
             "round": 0,
             "observed": "executed"
           },
           {
             "step": "review",
-            "execution": "run-7/review/e1/r1/g0/a1",
+            "execution": "run-8/review/e1/r1/g0/a1",
             "round": 1,
             "observed": "executed"
           },
           {
             "step": "address",
-            "execution": "run-7/address/e1/r1/g0/a1",
+            "execution": "run-8/address/e1/r1/g0/a1",
             "round": 1,
             "observed": "skipped",
             "rule": "{ last_verdict = \"approve\" }"
           },
           {
             "step": "merge_gate",
-            "execution": "run-7/merge_gate/e0/r0/g0/a1",
-            "round": 0,
-            "observed": "executed"
-          },
-          {
-            "step": "land",
-            "execution": "run-7/land/e0/r0/g0/a1",
+            "execution": "run-8/merge_gate/e0/r0/g3/a1",
             "round": 0,
             "observed": "executed"
           }
@@ -2809,7 +2918,7 @@
         "gate": {
           "centaur_cycles": 1,
           "centaur_findings": 0,
-          "red_ci_runs": 0
+          "red_ci_runs": 4
         },
         "owner": {
           "messages": 0,
@@ -2894,38 +3003,32 @@
         "steps": [
           {
             "step": "design",
-            "execution": "run-7/design/e0/r0/g0/a1",
+            "execution": "run-8/design/e0/r0/g0/a1",
             "round": 0,
             "observed": "executed"
           },
           {
             "step": "implement",
-            "execution": "run-7/implement/e0/r0/g0/a1",
+            "execution": "run-8/implement/e0/r0/g0/a1",
             "round": 0,
             "observed": "executed"
           },
           {
             "step": "review",
-            "execution": "run-7/review/e1/r1/g0/a1",
+            "execution": "run-8/review/e1/r1/g0/a1",
             "round": 1,
             "observed": "executed"
           },
           {
             "step": "address",
-            "execution": "run-7/address/e1/r1/g0/a1",
+            "execution": "run-8/address/e1/r1/g0/a1",
             "round": 1,
             "observed": "skipped",
             "rule": "{ last_verdict = \"approve\" }"
           },
           {
             "step": "merge_gate",
-            "execution": "run-7/merge_gate/e0/r0/g0/a1",
-            "round": 0,
-            "observed": "executed"
-          },
-          {
-            "step": "land",
-            "execution": "run-7/land/e0/r0/g0/a1",
+            "execution": "run-8/merge_gate/e0/r0/g3/a1",
             "round": 0,
             "observed": "executed"
           }
@@ -3002,7 +3105,7 @@
         "gate": {
           "centaur_cycles": 1,
           "centaur_findings": 0,
-          "red_ci_runs": 0
+          "red_ci_runs": 4
         },
         "owner": {
           "messages": 0,
@@ -3087,38 +3190,32 @@
         "steps": [
           {
             "step": "design",
-            "execution": "run-7/design/e0/r0/g0/a1",
+            "execution": "run-8/design/e0/r0/g0/a1",
             "round": 0,
             "observed": "executed"
           },
           {
             "step": "implement",
-            "execution": "run-7/implement/e0/r0/g0/a1",
+            "execution": "run-8/implement/e0/r0/g0/a1",
             "round": 0,
             "observed": "executed"
           },
           {
             "step": "review",
-            "execution": "run-7/review/e1/r1/g0/a1",
+            "execution": "run-8/review/e1/r1/g0/a1",
             "round": 1,
             "observed": "executed"
           },
           {
             "step": "address",
-            "execution": "run-7/address/e1/r1/g0/a1",
+            "execution": "run-8/address/e1/r1/g0/a1",
             "round": 1,
             "observed": "skipped",
             "rule": "{ last_verdict = \"approve\" }"
           },
           {
             "step": "merge_gate",
-            "execution": "run-7/merge_gate/e0/r0/g0/a1",
-            "round": 0,
-            "observed": "executed"
-          },
-          {
-            "step": "land",
-            "execution": "run-7/land/e0/r0/g0/a1",
+            "execution": "run-8/merge_gate/e0/r0/g3/a1",
             "round": 0,
             "observed": "executed"
           }
@@ -3195,7 +3292,7 @@
         "gate": {
           "centaur_cycles": 1,
           "centaur_findings": 0,
-          "red_ci_runs": 0
+          "red_ci_runs": 4
         },
         "owner": {
           "messages": 0,
@@ -3236,7 +3333,7 @@
             "null": "not_applicable"
           },
           "started_at": 1797000000000,
-          "ended_at": 1797003600000,
+          "ended_at": 1797001200000,
           "assignment": "default"
         },
         "executor": {
@@ -3282,38 +3379,13 @@
         "steps": [
           {
             "step": "design",
-            "execution": "run-7/design/e0/r0/g0/a1",
+            "execution": "run-9/design/e0/r0/g0/a1",
             "round": 0,
             "observed": "executed"
           },
           {
             "step": "implement",
-            "execution": "run-7/implement/e0/r0/g0/a1",
-            "round": 0,
-            "observed": "executed"
-          },
-          {
-            "step": "review",
-            "execution": "run-7/review/e1/r1/g0/a1",
-            "round": 1,
-            "observed": "executed"
-          },
-          {
-            "step": "address",
-            "execution": "run-7/address/e1/r1/g0/a1",
-            "round": 1,
-            "observed": "skipped",
-            "rule": "{ last_verdict = \"approve\" }"
-          },
-          {
-            "step": "merge_gate",
-            "execution": "run-7/merge_gate/e0/r0/g0/a1",
-            "round": 0,
-            "observed": "executed"
-          },
-          {
-            "step": "land",
-            "execution": "run-7/land/e0/r0/g0/a1",
+            "execution": "run-9/implement/e0/r0/g0/a1",
             "round": 0,
             "observed": "executed"
           }
@@ -3364,32 +3436,26 @@
             "account": "personal-claude",
             "model": "claude-opus-5-5",
             "effort": "medium",
-            "turns": 1,
-            "requests": 20,
-            "input_tokens": 120000,
-            "output_tokens": 9000,
+            "turns": 0,
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
             "cache_tokens": {
               "null": "not_reported"
             },
             "consultations": 0,
             "fresh_starts": 0,
             "tool_errors": 0,
-            "context_bytes": 30000
+            "context_bytes": 0
           }
         },
         "review": {
-          "rounds_used": 1,
-          "findings": [
-            {
-              "round": 1,
-              "blocking": 0,
-              "other": 2
-            }
-          ],
-          "last_verdict_named_head": true
+          "rounds_used": 0,
+          "findings": [],
+          "last_verdict_named_head": false
         },
         "gate": {
-          "centaur_cycles": 1,
+          "centaur_cycles": 0,
           "centaur_findings": 0,
           "red_ci_runs": 0
         },
@@ -3402,8 +3468,10 @@
           "overrides": 0
         },
         "time": {
-          "wall_ms": 3600000,
-          "to_landed_ms": "pending"
+          "wall_ms": 1200000,
+          "to_landed_ms": {
+            "null": "not_applicable"
+          }
         },
         "late_quality": "unobservable",
         "cost": {
@@ -3977,6 +4045,485 @@
           "to_landed_ms": "pending"
         },
         "late_quality": "pending",
+        "cost": {
+          "github_requests": {
+            "null": "not_measured"
+          }
+        }
+      }
+    },
+    {
+      "name": "a step failure without its step",
+      "why": "A step failure names its step",
+      "scorecard": {
+        "scorecard_schema": 1,
+        "identity": {
+          "run": "run-9",
+          "flow_id": "implement-review",
+          "version": 1,
+          "digest": "sha256:0975cff035be838d289e4e772078ff29668d1593a9925e9ef2b9ecab5a5deec0",
+          "work_item": "wi-12",
+          "task_class": "server",
+          "repository": "example/repo",
+          "pull_request": {
+            "null": "not_applicable"
+          },
+          "started_at": 1797000000000,
+          "ended_at": 1797001200000,
+          "assignment": "default"
+        },
+        "executor": {
+          "kind": "enforced",
+          "build": "runner 0.1.0",
+          "effective": {
+            "profiles": [
+              {
+                "role": "planner",
+                "id": "planner",
+                "revision": 2
+              },
+              {
+                "role": "implementer",
+                "id": "implementer",
+                "revision": 1
+              },
+              {
+                "role": "reviewer",
+                "id": "reviewer",
+                "revision": 2
+              }
+            ]
+          },
+          "budgets": {
+            "planner": {
+              "requests": 60,
+              "turns": 2,
+              "fresh_starts": 2
+            },
+            "implementer": {
+              "requests": 400,
+              "fresh_starts": 3
+            },
+            "reviewer": {
+              "requests": 80,
+              "turns": 9,
+              "fresh_starts": 9
+            }
+          },
+          "overrides": []
+        },
+        "steps": [
+          {
+            "step": "design",
+            "execution": "run-9/design/e0/r0/g0/a1",
+            "round": 0,
+            "observed": "executed"
+          },
+          {
+            "step": "implement",
+            "execution": "run-9/implement/e0/r0/g0/a1",
+            "round": 0,
+            "observed": "executed"
+          }
+        ],
+        "outcome": {
+          "state": {
+            "state": "failed",
+            "code": "context_unavailable"
+          },
+          "ready_to_land": false,
+          "landed": "unobservable"
+        },
+        "roles": {
+          "planner": {
+            "account": "personal-claude",
+            "model": "claude-opus-5-5",
+            "effort": "medium",
+            "turns": 1,
+            "requests": 12,
+            "input_tokens": 120000,
+            "output_tokens": 9000,
+            "cache_tokens": {
+              "null": "not_reported"
+            },
+            "consultations": 0,
+            "fresh_starts": 0,
+            "tool_errors": 0,
+            "context_bytes": 30000
+          },
+          "implementer": {
+            "account": "open-models",
+            "model": "glm-5.3",
+            "effort": "default",
+            "turns": 1,
+            "requests": 180,
+            "input_tokens": 120000,
+            "output_tokens": 9000,
+            "cache_tokens": {
+              "null": "not_reported"
+            },
+            "consultations": 0,
+            "fresh_starts": 0,
+            "tool_errors": 0,
+            "context_bytes": 30000
+          },
+          "reviewer": {
+            "account": "personal-claude",
+            "model": "claude-opus-5-5",
+            "effort": "medium",
+            "turns": 0,
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_tokens": {
+              "null": "not_reported"
+            },
+            "consultations": 0,
+            "fresh_starts": 0,
+            "tool_errors": 0,
+            "context_bytes": 0
+          }
+        },
+        "review": {
+          "rounds_used": 0,
+          "findings": [],
+          "last_verdict_named_head": false
+        },
+        "gate": {
+          "centaur_cycles": 0,
+          "centaur_findings": 0,
+          "red_ci_runs": 0
+        },
+        "owner": {
+          "messages": 0,
+          "approvals_asked": 0,
+          "approvals_answered": 0,
+          "stops": 0,
+          "choices": 0,
+          "overrides": 0
+        },
+        "time": {
+          "wall_ms": 1200000,
+          "to_landed_ms": {
+            "null": "not_applicable"
+          }
+        },
+        "late_quality": "unobservable",
+        "cost": {
+          "github_requests": {
+            "null": "not_measured"
+          }
+        }
+      }
+    },
+    {
+      "name": "a start failure naming a step",
+      "why": "A start failure comes before any step",
+      "scorecard": {
+        "scorecard_schema": 1,
+        "identity": {
+          "run": "run-10",
+          "flow_id": "implement-review",
+          "version": 1,
+          "digest": "sha256:0975cff035be838d289e4e772078ff29668d1593a9925e9ef2b9ecab5a5deec0",
+          "work_item": "wi-12",
+          "task_class": "server",
+          "repository": "example/repo",
+          "pull_request": {
+            "null": "not_applicable"
+          },
+          "started_at": 1797000000000,
+          "ended_at": 1797000060000,
+          "assignment": "default"
+        },
+        "executor": {
+          "kind": "enforced",
+          "build": "runner 0.1.0",
+          "effective": {
+            "profiles": [
+              {
+                "role": "planner",
+                "id": "planner",
+                "revision": 2
+              },
+              {
+                "role": "implementer",
+                "id": "implementer",
+                "revision": 1
+              },
+              {
+                "role": "reviewer",
+                "id": "reviewer",
+                "revision": 2
+              }
+            ]
+          },
+          "budgets": {
+            "planner": {
+              "requests": 60,
+              "turns": 2,
+              "fresh_starts": 2
+            },
+            "implementer": {
+              "requests": 400,
+              "fresh_starts": 3
+            },
+            "reviewer": {
+              "requests": 80,
+              "turns": 9,
+              "fresh_starts": 9
+            }
+          },
+          "overrides": []
+        },
+        "steps": [],
+        "outcome": {
+          "state": {
+            "state": "failed",
+            "step": "design",
+            "code": "start_incomplete"
+          },
+          "ready_to_land": false,
+          "landed": "unobservable"
+        },
+        "roles": {
+          "planner": {
+            "account": "personal-claude",
+            "model": "claude-opus-5-5",
+            "effort": "medium",
+            "turns": 0,
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_tokens": {
+              "null": "not_reported"
+            },
+            "consultations": 0,
+            "fresh_starts": 0,
+            "tool_errors": 0,
+            "context_bytes": 0
+          },
+          "implementer": {
+            "account": "open-models",
+            "model": "glm-5.3",
+            "effort": "default",
+            "turns": 0,
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_tokens": {
+              "null": "not_reported"
+            },
+            "consultations": 0,
+            "fresh_starts": 0,
+            "tool_errors": 0,
+            "context_bytes": 0
+          },
+          "reviewer": {
+            "account": "personal-claude",
+            "model": "claude-opus-5-5",
+            "effort": "medium",
+            "turns": 0,
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_tokens": {
+              "null": "not_reported"
+            },
+            "consultations": 0,
+            "fresh_starts": 0,
+            "tool_errors": 0,
+            "context_bytes": 0
+          }
+        },
+        "review": {
+          "rounds_used": 0,
+          "findings": [],
+          "last_verdict_named_head": false
+        },
+        "gate": {
+          "centaur_cycles": 0,
+          "centaur_findings": 0,
+          "red_ci_runs": 0
+        },
+        "owner": {
+          "messages": 0,
+          "approvals_asked": 0,
+          "approvals_answered": 0,
+          "stops": 0,
+          "choices": 0,
+          "overrides": 0
+        },
+        "time": {
+          "wall_ms": 60000,
+          "to_landed_ms": {
+            "null": "not_applicable"
+          }
+        },
+        "late_quality": "unobservable",
+        "cost": {
+          "github_requests": {
+            "null": "not_measured"
+          }
+        }
+      }
+    },
+    {
+      "name": "a run that never landed with its time to landing pending",
+      "why": "A run that never reached ready_to_land has no time to landing",
+      "scorecard": {
+        "scorecard_schema": 1,
+        "identity": {
+          "run": "run-9",
+          "flow_id": "implement-review",
+          "version": 1,
+          "digest": "sha256:0975cff035be838d289e4e772078ff29668d1593a9925e9ef2b9ecab5a5deec0",
+          "work_item": "wi-12",
+          "task_class": "server",
+          "repository": "example/repo",
+          "pull_request": {
+            "null": "not_applicable"
+          },
+          "started_at": 1797000000000,
+          "ended_at": 1797001200000,
+          "assignment": "default"
+        },
+        "executor": {
+          "kind": "enforced",
+          "build": "runner 0.1.0",
+          "effective": {
+            "profiles": [
+              {
+                "role": "planner",
+                "id": "planner",
+                "revision": 2
+              },
+              {
+                "role": "implementer",
+                "id": "implementer",
+                "revision": 1
+              },
+              {
+                "role": "reviewer",
+                "id": "reviewer",
+                "revision": 2
+              }
+            ]
+          },
+          "budgets": {
+            "planner": {
+              "requests": 60,
+              "turns": 2,
+              "fresh_starts": 2
+            },
+            "implementer": {
+              "requests": 400,
+              "fresh_starts": 3
+            },
+            "reviewer": {
+              "requests": 80,
+              "turns": 9,
+              "fresh_starts": 9
+            }
+          },
+          "overrides": []
+        },
+        "steps": [
+          {
+            "step": "design",
+            "execution": "run-9/design/e0/r0/g0/a1",
+            "round": 0,
+            "observed": "executed"
+          },
+          {
+            "step": "implement",
+            "execution": "run-9/implement/e0/r0/g0/a1",
+            "round": 0,
+            "observed": "executed"
+          }
+        ],
+        "outcome": {
+          "state": {
+            "state": "failed",
+            "step": "review",
+            "code": "context_unavailable"
+          },
+          "ready_to_land": false,
+          "landed": "unobservable"
+        },
+        "roles": {
+          "planner": {
+            "account": "personal-claude",
+            "model": "claude-opus-5-5",
+            "effort": "medium",
+            "turns": 1,
+            "requests": 12,
+            "input_tokens": 120000,
+            "output_tokens": 9000,
+            "cache_tokens": {
+              "null": "not_reported"
+            },
+            "consultations": 0,
+            "fresh_starts": 0,
+            "tool_errors": 0,
+            "context_bytes": 30000
+          },
+          "implementer": {
+            "account": "open-models",
+            "model": "glm-5.3",
+            "effort": "default",
+            "turns": 1,
+            "requests": 180,
+            "input_tokens": 120000,
+            "output_tokens": 9000,
+            "cache_tokens": {
+              "null": "not_reported"
+            },
+            "consultations": 0,
+            "fresh_starts": 0,
+            "tool_errors": 0,
+            "context_bytes": 30000
+          },
+          "reviewer": {
+            "account": "personal-claude",
+            "model": "claude-opus-5-5",
+            "effort": "medium",
+            "turns": 0,
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_tokens": {
+              "null": "not_reported"
+            },
+            "consultations": 0,
+            "fresh_starts": 0,
+            "tool_errors": 0,
+            "context_bytes": 0
+          }
+        },
+        "review": {
+          "rounds_used": 0,
+          "findings": [],
+          "last_verdict_named_head": false
+        },
+        "gate": {
+          "centaur_cycles": 0,
+          "centaur_findings": 0,
+          "red_ci_runs": 0
+        },
+        "owner": {
+          "messages": 0,
+          "approvals_asked": 0,
+          "approvals_answered": 0,
+          "stops": 0,
+          "choices": 0,
+          "overrides": 0
+        },
+        "time": {
+          "wall_ms": 1200000,
+          "to_landed_ms": "pending"
+        },
+        "late_quality": "unobservable",
         "cost": {
           "github_requests": {
             "null": "not_measured"

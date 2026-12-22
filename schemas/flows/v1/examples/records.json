@@ -233,7 +233,7 @@
         "scorecard": {
           "scorecard_schema": 1,
           "identity": {
-            "run": "run-8",
+            "run": "run-7",
             "flow_id": "implement-review",
             "version": 1,
             "digest": "sha256:0975cff035be838d289e4e772078ff29668d1593a9925e9ef2b9ecab5a5deec0",
@@ -313,13 +313,7 @@
             },
             {
               "step": "merge_gate",
-              "execution": "run-7/merge_gate/e0/r0/g0/a1",
-              "round": 0,
-              "observed": "executed"
-            },
-            {
-              "step": "land",
-              "execution": "run-7/land/e0/r0/g0/a1",
+              "execution": "run-7/merge_gate/e0/r0/g3/a1",
               "round": 0,
               "observed": "executed"
             }
@@ -396,7 +390,7 @@
           "gate": {
             "centaur_cycles": 1,
             "centaur_findings": 0,
-            "red_ci_runs": 0
+            "red_ci_runs": 4
           },
           "owner": {
             "messages": 0,
@@ -447,11 +441,93 @@
       "seq": 21,
       "at": 1797000000021,
       "run": "run-7",
+      "record": "late_field",
+      "data": {
+        "field": "landed",
+        "value": "not_landed"
+      }
+    },
+    {
+      "seq": 0,
+      "at": 1797000000000,
+      "run": "run-10",
+      "record": "run_state",
+      "data": {
+        "state": "starting"
+      }
+    },
+    {
+      "seq": 1,
+      "at": 1797000000001,
+      "run": "run-10",
+      "record": "start_outcome",
+      "data": {
+        "id": "run-10:open:reviewer",
+        "outcome": "refused",
+        "reason": "the account is spent"
+      }
+    },
+    {
+      "seq": 2,
+      "at": 1797000000002,
+      "run": "run-10",
+      "record": "run_state",
+      "data": {
+        "state": "failed",
+        "code": "start_incomplete"
+      }
+    },
+    {
+      "seq": 0,
+      "at": 1797000000000,
+      "run": "run-11",
+      "record": "handover_outcome",
+      "data": {
+        "execution": "run-11/review/e1/r1/g0/a1",
+        "outcome": "refused",
+        "reason": "the session is closed"
+      }
+    },
+    {
+      "seq": 1,
+      "at": 1797000000001,
+      "run": "run-11",
+      "record": "restart_outcome",
+      "data": {
+        "restart_id": "run-11:restart:reviewer:1",
+        "outcome": "refused",
+        "reason": "the instance is stale"
+      }
+    },
+    {
+      "seq": 2,
+      "at": 1797000000002,
+      "run": "run-11",
       "record": "stop_intent",
       "data": {
-        "stop_id": "run-7:cancel",
+        "stop_id": "run-11:cancel",
         "cancel": "owner",
         "command": "cmd-40"
+      }
+    },
+    {
+      "seq": 3,
+      "at": 1797000000003,
+      "run": "run-11",
+      "record": "cancel_settled",
+      "data": {
+        "execution": "run-11/review/e1/r1/g0/a1",
+        "answer": "prevented"
+      }
+    },
+    {
+      "seq": 4,
+      "at": 1797000000004,
+      "run": "run-11",
+      "record": "run_state",
+      "data": {
+        "state": "cancelled",
+        "by": "owner"
       }
     }
   ],
@@ -679,6 +755,162 @@
         "record": "run_state",
         "data": {
           "state": "starting"
+        }
+      }
+    },
+    {
+      "name": "a cancel without its command",
+      "why": "The owner's cancel names its command",
+      "record": {
+        "seq": 2,
+        "at": 1797000000002,
+        "run": "run-11",
+        "record": "stop_intent",
+        "data": {
+          "stop_id": "run-11:cancel",
+          "cancel": "owner"
+        }
+      }
+    },
+    {
+      "name": "a rule stop with a cancel and its command",
+      "why": "A stop is a rule or the owner's cancel",
+      "record": {
+        "seq": 14,
+        "at": 1797000000014,
+        "run": "run-7",
+        "record": "stop_intent",
+        "data": {
+          "stop_id": "s",
+          "rule": "deadline",
+          "cancel": "owner",
+          "command": "cmd-40"
+        }
+      }
+    },
+    {
+      "name": "a cancelled run without who cancelled",
+      "why": "A cancelled run says who cancelled it",
+      "record": {
+        "seq": 4,
+        "at": 1797000000004,
+        "run": "run-11",
+        "record": "run_state",
+        "data": {
+          "state": "cancelled"
+        }
+      }
+    },
+    {
+      "name": "a refused hand-over without its reason",
+      "why": "A refusal says why",
+      "record": {
+        "seq": 0,
+        "at": 1797000000000,
+        "run": "run-11",
+        "record": "handover_outcome",
+        "data": {
+          "execution": "run-11/review/e1/r1/g0/a1",
+          "outcome": "refused"
+        }
+      }
+    },
+    {
+      "name": "a refused restart without its reason",
+      "why": "A refusal says why",
+      "record": {
+        "seq": 1,
+        "at": 1797000000001,
+        "run": "run-11",
+        "record": "restart_outcome",
+        "data": {
+          "restart_id": "run-11:restart:reviewer:1",
+          "outcome": "refused"
+        }
+      }
+    },
+    {
+      "name": "a step failure without its step",
+      "why": "A step failure names its step",
+      "record": {
+        "seq": 2,
+        "at": 1797000000002,
+        "run": "run-7",
+        "record": "run_state",
+        "data": {
+          "state": "failed",
+          "code": "context_unavailable"
+        }
+      }
+    },
+    {
+      "name": "a start failure naming a step",
+      "why": "A start failure comes before any step",
+      "record": {
+        "seq": 2,
+        "at": 1797000000002,
+        "run": "run-10",
+        "record": "run_state",
+        "data": {
+          "state": "failed",
+          "step": "design",
+          "code": "start_incomplete"
+        }
+      }
+    },
+    {
+      "name": "a late landed placeholder",
+      "why": "A late field records an observed value, never pending",
+      "record": {
+        "seq": 20,
+        "at": 1797000000020,
+        "run": "run-7",
+        "record": "late_field",
+        "data": {
+          "field": "landed",
+          "value": "pending"
+        }
+      }
+    },
+    {
+      "name": "a late landed unobservable",
+      "why": "A late field records an observed value, never unobservable",
+      "record": {
+        "seq": 20,
+        "at": 1797000000020,
+        "run": "run-7",
+        "record": "late_field",
+        "data": {
+          "field": "landed",
+          "value": "unobservable"
+        }
+      }
+    },
+    {
+      "name": "a late quality placeholder",
+      "why": "A late field records an observed value, never pending",
+      "record": {
+        "seq": 19,
+        "at": 1797000000019,
+        "run": "run-7",
+        "record": "late_field",
+        "data": {
+          "field": "late_quality",
+          "value": "pending"
+        }
+      }
+    },
+    {
+      "name": "a late quality unobservable",
+      "why": "A late field records an observed value, never unobservable",
+      "record": {
+        "seq": 19,
+        "at": 1797000000019,
+        "run": "run-7",
+        "record": "late_field",
+        "data": {
+          "field": "late_quality",
+          "value": "unobservable"
         }
       }
     }
