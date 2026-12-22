@@ -8,7 +8,8 @@
 //! kernel; a command passes through unchanged and a retry gets the original
 //! receipt; events arrive by cursor, with no gap or duplicate; and a login's
 //! expiry ends only that device's requests and stream (brief test 6, against
-//! the fake service; the daemon version follows when `mitzo-kerneld` lands).
+//! the fake service; `tests/real_kernel.rs` runs it, with the kernel note's
+//! mid-turn disconnect, against `mitzo-kerneld`'s daemon).
 
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
@@ -1160,6 +1161,10 @@ mod working_copies;
 // ----- Needs you -----
 
 mod needs_you;
+
+// ----- The real kernel (docs/app.md section 9, slice 12) -----
+
+mod real_kernel;
 
 // ----- Devices (docs/app.md section 3.8, slice 2) -----
 
