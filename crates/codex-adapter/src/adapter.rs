@@ -104,18 +104,13 @@ impl CodexAdapter {
         adapter
     }
 
-    /// [`CodexAdapter::new`] for a launch plan: its in-band tools become
-    /// dynamic tools, and `saved` (when given) is resumed. See
-    /// [`Handshake::from_plan`] for why the instructions are passed apart.
-    pub fn open(
-        plan: &LaunchPlan,
-        instructions: Option<String>,
-        saved: Option<&SavedState>,
-        transport: Transport,
-        limits: Limits,
-    ) -> Self {
+    /// [`CodexAdapter::new`] for a launch plan ([`Handshake::from_plan`]):
+    /// its in-band tools become dynamic tools, its instructions the
+    /// developer instructions, and its saved thread (a resume plan) is
+    /// resumed.
+    pub fn open(plan: &LaunchPlan, transport: Transport, limits: Limits) -> Self {
         Self::new(
-            Handshake::from_plan(plan, instructions, saved),
+            Handshake::from_plan(plan),
             transport,
             Config::from_limits(limits),
         )

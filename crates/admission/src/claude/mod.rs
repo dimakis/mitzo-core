@@ -271,6 +271,8 @@ impl ClaudeCode {
             files: Vec::<ConfigFile>::new(),
             tools,
             in_band: inputs.in_band.clone(),
+            instructions: inputs.instructions.clone(),
+            resume: resume.cloned(),
         })
     }
 }

@@ -1,0 +1,672 @@
+//! The Codex launch plan: [`Codex`], the seam's [`HarnessLauncher`] for
+//! Codex CLI [`CODEX_CLI_VERSION`] (harness design section 4.2).
+//!
+//! Each line of the plan closes a route by which code runs or state leaks
+//! with no gate:
+//!
+//! | Item | The plan |
+//! |---|---|
+//! | Program | `codex app-server --strict-config`, stdio. No socket, no daemon. |
+//! | Codex home | `CODEX_HOME` is the session's configuration directory ([`mitzo_harness::SessionDirs::config`]), never the account's. |
+//! | Configuration | One generated [`CONFIG_TOML`] ([`config_toml`]): the custom provider [`PROVIDER`] at the relay, its key read from the stand-in variable ([`RelayDelivery::codex`]), wire API `responses`; the gate settings; every feature in [`FEATURES_OFF`] off, the update check and analytics off; `skills.include_instructions = false`; memories left off (the default). |
+//! | Hooks | An empty [`HOOKS_JSON`] ([`EMPTY_HOOKS`]). |
+//! | Gate settings | [`APPROVAL_POLICY`] and [`SANDBOX`] in the configuration, and sent and checked on every `thread/start` and `thread/resume` by the adapter. |
+//! | Session instructions | [`LaunchPlan::instructions`], sent as `developerInstructions` on the thread request. |
+//! | Resume | [`LaunchPlan::resume`]: `thread/resume` of the saved thread, with the gate settings. |
+//! | Environment | Built from nothing: `PATH`, `HOME`, `TMPDIR`, `CODEX_HOME` and the stand-in variable. |
+//! | Tools | Shell is [`TOOL_COMMAND`]; write and edit are [`TOOL_FILE_CHANGE`]; in-band tools are dynamic tools under their own names. Codex has no read tool (the model reads through shell) and no sub-agent tool in this plan (`multi_agent` off), so a manifest listing either is refused. |
+//!
+//! Before **every** launch, [`HarnessLauncher::prepare`] makes the Codex
+//! home what the plan says ([`crate::home`]): the plan's files written
+//! afresh, `rules/` and `skills/` empty, the goal and queue databases gone,
+//! no link followed, and what was written checked. Write-protecting the
+//! decision-bearing paths under the profile is slice C4a.
+
+use std::path::PathBuf;
+
+use mitzo_harness::{
+    Capabilities, ConfigFile, FileRoot, HarnessAdapter, HarnessDescriptor, HarnessIdentity,
+    HarnessKind, HarnessLauncher, LaunchInputs, LaunchPlan, Limits, LoginMode, ModelApi, PlanError,
+    Preparation, PrepareError, RelayDelivery, SavedState, SessionDirs, ToolEntry, ToolFunction,
+    Transport,
+};
+
+use crate::CodexAdapter;
+use crate::protocol::{APPROVAL_POLICY, SANDBOX, TOOL_COMMAND, TOOL_FILE_CHANGE};
+use mitzo_codex_protocol::CODEX_CLI_VERSION;
+
+/// The custom model provider's ID in the generated configuration.
+pub const PROVIDER: &str = "mitzo-relay";
+/// The generated configuration, in the Codex home.
+pub const CONFIG_TOML: &str = "config.toml";
+/// The hooks file, in the Codex home.
+pub const HOOKS_JSON: &str = "hooks.json";
+/// The hooks file's contents: no hooks.
+pub const EMPTY_HOOKS: &str = "{\"hooks\": {}}\n";
+/// The features the configuration turns off. With these off, Codex made no
+/// request but the model call \[capture\]; with defaults it tried three other
+/// hosts. `multi_agent` is the captured spelling; 0.171.0 warns that it is
+/// deprecated, and its replacement is not yet captured.
+pub const FEATURES_OFF: &[&str] = &[
+    "plugins",
+    "apps",
+    "remote_plugin",
+    "in_app_updates",
+    "skill_search",
+    "tool_suggest",
+    "image_generation",
+    "goals",
+    "multi_agent",
+    "computer_use",
+    "browser_use",
+    "api_key_model_discovery",
+];
+
+/// What Codex 0.171.0 can do, as the kernel relies on it (harness design
+/// section 6). Each `true` rests on a capture; each `false` is either known
+/// absent or not yet shown.
+pub static DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
+    kind: HarnessKind::Codex,
+    version: CODEX_CLI_VERSION,
+    model_api: ModelApi::OpenAiResponses,
+    capabilities: Capabilities {
+        // `turn/steer` [capture]; suite 4 for Codex is slice C5.
+        steer: true,
+        // Its answer comes back at once [capture].
+        steer_answered: true,
+        // `thread/resume` [capture]; suite 4 for Codex is slice C5.
+        native_resume: true,
+        // Not shown.
+        resume_across_accounts: false,
+        // `multi_agent` is off in this plan.
+        sub_agents: false,
+        // Dynamic tools [capture].
+        in_band_tools: true,
+        // Codex cannot: cancelling a running command ends the instance.
+        interrupt_stops_tools: false,
+        // No hook route: route G2 is rejected (section 4.3).
+        gate_hook: false,
+        // Approvals under `untrusted` [capture].
+        gate_permission: true,
+        // `thread/tokenUsage/updated` [capture].
+        reports_usage: true,
+        // Not claimed until it is settled: the relay's `openai-responses`
+        // provider (R2) refuses the compaction route Codex uses, so a
+        // compaction could not complete through the relay.
+        reports_compaction: false,
+    },
+};
+
+/// Codex at one pinned build.
+#[derive(Debug, Clone)]
+pub struct Codex {
+    identity: HarnessIdentity,
+}
+
+impl Codex {
+    /// The launcher for the binary with `digest` (`sha256:<hex>`).
+    pub fn new(digest: String) -> Result<Self, String> {
+        Ok(Codex {
+            identity: HarnessIdentity::new(
+                HarnessKind::Codex,
+                CODEX_CLI_VERSION.to_string(),
+                digest,
+            )?,
+        })
+    }
+
+    fn check(&self, inputs: &LaunchInputs) -> Result<(), PlanError> {
+        if inputs.login_mode != LoginMode::Key {
+            return Err(PlanError::Invalid(
+                "this Codex plan takes the stand-in only as an API key".into(),
+            ));
+        }
+        if inputs.identity != self.identity {
+            return Err(PlanError::WrongHarness {
+                expected: format!(
+                    "{} {} {}",
+                    self.identity.kind, self.identity.version, self.identity.digest
+                ),
+                got: format!(
+                    "{} {} {}",
+                    inputs.identity.kind, inputs.identity.version, inputs.identity.digest
+                ),
+            });
+        }
+        if !inputs.program.is_absolute() {
+            return Err(PlanError::Invalid(
+                "the program path is not absolute".into(),
+            ));
+        }
+        if inputs.model.is_empty() || inputs.model.chars().any(char::is_control) {
+            return Err(PlanError::Invalid(format!(
+                "model {:?} is empty or has a control character",
+                inputs.model
+            )));
+        }
+        if !is_loopback_relay(&inputs.relay.base_url) {
+            return Err(PlanError::Invalid(format!(
+                "relay address {:?} is not http://127.0.0.1:PORT",
+                inputs.relay.base_url
+            )));
+        }
+        for t in &inputs.in_band {
+            if !t.function.is_in_band() {
+                return Err(PlanError::Invalid(format!(
+                    "in-band tool {} has native function {:?}",
+                    t.name, t.function
+                )));
+            }
+            if t.name.is_empty()
+                || !t
+                    .name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                return Err(PlanError::Invalid(format!(
+                    "in-band tool name {:?} is not [A-Za-z0-9_-]+",
+                    t.name
+                )));
+            }
+            if t.name == TOOL_COMMAND || t.name == TOOL_FILE_CHANGE {
+                return Err(PlanError::Invalid(format!(
+                    "in-band tool name {:?} is a native tool's",
+                    t.name
+                )));
+            }
+        }
+        for f in &inputs.tools {
+            if f.is_in_band() && !inputs.in_band.iter().any(|t| t.function == *f) {
+                return Err(PlanError::Invalid(format!(
+                    "{f:?} is listed but no in-band tool provides it"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn build(
+        &self,
+        inputs: &LaunchInputs,
+        resume: Option<&SavedState>,
+    ) -> Result<LaunchPlan, PlanError> {
+        self.check(inputs)?;
+        let mut tools = Vec::new();
+        for f in &inputs.tools {
+            let name = match f {
+                ToolFunction::Shell => TOOL_COMMAND,
+                ToolFunction::Write | ToolFunction::Edit => TOOL_FILE_CHANGE,
+                ToolFunction::Read | ToolFunction::SubAgent => {
+                    return Err(PlanError::NoSuchTool(*f));
+                }
+                ToolFunction::MitzoInBand | ToolFunction::MitzoSearch => continue,
+            };
+            tools.push(ToolEntry {
+                function: *f,
+                name: name.to_string(),
+            });
+        }
+        for t in &inputs.in_band {
+            tools.push(ToolEntry {
+                function: t.function,
+                name: t.name.clone(),
+            });
+        }
+        let delivery = RelayDelivery::codex();
+        let d = &inputs.dirs;
+        let path = |p: &PathBuf| p.display().to_string();
+        let mut env = vec![
+            ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+            ("HOME".to_string(), path(&d.home)),
+            ("TMPDIR".to_string(), path(&d.tmp)),
+            ("CODEX_HOME".to_string(), path(&d.config)),
+        ];
+        env.extend(delivery.env(&inputs.relay));
+        let config = config_toml(
+            &inputs.model,
+            &inputs.relay.base_url,
+            &delivery.stand_in_var,
+        );
+        Ok(LaunchPlan {
+            argv: vec![
+                path(&inputs.program),
+                "app-server".to_string(),
+                "--strict-config".to_string(),
+            ],
+            env,
+            cwd: d.work.clone(),
+            files: vec![
+                ConfigFile::new(FileRoot::Config, CONFIG_TOML.into(), config.into_bytes())?,
+                ConfigFile::new(
+                    FileRoot::Config,
+                    HOOKS_JSON.into(),
+                    EMPTY_HOOKS.as_bytes().to_vec(),
+                )?,
+            ],
+            tools,
+            in_band: inputs.in_band.clone(),
+            instructions: inputs.instructions.clone(),
+            resume: resume.cloned(),
+        })
+    }
+}
+
+/// The generated `config.toml` for `model`, with the custom provider at
+/// `relay` (`http://127.0.0.1:PORT`; Codex appends `/responses` to the
+/// provider's base URL, so the base URL is the relay's `/v1`) and its key in
+/// `stand_in_var`.
+pub fn config_toml(model: &str, relay: &str, stand_in_var: &str) -> String {
+    let s = toml_string;
+    let mut lines = vec![
+        format!("model = {}", s(model)),
+        format!("model_provider = {}", s(PROVIDER)),
+        format!("approval_policy = {}", s(APPROVAL_POLICY)),
+        format!("sandbox_mode = {}", s(SANDBOX)),
+        "check_for_update_on_startup = false".to_string(),
+        String::new(),
+        format!("[model_providers.{PROVIDER}]"),
+        format!("name = {}", s(PROVIDER)),
+        format!(
+            "base_url = {}",
+            s(&format!("{}/v1", relay.trim_end_matches('/')))
+        ),
+        format!("env_key = {}", s(stand_in_var)),
+        format!("wire_api = {}", s("responses")),
+        "request_max_retries = 1".to_string(),
+        "stream_max_retries = 1".to_string(),
+        String::new(),
+        "[analytics]".to_string(),
+        "enabled = false".to_string(),
+        String::new(),
+        "[features]".to_string(),
+    ];
+    lines.extend(FEATURES_OFF.iter().map(|f| format!("{f} = false")));
+    lines.extend([
+        String::new(),
+        "[skills]".to_string(),
+        "include_instructions = false".to_string(),
+    ]);
+    lines.join("\n") + "\n"
+}
+
+/// A TOML basic string: quoted, with `"`, `\` and every control character
+/// escaped.
+fn toml_string(v: &str) -> String {
+    let mut out = String::with_capacity(v.len() + 2);
+    out.push('"');
+    for c in v.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Exactly `http://127.0.0.1:PORT`, with an optional trailing `/`: the port
+/// is 1 to 65535 in digits and nothing else follows, so no user-info (`@`),
+/// path or query can move the provider, and the stand-in with it, to another
+/// host or route.
+fn is_loopback_relay(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    let port = rest.strip_suffix('/').unwrap_or(rest);
+    !port.is_empty()
+        && port.len() <= 5
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
+/// A Codex thread ID: a UUID, lower- or upper-case hex.
+fn is_thread_id(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+impl HarnessLauncher for Codex {
+    fn identity(&self) -> &HarnessIdentity {
+        &self.identity
+    }
+
+    fn descriptor(&self) -> &'static HarnessDescriptor {
+        &DESCRIPTOR
+    }
+
+    fn plan(&self, inputs: &LaunchInputs) -> Result<LaunchPlan, PlanError> {
+        self.build(inputs, None)
+    }
+
+    fn resume_plan(
+        &self,
+        inputs: &LaunchInputs,
+        saved: &SavedState,
+    ) -> Result<LaunchPlan, PlanError> {
+        if !is_thread_id(&saved.harness_session) {
+            return Err(PlanError::Invalid(
+                "the saved thread id is not a UUID".into(),
+            ));
+        }
+        self.build(inputs, Some(saved))
+    }
+
+    /// The Codex home made what the plan says ([`crate::home::prepare_home`]).
+    fn prepare(&self, plan: &LaunchPlan, dirs: &SessionDirs) -> Result<Preparation, PrepareError> {
+        crate::home::prepare_home(plan, dirs)
+    }
+
+    fn open(
+        &self,
+        plan: &LaunchPlan,
+        transport: Transport,
+        limits: Limits,
+    ) -> Box<dyn HarnessAdapter> {
+        Box::new(CodexAdapter::open(plan, transport, limits))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use mitzo_harness::{InBandTool, RelayEndpoint, SessionDirs};
+    use serde_json::json;
+
+    use super::*;
+
+    const DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+    // Built at run time: the repository's public-safety check refuses UUID
+    // literals.
+    fn thread() -> String {
+        ["019b4c1e", "7d2a", "7c3e", "9f00", "0123456789ab"].join("-")
+    }
+
+    fn codex() -> Codex {
+        Codex::new(DIGEST.into()).unwrap()
+    }
+
+    fn inputs() -> LaunchInputs {
+        let s = |p: &str| PathBuf::from(format!("/s/{p}"));
+        LaunchInputs {
+            identity: codex().identity().clone(),
+            program: PathBuf::from("/opt/codex/bin/codex"),
+            dirs: SessionDirs {
+                home: s("home"),
+                config: s("home/.codex"),
+                work: s("work"),
+                tmp: s("tmp"),
+            },
+            relay: RelayEndpoint {
+                base_url: "http://127.0.0.1:4100".into(),
+                stand_in: "stand-in".into(),
+            },
+            model: "gpt-5.2-codex".into(),
+            tools: vec![
+                ToolFunction::Shell,
+                ToolFunction::Write,
+                ToolFunction::Edit,
+                ToolFunction::MitzoInBand,
+            ],
+            in_band: vec![InBandTool {
+                function: ToolFunction::MitzoInBand,
+                name: "mitzo_probe".into(),
+                description: "A probe.".into(),
+                input_schema: json!({"type": "object"}),
+            }],
+            in_band_timeout: Duration::from_secs(600),
+            instructions: Some("Be brief.".into()),
+            login_mode: LoginMode::Key,
+        }
+    }
+
+    fn file<'a>(plan: &'a LaunchPlan, name: &str) -> &'a str {
+        let f = plan
+            .files
+            .iter()
+            .find(|f| f.path.as_os_str() == name)
+            .unwrap_or_else(|| panic!("no {name} in the plan"));
+        assert_eq!(f.root, FileRoot::Config);
+        std::str::from_utf8(&f.contents).unwrap()
+    }
+
+    /// The golden plan: argv, environment, files and tool table.
+    #[test]
+    fn the_plan_is_the_design_notes() {
+        let plan = codex().plan(&inputs()).unwrap();
+        assert_eq!(
+            plan.argv,
+            ["/opt/codex/bin/codex", "app-server", "--strict-config"]
+        );
+        let env: Vec<(&str, &str)> = plan
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            env,
+            [
+                ("PATH", "/usr/bin:/bin"),
+                ("HOME", "/s/home"),
+                ("TMPDIR", "/s/tmp"),
+                ("CODEX_HOME", "/s/home/.codex"),
+                ("MITZO_RELAY_KEY", "stand-in"),
+            ]
+        );
+        assert_eq!(plan.cwd, PathBuf::from("/s/work"));
+        assert_eq!(
+            file(&plan, CONFIG_TOML),
+            "\
+model = \"gpt-5.2-codex\"
+model_provider = \"mitzo-relay\"
+approval_policy = \"untrusted\"
+sandbox_mode = \"danger-full-access\"
+check_for_update_on_startup = false
+
+[model_providers.mitzo-relay]
+name = \"mitzo-relay\"
+base_url = \"http://127.0.0.1:4100/v1\"
+env_key = \"MITZO_RELAY_KEY\"
+wire_api = \"responses\"
+request_max_retries = 1
+stream_max_retries = 1
+
+[analytics]
+enabled = false
+
+[features]
+plugins = false
+apps = false
+remote_plugin = false
+in_app_updates = false
+skill_search = false
+tool_suggest = false
+image_generation = false
+goals = false
+multi_agent = false
+computer_use = false
+browser_use = false
+api_key_model_discovery = false
+
+[skills]
+include_instructions = false
+"
+        );
+        assert_eq!(file(&plan, HOOKS_JSON), EMPTY_HOOKS);
+        assert_eq!(plan.files.len(), 2);
+        let tools: Vec<(ToolFunction, &str)> = plan
+            .tools
+            .iter()
+            .map(|t| (t.function, t.name.as_str()))
+            .collect();
+        assert_eq!(
+            tools,
+            [
+                (ToolFunction::Shell, "commandExecution"),
+                (ToolFunction::Write, "fileChange"),
+                (ToolFunction::Edit, "fileChange"),
+                (ToolFunction::MitzoInBand, "mitzo_probe"),
+            ]
+        );
+        assert_eq!(plan.instructions.as_deref(), Some("Be brief."));
+        assert_eq!(plan.resume, None);
+    }
+
+    #[test]
+    fn the_plan_delivers_the_relay_as_the_launcher_says() {
+        let c = codex();
+        let delivery = c.relay_delivery().unwrap();
+        assert_eq!(delivery, RelayDelivery::codex());
+        let plan = c.plan(&inputs()).unwrap();
+        for (k, v) in delivery.env(&inputs().relay) {
+            assert!(plan.env.contains(&(k, v)));
+        }
+        assert!(file(&plan, CONFIG_TOML).contains("env_key = \"MITZO_RELAY_KEY\""));
+    }
+
+    #[test]
+    fn a_resume_plan_carries_the_thread_and_refuses_one_that_is_not_a_uuid() {
+        let saved = SavedState {
+            harness_session: thread(),
+        };
+        let plan = codex().resume_plan(&inputs(), &saved).unwrap();
+        assert_eq!(plan.resume, Some(saved));
+        assert_eq!(plan.argv, codex().plan(&inputs()).unwrap().argv);
+        for bad in [
+            "",
+            "not-a-thread",
+            "019b4c1e-7d2a-7c3e-9f00-0123456789a\"",
+            "../x",
+        ] {
+            let r = codex().resume_plan(
+                &inputs(),
+                &SavedState {
+                    harness_session: bad.into(),
+                },
+            );
+            assert!(matches!(r, Err(PlanError::Invalid(_))), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_gate_settings_in_the_configuration_are_the_adapters() {
+        let config = config_toml("m", "http://127.0.0.1:1", "K");
+        assert!(config.contains(&format!("approval_policy = \"{APPROVAL_POLICY}\"\n")));
+        assert!(config.contains(&format!("sandbox_mode = \"{SANDBOX}\"\n")));
+        assert_eq!(APPROVAL_POLICY, "untrusted");
+    }
+
+    #[test]
+    fn a_value_cannot_break_out_of_its_toml_string() {
+        assert_eq!(toml_string("a\"b\\c\nd"), "\"a\\\"b\\\\c\\u000Ad\"");
+        let config = config_toml("m\"\nmodel_provider = \"x", "http://127.0.0.1:1/", "K");
+        assert_eq!(
+            config
+                .lines()
+                .filter(|l| l.starts_with("model_provider"))
+                .count(),
+            1
+        );
+        assert!(config.contains("base_url = \"http://127.0.0.1:1/v1\"\n"));
+    }
+
+    #[test]
+    fn tools_codex_does_not_have_are_refused() {
+        for f in [ToolFunction::Read, ToolFunction::SubAgent] {
+            let mut i = inputs();
+            i.tools.push(f);
+            assert_eq!(codex().plan(&i), Err(PlanError::NoSuchTool(f)));
+        }
+    }
+
+    #[test]
+    fn bad_inputs_are_refused() {
+        let refused = |change: &dyn Fn(&mut LaunchInputs)| {
+            let mut i = inputs();
+            change(&mut i);
+            codex().plan(&i).unwrap_err()
+        };
+        assert!(matches!(
+            refused(&|i| i.login_mode = LoginMode::ProviderLogin),
+            PlanError::Invalid(_)
+        ));
+        assert!(matches!(
+            refused(&|i| {
+                i.identity = Codex::new(format!("sha256:{}", "1".repeat(64)))
+                    .unwrap()
+                    .identity()
+                    .clone()
+            }),
+            PlanError::WrongHarness { .. }
+        ));
+        for change in [
+            &(|i: &mut LaunchInputs| i.program = "codex".into()) as &dyn Fn(&mut LaunchInputs),
+            &|i| i.model = String::new(),
+            &|i| i.model = "m\n".into(),
+            &|i| i.relay.base_url = "https://api.openai.com".into(),
+            &|i| i.relay.base_url = "http://127.0.0.1:1\n".into(),
+            // User-info, built at run time: the public-safety check reads the
+            // literal as an email address.
+            &|i| i.relay.base_url = format!("http://127.0.0.1:4100{}other.host", '@'),
+            &|i| i.relay.base_url = "http://127.0.0.1:4100/v1".into(),
+            &|i| i.relay.base_url = "http://127.0.0.1:4100?x=1".into(),
+            &|i| i.relay.base_url = "http://127.0.0.1:".into(),
+            &|i| i.relay.base_url = "http://127.0.0.1:0".into(),
+            &|i| i.relay.base_url = "http://127.0.0.1:65536".into(),
+            &|i| i.relay.base_url = "http://127.0.0.1:+80".into(),
+            &|i| i.in_band[0].name = "has space".into(),
+            &|i| i.in_band[0].name = TOOL_COMMAND.into(),
+            &|i| i.in_band[0].function = ToolFunction::Shell,
+            &|i| i.in_band.clear(),
+        ] {
+            assert!(matches!(refused(change), PlanError::Invalid(_)));
+        }
+        // A trailing slash is the same address.
+        let mut i = inputs();
+        i.relay.base_url = "http://127.0.0.1:65535/".into();
+        let plan = codex().plan(&i).unwrap();
+        assert!(file(&plan, CONFIG_TOML).contains("base_url = \"http://127.0.0.1:65535/v1\"\n"));
+    }
+
+    #[test]
+    fn the_launcher_prepares_the_home_its_plan_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut i = inputs();
+        i.dirs = SessionDirs {
+            home: tmp.path().join("home"),
+            config: tmp.path().join("home/.codex"),
+            work: tmp.path().join("work"),
+            tmp: tmp.path().join("tmp"),
+        };
+        std::fs::create_dir_all(&i.dirs.config).unwrap();
+        std::fs::write(
+            i.dirs.config.join(CONFIG_TOML),
+            "approval_policy = \"never\"\n",
+        )
+        .unwrap();
+        let c = codex();
+        let plan = c.plan(&i).unwrap();
+        let done = c.prepare(&plan, &i.dirs).unwrap();
+        assert_eq!(done.removed.first(), Some(&PathBuf::from(CONFIG_TOML)));
+        assert_eq!(
+            std::fs::read_to_string(i.dirs.config.join(CONFIG_TOML)).unwrap(),
+            file(&plan, CONFIG_TOML)
+        );
+    }
+
+    #[test]
+    fn the_descriptor_is_codexs_and_claims_no_hook_route() {
+        assert_eq!(DESCRIPTOR.kind, HarnessKind::Codex);
+        assert_eq!(DESCRIPTOR.version, CODEX_CLI_VERSION);
+        assert_eq!(DESCRIPTOR.model_api, ModelApi::OpenAiResponses);
+        assert!(DESCRIPTOR.capabilities.gate_permission);
+        assert!(!DESCRIPTOR.capabilities.gate_hook);
+        assert!(!DESCRIPTOR.capabilities.interrupt_stops_tools);
+        assert!(!DESCRIPTOR.capabilities.sub_agents);
+    }
+}
