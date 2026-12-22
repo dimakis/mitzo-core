@@ -411,12 +411,12 @@ impl App {
 /// Checks the owner's passphrase, one attempt at a time and with a growing
 /// wait for a peer after each wrong one it sends. On success, the permit
 /// held for the rest of the attempt; otherwise the refusal to send.
-async fn passphrase_proved(
-    app: &App,
+async fn passphrase_proved<'a>(
+    app: &'a App,
     peer: Option<IpAddr>,
     passphrase: String,
     stage: &'static str,
-) -> Result<tokio::sync::SemaphorePermit<'_>, Response> {
+) -> Result<tokio::sync::SemaphorePermit<'a>, Response> {
     let Ok(permit) = app.sign_in.acquire().await else {
         return Err(refusal(GatewayCode::SignInThrottled));
     };
