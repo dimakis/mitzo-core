@@ -25,6 +25,9 @@
 //! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
 //! | `POST /api/push/device` `{token}` | This device's APNs token: notifications go to it until it signs out |
 //! | `DELETE /api/push/device` | Ends this device's push. Its login is unchanged. |
+//! | `GET /api/devices` | Every device's login, live or expired: `{"devices": [{id, device, expires_at, state, push, this}]}`, oldest first, `this` marking the asking device |
+//! | `POST /api/devices/remove` `{id}` | Ends that device's login and its push, and no other. Once gone, removing it again changes nothing. Removing the asking device signs it out |
+//! | `POST /api/devices/renew` `{passphrase}` | The asking device's live login lasts the configured hours from now, same token; the passphrase is checked under the sign-in throttle. An expired login signs in again |
 //! | `GET /api/needs-you?after=CURSOR` | The Needs-you list (`needs_you` module): `{"needs_you": {sources, items}}`. With `after`, it answers once the kernel source has read past `CURSOR` (or cannot be read), waiting [`NEEDS_YOU_WAIT`] at most |
 //! | `POST /api/needs-you/dismiss` `{id}` | "Not needed": dismisses a finished item for every device, once |
 //!
@@ -219,6 +222,9 @@ pub fn router(app: Arc<App>) -> Router {
             "/api/push/device",
             post(push_register).delete(push_unregister),
         )
+        .route("/api/devices", get(devices_list))
+        .route("/api/devices/remove", post(device_remove))
+        .route("/api/devices/renew", post(device_renew))
         .route("/api/needs-you", get(needs_you))
         .route("/api/needs-you/dismiss", post(dismiss_needs_you))
         .fallback(client_file)
@@ -402,6 +408,37 @@ impl App {
     }
 }
 
+/// Checks the owner's passphrase, one attempt at a time and with a growing
+/// wait for a peer after each wrong one it sends. On success, the permit
+/// held for the rest of the attempt; otherwise the refusal to send.
+async fn passphrase_proved(
+    app: &App,
+    peer: Option<IpAddr>,
+    passphrase: String,
+    stage: &'static str,
+) -> Result<tokio::sync::SemaphorePermit<'_>, Response> {
+    let Ok(permit) = app.sign_in.acquire().await else {
+        return Err(refusal(GatewayCode::SignInThrottled));
+    };
+    if app.throttled(peer) {
+        return Err(refusal(GatewayCode::SignInThrottled));
+    }
+    let hash = app.passphrase.clone();
+    let ok = match tokio::task::spawn_blocking(move || hash.verify(&passphrase)).await {
+        Ok(ok) => ok,
+        Err(e) => {
+            app.report(stage, "verify_task_failed", e.to_string());
+            return Err(refusal(GatewayCode::SignInRefused));
+        }
+    };
+    app.attempted(peer, ok);
+    if !ok {
+        app.report(stage, "sign_in_refused", "a wrong passphrase".into());
+        return Err(refusal(GatewayCode::SignInRefused));
+    }
+    Ok(permit)
+}
+
 async fn sign_in(
     State(app): State<Arc<App>>,
     peer: Option<axum::Extension<axum::extract::ConnectInfo<SocketAddr>>>,
@@ -420,27 +457,10 @@ async fn sign_in(
     if device.is_empty() || device.chars().count() > DEVICE_MAX {
         return refusal(GatewayCode::BadRequest);
     }
-    // One attempt at a time, and a growing wait for a peer after each wrong
-    // one it sends.
-    let Ok(_permit) = app.sign_in.acquire().await else {
-        return refusal(GatewayCode::SignInThrottled);
+    let _permit = match passphrase_proved(&app, peer, req.passphrase, "sign_in").await {
+        Ok(p) => p,
+        Err(r) => return r,
     };
-    if app.throttled(peer) {
-        return refusal(GatewayCode::SignInThrottled);
-    }
-    let hash = app.passphrase.clone();
-    let ok = match tokio::task::spawn_blocking(move || hash.verify(&req.passphrase)).await {
-        Ok(ok) => ok,
-        Err(e) => {
-            app.report("sign_in", "verify_task_failed", e.to_string());
-            return refusal(GatewayCode::SignInRefused);
-        }
-    };
-    app.attempted(peer, ok);
-    if !ok {
-        app.report("sign_in", "sign_in_refused", "a wrong passphrase".into());
-        return refusal(GatewayCode::SignInRefused);
-    }
     match app.logins.sign_in(&device, app.login_hours).await {
         Ok(issued) => {
             let mut r = json_response(
@@ -528,6 +548,132 @@ async fn push_unregister(State(app): State<Arc<App>>, uri: Uri, headers: HeaderM
         return refusal(GatewayCode::StoreUnavailable);
     }
     json_response(StatusCode::OK, json!({}))
+}
+
+/// `GET /api/devices`: every device's login, live or expired, oldest first,
+/// with the asking device marked `this` (docs/app.md section 3.8, slice 2).
+async fn devices_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let login = match signed_in(&app, &headers).await {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    match app.logins.devices().await {
+        Ok(rows) => {
+            let devices: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|d| {
+                    let state = if d.live { "live" } else { "expired" };
+                    json!({
+                        "id": d.id,
+                        "device": d.device,
+                        "expires_at": d.expires_at_ms,
+                        "state": state,
+                        "push": d.push,
+                        "this": d.id == login.id,
+                    })
+                })
+                .collect();
+            json_response(StatusCode::OK, json!({ "devices": devices }))
+        }
+        Err(e) => {
+            app.report("devices_list", "store_unavailable", e.to_string());
+            refusal(GatewayCode::StoreUnavailable)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveDevice {
+    id: i64,
+}
+
+/// `POST /api/devices/remove {id}`: ends that device's login, and its push
+/// with it, and no other. Removing a device already gone changes nothing,
+/// so the same request sent twice has one effect. Removing the asking
+/// device is signing it out.
+async fn device_remove(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    let login = match signed_in(&app, &headers).await {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let Some(req) = json_body::<RemoveDevice>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    if let Err(e) = app.logins.sign_out(req.id).await {
+        app.report("device_remove", "store_unavailable", e.to_string());
+        return refusal(GatewayCode::StoreUnavailable);
+    }
+    let mut r = json_response(StatusCode::OK, json!({}));
+    if req.id == login.id {
+        r.headers_mut()
+            .insert(header::SET_COOKIE, login_cookie("", 0));
+    }
+    r
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenewLogin {
+    passphrase: String,
+}
+
+/// `POST /api/devices/renew {passphrase}`: the asking device's live login
+/// lasts the configured hours from now, with the same token. The passphrase
+/// is asked again, under the sign-in throttle, so a login cannot extend
+/// itself without the owner. An expired login is renewed by signing in.
+async fn device_renew(
+    State(app): State<Arc<App>>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<SocketAddr>>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(a))| a.ip());
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    let login = match signed_in(&app, &headers).await {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let Some(req) = json_body::<RenewLogin>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let _permit = match passphrase_proved(&app, peer, req.passphrase, "device_renew").await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match app.logins.renew(login.id, app.login_hours).await {
+        Ok(Some(renewed)) => {
+            let mut r = json_response(
+                StatusCode::OK,
+                json!({"device": renewed.device, "expires_at": renewed.expires_at_ms}),
+            );
+            // The same token, for as long as the login now lasts.
+            if let Some(token) = cookie_token(&headers) {
+                r.headers_mut().insert(
+                    header::SET_COOKIE,
+                    login_cookie(token, i64::from(app.login_hours) * 3600),
+                );
+            }
+            r
+        }
+        // Expired or removed between the check and the store.
+        Ok(None) => refusal(GatewayCode::NotSignedIn),
+        Err(e) => {
+            app.report("device_renew", "store_unavailable", e.to_string());
+            refusal(GatewayCode::StoreUnavailable)
+        }
+    }
 }
 
 async fn me(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
