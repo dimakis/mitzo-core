@@ -1304,11 +1304,11 @@ async fn relay_update(
     }
 }
 
-/// Why login `id` no longer holds, if it does not. A store that cannot be
-/// read is reported and keeps the stream: expiry still ends it on time.
 /// A stream's login, read again: `Err(code)` once it has ended; otherwise
 /// the expiry it has now, when the store answered. A renewal
-/// (`POST /api/devices/renew`) moves that expiry later.
+/// (`POST /api/devices/renew`) moves that expiry later. A store that cannot
+/// be read is reported and keeps the stream (`Ok(None)`): the expiry it
+/// last knew still ends it on time.
 async fn login_recheck(app: &App, id: i64) -> Result<Option<tokio::time::Instant>, GatewayCode> {
     match app.logins.state(id).await {
         Ok(Check::Live(l)) => Ok(Some(expiry_instant(l.expires_at_ms))),
