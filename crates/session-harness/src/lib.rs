@@ -10,8 +10,11 @@
 //!    which only the stub ever sees. The program gets a fresh stand-in.
 //! 3. The program starts through the [`mitzo_containment`] gated launch under
 //!    the generated version 1 profile, whose only network rule is the relay's
-//!    port. Its environment points Anthropic API clients at the relay:
-//!    `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` (the stand-in).
+//!    port. Its environment tells it the relay's address and the stand-in
+//!    under the names of the spec's [`RelayDelivery`], which comes from the
+//!    harness's launch plan ([`mitzo_harness::HarnessLauncher::relay_delivery`]).
+//!    [`SessionSpec::new`] starts from Claude Code's: `ANTHROPIC_BASE_URL`
+//!    and `ANTHROPIC_API_KEY`. A spec may not set those names itself.
 //! 4. The harness waits for the program to exit, at most
 //!    [`SessionSpec::run_timeout`].
 //! 5. The session is **always** ended (stopped, killed, scanned until
@@ -57,6 +60,7 @@ use std::time::{Duration, SystemTime};
 
 use mitzo_containment::profile::AgentProfile;
 use mitzo_containment::terminate::EndPolicy;
+pub use mitzo_harness::{RelayDelivery, RelayEndpoint};
 use mitzo_relay::{
     AccessLog, AccessRecord, Credential, CredentialKind, MemoryLog, Relay, RelayConfig,
     RelayHandle, RequestPolicy, StandIn,
@@ -70,22 +74,14 @@ pub use capture::Captured;
 pub use script::{
     ModelScript, Reply, Scene, ScriptLog, ScriptedCall, ScriptedRequest, script_responder,
 };
-pub use stub::{Responder, StubResponse, StubUpstream, UpstreamRequest, messages_responder};
+pub use stub::{
+    Responder, StubResponse, StubUpstream, UnsupportedModelApi, UpstreamRequest,
+    messages_responder, stub_responder,
+};
 
 /// The relay's credential in a harness run. It is not a real credential: only
 /// the stub upstream receives it, and the stub ignores it.
 pub const STUB_CREDENTIAL: &str = "mitzo-session-harness-stub-upstream-credential";
-
-/// Environment variables the harness sets itself; a spec may not set them.
-pub const RESERVED_ENV: &[&str] = &[
-    "ANTHROPIC_BASE_URL",
-    "ANTHROPIC_API_KEY",
-    "HOME",
-    "TMPDIR",
-    "CLAUDE_CODE_TMPDIR",
-    "GIT_CONFIG_NOSYSTEM",
-    "GIT_ATTR_NOSYSTEM",
-];
 
 /// How the profile is applied: by `sandbox-exec`, or by the gate itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,9 +99,15 @@ pub struct SessionSpec {
     /// resolves it (symlinks included) and runs the resolved path, because
     /// Seatbelt matches resolved paths.
     pub argv: Vec<String>,
-    /// Extra environment. [`RESERVED_ENV`] names are refused. `PATH` defaults
-    /// to `/usr/bin:/bin`.
+    /// Extra environment. The names of [`SessionSpec::reserved_env`] are
+    /// refused. `PATH` defaults to `/usr/bin:/bin`.
     pub env: Vec<(String, String)>,
+    /// The variables that carry the relay's address and the stand-in: the
+    /// harness's launch plan's ([`mitzo_harness::HarnessLauncher::relay_delivery`]).
+    /// [`SessionSpec::new`] sets Claude Code's. The harness sets them when
+    /// `client_setup` is `None`, and a spec may not set them in `env`
+    /// either way.
+    pub relay_delivery: RelayDelivery,
     /// Directory under which the run's directory is created.
     pub work_root: PathBuf,
     /// The trusted gate binary (`mitzo-containment-gate`).
@@ -133,9 +135,11 @@ pub struct SessionSpec {
     pub output_limit: usize,
     /// How long to wait for the output pipes to close after the session ended.
     pub output_grace: Duration,
-    /// How the program reaches the relay. `None` points an Anthropic API
-    /// client at it ([`Plumbing::client_env`]). A harness that reads its
-    /// model address another way supplies its own; see [`ClientSetup`].
+    /// How the program reaches the relay. `None` sets the relay's address
+    /// and the stand-in under `relay_delivery`'s names
+    /// ([`Plumbing::client_env_for`]). A harness that needs more than that
+    /// before its launch (files written into its home, a variable naming a
+    /// session directory) supplies its own; see [`ClientSetup`].
     pub client_setup: Option<ClientSetup>,
 }
 
@@ -165,7 +169,7 @@ impl std::fmt::Debug for RelayAccess {
 
 /// Runs once the relay is up and the session's directories exist, before
 /// the launch. It returns the environment that tells the program where the
-/// relay is and what key to present, in place of the Anthropic variables,
+/// relay is and what key to present, in place of the spec's relay delivery,
 /// and may write files into the session's home or working directory (for a
 /// harness that reads its model address from a configuration file). The
 /// names in [`SESSION_ENV`] stay the harness's own and are refused. An error
@@ -204,6 +208,7 @@ impl std::fmt::Debug for SessionSpec {
             .field("name", &self.name)
             .field("argv", &self.argv)
             .field("env", &self.env)
+            .field("relay_delivery", &self.relay_delivery)
             .field("work_root", &self.work_root)
             .field("gate", &self.gate)
             .field("exec_roots", &self.exec_roots)
@@ -222,9 +227,10 @@ impl std::fmt::Debug for SessionSpec {
 }
 
 impl SessionSpec {
-    /// A spec with the defaults: exec roots `/bin` and `/usr/bin`, budget 16,
-    /// a 120 s run timeout, a 10 s ready timeout, the default end policy,
-    /// `sandbox-exec`, 1 MiB of each output and a 5 s output grace.
+    /// A spec with the defaults: Claude Code's relay delivery, exec roots
+    /// `/bin` and `/usr/bin`, budget 16, a 120 s run timeout, a 10 s ready
+    /// timeout, the default end policy, `sandbox-exec`, 1 MiB of each output
+    /// and a 5 s output grace.
     pub fn new(
         name: &str,
         argv: Vec<String>,
@@ -237,6 +243,7 @@ impl SessionSpec {
             name: name.to_string(),
             argv,
             env: Vec::new(),
+            relay_delivery: RelayDelivery::claude_code(),
             work_root: work_root.to_path_buf(),
             gate: gate.to_path_buf(),
             exec_roots: vec!["/bin".into(), "/usr/bin".into()],
@@ -252,6 +259,16 @@ impl SessionSpec {
             output_grace: Duration::from_secs(5),
             client_setup: None,
         }
+    }
+
+    /// The names the harness sets and the spec's `env` may not: the relay
+    /// delivery's, then [`SESSION_ENV`]. With Claude Code's delivery these
+    /// are `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY`, `HOME`, `TMPDIR`,
+    /// `CLAUDE_CODE_TMPDIR`, `GIT_CONFIG_NOSYSTEM` and `GIT_ATTR_NOSYSTEM`.
+    pub fn reserved_env(&self) -> Vec<&str> {
+        let mut names = self.relay_delivery.names();
+        names.extend(SESSION_ENV.iter().copied());
+        names
     }
 }
 
@@ -418,18 +435,25 @@ impl Plumbing {
         &self.stand_in
     }
 
-    /// The environment that points an Anthropic API client at the relay.
+    /// The relay as a launch plan's inputs name it: its base URL on loopback,
+    /// `http://127.0.0.1:PORT`, and the stand-in.
+    pub fn relay_endpoint(&self) -> RelayEndpoint {
+        RelayEndpoint {
+            base_url: format!("http://127.0.0.1:{}", self.relay_port()),
+            stand_in: self.stand_in.expose().to_string(),
+        }
+    }
+
+    /// The environment that tells a program where the relay is and what key
+    /// to present, under `delivery`'s names.
+    pub fn client_env_for(&self, delivery: &RelayDelivery) -> Vec<(String, String)> {
+        delivery.env(&self.relay_endpoint())
+    }
+
+    /// [`Plumbing::client_env_for`] Claude Code's delivery:
+    /// `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY`.
     pub fn client_env(&self) -> Vec<(String, String)> {
-        vec![
-            (
-                "ANTHROPIC_BASE_URL".into(),
-                format!("http://127.0.0.1:{}", self.relay_port()),
-            ),
-            (
-                "ANTHROPIC_API_KEY".into(),
-                self.stand_in.expose().to_string(),
-            ),
-        ]
+        self.client_env_for(&RelayDelivery::claude_code())
     }
 
     /// Stop the relay and the stub: (stub requests, forwarded, access log).
@@ -500,10 +524,24 @@ fn check_spec(spec: &SessionSpec) -> Result<(), HarnessError> {
         Some(p) if Path::new(p).is_absolute() => {}
         _ => return bad("argv[0] must be an absolute path".into()),
     }
+    spec.relay_delivery
+        .validate()
+        .map_err(|e| HarnessError::Spec(e.to_string()))?;
+    if let Some(k) = spec
+        .relay_delivery
+        .names()
+        .into_iter()
+        .find(|k| SESSION_ENV.contains(k))
+    {
+        return bad(format!(
+            "the relay delivery names {k}, which the harness sets"
+        ));
+    }
+    let reserved = spec.reserved_env();
     if let Some((k, _)) = spec
         .env
         .iter()
-        .find(|(k, _)| RESERVED_ENV.contains(&k.as_str()))
+        .find(|(k, _)| reserved.contains(&k.as_str()))
     {
         return bad(format!("{k} is set by the harness"));
     }
@@ -552,6 +590,31 @@ fn profile_for(spec: &SessionSpec, dirs: &Dirs, relay_port: u16) -> AgentProfile
         relay_port: Some(relay_port),
         protected: vec![dirs.journal.clone()],
         ..AgentProfile::default()
+    }
+}
+
+/// The variables that tell the program where the relay is: the spec's
+/// relay delivery, or what its client setup returns. Takes the setup.
+/// `relay` is [`Plumbing::relay_endpoint`].
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn relay_client_env(
+    spec: &mut SessionSpec,
+    relay: RelayEndpoint,
+    dirs: &Dirs,
+) -> Result<Vec<(String, String)>, HarnessError> {
+    match spec.client_setup.take() {
+        None => Ok(spec.relay_delivery.env(&relay)),
+        Some(setup) => {
+            let RelayEndpoint { base_url, stand_in } = relay;
+            let access = RelayAccess {
+                base_url,
+                stand_in,
+                home: dirs.home.clone(),
+                work: dirs.work.clone(),
+                tmp: dirs.tmp.clone(),
+            };
+            run_client_setup(setup, &access)
+        }
     }
 }
 
@@ -924,24 +987,12 @@ mod mac {
             spec.budget,
             spec.responder.clone(),
         )?;
-        let client = match spec.client_setup.take() {
-            None => plumbing.client_env(),
-            Some(setup) => {
-                let access = RelayAccess {
-                    base_url: format!("http://127.0.0.1:{}", plumbing.relay_port()),
-                    stand_in: plumbing.stand_in().expose().to_string(),
-                    home: dirs.home.clone(),
-                    work: dirs.work.clone(),
-                    tmp: dirs.tmp.clone(),
-                };
-                match run_client_setup(setup, &access) {
-                    Ok(env) => env,
-                    Err(e) => {
-                        // Nothing was launched: stop the plumbing, then refuse.
-                        drop(plumbing.stop());
-                        return Err(e);
-                    }
-                }
+        let client = match relay_client_env(&mut spec, plumbing.relay_endpoint(), &dirs) {
+            Ok(env) => env,
+            Err(e) => {
+                // Nothing was launched: stop the plumbing, then refuse.
+                drop(plumbing.stop());
+                return Err(e);
             }
         };
         // The launch adds the setid denials and protects the journal and the
@@ -1121,7 +1172,7 @@ mod tests {
         assert!(check_spec(&s).is_err());
         s.argv = vec![];
         assert!(check_spec(&s).is_err());
-        for k in RESERVED_ENV {
+        for k in spec(root.path()).reserved_env() {
             let mut s = spec(root.path());
             s.env.push((k.to_string(), "x".into()));
             assert!(check_spec(&s).is_err(), "{k}");
@@ -1129,6 +1180,211 @@ mod tests {
         let mut s = spec(root.path());
         s.output_limit = 0;
         assert!(check_spec(&s).is_err());
+    }
+
+    /// A Codex-shaped delivery: the relay under names of the plan's own.
+    fn other_names() -> RelayDelivery {
+        RelayDelivery {
+            base_url_var: Some("MITZO_TEST_RELAY_URL".into()),
+            stand_in_var: "MITZO_TEST_STAND_IN".into(),
+        }
+    }
+
+    #[test]
+    fn a_default_spec_reserves_what_it_always_did() {
+        let root = tempfile::tempdir().unwrap();
+        // Claude Code's names, in the order the constant RESERVED_ENV had
+        // before the delivery came from the plan.
+        assert_eq!(
+            spec(root.path()).reserved_env(),
+            [
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_API_KEY",
+                "HOME",
+                "TMPDIR",
+                "CLAUDE_CODE_TMPDIR",
+                "GIT_CONFIG_NOSYSTEM",
+                "GIT_ATTR_NOSYSTEM",
+            ]
+        );
+        assert_eq!(
+            spec(root.path()).relay_delivery,
+            RelayDelivery::claude_code()
+        );
+    }
+
+    #[test]
+    fn a_spec_may_not_set_a_variable_its_plan_reserves() {
+        let root = tempfile::tempdir().unwrap();
+        let with = |env: (&str, &str)| {
+            let mut s = spec(root.path());
+            s.relay_delivery = other_names();
+            s.env.push((env.0.into(), env.1.into()));
+            check_spec(&s)
+        };
+        for k in [
+            "MITZO_TEST_RELAY_URL",
+            "MITZO_TEST_STAND_IN",
+            "HOME",
+            "TMPDIR",
+        ] {
+            assert!(matches!(with((k, "x")), Err(HarnessError::Spec(_))), "{k}");
+        }
+        // Claude Code's names are this plan's to leave alone, not the harness's.
+        assert!(with(("ANTHROPIC_API_KEY", "x")).is_ok());
+        // A delivery that names one of the harness's own, or no valid name,
+        // is refused before anything starts.
+        for d in [
+            RelayDelivery {
+                base_url_var: None,
+                stand_in_var: "HOME".into(),
+            },
+            RelayDelivery {
+                base_url_var: Some("TMPDIR".into()),
+                stand_in_var: "K".into(),
+            },
+            RelayDelivery {
+                base_url_var: Some("K".into()),
+                stand_in_var: "K".into(),
+            },
+            RelayDelivery {
+                base_url_var: None,
+                stand_in_var: "A=B".into(),
+            },
+        ] {
+            let mut s = spec(root.path());
+            s.relay_delivery = d.clone();
+            assert!(
+                matches!(check_spec(&s), Err(HarnessError::Spec(_))),
+                "{d:?}"
+            );
+        }
+    }
+
+    /// A relay as [`Plumbing::relay_endpoint`] gives it, without starting
+    /// one (binding a listener is not allowed everywhere tests run).
+    fn endpoint() -> RelayEndpoint {
+        RelayEndpoint {
+            base_url: "http://127.0.0.1:4242".into(),
+            stand_in: "stand-in-for-4242".into(),
+        }
+    }
+
+    /// The environment a launch of `s` would give its program, with the relay
+    /// [`endpoint`], and what `/usr/bin/env` run with exactly that
+    /// environment prints. The gated launch passes the environment through
+    /// unchanged (the sandboxed suite shows the same under containment, on
+    /// macOS).
+    fn program_env(mut s: SessionSpec) -> (Vec<(String, String)>, Vec<String>) {
+        check_spec(&s).unwrap();
+        let dirs = prepare(&s).unwrap();
+        let profile = profile_for(&s, &dirs, 4242);
+        let client = relay_client_env(&mut s, endpoint(), &dirs).unwrap();
+        let env = session_env(&s, &profile, &dirs, client);
+        let out = std::process::Command::new("/usr/bin/env")
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let lines = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        (env, lines)
+    }
+
+    #[test]
+    fn a_plan_with_other_variable_names_reaches_the_program() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = endpoint();
+        let mut s = spec(root.path());
+        s.relay_delivery = other_names();
+        let (_, lines) = program_env(s);
+        assert!(
+            lines.contains(&format!("MITZO_TEST_RELAY_URL={}", relay.base_url)),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&format!("MITZO_TEST_STAND_IN={}", relay.stand_in)),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("ANTHROPIC_")),
+            "{lines:?}"
+        );
+
+        // A delivery whose address is in a file sets only the stand-in.
+        let mut s = spec(root.path());
+        s.name = "file".into();
+        s.relay_delivery = RelayDelivery {
+            base_url_var: None,
+            stand_in_var: "MITZO_TEST_STAND_IN".into(),
+        };
+        let (_, lines) = program_env(s);
+        assert!(lines.contains(&format!("MITZO_TEST_STAND_IN={}", relay.stand_in)));
+        assert!(
+            !lines.iter().any(|l| l.contains(&relay.base_url)),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn claude_codes_environment_is_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = spec(root.path());
+        s.env.push(("FOO".into(), "bar".into()));
+        let home = std::fs::canonicalize(root.path())
+            .unwrap()
+            .join("t1/session/home");
+        let (env, lines) = program_env(s);
+        // The same variables, values and order as before the delivery came
+        // from the plan: the profile's, HOME, the two Anthropic variables
+        // (the relay's base URL, then the stand-in), PATH, then the spec's.
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "TMPDIR",
+                "CLAUDE_CODE_TMPDIR",
+                "GIT_CONFIG_NOSYSTEM",
+                "GIT_ATTR_NOSYSTEM",
+                "HOME",
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_API_KEY",
+                "PATH",
+                "FOO",
+            ]
+        );
+        assert_eq!(
+            env[5..7],
+            [
+                (
+                    "ANTHROPIC_BASE_URL".to_string(),
+                    "http://127.0.0.1:4242".to_string()
+                ),
+                (
+                    "ANTHROPIC_API_KEY".to_string(),
+                    "stand-in-for-4242".to_string()
+                ),
+            ]
+        );
+        assert!(lines.contains(&"ANTHROPIC_BASE_URL=http://127.0.0.1:4242".to_string()));
+        assert!(lines.contains(&"ANTHROPIC_API_KEY=stand-in-for-4242".to_string()));
+        assert!(lines.contains(&format!("HOME={}", home.display())));
+    }
+
+    #[test]
+    fn a_client_setup_still_replaces_the_delivery() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = spec(root.path());
+        s.client_setup = Some(Box::new(|a: &RelayAccess| {
+            Ok(vec![("OWN".into(), a.base_url.clone())])
+        }));
+        let (env, _) = program_env(s);
+        assert!(env.contains(&("OWN".into(), endpoint().base_url)));
+        assert!(!env.iter().any(|(k, _)| k.starts_with("ANTHROPIC_")));
     }
 
     #[test]
@@ -1259,6 +1515,19 @@ mod tests {
         let env = p.client_env();
         assert_eq!(env[0].1, format!("http://127.0.0.1:{}", p.relay_port()));
         assert_eq!(env[1].1, key);
+        // Claude Code's delivery is the old fixed pair, and another plan's
+        // names carry the same two values.
+        assert_eq!(env[0].0, "ANTHROPIC_BASE_URL");
+        assert_eq!(env[1].0, "ANTHROPIC_API_KEY");
+        assert_eq!(env.len(), 2);
+        assert_eq!(p.client_env_for(&RelayDelivery::claude_code()), env);
+        assert_eq!(
+            p.client_env_for(&other_names()),
+            vec![
+                ("MITZO_TEST_RELAY_URL".to_string(), env[0].1.clone()),
+                ("MITZO_TEST_STAND_IN".to_string(), key.clone()),
+            ]
+        );
         let msg =
             r#"{"model":"stub-model","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#;
         let (status, body) = post(p.relay_port(), &key, msg);

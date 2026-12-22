@@ -32,8 +32,8 @@ mod mac {
     use mitzo_containment::macos::self_is_sandboxed;
     use mitzo_relay::RequestPolicy;
     use mitzo_session_harness::{
-        Apply, End, Exit, LiveSession, STUB_CREDENTIAL, SessionPipes, SessionReport, SessionSpec,
-        Started, messages_responder, run_session, start_session,
+        Apply, End, Exit, LiveSession, RelayDelivery, STUB_CREDENTIAL, SessionPipes, SessionReport,
+        SessionSpec, Started, messages_responder, run_session, start_session,
     };
 
     const REPLY: &str = "harness-stub-reply";
@@ -50,8 +50,19 @@ mod mac {
 
     // ------------------------------------------------------------ helpers
 
+    /// Claude Code's relay variables, which `SessionSpec::new` delivers.
+    const CLAUDE_URL: &str = "ANTHROPIC_BASE_URL";
+    const CLAUDE_KEY: &str = "ANTHROPIC_API_KEY";
+    /// Another plan's names for the same two values.
+    const OTHER_URL: &str = "MITZO_TEST_RELAY_URL";
+    const OTHER_KEY: &str = "MITZO_TEST_STAND_IN";
+
     fn relay_port() -> u16 {
-        std::env::var("ANTHROPIC_BASE_URL")
+        relay_port_in(CLAUDE_URL)
+    }
+
+    fn relay_port_in(url_var: &str) -> u16 {
+        std::env::var(url_var)
             .ok()
             .and_then(|u| u.rsplit(':').next()?.parse().ok())
             .unwrap_or(0)
@@ -60,12 +71,18 @@ mod mac {
     /// POST one message to the relay with the session's stand-in; print the
     /// status and body.
     fn message(model: &str) {
-        let key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
+        message_via(model, CLAUDE_URL, CLAUDE_KEY)
+    }
+
+    /// [`message`], reading the relay's address and the stand-in from
+    /// `url_var` and `key_var`.
+    fn message_via(model: &str, url_var: &str, key_var: &str) {
+        let key = std::env::var(key_var).unwrap_or_default();
         let body = format!(
             r#"{{"model":"{model}","max_tokens":16,"messages":[{{"role":"user","content":"hi"}}]}}"#
         );
         let out = (|| -> std::io::Result<String> {
-            let mut s = TcpStream::connect(("127.0.0.1", relay_port()))?;
+            let mut s = TcpStream::connect(("127.0.0.1", relay_port_in(url_var)))?;
             s.set_read_timeout(Some(Duration::from_secs(30)))?;
             write!(
                 s,
@@ -98,6 +115,16 @@ mod mac {
         let arg = |i: usize| a.get(i).map(String::as_str).unwrap_or("");
         match arg(0) {
             "turn" => message(MODEL),
+            "env-turn" => {
+                // Echo the environment's names (values only for the relay's
+                // address, which is no secret), then take a turn under the
+                // names given.
+                let mut names: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
+                names.sort();
+                println!("names={}", names.join(","));
+                println!("url={}", std::env::var(arg(1)).unwrap_or_default());
+                message_via(MODEL, arg(1), arg(2));
+            }
             "refused" => message("not-on-the-list"),
             "probe" => {
                 let other: u16 = arg(1).parse().unwrap_or(1);
@@ -241,6 +268,57 @@ mod mac {
         check(
             u.path() == "/v1/messages" && u.header("x-api-key") == vec![STUB_CREDENTIAL],
             "upstream did not get the relay's credential",
+            &r,
+        )?;
+        check(r.contained(), "not contained", &r)?;
+        Ok(summary(&r))
+    }
+
+    /// A plan that delivers the relay under its own names: the program sees
+    /// those names and not Claude Code's, and a turn under them goes through
+    /// the relay (so the stand-in it read is the one the relay accepts).
+    fn other_names(root: &Path, gate: &Path) -> Outcome {
+        let mut s = spec(
+            root,
+            gate,
+            "other-names",
+            &["env-turn", OTHER_URL, OTHER_KEY],
+        );
+        s.relay_delivery = RelayDelivery {
+            base_url_var: Some(OTHER_URL.into()),
+            stand_in_var: OTHER_KEY.into(),
+        };
+        let r = run_or_err(s)?;
+        let out = r.stdout.text();
+        let names = out
+            .lines()
+            .find_map(|l| l.strip_prefix("names="))
+            .unwrap_or("")
+            .split(',')
+            .collect::<Vec<_>>();
+        check(r.exit == Exit::Code(0), "program did not exit 0", &r)?;
+        check(
+            names.contains(&OTHER_URL) && names.contains(&OTHER_KEY),
+            "the plan's names did not reach the program",
+            &r,
+        )?;
+        check(
+            !names.contains(&CLAUDE_URL) && !names.contains(&CLAUDE_KEY),
+            "Claude Code's names reached a program whose plan does not use them",
+            &r,
+        )?;
+        check(
+            out.lines().any(|l| {
+                l.strip_prefix("url=http://127.0.0.1:")
+                    .and_then(|p| p.parse::<u16>().ok())
+                    .is_some_and(|p| p > 0)
+            }),
+            "the relay's address did not reach the program",
+            &r,
+        )?;
+        check(
+            out.contains("status=200") && out.contains(REPLY) && r.relay_forwarded == 1,
+            "no turn through the relay under the plan's names",
             &r,
         )?;
         check(r.contained(), "not contained", &r)?;
@@ -537,6 +615,10 @@ mod mac {
             (
                 "a turn through the relay (in-gate)",
                 Box::new(|| turn(&root, &gate, Apply::InGate)),
+            ),
+            (
+                "a plan's own relay variables reach the program",
+                Box::new(|| other_names(&root, &gate)),
             ),
             (
                 "a refused request is never forwarded",
