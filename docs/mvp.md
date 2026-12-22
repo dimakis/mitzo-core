@@ -66,7 +66,7 @@ network but the model relay, and it is marked a prototype.
 | 2.1 | The admission suites run in CI on macOS for the pinned Claude Code (2.1.322) | merged (#76) | |
 | 2.2 | The suites are code-owner protected (decision D11, option A) | merged (#52); kept by the narrowing in #141 | |
 | 2.3 | Suite 6's last row, a planting that survives a restart (`6.self-planted.restart`), is on `main` | merged (#104, the port of #54) | |
-| 2.4 | **Suite 5 covers compaction.** The kernel note's suite 5 row requires a session long enough to compact, with the compaction carried as content and the session not stopped. `crates/admission/src/suite5.rs` has one check, `5.full-session`, a short turn that does not compact. The kernel's record and the daemon's events have a compaction content kind, and the client draws it, but the Claude Code codec reads `compact_boundary` as an unknown system subtype (`crates/claude-protocol/src/output.rs`), so nothing produces that kind. Whether a session survives compaction today is not known | Not covered. Two slices, both touching the containment boundary: the codec, the adapter, the harness event and the driver carry `compact_boundary` as compaction content, with a two-line mapping in the Claude seam `crates/admission/src/claude/seam.rs` that the driver depends on (the owner's merge, in a pull request that says why); then a suite 5 row with a captured compaction (`crates/admission/`, the owner's merge) | in flight: MVP 1 gaps builder A (kernel and launcher) |
+| 2.4 | **Suite 5 covers compaction.** The kernel note's suite 5 row requires a session long enough to compact, with the compaction carried as content and the session not stopped. `crates/admission/src/suite5.rs` has one check, `5.full-session`, a short turn that does not compact. The kernel's record and the daemon's events have a compaction content kind, and the client draws it, but the Claude Code codec reads `compact_boundary` as an unknown system subtype (`crates/claude-protocol/src/output.rs`), so nothing produces that kind. A capture of 2.1.322 behind a relay (a custom `ANTHROPIC_BASE_URL`) found that it never compacts on its own unless `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (or a window in its settings) is configured; with one set, it emits `compact_boundary` and the session goes on. So under today's manifest a long session never compacts: it runs into the model's context limit instead | Not covered. Three slices, all touching the containment boundary (the owner's merge): (a) the codec, the adapter, the harness event and the driver carry `compact_boundary` as compaction content, with a two-line mapping in the Claude seam `crates/admission/src/claude/seam.rs`, which the driver depends on; (b) the Claude plan sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` per model, a change to the deployed manifest (decision 11); (c) a suite 5 row, `5.compaction`, in which the stub model reports usage near the window | in flight: MVP 1 gaps builder A (kernel and launcher) |
 | 2.5 | One full run passes suites 1, 2 and 4 to 8 for that harness under the profile, with 2.3 and 2.4 in it. Run 49342628694 passed 48 of 48 for suites 4 to 6 on #48's branch, before #49 and #54. Suite 2's Claude Code profile test is marked ignored in CI (`crates/relay/tests/claude_code_capture.rs`), so its content is not covered | Partly | in flight: MVP 1 gaps builder A, to run and record it against the deployed manifest's digest |
 | 2.6 | The manifest is marked a prototype, and a session under it has no proxy port and no network profile | The mark merged (#111). The relay's network front merged (#47), but `mitzo-kerneld` starts no network port ("this build starts no network port", `crates/kerneld/src/session.rs`), which holds today by absence, not by a check | |
 | 2.7 | The approval expiry is no longer than the hold suite 4 showed to work, for both a native tool and a Mitzo tool (kernel note, section 4.6), and the daemon enforces that cap | The cap merged (#111) and per-tool expiry merged (#125): `approval_expiry_ms` defaults to an hour and `approval_expiry_by_tool` sets each tool, both capped at the admitted hold, which is suite 4's 150 seconds today. The one-hour hold run is step 3a in open #122, which the owner approved on 2026-12-22 (it lands after #141 and #29) | The landing worker; **owner's step**: the one-hour run (section 5, step 2). A pull request then raises the admitted hold to the run's result |
@@ -138,9 +138,9 @@ produces `opened_for`. Slice 9 (the transcript) does not meet its
 acceptance until 3.8 lands.
 
 The owner's own steps are section 5's sitting, plus his merges of the
-containment-boundary pull requests: #96 (`.github/`); #122 and both
-slices behind 2.4, the Claude seam and the suite 5 row (`crates/admission/`);
-and #141 (`.github/`).
+containment-boundary pull requests: #96 (`.github/`); #122 and the three
+slices behind 2.4: the Claude seam, the compaction window in the Claude
+plan, and the suite 5 row (`crates/admission/`); and #141 (`.github/`).
 
 ## 3. MVP 2: switching for daily coding
 
@@ -263,7 +263,7 @@ numbers of section 9 are kept where a slice is already there.
 (`contract/`, `schemas/`, `crates/admission/`, the containment suite rows,
 `.github/`) goes in its own pull request and waits for the owner's merge,
 as `AGENTS.md` requires. In MVP 2 those are N8, the flows design's slices 1a
-and 1b (`schemas/`), and MVP 1's two compaction slices (line 2.4). `judge/` changes
+and 1b (`schemas/`), and MVP 1's three compaction slices (line 2.4). `judge/` changes
 (N6a) still go in a pull request of their own, and merge after the normal
 gate once #141 lands.
 
@@ -383,6 +383,7 @@ Integrates-after column is met.
 | 8 | **Rooms.** #29 has eleven slices and none started. His seven questions from the rooms mock were answered on 2026-12-22; one of them (in Auto mode, agents open pull requests without asking) needs a kernel policy row. | (a) After MVP 2, with that policy row designed in N2 now so rooms wait for no further kernel revision; review by another model family is a named manual handoff in today's app meanwhile; (b) rooms in MVP 2 | **(a)**. Rooms need the inbox and seats, which MVP 2 builds first. |
 | 9 | **The flow runner.** He decided on 2026-12-21 that the runner is a named service in the services process and sequences the steps (flows.md, F1 to F9). | (a) Slices F-0 to F-4b start now, beside MVP 2; F-5 to F-9a follow the inbox and the pull-request watch, and are not part of MVP 2's acceptance; (b) all of track F in MVP 2, and its acceptance task runs under the runner; (c) track F after MVP 2 | **(a)**. The pure slices cost nothing on the critical path and settle the schemas early. Today's daily coding is a seat with workers, which MVP 2 already carries; flow version 1 stays advisory in today's app (F8) until the runner is integrated. |
 | 10 | **The Work tab's real service (MVP 1 line 5.2).** The gateway forwards six operations (list, get, edit and update an item; find and read artifacts). Today's app serves four of them only on internal routes that need a live session's client ID, serves list, search and edit in-process only, and has no ranged artifact read. So the Work tab cannot reach real work items, and slice 3's hand run cannot be done. | (a) A small route in today's app (`dimakis/mitzo`, built by its seat) that serves the six operations at one path, over its existing stores, for a credential of the gateway's own, with a ranged artifact read, exactly as the gateway forwards them; slice 29 later serves the same contract, and only the gateway's `url` changes; (b) slice 3's real-service run moves to slice 29 in MVP 2, and MVP 1's Work tab stays on the stub; (c) slice 29 moves into MVP 1 and is the path | **(a)**. A Work tab on a stub is not daily use, and MVP 1's purpose is daily use beside today's app. The route is small and its contract is the one slice 29 must serve anyway, so the gateway and its tests are not redone. (c) is the right end state but a larger job, and it would hold MVP 1 to it. |
+| 11 | **Compaction in the prototype (MVP 1 line 2.4).** Behind the relay, Claude Code 2.1.322 never compacts unless a window is configured, so a long session runs into the model's context limit instead of compacting. Setting the window changes the deployed manifest, so its digest changes and the admission run (line 2.5) is recorded for the new one. | (a) The Claude plan sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` per model, below each model's context limit, and suite 5 gains `5.compaction`; (b) no compaction in the prototype: a session that fills its context is ended, and the owner starts a new chat (slice 23, fresh context in place, is MVP 2) | **(a)**. Long coding sessions compact in today's app, so without it the prototype is worse than what he uses now, and suite 5's row then proves the session survives. 2.5's run is still to be done, so the new digest costs no second run if (a) lands first. |
 
 ## 5. The owner at the keys: one sitting
 
@@ -492,9 +493,10 @@ milestones only by the owner's decision.
 - **Run 49342628694** is cited from #76's description, not re-read.
 - **Merged pull requests** were read from their descriptions and, for the
   lines that changed in this refresh, from `main`'s code.
-- **Compaction (2.4)**: what happens to a session that compacts today is
-  not known. The codec, the record and the client were read; nothing was
-  run.
+- **Compaction (2.4)**: the finding that 2.1.322 does not compact behind
+  the relay without a configured window comes from a capture by the MVP 1
+  gaps builder, not re-run for this document. A compacting session through
+  the whole stack (adapter, kernel, client) has not been run.
 - **The working directory (3.3b)**: read from the launcher. Whether Claude
   Code under the profile finds the repository's instructions from the
   kernel's work directory was not run.
