@@ -194,12 +194,16 @@ revision 20 added to section 3.5 (`T9b`, `CMD-codes`, `ROLE-send`,
 5. **Refusal codes.** Revision 19 named no code for an unknown outcome, a
    revoked grant, a requested close, a steer outside a running turn, an
    abandon of a session that is not `unavailable`, or a provider's open that
-   breaks the rules. The model uses `unknown_outcome`, `revoked`, `closed`,
-   `no_running_turn` and `refused`. Revision 20's closed list (section 3.5)
-   names them, among them `not_unavailable`, `not_approved` and `forbidden`.
+   breaks the rules, nor for marker removal still outstanding at row S8, nor
+   for an input that reuses an earlier input's ID. The model uses
+   `unknown_outcome`, `revoked`, `closed`, `markers`, `no_running_turn`,
+   `duplicate` and `refused`. Revision 20's closed list (section 3.5) names
+   them: the unknown-outcome code is spelled `outcome_unknown`, and
+   `refused` becomes `not_unavailable`, `not_approved` or `forbidden`.
    Scenarios: `turn-submit-refused-while-outcome-unknown`,
-   `quiesced-revoked-refuses-submit`, `cmd-steer-by-state`,
-   `cmd-abandon-by-state` and the `open-` scenarios.
+   `quiesced-revoked-refuses-submit`, `relaunch-needs-markers-removed`,
+   `input-id-never-reused`, `cmd-steer-by-state`, `cmd-abandon-by-state` and
+   the `open-` scenarios.
 6. **A steer reported completed without having been reported queued.** Row
    T9a's guard fails, so the steer is not taken. The model then treats it as
    left over and never queued, which ends the instance (the steer table's

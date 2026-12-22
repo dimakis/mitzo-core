@@ -81,6 +81,14 @@ faults! {
     NativeClockRunsDuringApproval,
     /// Row 24: a revocation waits for the native tool's report.
     RevokeWaitsForReport,
+    /// The command table: revoking the grant of a closed or abandoned
+    /// session is recorded instead of having no effect.
+    RevokeRecordedWhenClosed,
+    /// Rule 4 of opening from inside another: a provider other than the
+    /// one serving the operation repeats the open of its child.
+    RepeatOpenByOtherProvider,
+    /// INPUT-ID: a steer may reuse an earlier turn's ID.
+    SteerReusesTurnId,
     /// Row 27: a late native result reconciles an unknown outcome.
     NativeUnknownReconciled,
     /// Row 28: query answers are recorded without limit.

@@ -776,6 +776,21 @@ impl Model {
         // Rule 4: a provider opens a session in no other way.
         let call = call.ok_or("refused")?;
         let op = self.find_op(call).ok_or("refused")?;
+        let o = &self.ops[op];
+        let opens = self.cfg.tools.get(&o.tool).is_some_and(|t| t.opens_session);
+        // Rule 4 before rule 3: only the provider serving an operation that
+        // opens a session may open, or repeat the open of, its child.
+        if !opens || (o.provider != provider && !self.has(Fault::RepeatOpenByOtherProvider)) {
+            return Err("refused");
+        }
+        if self.has(Fault::RepeatOpenByOtherProvider) && o.provider != provider {
+            let child = self.sessions.values().find(|x| x.opened_for == Some(op));
+            return if child.is_some_and(|c| c.config == config) {
+                Err("same_child")
+            } else {
+                Err("refused")
+            };
+        }
         if let Some(child) = self.sessions.values().find(|x| x.opened_for == Some(op)) {
             // Rule 3: a repeat with the same configuration returns the same
             // child; anything else is a second open, refused.
@@ -787,12 +802,10 @@ impl Model {
                 Err("refused")
             };
         }
-        let o = &self.ops[op];
-        let opens = self.cfg.tools.get(&o.tool).is_some_and(|t| t.opens_session);
         let approved = o.approval != 0;
         let in_flight = o.state == OpState::Dispatching;
         let same_config = o.args == config || self.has(Fault::OpenConfigUnchecked);
-        if opens && approved && in_flight && o.provider == provider && same_config {
+        if approved && in_flight && same_config {
             Ok(op)
         } else {
             Err("refused")
@@ -917,6 +930,10 @@ impl Model {
         let Some(sess) = self.session(s) else {
             return "unknown_session".to_owned();
         };
+        // INPUT-ID: a turn's ID is never one an earlier turn or steer used.
+        if self.turns.contains_key(t) || self.steers.contains_key(t) {
+            return "duplicate".to_owned();
+        }
         match sess.state {
             SessionState::Opening | SessionState::Stopping => return "busy".to_owned(),
             SessionState::Unavailable => return "unavailable".to_owned(),
@@ -1045,7 +1062,11 @@ impl Model {
             if count >= m.cfg.steers_per_turn {
                 return Some("limit".to_owned());
             }
-            if m.steers.contains_key(label) {
+            // INPUT-ID: a steer's ID becomes a turn's ID under row T10, so it
+            // may name neither an earlier steer nor an earlier turn.
+            if m.steers.contains_key(label)
+                || (m.turns.contains_key(label) && !m.has(Fault::SteerReusesTurnId))
+            {
                 return Some("duplicate".to_owned());
             }
             let origin = m.origin(caller, for_call);
@@ -1265,7 +1286,12 @@ impl Model {
             let Some(sess) = m.session(s) else {
                 return Some("unknown_session".to_owned());
             };
-            if sess.revoked {
+            // The command table: no effect once revoked, and no effect on a
+            // closed or abandoned session, whose grant ended with it.
+            if sess.revoked
+                || (matches!(sess.state, SessionState::Closed | SessionState::Abandoned)
+                    && !m.has(Fault::RevokeRecordedWhenClosed))
+            {
                 return Some("no_effect".to_owned());
             }
             let state = sess.state;
