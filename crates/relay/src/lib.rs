@@ -214,11 +214,33 @@
 //! refused unless enabled) and automatic compaction, which a stub reporting a
 //! nearly full context did not provoke.
 //!
+//! A profile names the provider it was recorded from, and a relay for
+//! another provider refuses it. [`policy::CODEX_0_171_0`], for
+//! `openai-responses` (section 3b), was captured by the `relay_*` scenarios
+//! of the Codex capture driver (`crates/codex-protocol/examples/capture.rs`:
+//! Codex 0.171.0 against a local stub with the launch plan's features off, no
+//! model call): a plain turn, a reasoning item carried into the next turn,
+//! an approved command, an approved `apply_patch`, a dynamic tool, and the
+//! same with code mode switched on. It has one part, `base`: the fields
+//! `client_metadata` and `prompt_cache_key`, the `additional_tools` input
+//! item (a developer-role item in which Codex declares its tools as
+//! `namespace`, `function` and `custom` tools; no top-level `tools` was
+//! sent, and switching code mode on changed nothing), and Codex's headers
+//! (`originator`, `session-id`, `thread-id`, `x-client-request-id`,
+//! `x-codex-beta-features`, `x-codex-turn-metadata`, `x-codex-window-id`,
+//! `x-openai-internal-codex-responses-lite`). Codex sent `store: false`,
+//! `include: ["reasoning.encrypted_content"]` and no other request. The
+//! shape, with every text string replaced, is recorded in
+//! `tests/fixtures/codex-0.171.0.json`, and `tests/codex_profile.rs` checks on
+//! every test run that the profile admits all of it, adds nothing else, and
+//! forwards the recorded requests. Not covered: images in tool output,
+//! compaction (`/v1/responses/compact` is refused) and a resumed thread.
+//!
 //! The `mitzo-relay` binary takes at most one `--profile`; it has no flag
 //! that widens the policy by a single beta, field, type or header.
 //!
 //! **Refusals name the item.** A 403 for a header, beta, field, model, tool
-//! type, block type or source type tells the agent which item was refused,
+//! type, block type, source type or value tells the agent which item was refused,
 //! when it is a short plain identifier, so a failing turn can be diagnosed.
 //! The item is never written to the access log.
 //!
@@ -238,7 +260,7 @@
 //!   rule in sections 3 and 3a. A provider is named for its wire API, so the
 //!   launch manifest can check that it equals its harness's model API.
 //! - **OpenAI Chat Completions** (`openai-chat`; the provider names its
-//!   wire API, and the Responses API will be a separate provider): `POST
+//!   wire API, and the Responses API is a separate provider): `POST
 //!   /v1/chat/completions`, `GET /v1/models` and `GET /v1/models/{id}`;
 //!   every other route, including `/v1/messages` and `/v1/responses`, is
 //!   refused. Exactly one model, so a session uses the model it was given
@@ -258,11 +280,49 @@
 //!   carry an inline `data:` URL, and a `file` part never a stored `file_id`.
 //!   Refusals use OpenAI's error shape, with the outcome code in
 //!   `error.code`.
+//! - **OpenAI Responses** (`openai-responses`, the wire API of Codex): `POST
+//!   /v1/responses`, `GET /v1/models` and `GET /v1/models/{id}`; every other
+//!   route is refused, including reading, cancelling or compacting a stored
+//!   response, `/v1/conversations`, `/v1/files` and `/v1/chat/completions`.
+//!   Exactly one model, only an `openai-api-key` credential sent as
+//!   `authorization: Bearer`, no betas, and the header allowlist
+//!   ([`provider::RESPONSES_HEADERS`] plus the profile's), so
+//!   `openai-organization` and `openai-project` are refused. Its own body
+//!   policy, separate from Chat's, by type, default deny, with duplicate keys
+//!   refused at any depth:
+//!   - top-level fields: only [`provider::RESPONSES_FIELDS`] and the
+//!     profile's. `previous_response_id`, `conversation`, `prompt` (stored
+//!     references) and `background` are refused by name even if a policy
+//!     lists them ([`provider::RESPONSES_NEVER_FIELDS`]); `store` only as
+//!     `false` and `include` only with [`provider::RESPONSES_INCLUDE`]
+//!     (`reasoning.encrypted_content`), refused otherwise with
+//!     `value_not_allowed`;
+//!   - tools, wherever declared (top-level `tools`, inside a `namespace`,
+//!     and in Codex's `additional_tools` item): only `function`, `custom` and
+//!     `namespace`; the provider-run tools (`web_search`,
+//!     `web_search_preview`, `file_search`, `code_interpreter`,
+//!     `image_generation`, `computer_use`, `computer_use_preview`, and remote
+//!     MCP, `mcp`) are refused by name even if a policy lists them
+//!     ([`provider::RESPONSES_PROVIDER_TOOL_TYPES`]), and so is a
+//!     `tool_choice` that forces any of them;
+//!   - input items: only [`provider::RESPONSES_ITEM_TYPES`] and the
+//!     profile's, each with only its listed members, so `item_reference` (a
+//!     stored item, refused even if listed) and every provider tool's call
+//!     item are refused;
+//!   - content parts, in messages, reasoning and tool outputs: only text
+//!     ([`provider::RESPONSES_PART_TYPES`]). `input_image` and `input_file`
+//!     are refused unless enabled, and then only with inline data: a
+//!     `file_id`, a `file_url` or an image URL the provider would fetch is
+//!     refused with `source_type_not_allowed`.
+//!
+//!   Refusals use the same OpenAI error shape as Chat, with the outcome code
+//!   in `error.code` and the refused item named in `error.message`.
 //!
 //! A provider accepts only the credential kinds it lists
 //! ([`Provider::credential_kinds`]): `anthropic-messages` takes `anthropic-api-key`
-//! and `anthropic-oauth`; `openai-chat` takes `openai-api-key`. Any other
-//! pairing refuses to start (`credential_kind_not_supported`).
+//! and `anthropic-oauth`; `openai-chat` and `openai-responses` take
+//! `openai-api-key`. Any other pairing refuses to start
+//! (`credential_kind_not_supported`).
 //!
 //! ### 4. Ask before each forward, report after it
 //!
@@ -327,6 +387,7 @@ pub mod log;
 pub mod network;
 pub mod policy;
 pub mod provider;
+mod responses;
 mod server;
 pub mod standin;
 mod upstream;

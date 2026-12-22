@@ -36,6 +36,13 @@
 //! | `[stub:overloaded]` | HTTP 500 once per scenario, then text |
 //! | `[stub:think]` | a reasoning item, then text |
 //!
+//! The `relay_*` scenarios record what the relay's `codex-0.171.0` request
+//! profile is written from: the headers of every model request and the
+//! shape of its body (`model_request_shapes`: every member and type, with
+//! all text replaced by `<string>`), with the launch plan's features off.
+//! Their output is not kept under `fixtures/`: it is reduced to the relay's
+//! `crates/relay/tests/fixtures/codex-0.171.0.json`.
+//!
 //! Every line the host writes is a typed message of this crate that passes
 //! [`WireMessage::checked_line`], except the deliberately broken line of
 //! `malformed_input`. Before writing, values that vary per run or name the
@@ -117,6 +124,9 @@ struct StubState {
     model_headers: Mutex<Vec<Value>>,
     /// For each model request, which of [`MARKERS`] its body contains.
     model_markers: Mutex<Vec<Vec<&'static str>>>,
+    /// The shape of each model request's body ([`shape`]): every member
+    /// and type, no text.
+    model_shapes: Mutex<Vec<Value>>,
 }
 
 /// Text the prompt-content scenarios look for in each model request: a
@@ -158,6 +168,7 @@ impl Stub {
             &self.state.model_requests,
             &self.state.other_requests,
             &self.state.model_headers,
+            &self.state.model_shapes,
         ] {
             m.lock().expect("stub lock").clear();
         }
@@ -295,6 +306,11 @@ fn serve(mut c: TcpStream, state: &StubState) -> std::io::Result<()> {
         .lock()
         .expect("stub lock")
         .push(summarise(&body));
+    state
+        .model_shapes
+        .lock()
+        .expect("stub lock")
+        .push(shape(&body, None));
     let (text, after_tool) = newest(&body);
     let has = |m: &str| !after_tool && text.contains(m);
     if has("[stub:fail]") {
@@ -521,6 +537,55 @@ fn summarise(body: &Value) -> Value {
         })
         .unwrap_or_default();
     json!({"model": body["model"], "input": items})
+}
+
+/// Members whose short string values are names, types or settings, kept in
+/// a body's [`shape`]. Every other string is text and is replaced.
+const SHAPE_KEEP: &[&str] = &[
+    "type",
+    "role",
+    "model",
+    "name",
+    "tool_choice",
+    "effort",
+    "summary",
+    "verbosity",
+    "status",
+    "include",
+    "phase",
+    "detail",
+    "service_tier",
+    "truncation",
+    "context",
+    "syntax",
+];
+
+/// Longest string kept in a shape.
+const SHAPE_MAX: usize = 64;
+
+/// A model request body with its text removed, so it can be committed: every
+/// member, array element, number, boolean and null is kept; a string is kept
+/// only when it is short and under a member of [`SHAPE_KEEP`] (a name, type
+/// or setting), and is otherwise `<string>`. Prompts, instructions, tool
+/// descriptions, arguments, outputs and identifiers all become `<string>`.
+fn shape(v: &Value, key: Option<&str>) -> Value {
+    match v {
+        Value::String(s)
+            if s.len() <= SHAPE_MAX
+                && key.is_some_and(|k| SHAPE_KEEP.contains(&k))
+                && s.bytes().all(|b| b.is_ascii_graphic()) =>
+        {
+            v.clone()
+        }
+        Value::String(_) => json!("<string>"),
+        Value::Array(a) => Value::Array(a.iter().map(|x| shape(x, key)).collect()),
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .map(|(k, x)| (k.clone(), shape(x, Some(k))))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 // ------------------------------------------------------------- host session
@@ -984,6 +1049,8 @@ struct Scenario {
     args: &'static [&'static str],
     /// Record full headers of model and other requests.
     headers: bool,
+    /// Record the [`shape`] of each model request's body.
+    bodies: bool,
     /// The scenario's time limit.
     limit: Duration,
     drive: Drive,
@@ -999,8 +1066,17 @@ fn scenarios() -> Vec<Scenario> {
         hook: None,
         args: &[],
         headers: false,
+        bodies: false,
         limit: LIMIT,
         drive,
+    };
+    // The relay's request profile: the launch plan's feature list, every
+    // model request's headers and body shape.
+    let relay = |name, about, config, drive| Scenario {
+        config,
+        headers: true,
+        bodies: true,
+        ..s(name, about, drive)
     };
     vec![
         s("plain", "initialize, thread/start, two text turns", plain),
@@ -1453,7 +1529,118 @@ fn scenarios() -> Vec<Scenario> {
             "a method Codex does not have",
             unknown_method,
         ),
+        relay(
+            "relay_plain",
+            "Relay profile: two text turns, the launch plan's features off",
+            MINIMAL,
+            plain,
+        ),
+        relay(
+            "relay_reasoning",
+            "Relay profile: a reasoning item, then a second turn carrying it",
+            MINIMAL,
+            relay_reasoning,
+        ),
+        relay(
+            "relay_command",
+            "Relay profile: untrusted, a command approved and run",
+            MINIMAL,
+            |c| approval(c, CommandExecutionApprovalDecision::Accept),
+        ),
+        relay(
+            "relay_patch",
+            "Relay profile: untrusted, apply_patch approved",
+            MINIMAL,
+            |c| file_change(c, "[stub:patch]", FileChangeApprovalDecision::Accept),
+        ),
+        relay(
+            "relay_dynamic_tool",
+            "Relay profile: a dynamic tool on thread/start, called, answered",
+            MINIMAL,
+            |c| dynamic_tool(c, DynamicAnswer::Answer),
+        ),
+        relay(
+            "relay_code_mode",
+            "Relay profile: features.code_mode = true, a dynamic tool, two text turns",
+            CODE_MODE,
+            relay_code_mode,
+        ),
+        relay(
+            "relay_code_mode_only",
+            "Relay profile: features.code_mode_only = true, a dynamic tool, two text turns",
+            CODE_MODE_ONLY,
+            relay_code_mode,
+        ),
     ]
+}
+
+/// [`MINIMAL`] with code mode on.
+const CODE_MODE: &[&str] = &[
+    "check_for_update_on_startup = false",
+    "[analytics]",
+    "enabled = false",
+    "[features]",
+    "plugins = false",
+    "apps = false",
+    "remote_plugin = false",
+    "in_app_updates = false",
+    "skill_search = false",
+    "tool_suggest = false",
+    "image_generation = false",
+    "goals = false",
+    "multi_agent = false",
+    "computer_use = false",
+    "browser_use = false",
+    "api_key_model_discovery = false",
+    "code_mode = true",
+];
+
+/// [`MINIMAL`] with code mode as the only way to call tools.
+const CODE_MODE_ONLY: &[&str] = &[
+    "check_for_update_on_startup = false",
+    "[analytics]",
+    "enabled = false",
+    "[features]",
+    "plugins = false",
+    "apps = false",
+    "remote_plugin = false",
+    "in_app_updates = false",
+    "skill_search = false",
+    "tool_suggest = false",
+    "image_generation = false",
+    "goals = false",
+    "multi_agent = false",
+    "computer_use = false",
+    "browser_use = false",
+    "api_key_model_discovery = false",
+    "code_mode = true",
+    "code_mode_only = true",
+];
+
+fn relay_reasoning(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(false)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    s.turn(&t, "[stub:think] Think, then say hello.")?;
+    s.completed()?;
+    s.turn(&t, "Say hello again.")?;
+    s.completed()?;
+    c.done(s);
+    Ok(())
+}
+
+fn relay_code_mode(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let mut p = settings(ApprovalMode::Untrusted);
+    p.dynamic_tools = Some(Some(vec![dynamic_tool_spec()]));
+    let t = s.thread_start(p)?;
+    s.turn(&t, "Say hello.")?;
+    s.completed()?;
+    s.turn(&t, "Say hello again.")?;
+    s.completed()?;
+    c.done(s);
+    Ok(())
 }
 
 /// Config lines turning off what makes requests besides the model call.
@@ -3685,6 +3872,16 @@ fn write_fixture(
             ctx.stub
                 .state
                 .model_headers
+                .lock()
+                .expect("stub lock")
+                .clone()
+        );
+    }
+    if sc.bodies {
+        meta["model_request_shapes"] = json!(
+            ctx.stub
+                .state
+                .model_shapes
                 .lock()
                 .expect("stub lock")
                 .clone()

@@ -227,6 +227,7 @@ fn control_route(r: policy::Route) -> control::Route {
         policy::Route::ModelsList => control::Route::ModelsList,
         policy::Route::ModelGet => control::Route::ModelGet,
         policy::Route::ChatCompletions => control::Route::ChatCompletions,
+        policy::Route::Responses => control::Route::Responses,
     }
 }
 
@@ -313,14 +314,11 @@ fn check_provider(config: &RelayConfig) -> io::Result<()> {
     if !p.has_betas() && !config.policy.betas.is_empty() {
         return Err(invalid("betas_not_supported"));
     }
-    if p == Provider::OpenAiChat {
-        // One model and no fallback: the session uses the model it was
-        // given or fails.
-        if config.policy.models.len() != 1 {
-            return Err(invalid("model_allowlist_not_one"));
-        }
-        // An Anthropic value cannot be enrolled as an OpenAI key at all
-        // (credential_kind_mismatch), so no second check is needed here.
+    // One model and no fallback: the session uses the model it was given or
+    // fails. An Anthropic value cannot be enrolled as an OpenAI key at all
+    // (credential_kind_mismatch), so no second check is needed here.
+    if p.one_model() && config.policy.models.len() != 1 {
+        return Err(invalid("model_allowlist_not_one"));
     }
     Ok(())
 }
@@ -583,7 +581,8 @@ fn refuse_named(
             "type": "error",
             "error": {"type": error_type(status), "message": message},
         }),
-        Provider::OpenAiChat => serde_json::json!({
+        // Chat Completions and Responses share OpenAI's error envelope.
+        Provider::OpenAiChat | Provider::OpenAiResponses => serde_json::json!({
             "error": {
                 "message": message,
                 "type": error_type(status),
@@ -783,6 +782,7 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
             BodyRefusal::ToolNotAllowed => (403, Outcome::ToolNotAllowed),
             BodyRefusal::BlockNotAllowed => (403, Outcome::BlockNotAllowed),
             BodyRefusal::SourceNotAllowed => (403, Outcome::SourceNotAllowed),
+            BodyRefusal::ValueNotAllowed => (403, Outcome::ValueNotAllowed),
         };
         refuse_named(p, sock, &mut rec, status, outcome, r.item);
         return rec;
