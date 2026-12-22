@@ -92,6 +92,22 @@ function refusalOf(body: unknown): Refusal | null {
   return null;
 }
 
+/**
+ * Where one turn begins in a session's log: `at` is its first event, and a
+ * read of the session's events after `after` begins exactly there.
+ */
+export interface TurnStart {
+  at: string;
+  after: string;
+}
+
+/** A turn start from the gateway, or null if it is not one. */
+function parseTurnStart(v: unknown): TurnStart | null {
+  return isObject(v) && typeof v.at === 'string' && typeof v.after === 'string'
+    ? { at: v.at, after: v.after }
+    : null;
+}
+
 /** A current-state read: its answer as of `cursor`, to follow the events after. */
 export interface StateRead<T> {
   cursor: string;
@@ -108,6 +124,11 @@ export interface Gateway {
   sessions(): Promise<Result<StateRead<unknown[]>>>;
   /** `GET /api/sessions/{id}`: one session's view. */
   session(id: string): Promise<Result<StateRead<unknown>>>;
+  /**
+   * `GET /api/sessions/{id}/turns`: where the session's turns start, oldest
+   * first, from the gateway's index (docs/app.md sections 3.3 and 4.5).
+   */
+  turns(id: string): Promise<Result<StateRead<TurnStart[]>>>;
   /** Registers this device's APNs token for push (the phone app only). */
   registerPush(token: string): Promise<Result<null>>;
   /**
@@ -343,6 +364,16 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
     },
     async session(id) {
       return stateRead(`/api/sessions/${encodeURIComponent(id)}`, 'session');
+    },
+    async turns(id) {
+      const r = await call(`/api/sessions/${encodeURIComponent(id)}/turns`, { method: 'GET' });
+      if (!r.ok) return r;
+      const v = r.value;
+      const turns = isObject(v) && Array.isArray(v.turns) ? v.turns.map(parseTurnStart) : null;
+      if (!isObject(v) || typeof v.cursor !== 'string' || !turns || turns.some((t) => t === null)) {
+        return { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
+      }
+      return { ok: true, value: { cursor: v.cursor, value: turns as TurnStart[] } };
     },
     async registerPush(token) {
       const r = await post('/api/push/device', { token });
