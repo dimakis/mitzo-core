@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mitzo_flows::Definition;
 use mitzo_flows::ledger::*;
 use mitzo_flows::lists::{Gate, StopRule, TaskClass};
-use mitzo_flows::machine::{Action, Event, GateState, Machine};
+use mitzo_flows::machine::{Action, Event, GateState, Machine, Terminal};
 use mitzo_flows::runner::*;
 use mitzo_journal::sim::{FlushFault, PowerCut, SimDisk, WriteFault};
 use mitzo_journal::{CreateOptions, Envelope, FailStop, Funding, Journal};
@@ -334,14 +334,24 @@ fn a_refused_open_ends_the_start_start_incomplete() {
             code: "start_incomplete".into()
         }
     );
-    // The rest arriving later neither starts the run nor writes it again.
-    let n = records(&disk).len();
-    assert!(matches!(
-        r.report_start(&ids[4].0, ids[4].1.clone()),
-        Err(RunnerError::Ended(_))
-    ));
-    assert_eq!(records(&disk).len(), n);
-    // Recovery keeps it failed.
+    // An open confirmed later is still recorded, so its session is listed
+    // for the owner to close; the run stays failed, written once.
+    let before = records(&disk);
+    r.report_start(&ids[4].0, ids[4].1.clone()).unwrap();
+    let after = records(&disk);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after.last().unwrap().entry.record_type(), "start_outcome");
+    assert_eq!(count(&after, "run_state"), count(&before, "run_state"));
+    assert!(matches!(r.state(), RunState::Failed { step: None, .. }));
+    let opened = vec![
+        (r.opens()[0].role.clone(), "11".to_owned()),
+        (r.opens()[2].role.clone(), "13".to_owned()),
+    ];
+    assert_eq!(r.opened_sessions(), opened);
+    // A repeat of that outcome writes nothing.
+    r.report_start(&ids[4].0, ids[4].1.clone()).unwrap();
+    assert_eq!(records(&disk).len(), after.len());
+    // Recovery keeps it failed, with the same sessions listed.
     drop(r);
     let (ledger, recs) = reopen(&disk);
     let (mut inbox, mut kernel, mut watch): (FakeInbox, FakeKernel, FakeWatch) = Default::default();
@@ -356,6 +366,46 @@ fn a_refused_open_ends_the_start_start_incomplete() {
     )
     .unwrap();
     assert!(matches!(r.state(), RunState::Failed { step: None, .. }));
+    assert_eq!(r.opened_sessions(), opened);
+}
+
+#[test]
+fn opens_confirmed_after_the_owner_cancelled_the_start_are_still_recorded() {
+    let disk = SimDisk::new();
+    let def = v1();
+    let mut r = Runner::start(def, new_ledger(&disk), clock(), start_of(RUN)).unwrap();
+    let ids = sessions(&r);
+    r.report_start(&ids[0].0, ids[0].1.clone()).unwrap();
+    let mut inbox = FakeInbox::default();
+    r.stop(
+        StopCause::OwnerCancel {
+            command: "cmd-9".into(),
+        },
+        &mut inbox,
+    )
+    .unwrap();
+    assert_eq!(r.state(), &RunState::Cancelled);
+    // The gateway had already sent the rest; they arrive after the cancel.
+    let before = records(&disk);
+    for (id, o) in &ids[1..] {
+        r.report_start(id, o.clone()).unwrap();
+    }
+    let after = records(&disk);
+    assert_eq!(
+        count(&after, "start_outcome"),
+        count(&before, "start_outcome") + ids.len() - 1
+    );
+    assert_eq!(count(&after, "run_state"), count(&before, "run_state"));
+    assert_eq!(r.state(), &RunState::Cancelled);
+    // Every opened session is listed for the owner to close.
+    let want: Vec<(String, String)> = r
+        .opens()
+        .iter()
+        .enumerate()
+        .map(|(i, o)| (o.role.clone(), format!("{}", 11 + i)))
+        .collect();
+    assert_eq!(r.opened_sessions(), want);
+    assert!(inbox.hand_overs.is_empty());
 }
 
 #[test]
@@ -654,6 +704,176 @@ fn a_failed_write_stops_the_runner() {
     assert!(kernel.commands.is_empty());
 }
 
+#[test]
+fn the_machine_cannot_end_a_run_that_is_stopping_or_has_ended() {
+    let ready = [Action::Ended(Terminal::ReadyToLand)];
+    let failed = [Action::Ended(Terminal::Failed {
+        step: "review".into(),
+        code: "report_invalid".into(),
+    })];
+
+    // After the owner's cancel.
+    let disk = SimDisk::new();
+    let (mut r, _) = running(&disk);
+    let mut inbox = FakeInbox::default();
+    r.stop(
+        StopCause::OwnerCancel {
+            command: "cmd-1".into(),
+        },
+        &mut inbox,
+    )
+    .unwrap();
+    assert_eq!(r.state(), &RunState::Cancelled);
+    let n = records(&disk).len();
+    for a in [&ready[..], &failed[..]] {
+        assert!(matches!(
+            r.perform(a, &mut inbox),
+            Err(RunnerError::Stopped)
+        ));
+    }
+    assert_eq!(records(&disk).len(), n, "no run_state written");
+    assert_eq!(r.state(), &RunState::Cancelled);
+
+    // While a stop waits on an unknown cancel answer.
+    let disk = SimDisk::new();
+    let (mut r, actions) = running(&disk);
+    let mut inbox = FakeInbox::default();
+    r.perform(&actions, &mut inbox).unwrap();
+    inbox.unsure = true;
+    r.stop(StopCause::Rule(StopRule::Deadline), &mut inbox)
+        .unwrap();
+    let waiting = RunState::Waiting(WaitingReason::DeliveryUnknown);
+    assert_eq!(r.state(), &waiting);
+    let n = records(&disk).len();
+    for a in [&ready[..], &failed[..]] {
+        assert!(matches!(
+            r.perform(a, &mut inbox),
+            Err(RunnerError::Stopped)
+        ));
+    }
+    assert_eq!(records(&disk).len(), n, "no run_state written");
+    assert_eq!(r.state(), &waiting);
+
+    // After a start that ended incomplete, with no stop.
+    let disk = SimDisk::new();
+    let mut r = Runner::start(v1(), new_ledger(&disk), clock(), start_of(RUN)).unwrap();
+    let id = r.opens()[0].open_id.clone();
+    r.report_start(
+        &id,
+        StartOutcome::Refused {
+            reason: "route not admitted".into(),
+        },
+    )
+    .unwrap();
+    let n = records(&disk).len();
+    assert!(matches!(
+        r.perform(&ready, &mut inbox),
+        Err(RunnerError::Ended(RunState::Failed { .. }))
+    ));
+    assert_eq!(records(&disk).len(), n);
+}
+
+/// A ledger just large enough for a run's start, so the reserve is all that
+/// is left once the start is recorded.
+fn tight(run: &str) -> (SimDisk, Runner<'static, SimDisk>) {
+    let mut capacity = RESERVE + 128;
+    loop {
+        let disk = SimDisk::new();
+        let ledger = Ledger::create(disk.clone(), FailStop::isolated(), capacity, 7).unwrap();
+        match Runner::start(v1(), ledger, clock(), start_of(run)) {
+            Ok(r) => return (disk, r),
+            Err(RunnerError::NoCapacity { .. }) => capacity += 8,
+            Err(e) => panic!("{e}"),
+        }
+        assert!(capacity < RESERVE + 16 * 1024, "no capacity fits a start");
+    }
+}
+
+#[test]
+fn a_full_ledger_refuses_new_work_but_still_stops_the_run() {
+    let (disk, mut r) = tight(RUN);
+    for (id, o) in sessions(&r) {
+        r.report_start(&id, o).unwrap();
+    }
+    assert!(matches!(r.state(), RunState::Running { .. }));
+    let (_m, actions) = Machine::start(v1(), RUN, TaskClass::Server);
+    let mut inbox = FakeInbox::default();
+    let mut kernel = FakeKernel::default();
+    let n = records(&disk).len();
+
+    // A hand-over and a fresh start would eat into the reserve: each is
+    // refused, nothing is written or sent, and the runner goes on.
+    let err = r.perform(&actions, &mut inbox).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            RunnerError::NoCapacity {
+                stage: "ledger_capacity",
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(matches!(
+        r.restart("implementer", &mut kernel),
+        Err(RunnerError::NoCapacity { .. })
+    ));
+    assert!(inbox.hand_overs.is_empty() && kernel.commands.is_empty());
+    assert!(r.halted().is_none());
+    // Nothing of the refused step was appended, so nothing of it can become
+    // durable with a later flush.
+    assert_eq!(records(&disk).len(), n);
+
+    // The stop and its records are funded by the reserve.
+    r.stop(StopCause::Rule(StopRule::OwnerStop), &mut inbox)
+        .unwrap();
+    assert_eq!(r.state(), &RunState::Stopped(StopRule::OwnerStop));
+    let recs = records(&disk);
+    assert_eq!(count(&recs, "stop_intent"), 1);
+    assert_eq!(
+        types(&recs).last().map(String::as_str),
+        Some("run_state"),
+        "{:?}",
+        types(&recs)
+    );
+    assert_eq!(
+        count(&recs, "step_intent") + count(&recs, "handover_intent"),
+        0
+    );
+}
+
+#[test]
+fn recovery_refuses_a_definition_other_than_the_pinned_one() {
+    let disk = SimDisk::new();
+    let (r, _) = running(&disk);
+    drop(r);
+    let mut other = v1().clone();
+    other.version += 1;
+    let other: &'static Definition = Box::leak(Box::new(other));
+    let (ledger, recs) = reopen(&disk);
+    let (mut inbox, mut kernel, mut watch): (FakeInbox, FakeKernel, FakeWatch) = Default::default();
+    let err = Runner::recover(
+        other,
+        ledger,
+        &recs,
+        clock(),
+        &mut inbox,
+        &mut kernel,
+        &mut watch,
+    )
+    .unwrap_err();
+    match err {
+        RunnerError::DefinitionMismatch { pinned, given } => {
+            assert_eq!(pinned.1, v1().version);
+            assert_eq!(given.1, v1().version + 1);
+            assert_ne!(pinned.2, given.2, "the digests differ");
+        }
+        e => panic!("expected a mismatch, got {e:?}"),
+    }
+    assert_eq!(watch.reads, 0, "nothing was read for the wrong version");
+    assert!(inbox.hand_overs.is_empty() && kernel.commands.is_empty());
+}
+
 // ---- Recovery's other rows ------------------------------------------------
 
 #[test]
@@ -873,9 +1093,42 @@ fn every_record_round_trips_and_matches_the_record_schema() {
     .unwrap();
     drop(r3);
 
+    // A trial-drawn run records its draw, as the schema requires.
+    let disk4 = SimDisk::new();
+    let trial = TrialDraw {
+        seed: "trial-seed-1".into(),
+        block: 3,
+        draw: 1,
+    };
+    let r4 = Runner::start(
+        def,
+        new_ledger(&disk4),
+        clock(),
+        Start {
+            assignment: Assignment::TrialDraw(trial.clone()),
+            ..start_of("run-4")
+        },
+    )
+    .unwrap();
+    drop(r4);
+    let started = records(&disk4)
+        .into_iter()
+        .find(|x| x.entry.record_type() == "run_started")
+        .unwrap();
+    assert_eq!(started.to_json()["data"]["trial"]["block"], 3);
+    match &started.entry {
+        Entry::RunStarted(s) => assert_eq!(s.assignment, Assignment::TrialDraw(trial)),
+        e => panic!("{e:?}"),
+    }
+    // A trial_draw record without its draw does not read.
+    let mut no_draw = started.to_json();
+    no_draw["data"].as_object_mut().unwrap().remove("trial");
+    assert!(Record::from_json(&no_draw).is_err());
+
     let mut all = records(&disk);
     all.extend(records(&disk2));
     all.extend(records(&disk3));
+    all.extend(records(&disk4));
     let seen: BTreeSet<String> = all
         .iter()
         .map(|x| x.entry.record_type().to_owned())

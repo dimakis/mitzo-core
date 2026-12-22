@@ -42,29 +42,51 @@ pub const ENVELOPE_VERSION: u16 = 1;
 /// before it would leave less than this.
 pub const RESERVE: u64 = 64 * 1024;
 
-/// How a run was assigned its version (section 9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The recorded draw of a trial assignment (section 9): the seed, the block
+/// and the draw within it, so the assignment can be checked afterwards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrialDraw {
+    pub seed: String,
+    pub block: u64,
+    pub draw: u64,
+}
+
+/// How a run was assigned its version (section 9). A trial assignment
+/// carries its draw, which `run_started` records (the record schema requires
+/// it for `trial_draw`).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Assignment {
     Default,
-    TrialDraw,
+    TrialDraw(TrialDraw),
     Picked,
 }
 
 impl Assignment {
-    fn as_str(self) -> &'static str {
+    fn as_str(&self) -> &'static str {
         match self {
             Assignment::Default => "default",
-            Assignment::TrialDraw => "trial_draw",
+            Assignment::TrialDraw(_) => "trial_draw",
             Assignment::Picked => "picked",
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
-        Some(match s {
+    /// Reads the assignment and, for a trial, its draw from `run_started`'s data.
+    fn parse(d: &Value) -> Result<Self, String> {
+        Ok(match s(d, "assignment")?.as_str() {
             "default" => Assignment::Default,
-            "trial_draw" => Assignment::TrialDraw,
+            "trial_draw" => {
+                let t = &d["trial"];
+                if !t.is_object() {
+                    return Err("trial_draw without its trial".into());
+                }
+                Assignment::TrialDraw(TrialDraw {
+                    seed: s(t, "seed")?,
+                    block: u(t, "block")?,
+                    draw: u(t, "draw")?,
+                })
+            }
             "picked" => Assignment::Picked,
-            _ => return None,
+            _ => return Err("unknown assignment".into()),
         })
     }
 }
@@ -265,21 +287,27 @@ impl Entry {
 
     fn data(&self) -> Value {
         match self {
-            Entry::RunStarted(r) => json!({
-                "flow_id": r.flow_id,
-                "version": r.version,
-                "digest": r.digest,
-                "work_item": r.work_item,
-                "task_class": r.task_class.as_str(),
-                "repository": r.repository,
-                "assignment": r.assignment.as_str(),
-                "deadline_at": r.deadline_at,
-                "opens": r.opens.iter().map(|o| json!({
-                    "role": o.role,
-                    "open_id": o.open_id,
-                    "grant_id": o.grant_id,
-                })).collect::<Vec<_>>(),
-            }),
+            Entry::RunStarted(r) => {
+                let mut v = json!({
+                    "flow_id": r.flow_id,
+                    "version": r.version,
+                    "digest": r.digest,
+                    "work_item": r.work_item,
+                    "task_class": r.task_class.as_str(),
+                    "repository": r.repository,
+                    "assignment": r.assignment.as_str(),
+                    "deadline_at": r.deadline_at,
+                    "opens": r.opens.iter().map(|o| json!({
+                        "role": o.role,
+                        "open_id": o.open_id,
+                        "grant_id": o.grant_id,
+                    })).collect::<Vec<_>>(),
+                });
+                if let Assignment::TrialDraw(t) = &r.assignment {
+                    v["trial"] = json!({"seed": t.seed, "block": t.block, "draw": t.draw});
+                }
+                v
+            }
             Entry::StartOutcome { id, outcome } => {
                 let mut m = obj(&[("id", json!(id))]);
                 match outcome {
@@ -399,7 +427,7 @@ impl Entry {
                 work_item: s(d, "work_item")?,
                 task_class: TaskClass::parse(&s(d, "task_class")?).ok_or("unknown task_class")?,
                 repository: s(d, "repository")?,
-                assignment: Assignment::parse(&s(d, "assignment")?).ok_or("unknown assignment")?,
+                assignment: Assignment::parse(d)?,
                 deadline_at: u(d, "deadline_at")?,
                 opens: d["opens"]
                     .as_array()
@@ -589,10 +617,12 @@ impl Record {
     }
 }
 
-/// Why the ledger refused or failed. The runner stops on any of them: a
-/// device failure trips the journal's latch, a refused open or a damaged
-/// record leaves the ledger unopened, and a capacity refusal means the
-/// record that authorises the next action was not written.
+/// Why the ledger refused or failed. A device failure trips the journal's
+/// latch, and a refused open or a damaged record leaves the ledger unopened:
+/// the runner stops on these. A capacity refusal writes nothing and trips
+/// nothing: for a record that creates work the runner refuses only that
+/// action ([`LedgerError::is_work_capacity`]), so the reserve still funds
+/// the records that settle work already started.
 #[derive(Debug)]
 pub enum LedgerError {
     /// Opening or creating the journal failed.
@@ -615,6 +645,19 @@ impl LedgerError {
             LedgerError::Flush(_) => "ledger_flush",
             LedgerError::Damaged { .. } => "ledger_damaged",
         }
+    }
+
+    /// A capacity refusal of a record that creates work, which keeps the
+    /// reserve: nothing was written and the latch is untouched. A record
+    /// funded by the reserve that still does not fit is a real failure.
+    pub fn is_work_capacity(&self) -> bool {
+        matches!(
+            self,
+            LedgerError::Append(AppendError::Capacity {
+                funding: Funding::Admission { .. },
+                ..
+            })
+        )
     }
 }
 
@@ -703,15 +746,39 @@ impl<D: StorageDevice> Ledger<D> {
         run: &str,
         entries: Vec<Entry>,
     ) -> Result<Vec<Record>, LedgerError> {
-        let mut records = Vec::with_capacity(entries.len());
-        for entry in entries {
+        let first = self.journal.next_seq();
+        let mut batch = Vec::with_capacity(entries.len());
+        for (i, entry) in entries.into_iter().enumerate() {
             let record = Record {
-                seq: self.journal.next_seq(),
+                seq: first + i as u64,
                 at,
                 run: run.to_owned(),
                 entry,
             };
             let payload = record.to_json().to_string().into_bytes();
+            batch.push((record, payload));
+        }
+        // A batch that creates work is admitted whole or not at all: refused
+        // before any of it is appended if, after all of it, the reserve
+        // would not remain. So a capacity refusal leaves nothing pending.
+        if batch.len() > 1 && batch.iter().any(|(r, _)| r.entry.creates_work()) {
+            let needed = batch
+                .iter()
+                .map(|(_, p)| mitzo_journal::record_size(p.len() as u64))
+                .fold(RESERVE, u64::saturating_add);
+            let free = self.journal.capacity().free;
+            if needed > free {
+                return Err(LedgerError::Append(AppendError::Capacity {
+                    needed,
+                    free,
+                    funding: Funding::Admission {
+                        reserve_after: RESERVE,
+                    },
+                }));
+            }
+        }
+        let mut records = Vec::with_capacity(batch.len());
+        for (record, payload) in batch {
             let funding = if record.entry.creates_work() {
                 Funding::Admission {
                     reserve_after: RESERVE,

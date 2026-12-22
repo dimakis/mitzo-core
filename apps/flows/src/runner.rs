@@ -26,8 +26,21 @@
 //!   hand-over not known to be delivered is cancelled by key; the run is
 //!   `stopped` or `cancelled` only when every answer is prevented or
 //!   delivered, and `waiting {delivery_unknown}` until then.
-//! - **A failed write stops the runner.** After any ledger failure every
-//!   call is refused with [`RunnerError::Halted`] and nothing more is sent.
+//! - **A failed write stops the runner.** After a device failure, or a
+//!   record that settles work and still does not fit, every call is refused
+//!   with [`RunnerError::Halted`] and nothing more is sent.
+//! - **A full ledger refuses new work, not settling.** A record that creates
+//!   work (a start, a step and its hand-over, a fresh start) is refused for
+//!   capacity before it would touch the reserve; the runner then refuses
+//!   only that action ([`RunnerError::NoCapacity`]), sends nothing for it,
+//!   and leaves the run as it was, so the owner or a rule can still stop it:
+//!   the stop intent, the cancel answers, the outcomes and the run states are
+//!   funded by the reserve.
+//! - **Outcomes are recorded whenever they arrive.** An open's or grant's
+//!   outcome reported after the run ended is still written, so a session the
+//!   gateway opened is never untracked (section 6.2 lists the opened
+//!   sessions in Needs you for the owner to close); only the run's state is
+//!   left as it is.
 //!
 //! The step machine ([`crate::machine`]) decides what to do; [`Runner::perform`]
 //! carries out its actions. Rebuilding the machine's position from the
@@ -119,6 +132,16 @@ pub enum RunnerError {
     HasTurn(String),
     /// The ledger holds no start for a run.
     NotStarted,
+    /// The ledger has no room for a record that creates work without
+    /// touching the reserve: this action was refused and nothing was sent.
+    /// The runner goes on; settling records still have the reserve.
+    NoCapacity { stage: &'static str, detail: String },
+    /// Recovery was given a definition other than the one the run is pinned
+    /// to in its `run_started` record.
+    DefinitionMismatch {
+        pinned: (String, u64, String),
+        given: (String, u64, String),
+    },
 }
 
 impl std::fmt::Display for RunnerError {
@@ -134,6 +157,14 @@ impl std::fmt::Display for RunnerError {
             RunnerError::NoSession(role) => write!(f, "role {role} has no confirmed session"),
             RunnerError::HasTurn(role) => write!(f, "role {role}'s session has a turn"),
             RunnerError::NotStarted => f.write_str("the ledger holds no run start"),
+            RunnerError::NoCapacity { stage, detail } => {
+                write!(f, "refused for ledger capacity at {stage}: {detail}")
+            }
+            RunnerError::DefinitionMismatch { pinned, given } => write!(
+                f,
+                "the run is pinned to {} version {} ({}), not {} version {} ({})",
+                pinned.0, pinned.1, pinned.2, given.0, given.1, given.2
+            ),
         }
     }
 }
@@ -262,13 +293,25 @@ impl<'d, D: StorageDevice> Runner<'d, D> {
         kernel: &mut dyn Kernel,
         watch: &mut dyn Watch,
     ) -> Result<(Self, Vec<Event>), RunnerError> {
-        let (run, opens) = records
+        let (run, started) = records
             .iter()
             .find_map(|r| match &r.entry {
-                Entry::RunStarted(s) => Some((r.run.clone(), s.opens.clone())),
+                Entry::RunStarted(s) => Some((r.run.clone(), s)),
                 _ => None,
             })
             .ok_or(RunnerError::NotStarted)?;
+        // The run is pinned to its version: recovering it against another
+        // would take that version's steps.
+        let pinned = (
+            started.flow_id.clone(),
+            started.version,
+            started.digest.clone(),
+        );
+        let given = (def.flow_id.clone(), def.version, crate::digest(def));
+        if pinned != given {
+            return Err(RunnerError::DefinitionMismatch { pinned, given });
+        }
+        let opens = started.opens.clone();
         let mut runner = Runner {
             def,
             ledger,
@@ -368,6 +411,22 @@ impl<'d, D: StorageDevice> Runner<'d, D> {
         &self.opens
     }
 
+    /// The sessions the gateway reported opened, by role, whatever the run's
+    /// state: what Needs you lists for the owner to close when a start ends
+    /// incomplete or is cancelled (section 6.2), since the runner cannot
+    /// close a session.
+    pub fn opened_sessions(&self) -> Vec<(String, String)> {
+        self.opens
+            .iter()
+            .filter_map(|o| match self.start_outcomes.get(&o.open_id) {
+                Some(StartOutcome::Confirmed {
+                    session: Some(session),
+                }) => Some((o.role.clone(), session.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The run's ID.
     pub fn run(&self) -> &str {
         &self.run
@@ -398,12 +457,18 @@ impl<'d, D: StorageDevice> Runner<'d, D> {
         self.write_all(vec![entry])
     }
 
-    /// Writes records durable together, or stops the runner.
+    /// Writes records durable together, or stops the runner. A capacity
+    /// refusal of records that create work refuses only that action: nothing
+    /// was written and the reserve is kept for settling.
     fn write_all(&mut self, entries: Vec<Entry>) -> Result<(), RunnerError> {
         self.check_halted()?;
         let at = (self.clock)();
         match self.ledger.write_all(at, &self.run, entries) {
             Ok(_) => Ok(()),
+            Err(e) if e.is_work_capacity() => Err(RunnerError::NoCapacity {
+                stage: e.stage(),
+                detail: e.to_string(),
+            }),
             Err(e) => Err(self.halt(&e)),
         }
     }
@@ -421,6 +486,19 @@ impl<'d, D: StorageDevice> Runner<'d, D> {
             self.state = s;
         }
         Ok(())
+    }
+
+    /// Ends the run as the step machine says. Refused, writing nothing, once
+    /// the run has a stop intent (its end is the stop's settling, section
+    /// 6.4) or has already ended, as [`Runner::deliver`] is.
+    fn end(&mut self, s: RunState) -> Result<(), RunnerError> {
+        if self.stop.is_some() {
+            return Err(RunnerError::Stopped);
+        }
+        if self.state.is_terminal() {
+            return Err(RunnerError::Ended(self.state.clone()));
+        }
+        self.set_state(s)
     }
 
     fn first_step(&self) -> String {
@@ -452,6 +530,10 @@ impl<'d, D: StorageDevice> Runner<'d, D> {
     /// every one is confirmed, and ends `failed {start_incomplete}` on the
     /// first refusal; `not_received` keeps it `waiting {start_unconfirmed}`
     /// until the owner's "finish starting" has the gateway send it again.
+    /// An outcome that arrives after the run ended (a refusal ended it, or
+    /// the owner cancelled during the start) is still recorded, from the
+    /// reserve, so the session is in [`Runner::opened_sessions`]; the run's
+    /// state is left as it is.
     pub fn report_start(&mut self, id: &str, outcome: StartOutcome) -> Result<(), RunnerError> {
         self.check_halted()?;
         if !self.start_ids().iter().any(|i| i == id) {
@@ -462,9 +544,6 @@ impl<'d, D: StorageDevice> Runner<'d, D> {
             Some(StartOutcome::Confirmed { .. } | StartOutcome::Refused { .. })
         ) {
             return Ok(());
-        }
-        if self.state.is_terminal() {
-            return Err(RunnerError::Ended(self.state.clone()));
         }
         self.write(Entry::StartOutcome {
             id: id.to_owned(),
@@ -541,13 +620,11 @@ impl<'d, D: StorageDevice> Runner<'d, D> {
                     role,
                     head,
                 } => self.deliver(execution, step, role, head.as_deref(), inbox)?,
-                Action::Ended(Terminal::ReadyToLand) => self.set_state(RunState::ReadyToLand)?,
-                Action::Ended(Terminal::Failed { step, code }) => {
-                    self.set_state(RunState::Failed {
-                        step: Some(step.clone()),
-                        code: code.clone(),
-                    })?
-                }
+                Action::Ended(Terminal::ReadyToLand) => self.end(RunState::ReadyToLand)?,
+                Action::Ended(Terminal::Failed { step, code }) => self.end(RunState::Failed {
+                    step: Some(step.clone()),
+                    code: code.clone(),
+                })?,
                 Action::Ended(Terminal::Stopped { rule }) => {
                     self.stop(StopCause::Rule(*rule), inbox)?;
                 }
