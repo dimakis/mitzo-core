@@ -9,18 +9,27 @@ name: Admission
 # Not a required check yet: its verdict is the manifest's admission evidence,
 # reported per check in the job log and the step summary. It runs on pull
 # requests that touch what it tests, on main, and by hand.
+#
+# The `t1-codex` job is experiment T1a (docs/harnesses.md 4.10): the pinned
+# Codex CLI's app-server through the gate under the same profile, against a
+# stub model, with the Codex home's decision-bearing files write-protected.
+# Not admission yet; its report goes to the step summary.
 
 on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
     # Every crate mitzo-admission and mitzo-containment build on, directly or
-    # through path dependencies, and the workspace's own build inputs.
+    # through path dependencies, the Codex codec and T1a driver
+    # (crates/codex-protocol), and the workspace's own build inputs. Path
+    # filters apply to the whole workflow, so a codex-protocol change runs
+    # the suites too.
     paths:
       - "crates/admission/**"
       - "crates/harness/**"
       - "crates/claude-adapter/**"
       - "crates/claude-protocol/**"
+      - "crates/codex-protocol/**"
       - "crates/protocol-support/**"
       - "crates/session-harness/**"
       - "crates/containment/**"
@@ -40,6 +49,7 @@ on:
       - "crates/harness/**"
       - "crates/claude-adapter/**"
       - "crates/claude-protocol/**"
+      - "crates/codex-protocol/**"
       - "crates/protocol-support/**"
       - "crates/session-harness/**"
       - "crates/containment/**"
@@ -131,6 +141,41 @@ jobs:
             echo '## Admission (full plan)'
             echo '```'
             cat "$RUNNER_TEMP/admission-report.txt" 2>/dev/null || echo "no report was written"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  t1-codex:
+    name: T1a Codex under the profile (macos-latest)
+    # Spend a macOS runner only on heads that can still merge.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: macos-latest
+    # Two runs of seven scenarios, eleven Codex launches each, after a cold
+    # build of two small crates; 30 leaves room for a slow runner.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      # The script installs @openai/codex@0.171.0 into a throwaway prefix
+      # with every install script off, refuses a binary whose SHA-256 is not
+      # the pinned one, builds the gate and the driver, then runs the control
+      # (no profile) and the contained run. Its work directory is under
+      # target/, never the system temporary directory.
+      - name: Run T1a (control, then under the profile through the gate)
+        run: |
+          set +e
+          bash crates/codex-protocol/scripts/t1-contained.sh --out "$RUNNER_TEMP/t1-report.txt"
+          status=$?
+          set -e
+          {
+            echo '## T1a: Codex 0.171.0 under the profile'
+            echo '```'
+            cat "$RUNNER_TEMP/t1-report.txt" 2>/dev/null || echo "no report was written"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
