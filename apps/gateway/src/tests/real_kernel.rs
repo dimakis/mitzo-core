@@ -21,6 +21,12 @@
 //!    That device is refused and its stream ends; nothing else changes: no
 //!    event is written, another device's stream goes on with the turn, and
 //!    after a new sign-in the same owner answers the approval.
+//!
+//! This is part of slice 12, not all of it. Its first criterion, "slices 5
+//! to 11 against it: their tests pass unchanged", is not covered here: those
+//! suites still run against the fake service and the fake source, and the
+//! end-to-end smoke stops at `session.open` refused `self_test`. Running
+//! them against `Kerneld` is separate work.
 
 use std::collections::{BTreeMap, BTreeSet};
 

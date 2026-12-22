@@ -8,8 +8,8 @@
 //! kernel; a command passes through unchanged and a retry gets the original
 //! receipt; events arrive by cursor, with no gap or duplicate; and a login's
 //! expiry ends only that device's requests and stream (brief test 6, against
-//! the fake service; `tests/real_kernel.rs` runs it, with the kernel note's
-//! mid-turn disconnect, against `mitzo-kerneld`'s daemon).
+//! the fake service; `src/tests/real_kernel.rs` runs it, with the kernel
+//! note's mid-turn disconnect, against `mitzo-kerneld`'s daemon).
 
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
