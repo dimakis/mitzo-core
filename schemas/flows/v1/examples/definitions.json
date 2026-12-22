@@ -38,14 +38,14 @@
       "file": "definitions/invalid/unknown-predicate.toml",
       "layer": "schema",
       "code": "definition_invalid",
-      "field": "steps[0].skip_if",
+      "field": "steps[0].skip_if.model_thinks_trivial",
       "why": "Skip rules are a closed list; a model's opinion is not one (section 4.2)."
     },
     {
       "file": "definitions/invalid/unknown-predicate-nested.toml",
       "layer": "schema",
       "code": "definition_invalid",
-      "field": "steps[0].skip_if.all[1]",
+      "field": "steps[0].skip_if.all[1].touches",
       "why": "A combinator's members are predicates from the closed list too."
     },
     {
