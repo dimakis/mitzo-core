@@ -45,6 +45,9 @@ function setup(
     // No turn starts: a chat is read from the start, unless a test gives some.
     turns: deps.turns ?? (async () => ({ ok: true, value: { cursor: 'start', value: [] } })),
     registerPush: async () => ({ ok: true, value: null }),
+    devices: async () => ({ ok: true, value: [] }),
+    removeDevice: async () => ({ ok: true, value: null }),
+    renewLogin: async () => ({ ok: true, value: { device: 'd', expiresAt: 0 } }),
     needsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
     postMessage: routes.postMessage,
     messages: routes.messages,
