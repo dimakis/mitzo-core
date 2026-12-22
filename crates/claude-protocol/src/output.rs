@@ -122,8 +122,10 @@ pub struct ApiRetry {
 /// `system/compact_boundary`: Claude Code replaced the conversation so far
 /// with a summary, on `/compact` or automatically near the context limit.
 ///
-/// Not captured from 2.1.322 under a stub model (no fixture compacts yet);
-/// the shape is the Agent SDK's `SDKCompactBoundaryMessage`. So beyond the
+/// The shape is the Agent SDK's `SDKCompactBoundaryMessage`. 2.1.322 sent
+/// it under a stub model once its window was configured (MVP 1 line 2.4;
+/// admission check `5.compaction` drives it), with more members in
+/// `compact_metadata`, but no codec fixture records it yet. So beyond the
 /// ids every member may be absent or null, and anything else is kept in
 /// `extra`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
