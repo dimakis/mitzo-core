@@ -548,7 +548,7 @@ route by which code runs or state leaks with no gate.
 | Configuration | One generated `config.toml`, with `--strict-config`. No user or project configuration is loaded from anywhere else. | [help]; that no other layer loads is [NV], experiment X4 |
 | Model provider | A custom provider entry whose base URL is the session's relay and whose key is read from one named environment variable holding the stand-in; wire API `responses`. Never the built-in provider: with it Codex tries a WebSocket first and reaches other hosts. | [capture] |
 | Sandbox | Codex's own sandbox off: `danger-full-access`, sent with every `thread/start` and every `thread/resume`, and checked in the reply (section 4.7; rule 9 of section 3.5) | [capture] |
-| Approval policy | `untrusted`, fixed (section 4.3), sent with every `thread/start` and every `thread/resume` and checked in the reply. It is the only policy under which every command and patch asks. Approvals are routed to the client, never to Codex's automatic reviewer. | [capture] |
+| Approval policy | `untrusted`, fixed (section 4.3), sent with every `thread/start` and every `thread/resume` and checked in the reply. It is the only policy under which every command and patch asks. Approvals are routed to the client, never to Codex's automatic reviewer: the reply's `approvalsReviewer` must be `user`, and any other value fails the handshake like a different policy or sandbox (pull request 163). | [capture] |
 | Features | An explicit list, off: `plugins`, `apps`, `remote_plugin`, `in_app_updates`, `skill_search`, `tool_suggest`, `image_generation`, `goals`, `multi_agent`, `computer_use`, `browser_use`, `api_key_model_discovery`; and the start-up update check and analytics off. With those off, Codex made no request but the model call. With defaults it tried three other hosts. | [capture]. Which flag owns which host is not yet bisected. |
 | Hooks | None. A hook Codex has not been told to trust is listed and never runs, and the app-server ignores the setting that bypasses trust. But trust is a value in the Codex home's configuration and outlives the session, so the hooks file and the configuration are prepared and write-protected as the next row says. | [capture] |
 | Preparing the Codex home | **Before every launch** the kernel writes `config.toml` from the launch plan, writes an empty `hooks.json`, makes `rules/` empty, empties `skills/`, and deletes the queue, goal and memories databases (the memories database because a planted row's effect is [NV], section 4.8). This preparation, and the kernel's check of what it wrote, is the control that carries the weight: nothing written during a running session affects that session (X14), so what an earlier instance left is undone before the next one reads it. The session's profile should also deny it write access to `config.toml`, `hooks.json` and `rules/`, and to `skills/` and `memories/`, as defence in depth against what preparation cannot rewrite; that needs a change to the profile (below and slice C4a). Saved threads, Codex's state, history and log databases and its temporary files stay writable. The configuration also sets `skills.include_instructions = false` and leaves memories off. The kernel treats the home as hostile while preparing it: it follows no links and checks what it wrote. | [capture]: Codex runs with `config.toml`, `hooks.json` and `rules/` read-only across a first turn, a restart and a resume, and never writes them itself. A read-only `skills/` is tolerated too, whether or not Codex has installed its own bundle there. Deleting the goal and queue databases together leaves resume working and starts no turn (pull request 144). Section 4.8 has the reason for each. Under the profile (T1a, with the deny line of option (i) added by hand): writes to `config.toml`, `hooks.json` and `rules/` are refused, and Codex completes a first turn, a restart and a resume; a read-only `memories/` and a read-only `skills/` are each tolerated. |
@@ -623,7 +623,18 @@ which the approval request carries. One command item can raise more than
 one approval when Codex's shell bridge asks for sub-commands separately,
 each with its own approval ID [schema]; that was not seen in the captures
 and is [NV]. If it happens, the later approvals of one item are repeats
-under row 1b, and are denied.
+under row 1b, and are denied. The seam keys an answer by operation and
+report kind, so it cannot address two open requests of one kind; until it
+can, the adapter applies row 1b's deny itself and the kernel sees the
+first report only (pull request 163).
+
+**What a patch's gate report carries.** A file-change approval request
+names no file and carries no diff [capture]: the paths and diffs arrive
+earlier, in the `item/started` notification for that `fileChange` item.
+The adapter keeps them by turn and item and puts them in the gate report,
+so the kernel's edit rule has paths to check. An approval that arrives
+with no recorded `item/started` is still reported, marked as having no
+known paths, and the kernel decides (rule 1).
 
 ### 4.4 Tools
 
