@@ -105,13 +105,19 @@ jobs:
 
       # The services process's store and its checks of each role's rights
       # (the gateway's role reads its schema and cannot write it, its own
-      # role has no right on the gateway's). Skipped until apps/services
-      # exists, so this can land before the crate does.
+      # role has no right on the gateway's). Skips only while mitzo-services
+      # is not a workspace member; once it is one the step runs on every
+      # build, so a renamed or missing crate fails here instead of passing
+      # with nothing run, whatever directory it lives in.
       - name: Services store (PostgreSQL)
-        if: hashFiles('apps/services/**') != ''
         env:
           MITZO_SERVICES_TEST_DATABASE: host=localhost port=5432 user=postgres dbname=postgres
-        run: cargo test -p mitzo-services --locked -- --ignored
+        run: |
+          if cargo metadata --no-deps --format-version 1 | grep -q '"name":"mitzo-services"'; then
+            cargo test -p mitzo-services --locked -- --ignored
+          else
+            echo "mitzo-services is not a workspace member yet; skipping"
+          fi
 
       # The judge's runner is its own workspace under judge/,
       # so the workspace steps above do not cover it.
