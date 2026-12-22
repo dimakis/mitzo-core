@@ -1,3 +1,4 @@
+# Refused (schema: definition_invalid at steps[0].skip_if): One predicate per table; combine with all or any.
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1

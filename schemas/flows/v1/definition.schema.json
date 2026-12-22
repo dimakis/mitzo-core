@@ -67,9 +67,20 @@
       }
     },
     "opened_role": {
-      "description": "A role the run opens a session for: kind session or consultant (sections 4.1 and 6.2). Its request budget and its grant are required.",
+      "description": "A role the run opens a session for: kind session or consultant (sections 4.1 and 6.2). Its request budget and its grant are required. A consultant has read access only: its grant's working copy is read and its network none.",
       "type": "object",
       "additionalProperties": false,
+      "if": {"properties": {"kind": {"const": "consultant"}}},
+      "then": {
+        "properties": {
+          "grant": {
+            "properties": {
+              "working_copy": {"const": "read"},
+              "network": {"const": "none"}
+            }
+          }
+        }
+      },
       "required": ["kind", "route", "mode", "profile", "budget", "grant", "recipe"],
       "properties": {
         "kind": {"enum": ["session", "consultant"]},

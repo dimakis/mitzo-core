@@ -1,3 +1,4 @@
+# Refused (schema: definition_invalid at roles.implementer.grant.tools): Every opened role's grant includes flow_report (section 4.1).
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1

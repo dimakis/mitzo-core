@@ -137,7 +137,8 @@
         "land_without_repository_gate",
         "continue_to_gate_without_centaur",
         "images_on_text_only_route",
-        "grant_names_opening_tool"
+        "grant_names_opening_tool",
+        "step_kind_mismatch"
       ],
       "description": "Why a definition is refused. definition_invalid means it does not fit definition.schema.json; every other code is a rule of the validator that the schema cannot express (README.md, 'The validator's rules'). A refusal also names the field it is about."
     }
