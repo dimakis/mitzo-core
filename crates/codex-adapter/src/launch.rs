@@ -144,9 +144,7 @@ impl Codex {
                 inputs.model
             )));
         }
-        if !inputs.relay.base_url.starts_with("http://127.0.0.1:")
-            || inputs.relay.base_url.chars().any(char::is_control)
-        {
+        if !is_loopback_relay(&inputs.relay.base_url) {
             return Err(PlanError::Invalid(format!(
                 "relay address {:?} is not http://127.0.0.1:PORT",
                 inputs.relay.base_url
@@ -306,6 +304,21 @@ fn toml_string(v: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Exactly `http://127.0.0.1:PORT`, with an optional trailing `/`: the port
+/// is 1 to 65535 in digits and nothing else follows, so no user-info (`@`),
+/// path or query can move the provider, and the stand-in with it, to another
+/// host or route.
+fn is_loopback_relay(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    let port = rest.strip_suffix('/').unwrap_or(rest);
+    !port.is_empty()
+        && port.len() <= 5
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|p| p != 0)
 }
 
 /// A Codex thread ID: a UUID, lower- or upper-case hex.
@@ -597,6 +610,15 @@ include_instructions = false
             &|i| i.model = "m\n".into(),
             &|i| i.relay.base_url = "https://api.openai.com".into(),
             &|i| i.relay.base_url = "http://127.0.0.1:1\n".into(),
+            // User-info, built at run time: the public-safety check reads the
+            // literal as an email address.
+            &|i| i.relay.base_url = format!("http://127.0.0.1:4100{}other.host", '@'),
+            &|i| i.relay.base_url = "http://127.0.0.1:4100/v1".into(),
+            &|i| i.relay.base_url = "http://127.0.0.1:4100?x=1".into(),
+            &|i| i.relay.base_url = "http://127.0.0.1:".into(),
+            &|i| i.relay.base_url = "http://127.0.0.1:0".into(),
+            &|i| i.relay.base_url = "http://127.0.0.1:65536".into(),
+            &|i| i.relay.base_url = "http://127.0.0.1:+80".into(),
             &|i| i.in_band[0].name = "has space".into(),
             &|i| i.in_band[0].name = TOOL_COMMAND.into(),
             &|i| i.in_band[0].function = ToolFunction::Shell,
@@ -604,6 +626,11 @@ include_instructions = false
         ] {
             assert!(matches!(refused(change), PlanError::Invalid(_)));
         }
+        // A trailing slash is the same address.
+        let mut i = inputs();
+        i.relay.base_url = "http://127.0.0.1:65535/".into();
+        let plan = codex().plan(&i).unwrap();
+        assert!(file(&plan, CONFIG_TOML).contains("base_url = \"http://127.0.0.1:65535/v1\"\n"));
     }
 
     #[test]
