@@ -23,6 +23,14 @@ import {
   type Wire,
 } from '../data/chat/test-fixtures';
 import { sendAgainId } from '../data/chat/outbox';
+import type { NeedsYouItem } from '../data/gateway';
+import {
+  approvalItem,
+  recoveryHoldItem,
+  unavailableItem,
+  unknownItem,
+} from '../data/needs-you/test-fixtures';
+import { useNeedsYou } from '../data/needs-you/store';
 import { useSession } from '../data/store';
 
 interface Envelope {
@@ -50,6 +58,8 @@ let turnStarts: Record<string, { at: string; after: string; turn: string }[]>;
 
 /** The gateway's outbox and holds. */
 let outbox: FakeOutbox;
+/** What the gateway's Needs-you list holds. */
+let needsItems: NeedsYouItem[];
 
 beforeEach(() => {
   commands = [];
@@ -58,6 +68,7 @@ beforeEach(() => {
   views = [wireView('1', { name: 'List the files', name_source: 'first_input' })];
   listCursor = 'start';
   outbox = new FakeOutbox();
+  needsItems = [];
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -89,7 +100,7 @@ beforeEach(() => {
           : json(404, { refused: { code: 'unknown_session' } });
       }
       if (url.startsWith('/api/needs-you')) {
-        return json(200, { needs_you: { sources: [], items: [] } });
+        return json(200, { needs_you: { sources: [], items: needsItems } });
       }
       const routed = outbox.route(url, init);
       if (routed) return json(routed.status, routed.body);
@@ -114,6 +125,7 @@ afterEach(() => {
     ...CHAT_RESET,
   });
   useSession.setState({ auth: { state: 'checking' }, kernel: null });
+  useNeedsYou.setState({ view: null, failure: null });
   window.history.pushState({}, '', '/');
 });
 
@@ -617,6 +629,204 @@ describe("the chat's mode, in its header", () => {
     await open('/chats/1', [s.ev('session.opening', opening('ask')), s.ev('session.closed', {})]);
     expect(await screen.findByText('Ask')).toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: 'Mode' })).toBeNull();
+  });
+});
+
+describe('closing a chat from its screen', () => {
+  const openRunning = async () => {
+    const s = script();
+    await open('/chats/1', [
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'List the files')),
+    ]);
+    return s;
+  };
+  const confirm = () => screen.queryByRole('region', { name: 'Close the chat' });
+
+  it('asks first, then sends one close at the revision, and shows Closed from the kernel', async () => {
+    const s = await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    // One tap only asks: nothing is sent.
+    expect(commands).toHaveLength(0);
+    expect(confirm()).toHaveTextContent('A running turn is cancelled');
+    await userEvent.click(
+      within(confirm() as HTMLElement).getByRole('button', { name: 'Close the chat' }),
+    );
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0].command).toEqual({ method: 'session.close', session: '1', expect: 3 });
+    expect(confirm()).toBeNull();
+    // Admitted is not closed: the chat says so only on the kernel's events.
+    expect(screen.getByLabelText('Message Mitzo')).not.toBeDisabled();
+    await stream(
+      s.ev('session.stopping', { cause: 'close' }),
+      s.ev('session.quiesced', {}),
+      s.ev('session.closed', {}),
+    );
+    const heading = screen.getByText('Closed', { selector: '.workspace-controls-context > span' });
+    expect(heading).toBeInTheDocument();
+    expect(screen.getByLabelText('Message Mitzo')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+  });
+
+  it('"Keep it" sends nothing', async () => {
+    await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await userEvent.click(within(confirm() as HTMLElement).getByRole('button', { name: 'Keep it' }));
+    expect(confirm()).toBeNull();
+    expect(commands).toHaveLength(0);
+  });
+
+  it('shows a refusal in words', async () => {
+    answer = () => json(409, { refused: { code: 'stale' } });
+    await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await userEvent.click(
+      within(confirm() as HTMLElement).getByRole('button', { name: 'Close the chat' }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The session changed since this screen was drawn.',
+    );
+  });
+
+  it('an uncertain close is sent again unchanged, under the same command ID', async () => {
+    answer = () => json(502, { gateway: { code: 'outcome_unknown' } });
+    await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await userEvent.click(
+      within(confirm() as HTMLElement).getByRole('button', { name: 'Close the chat' }),
+    );
+    const alert = await screen.findByRole('alert');
+    answer = admitted;
+    await userEvent.click(within(alert).getByRole('button', { name: 'Send again' }));
+    await vi.waitFor(() => expect(commands).toHaveLength(2));
+    expect(commands[1]).toEqual(commands[0]);
+  });
+
+  it('a close the kernel had nothing to do for says so', async () => {
+    answer = () => json(200, { result: { answer: 'no_effect' } });
+    await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await userEvent.click(
+      within(confirm() as HTMLElement).getByRole('button', { name: 'Close the chat' }),
+    );
+    expect(
+      await screen.findByText('Nothing changed: the chat was already closed or closing.', {
+        exact: false,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it('an open question to close does not follow the owner to another chat', async () => {
+    views = [wireView('1'), wireView('2', { name: 'Other chat', name_source: 'first_input' })];
+    await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    expect(confirm()).not.toBeNull();
+    // Straight to another chat, as a notification's tap does: the same page stays.
+    await act(async () => {
+      window.history.pushState({}, '', '/chats/2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(await screen.findByText('Other chat')).toBeInTheDocument();
+    expect(confirm()).toBeNull();
+    expect(commands).toHaveLength(0);
+  });
+
+  it('a closed chat offers no close', async () => {
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.closed', {})]);
+    expect(await screen.findByLabelText('Message Mitzo')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+  });
+});
+
+describe('recovery in the chat itself', () => {
+  const openIdle = async () => {
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
+    return s;
+  };
+  const section = () => screen.findByRole('region', { name: 'Needs you in this chat' });
+
+  it('an unknown outcome is shown with its operation, and Acknowledge sends one acknowledgement', async () => {
+    needsItems = [unknownItem('1', 'g1.1')];
+    await openIdle();
+    const here = await section();
+    expect(here).toHaveTextContent('Outcome unknown');
+    expect(here).toHaveTextContent(
+      'It is not known whether Bash took effect: the agent’s process was lost.',
+    );
+    // In its own chat: no link back to the chat.
+    expect(within(here).queryByRole('link')).toBeNull();
+    // Nothing is sent again by itself.
+    expect(commands).toHaveLength(0);
+    await userEvent.click(within(here).getByRole('button', { name: 'Acknowledge' }));
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0].command).toEqual({ method: 'op.acknowledge', session: '1', op: 'g1.1' });
+  });
+
+  it('a chat that could not be shown stopped offers Retry and Abandon, at the revision', async () => {
+    needsItems = [unavailableItem('1', 7)];
+    await openIdle();
+    const here = await section();
+    expect(here).toHaveTextContent(
+      'The chat cannot go on: its processes could not be shown stopped.',
+    );
+    expect(within(here).getByRole('button', { name: 'Abandon' })).toBeInTheDocument();
+    await userEvent.click(within(here).getByRole('button', { name: 'Retry' }));
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0].command).toEqual({
+      method: 'session.retry_containment',
+      session: '1',
+      expect: 7,
+    });
+  });
+
+  it('a refused recovery command is shown in words in the chat', async () => {
+    needsItems = [unavailableItem('1', 7)];
+    answer = () => json(409, { refused: { code: 'stale' } });
+    await openIdle();
+    const here = await section();
+    await userEvent.click(within(here).getByRole('button', { name: 'Retry' }));
+    expect(await within(here).findByRole('alert')).toHaveTextContent(
+      'The session changed since this screen was drawn.',
+    );
+  });
+
+  it('a recovery hold says what the owner does, with no command', async () => {
+    needsItems = [recoveryHoldItem('1')];
+    await openIdle();
+    const here = await section();
+    expect(here).toHaveTextContent('Something may have been left half done.');
+    expect(here).toHaveTextContent('Answer the next approval in this chat.');
+    expect(within(here).queryByRole('button')).toBeNull();
+  });
+
+  it("shows only this chat's items, and leaves a waiting approval to its card", async () => {
+    needsItems = [approvalItem('1'), unknownItem('2', 'g2.1')];
+    await openIdle();
+    // Wait for the list to be read before saying nothing is shown.
+    await vi.waitFor(() => expect(useNeedsYou.getState().view?.items).toHaveLength(2));
+    expect(screen.queryByRole('region', { name: 'Needs you in this chat' })).toBeNull();
+  });
+
+  it('leaves an expired approval to its transcript row, so Ask again is offered once', async () => {
+    const expired = {
+      ...approvalItem('1'),
+      id: 'approval_expired:1:g1.1',
+      kind: 'approval_expired',
+      group: 'decision' as const,
+      reason: 'expired',
+      resolve: [
+        { by: 'application' as const, action: 'ask_again' },
+        { by: 'application' as const, action: 'not_needed' },
+      ],
+    };
+    needsItems = [expired];
+    await openIdle();
+    await vi.waitFor(() => expect(useNeedsYou.getState().view?.items).toHaveLength(1));
+    expect(screen.queryByRole('region', { name: 'Needs you in this chat' })).toBeNull();
   });
 });
 
