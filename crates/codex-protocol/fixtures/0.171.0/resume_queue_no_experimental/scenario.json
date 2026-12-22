@@ -1,0 +1,59 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "between_runs": "the new session does not opt into the experimental API",
+    "resume_answer_ok": true,
+    "turns_started_unasked_after_resume": 1
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": null,
+      "stdin": 5,
+      "stdout": 12
+    },
+    {
+      "exit_code": 0,
+      "stdin": 3,
+      "stdout": 17
+    }
+  ],
+  "scenario": "Protection: an input queued, the process killed, then a resume sending the gate settings from a session without the experimental API",
+  "stderr": [
+    [],
+    []
+  ]
+}
