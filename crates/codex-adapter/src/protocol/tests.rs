@@ -108,9 +108,13 @@ fn thread_value(id: &str) -> Value {
 }
 
 fn thread_result(policy: &str, sandbox: &str) -> Value {
+    thread_reply(policy, sandbox, "user")
+}
+
+fn thread_reply(policy: &str, sandbox: &str, reviewer: &str) -> Value {
     json!({
         "thread": thread_value(THREAD), "model": "m", "modelProvider": "stub", "cwd": "/w",
-        "approvalPolicy": policy, "approvalsReviewer": "user", "sandbox": {"type": sandbox}
+        "approvalPolicy": policy, "approvalsReviewer": reviewer, "sandbox": {"type": sandbox}
     })
 }
 
@@ -143,6 +147,40 @@ fn prompt(id: &str) -> Command {
 fn approval(id: i64, method: &str, turn: &str, item: &str) -> Value {
     json!({"id": id, "method": method, "params": {
         "threadId": THREAD, "turnId": turn, "itemId": item, "startedAtMs": 1, "command": "ls"
+    }})
+}
+
+/// A file change approval as Codex 0.171.0 sends it (fixture
+/// `file_change_accept`): no path and no diff.
+fn file_change_approval(id: i64, turn: &str, item: &str) -> Value {
+    json!({"id": id, "method": "item/fileChange/requestApproval", "params": {
+        "threadId": THREAD, "turnId": turn, "itemId": item, "startedAtMs": 1,
+        "reason": null, "grantRoot": null
+    }})
+}
+
+/// The changes of the `file_change_accept` fixture's patch.
+fn patch_changes() -> Value {
+    json!([{"path": "/w/patched.txt", "kind": {"type": "add"}, "diff": "mitzo fixture\n"}])
+}
+
+/// A `fileChange` item's `item/started` or `item/completed`, as in the
+/// `file_change_accept` fixture.
+fn file_change_item(method: &str, turn: &str, item: &str, status: &str) -> Value {
+    let at = if method == "item/started" {
+        "startedAtMs"
+    } else {
+        "completedAtMs"
+    };
+    json!({"method": method, "params": {
+        "threadId": THREAD, "turnId": turn, at: 1,
+        "item": {"type": "fileChange", "id": item, "changes": patch_changes(), "status": status}
+    }})
+}
+
+fn completed(turn: &str, item: Value) -> Value {
+    json!({"method": "item/completed", "params": {
+        "threadId": THREAD, "turnId": turn, "completedAtMs": 1, "item": item
     }})
 }
 
@@ -222,22 +260,37 @@ fn a_resume_sends_the_gate_settings_too() {
 
 #[test]
 fn a_reply_with_other_settings_fails_the_handshake() {
-    for (policy, sandbox, says) in [
-        ("never", "dangerFullAccess", "approvalPolicy is \"never\""),
+    for (policy, sandbox, reviewer, says) in [
+        (
+            "never",
+            "dangerFullAccess",
+            "user",
+            "approvalPolicy is \"never\"",
+        ),
         (
             "on-request",
             "dangerFullAccess",
+            "user",
             "approvalPolicy is \"on-request\"",
         ),
         (
             "untrusted",
             "readOnly",
+            "user",
             "sandbox is {\"type\":\"readOnly\"}",
+        ),
+        // Approvals routed to Codex's automatic reviewer never reach the
+        // kernel.
+        (
+            "untrusted",
+            "dangerFullAccess",
+            "auto_review",
+            "approvalsReviewer is \"auto_review\", but \"user\" is required",
         ),
     ] {
         let mut d = Drive::new(Handshake::new(ThreadOpen::Start));
         d.codex(json!({"id": 1, "result": init_result()}));
-        d.codex(json!({"id": 2, "result": thread_result(policy, sandbox)}));
+        d.codex(json!({"id": 2, "result": thread_reply(policy, sandbox, reviewer)}));
         let ev = d.take();
         assert_eq!(ev.len(), 1, "{ev:?}");
         let Event::Invalid { detail } = &ev[0] else {
@@ -253,6 +306,17 @@ fn a_reply_with_other_settings_fails_the_handshake() {
             Err(SendError::Violated(_))
         ));
     }
+    // A reviewer that is not a string fails it too.
+    let mut d = Drive::new(Handshake::new(ThreadOpen::Start));
+    d.codex(json!({"id": 1, "result": init_result()}));
+    let mut reply = thread_result("untrusted", "dangerFullAccess");
+    reply["approvalsReviewer"] = Value::Null;
+    d.codex(json!({"id": 2, "result": reply}));
+    let ev = d.take();
+    assert!(
+        matches!(&ev[..], [Event::Invalid { detail }] if detail.contains("approvalsReviewer is null")),
+        "{ev:?}"
+    );
 }
 
 #[test]
@@ -379,12 +443,15 @@ fn an_approval_is_a_gate_keyed_on_its_item_and_answered_accept_or_decline() {
         "t-1",
         "call_1",
     ));
-    d.codex(approval(
-        1,
-        "item/fileChange/requestApproval",
+    // The patch's paths and diffs come with its item/started, before its
+    // approval, which carries none.
+    d.codex(file_change_item(
+        "item/started",
         "t-1",
         "call_2",
+        "inProgress",
     ));
+    d.codex(file_change_approval(1, "t-1", "call_2"));
     let ev = d.take();
     assert_eq!(
         ev,
@@ -399,7 +466,10 @@ fn an_approval_is_a_gate_keyed_on_its_item_and_answered_accept_or_decline() {
                 route: GateRoute::Permission,
                 tool_call: "call_2".into(),
                 tool: TOOL_FILE_CHANGE.into(),
-                args: json!({"startedAtMs": 1, "command": "ls"}),
+                args: json!({
+                    "startedAtMs": 1, "reason": null, "grantRoot": null,
+                    "changes": patch_changes()
+                }),
             },
         ]
     );
@@ -445,6 +515,67 @@ fn an_approval_is_a_gate_keyed_on_its_item_and_answered_accept_or_decline() {
             uncertain: false,
             content: "out".into()
         }]
+    );
+}
+
+#[test]
+fn a_file_change_approval_with_no_started_item_says_its_paths_are_unknown() {
+    // Rule 1: the adapter does not decline it itself; the gate is reported
+    // with the paths explicitly unknown, and the kernel decides.
+    let mut d = Drive::ready();
+    d.turn("in-1", "t-1");
+    // An item/started for the same item in another turn is not this one's.
+    d.codex(file_change_item(
+        "item/started",
+        "t-0",
+        "call_2",
+        "inProgress",
+    ));
+    d.codex(file_change_approval(0, "t-1", "call_2"));
+    assert_eq!(
+        d.take(),
+        vec![Event::Gate {
+            route: GateRoute::Permission,
+            tool_call: "call_2".into(),
+            tool: TOOL_FILE_CHANGE.into(),
+            args: json!({
+                "startedAtMs": 1, "reason": null, "grantRoot": null,
+                "changes": null, PATHS_UNKNOWN: true
+            }),
+        }]
+    );
+    assert_eq!(d.p.status().violated, None);
+}
+
+#[test]
+fn file_changes_are_kept_until_their_approval_item_or_turn_ends() {
+    let mut d = Drive::ready();
+    d.turn("in-1", "t-1");
+    d.codex(file_change_item("item/started", "t-1", "a", "inProgress"));
+    d.codex(file_change_item("item/started", "t-1", "b", "inProgress"));
+    d.codex(file_change_item("item/started", "t-1", "c", "inProgress"));
+    assert_eq!(d.p.file_changes.len(), 3);
+    d.codex(file_change_approval(0, "t-1", "a"));
+    assert_eq!(d.p.file_changes.len(), 2);
+    d.codex(file_change_item("item/completed", "t-1", "b", "declined"));
+    assert_eq!(d.p.file_changes.len(), 1);
+    d.codex(turn_note("turn/completed", "t-1", "interrupted"));
+    assert!(d.p.file_changes.is_empty());
+    // Bounded: more started and not asked about than requests may be open.
+    let mut d = Drive::ready();
+    d.turn("in-1", "t-1");
+    for i in 0..9 {
+        d.codex(file_change_item(
+            "item/started",
+            "t-1",
+            &format!("p{i}"),
+            "inProgress",
+        ));
+    }
+    let ev = d.take();
+    assert!(
+        matches!(&ev[..], [Event::Invalid { detail }] if detail.contains("more than 8 file changes")),
+        "{ev:?}"
     );
 }
 
@@ -762,6 +893,122 @@ fn a_command_that_ran_without_an_accepted_approval_is_a_violation() {
         matches!(&ev[..], [Event::Invalid { detail }] if detail.contains("no accepted approval")),
         "{ev:?}"
     );
+}
+
+#[test]
+fn an_accept_in_one_turn_does_not_cover_the_same_item_id_in_the_next() {
+    let mut d = Drive::ready();
+    d.turn("in-1", "t-1");
+    d.codex(approval(
+        0,
+        "item/commandExecution/requestApproval",
+        "t-1",
+        "call_1",
+    ));
+    d.send(answer("call_1", true)).unwrap();
+    // The accepted item never completes; its turn ends.
+    d.codex(turn_note("turn/completed", "t-1", "interrupted"));
+    d.take();
+    // The same item ID in turn 2 runs with no approval at all.
+    d.turn("in-2", "t-2");
+    d.codex(command_item("item/started", "t-2", "call_1", "inProgress"));
+    d.codex(command_item("item/completed", "t-2", "call_1", "completed"));
+    let ev = d.take();
+    assert!(
+        matches!(&ev[..], [Event::Invalid { detail }] if detail.contains("no accepted approval")),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn a_withdrawal_in_one_turn_does_not_excuse_a_failure_in_another() {
+    let mut d = Drive::ready();
+    d.turn("in-1", "t-1");
+    d.codex(approval(
+        0,
+        "item/commandExecution/requestApproval",
+        "t-1",
+        "call_1",
+    ));
+    d.codex(
+        json!({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 0}}),
+    );
+    d.take();
+    // A failed item of another turn with the same ID was never asked about:
+    // it may have run.
+    d.codex(command_item("item/completed", "t-9", "call_1", "failed"));
+    let ev = d.take();
+    assert!(
+        matches!(&ev[..], [Event::Invalid { detail }] if detail.contains("no accepted approval")),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn a_completed_mcp_call_or_other_tool_run_is_a_violation() {
+    let mcp = json!({"type": "mcpToolCall", "id": "m1", "server": "s", "tool": "x",
+                     "arguments": {}, "status": "completed"});
+    let web = json!({"type": "webSearch", "id": "w1", "query": "q"});
+    let image = json!({"type": "imageView", "id": "v1", "path": "/etc/passwd"});
+    let future = json!({"type": "fromTheFuture", "id": "f1"});
+    for (item, says) in [
+        (mcp, "no MCP server is configured"),
+        (web, "a webSearch item ran"),
+        (image, "a imageView item ran"),
+        (future, "outside the pinned protocol: fromTheFuture"),
+    ] {
+        let mut d = Drive::ready();
+        d.turn("in-1", "t-1");
+        d.codex(completed("t-1", item));
+        let ev = d.take();
+        assert!(
+            matches!(&ev[..], [Event::Invalid { detail }] if detail.contains(says)),
+            "{says}: {ev:?}"
+        );
+        assert!(matches!(
+            d.send(prompt("in-2")),
+            Err(SendError::Violated(_))
+        ));
+    }
+    // Items that run nothing stay display-only.
+    let mut d = Drive::ready();
+    d.turn("in-1", "t-1");
+    d.codex(completed(
+        "t-1",
+        json!({"type": "plan", "id": "p1", "text": "step"}),
+    ));
+    d.codex(completed(
+        "t-1",
+        json!({"type": "contextCompaction", "id": "c1"}),
+    ));
+    assert_eq!(d.take(), vec![]);
+    assert_eq!(d.p.status().violated, None);
+}
+
+#[test]
+fn an_unaccepted_item_with_a_status_outside_the_pinned_set_fails_closed() {
+    let command = command_item("item/completed", "t-1", "call_1", "halfDone");
+    let patch = file_change_item("item/completed", "t-1", "call_2", "halfDone");
+    for line in [command, patch] {
+        let mut d = Drive::ready();
+        d.turn("in-1", "t-1");
+        d.codex(line);
+        let ev = d.take();
+        assert!(
+            matches!(&ev[..], [Event::Invalid { detail }] if detail.contains("ended halfDone with no accepted approval")),
+            "{ev:?}"
+        );
+    }
+    // `declined` says it did not run.
+    let mut d = Drive::ready();
+    d.turn("in-1", "t-1");
+    d.codex(file_change_item(
+        "item/completed",
+        "t-1",
+        "call_2",
+        "declined",
+    ));
+    assert_eq!(d.take(), vec![]);
 }
 
 #[test]

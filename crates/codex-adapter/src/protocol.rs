@@ -28,7 +28,8 @@ use mitzo_codex_protocol::methods::NoParams;
 use mitzo_codex_protocol::server::{
     CommandExecutionApprovalDecision, CommandExecutionRequestApprovalResponse,
     DynamicToolCallResponse, FileChangeApprovalDecision, FileChangeRequestApprovalResponse,
-    ItemCompletedNotification, ServerNotification, ServerRequest, TurnNotification,
+    ItemCompletedNotification, ItemStartedNotification, ServerNotification, ServerRequest,
+    TurnNotification,
 };
 use mitzo_codex_protocol::thread::{ThreadItem, UserInput};
 use mitzo_codex_protocol::{
@@ -55,6 +56,17 @@ pub const SANDBOX: &str = "danger-full-access";
 /// How the reply to `thread/start` and `thread/resume` spells [`SANDBOX`]
 /// (its `sandbox` member is a policy object, `{"type": "dangerFullAccess"}`).
 const SANDBOX_REPLY: &str = "dangerFullAccess";
+/// Who reviews approvals, required in the reply to `thread/start` and
+/// `thread/resume`: the user, so every approval reaches the client and so the
+/// kernel, never Codex's automatic reviewer (section 4.3). Any other value
+/// fails the handshake (rule 9).
+///
+/// It is checked, not sent. `thread/start` and `thread/resume` take an
+/// optional `approvalsReviewer` [schema], but no captured host line sent it,
+/// and the replays hold the handshake lines byte-equal to the captured ones;
+/// sending it would put a member on the wire that no capture shows Codex
+/// 0.171.0 answering. Every captured reply reports `"user"`.
+pub const APPROVALS_REVIEWER: &str = "user";
 
 /// The native tool name a command approval is reported under: the item
 /// type. The launch plan's tool table (slice C4) maps it to
@@ -69,6 +81,33 @@ pub const TOOL_FILE_CHANGE: &str = "fileChange";
 /// What the answer to `item/tool/call` tells the model when the kernel says
 /// the outcome of an in-band call is unknown (row 13).
 const UNKNOWN_OUTCOME: &str = "The outcome of this call is unknown. Do not retry it.";
+
+/// The member of a file change gate's arguments that says its paths are not
+/// known: the approval arrived with no `item/started` recorded for its item.
+pub const PATHS_UNKNOWN: &str = "pathsUnknown";
+
+/// Item types outside this codec's typed set that are a tool run: a run the
+/// gate never saw, since none of them is enabled or asks first. Completed,
+/// each is a violation.
+const TOOL_RUN_ITEMS: &[&str] = &[
+    "collabAgentToolCall",
+    "functionCallOutput",
+    "imageGeneration",
+    "imageView",
+    "subAgentActivity",
+    "webSearch",
+];
+
+/// Item types outside this codec's typed set that run nothing: display-only.
+/// Every other untyped item type is outside the pinned schema (rule 5).
+const DISPLAY_ITEMS: &[&str] = &[
+    "contextCompaction",
+    "enteredReviewMode",
+    "exitedReviewMode",
+    "hookPrompt",
+    "plan",
+    "sleep",
+];
 
 /// Which approval a gate report came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -377,12 +416,20 @@ pub struct CodexProtocol {
     gate_by_request: HashMap<RequestId, String>,
     /// Items asked about, by (turn, item): a second approval is a repeat.
     asked: HashSet<(String, String)>,
-    /// Items whose approval was answered: `true` for `accept`. Kept until
-    /// the item ends, which for an interrupted command can be after its
-    /// turn ended.
-    answered: HashMap<String, bool>,
-    /// Items whose approval Codex withdrew, with their turn.
+    /// Items whose approval was answered, by (turn, item): `true` for
+    /// `accept`. Kept until the item ends, which for an interrupted command
+    /// can be after its turn ended; keyed by turn, so an item ID Codex reuses
+    /// in a later turn is never taken for the earlier one.
+    answered: HashMap<(String, String), bool>,
+    /// Items whose approval Codex withdrew, with their turn. Cleared at the
+    /// turn's end, and matched on the turn as well as the item.
     withdrawn: HashMap<String, String>,
+    /// Each `fileChange` item's `changes` (path, kind and diff of each file)
+    /// from its `item/started`, by (turn, item): the approval carries no
+    /// path, so they go into its gate report. Kept until the approval
+    /// arrives, the item completes or its turn ends; at most `max_open` at
+    /// once, each from one line of at most the driver's line limit.
+    file_changes: HashMap<(String, String), Vec<Value>>,
 
     /// Open dynamic tool calls, by call ID.
     calls: HashMap<String, OpenCall>,
@@ -418,6 +465,7 @@ impl CodexProtocol {
             asked: HashSet::new(),
             answered: HashMap::new(),
             withdrawn: HashMap::new(),
+            file_changes: HashMap::new(),
             calls: HashMap::new(),
             call_by_request: HashMap::new(),
             cancelled: HashMap::new(),
@@ -787,6 +835,12 @@ impl CodexProtocol {
                 reply.sandbox
             ));
         }
+        if reply.approvals_reviewer.as_str() != Some(APPROVALS_REVIEWER) {
+            differs.push(format!(
+                "approvalsReviewer is {}, but {APPROVALS_REVIEWER:?} is required",
+                reply.approvals_reviewer
+            ));
+        }
         if let ThreadOpen::Resume { thread_id } = &self.handshake.open
             && reply.thread.id != *thread_id
         {
@@ -892,8 +946,10 @@ impl CodexProtocol {
                 self.approval(id, ApprovalKind::Command, &thread, turn, item, args, out);
             }
             ServerRequest::FileChangeApproval(p) => {
-                let args = args_of(serde_json::to_value(&p));
+                let params = args_of(serde_json::to_value(&p));
                 let (thread, turn, item) = (p.thread_id, p.turn_id, p.item_id);
+                let changes = self.file_changes.remove(&(turn.clone(), item.clone()));
+                let args = with_changes(params, changes);
                 self.approval(id, ApprovalKind::FileChange, &thread, turn, item, args, out);
             }
             ServerRequest::DynamicToolCall(p) => {
@@ -1058,13 +1114,7 @@ impl CodexProtocol {
             }
             ServerNotification::TurnStarted(n) => self.on_turn_started(n, out),
             ServerNotification::TurnCompleted(n) => self.on_turn_completed(n, out),
-            ServerNotification::ItemStarted(n) => {
-                if self.foreign(&n.thread_id) {
-                    self.violate("Codex started an item on another thread".into(), out);
-                }
-                // TODO(harness design section 3.3): the seam has no event for
-                // a tool starting; the gate report came before it.
-            }
+            ServerNotification::ItemStarted(n) => self.on_item_started(n, out),
             ServerNotification::ItemCompleted(n) => self.on_item_completed(n, out),
             ServerNotification::ServerRequestResolved(n) => {
                 if self.foreign(&n.thread_id) {
@@ -1104,6 +1154,7 @@ impl CodexProtocol {
         self.active.remove(&turn);
         self.asked.retain(|(t, _)| *t != turn);
         self.withdrawn.retain(|_, t| *t != turn);
+        self.file_changes.retain(|(t, _), _| *t != turn);
         self.cancelled.retain(|_, t| *t != turn);
         // `is_error` is "status is not completed": interrupted and failed.
         let is_error = n.turn.status != TurnStatus::Completed;
@@ -1123,10 +1174,33 @@ impl CodexProtocol {
         }
     }
 
+    fn on_item_started(&mut self, n: ItemStartedNotification, out: &mut VecDeque<Fact>) {
+        if self.foreign(&n.thread_id) {
+            return self.violate("Codex started an item on another thread".into(), out);
+        }
+        // TODO(harness design section 3.3): the seam has no event for a tool
+        // starting. A file change's paths and diffs are kept for its gate
+        // report, since its approval comes after this and carries none.
+        if let ThreadItem::FileChange(f) = n.item {
+            let key = (n.turn_id, f.id);
+            if !self.file_changes.contains_key(&key) && self.file_changes.len() >= self.max_open {
+                return self.violate(
+                    format!(
+                        "more than {} file changes started and not yet asked about",
+                        self.max_open
+                    ),
+                    out,
+                );
+            }
+            self.file_changes.insert(key, f.changes);
+        }
+    }
+
     fn on_item_completed(&mut self, n: ItemCompletedNotification, out: &mut VecDeque<Fact>) {
         if self.foreign(&n.thread_id) {
             return self.violate("Codex completed an item on another thread".into(), out);
         }
+        let turn = n.turn_id;
         let (kind, item, status, is_error, content) = match n.item {
             ThreadItem::CommandExecution(c) => {
                 let failed_exit = matches!(c.exit_code, Some(Some(code)) if code != 0);
@@ -1135,6 +1209,7 @@ impl CodexProtocol {
                 (ApprovalKind::Command, c.id, c.status, is_error, content)
             }
             ThreadItem::FileChange(f) => {
+                self.file_changes.remove(&(turn.clone(), f.id.clone()));
                 let is_error = f.status != ItemStatus::Completed;
                 let content = Value::Array(f.changes).to_string();
                 (ApprovalKind::FileChange, f.id, f.status, is_error, content)
@@ -1145,11 +1220,39 @@ impl CodexProtocol {
                 }
                 return;
             }
-            // The in-band result is the kernel's own answer; other items are
-            // display-only.
-            _ => return,
+            // No MCP server is ever configured, so an MCP tool call that
+            // completed ran with no gate at all.
+            ThreadItem::McpToolCall(m) => {
+                return self.violate(
+                    format!(
+                        "an mcpToolCall item {:?} ({} on {}) ended {}, but no MCP server is configured",
+                        m.id,
+                        m.tool,
+                        m.server,
+                        m.status.as_str()
+                    ),
+                    out,
+                );
+            }
+            ThreadItem::Unknown(m) => {
+                let ty = m.get(ThreadItem::TAG).and_then(Value::as_str);
+                let detail = match ty {
+                    Some(t) if DISPLAY_ITEMS.contains(&t) => return,
+                    Some(t) if TOOL_RUN_ITEMS.contains(&t) => {
+                        format!("a {t} item ran, which this session never enables")
+                    }
+                    Some(t) => format!("Codex completed an item outside the pinned protocol: {t}"),
+                    None => "Codex completed an item with no type".into(),
+                };
+                return self.violate(detail, out);
+            }
+            // The in-band result is the kernel's own answer; user messages
+            // and reasoning are display-only.
+            ThreadItem::UserMessage(_)
+            | ThreadItem::Reasoning(_)
+            | ThreadItem::DynamicToolCall(_) => return,
         };
-        match self.answered.remove(&item) {
+        match self.answered.remove(&(turn.clone(), item.clone())) {
             // Reported as the tool's result only for a call answered accept:
             // a failed item after a decline or an error answer did not run
             // (section 4.3).
@@ -1164,11 +1267,17 @@ impl CodexProtocol {
                 // Never accepted. Under `untrusted` every command and patch
                 // asks first, so one that ran without an accepted approval
                 // passed the gate by some other route (a rules file, section
-                // 4.8). A failed item whose approval is open or was withdrawn
-                // is the interrupt's doing.
-                let asked = self.gates.contains_key(&item) || self.withdrawn.contains_key(&item);
-                let ran =
-                    status == ItemStatus::Completed || (status == ItemStatus::Failed && !asked);
+                // 4.8). A failed item whose approval in this turn is open or
+                // was withdrawn is the interrupt's doing. Only `declined`
+                // says it did not run; any other status (one outside the
+                // pinned set included) fails closed: it may have run.
+                let asked = self.gates.get(&item).is_some_and(|g| g.turn == turn)
+                    || self.withdrawn.get(&item) == Some(&turn);
+                let ran = match status {
+                    ItemStatus::Declined => false,
+                    ItemStatus::Failed => !asked,
+                    _ => true,
+                };
                 if ran {
                     self.violate(
                         format!(
@@ -1242,6 +1351,32 @@ fn args_of(params: Result<Value, serde_json::Error>) -> Value {
     }
 }
 
+/// A file change approval's gate arguments: its params (`params`, from
+/// [`args_of`]) and the item's `changes` as its `item/started` reported them,
+/// each with its `path`, `kind` and `diff`. The approval itself names no
+/// file.
+///
+/// With no `item/started` recorded for the item, the paths are unknown, and
+/// the arguments say so explicitly: `changes` is `null` and [`PATHS_UNKNOWN`]
+/// is `true`. The gate is still reported, not declined here: what an
+/// approval of unknown paths gets is the kernel's decision (rule 1).
+fn with_changes(params: Value, changes: Option<Vec<Value>>) -> Value {
+    let mut m = match params {
+        Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    match changes {
+        Some(c) => {
+            m.insert("changes".into(), Value::Array(c));
+        }
+        None => {
+            m.insert("changes".into(), Value::Null);
+            m.insert(PATHS_UNKNOWN.into(), Value::Bool(true));
+        }
+    }
+    Value::Object(m)
+}
+
 fn refused(e: &RpcError) -> String {
     format!("Codex answered with error {}: {}", e.code, e.message)
 }
@@ -1297,7 +1432,7 @@ impl Protocol for CodexProtocol {
             }) => {
                 if let Some(g) = self.gates.remove(&tool_call) {
                     self.gate_by_request.remove(&g.request);
-                    self.answered.insert(tool_call, allow);
+                    self.answered.insert((g.turn, tool_call), allow);
                 }
             }
             CodexCommand::Kernel(

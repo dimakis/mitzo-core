@@ -22,6 +22,9 @@
 //!   `"untrusted"` too, or the handshake would (rightly) fail. `resume_bare`
 //!   keeps its second run's `never` reply, to show that it does fail.
 //!
+//! `approvalsReviewer` is not sent, so no captured line has to change for it:
+//! the adapter only requires `"user"` in the reply, which every capture has.
+//!
 //! Replayed: `plain`, `approval_accept`, `approval_decline`,
 //! `file_change_accept`, `file_change_decline`, `dynamic_tool`,
 //! `interrupt_pending_approval`, `interrupt_streaming`, `steer_during_stream`,
@@ -484,6 +487,36 @@ fn file_change_accept_and_decline() {
             "TurnResult(in-1,ok)"
         ]]
     );
+}
+
+#[test]
+fn a_file_change_gate_carries_the_paths_from_its_started_item() {
+    // The captured approval names no file; its item/started, earlier, does.
+    for name in ["file_change_accept", "file_change_decline"] {
+        let results = replay(&plain_case(name));
+        let args: Vec<&Value> = results[0]
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Gate { args, .. } => Some(args),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(args.len(), 1, "{name}");
+        assert_eq!(
+            args[0],
+            &json!({
+                "startedAtMs": args[0]["startedAtMs"], "reason": null, "grantRoot": null,
+                "changes": [{
+                    "path": "/fixture/work/mitzo-fixture-patched.txt",
+                    "kind": {"type": "add"},
+                    "diff": "mitzo fixture\n"
+                }]
+            }),
+            "{name}"
+        );
+        assert!(args[0].get(mitzo_codex_adapter::PATHS_UNKNOWN).is_none());
+    }
 }
 
 #[test]

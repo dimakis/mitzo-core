@@ -30,7 +30,9 @@
 //! `thread/resume` with the gate settings: approval policy
 //! [`APPROVAL_POLICY`], sandbox [`SANDBOX`], the session's developer
 //! instructions, and the dynamic tools (start only). The reply's approval
-//! policy and sandbox are checked: a difference fails the handshake, which is
+//! policy and sandbox are checked, and its approvals reviewer must be
+//! [`APPROVALS_REVIEWER`] (checked, not sent: no capture sent it). A
+//! difference fails the handshake, which is
 //! reported as [`mitzo_harness::Event::Invalid`] naming the step and what
 //! differed, never as `Ready` (rule 9). There is no resume by thread ID
 //! alone (section 4.6).
@@ -41,10 +43,12 @@
 //! |---|---|
 //! | the answer to the thread request, settings as sent | `Ready` |
 //! | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` | `Gate { route: Permission }`, keyed on the item ID; tool [`TOOL_COMMAND`] or [`TOOL_FILE_CHANGE`] |
+//! | `item/started` of a file change | nothing; its `changes` (path, kind, diff) are kept for its approval's `Gate` args, and an approval with none recorded says [`PATHS_UNKNOWN`] |
 //! | a second approval for the same item in a turn | declined by the adapter, not reported (row 1b; see the TODO) |
 //! | `item/tool/call` | `InBand`, keyed on its `callId` |
 //! | `item/completed` of a command or patch answered `accept` | `ToolResult` |
-//! | `item/completed` of one never accepted that ran | `Invalid` (it passed the gate some other way) |
+//! | `item/completed` of one never accepted, unless its status says it did not run (`declined`, or `failed` with its approval in that turn open or withdrawn); any other status, one outside the pinned set included, may have run | `Invalid` (it passed the gate some other way) |
+//! | `item/completed` of an MCP tool call or another tool-run item type, or of an item type outside the pinned schema | `Invalid` |
 //! | `item/completed` of an agent message | `Content` |
 //! | `serverRequest/resolved` for an unanswered approval / call | `Withdraw` / `InBandCancelled` |
 //! | `turn/started` | `TurnAnnounced`, also for a turn Codex began unasked (rule 7) |
@@ -75,6 +79,7 @@ pub use adapter::{CodexAdapter, Config};
 pub use codec::{CodexCodec, Line};
 pub use mitzo_codex_protocol::CODEX_CLI_VERSION;
 pub use protocol::{
-    APPROVAL_POLICY, ApprovalKind, CodexCommand, CodexProtocol, CommandError, DynamicTool, Fact,
-    Handshake, Phase, SANDBOX, Status, Step, TOOL_COMMAND, TOOL_FILE_CHANGE, ThreadOpen,
+    APPROVAL_POLICY, APPROVALS_REVIEWER, ApprovalKind, CodexCommand, CodexProtocol, CommandError,
+    DynamicTool, Fact, Handshake, PATHS_UNKNOWN, Phase, SANDBOX, Status, Step, TOOL_COMMAND,
+    TOOL_FILE_CHANGE, ThreadOpen,
 };
