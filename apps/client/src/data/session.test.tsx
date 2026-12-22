@@ -15,6 +15,7 @@ function gateway(over: Partial<Gateway>): Gateway {
     command: unreachable,
     sessions: unreachable,
     session: unreachable,
+    turns: unreachable,
     registerPush: unreachable,
     needsYou: unreachable,
     ...new FakeOutbox().gateway(),

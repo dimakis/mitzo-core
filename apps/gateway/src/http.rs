@@ -12,6 +12,7 @@
 //! | `GET /api/events?after=CURSOR&session=ID` | The same, for session `ID`'s events only |
 //! | `GET /api/sessions` | `sessions.list`: every session's current state and its cursor; `?live_only=true` leaves out closed and abandoned ones. Each session also carries `name`, `name_source` and, once the owner has written, `last_input_at` ([`crate::chats`]), as of the cursor or later; `index_behind` if the gateway's index has not reached it |
 //! | `GET /api/sessions/ID` | `session.state`: session `ID`'s current state and its cursor, with the same three members |
+//! | `GET /api/sessions/ID/turns` | Where session `ID`'s turns start, from the gateway's index ([`crate::chats::TurnStart`]): `{"cursor", "turns": [{"at", "after", "turn"}]}`, oldest first, as of the index's `cursor` or later. A device opens a long chat at its end by reading the session's events after a late turn's `after`, and pages backwards with the earlier ones. A session with no input yet, or one the index has not reached, has none: read it from the start |
 //! | `GET /api/installation` | `installation.state` |
 //! | `GET /api/accounts` | `accounts.list` |
 //! | `GET /api/manifests` | `manifests.list` |
@@ -205,6 +206,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/work/{*op}", post(work_items::forward))
         .route("/api/sessions", get(sessions_list))
         .route("/api/sessions/{session}", get(session_state))
+        .route("/api/sessions/{session}/turns", get(session_turns))
         .route("/api/installation", get(installation_state))
         .route("/api/accounts", get(accounts_list))
         .route("/api/manifests", get(manifests_list))
@@ -1325,6 +1327,33 @@ async fn session_state(
         Ok(result) => with_chats(&app, result.cursor, result).await,
         Err(r) => r,
     }
+}
+
+/// Where a session's turns start (`GET /api/sessions/ID/turns`), from the
+/// gateway's index. No kernel read: the index answers as of its own cursor,
+/// and a turn after that cursor only makes a device's last page longer.
+async fn session_turns(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(session): Path<String>,
+) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Ok(session) = EventSessionId::new(session) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    // The cursor first: the chats are set before the view that carries it
+    // is published, so they are at least as new as it.
+    let cursor = app.needs_you.view().kernel_cursor();
+    let chats = app.needs_you.chats();
+    json_response(
+        StatusCode::OK,
+        json!({
+            "cursor": String::from(cursor),
+            "turns": chats.turns(&session),
+        }),
+    )
 }
 
 async fn installation_state(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
