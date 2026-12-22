@@ -600,6 +600,14 @@ impl HarnessAdapter for ClaudeSeam {
         self.announced.clone()
     }
 
+    fn prompt_rendered(&mut self, input: InputId, frames: Vec<String>) -> Result<(), SendError> {
+        ClaudeSeam::prompt_rendered(self, input, frames)
+    }
+
+    fn steer_rendered(&mut self, input: InputId, frames: Vec<String>) -> Result<(), SendError> {
+        ClaudeSeam::steer_rendered(self, input, frames)
+    }
+
     fn send(&mut self, command: Command) -> Result<(), SendError> {
         match command {
             Command::Prompt { input, parts } => {

@@ -7,11 +7,13 @@ use std::time::{Duration, Instant};
 
 use mitzo_harness::driver::{self, Driver};
 use mitzo_harness::{
-    Command, Containment, Event, HarnessAdapter, LaunchPlan, Limits, Process, SavedState,
+    Command, Containment, Event, HarnessAdapter, InputId, LaunchPlan, Limits, Process, SavedState,
     SendError, Stopped, Transport,
 };
 
-use crate::protocol::{CodexCommand, CodexProtocol, Fact, Handshake, Phase, Status, Step};
+use crate::protocol::{
+    CodexCommand, CodexProtocol, Fact, Handshake, Phase, Rendered, Status, Step,
+};
 
 /// How long [`HarnessAdapter::send`] waits for the handshake before a prompt.
 const READY_WAIT: Duration = Duration::from_secs(60);
@@ -139,6 +141,14 @@ impl CodexAdapter {
             .map_err(SendError::from)
     }
 
+    /// Checks, writes and records an input the kernel already rendered.
+    /// Refused [`SendError::NotReady`] until the handshake is complete.
+    pub fn execute_rendered(&mut self, input: Rendered) -> Result<(), SendError> {
+        self.driver
+            .execute(CodexCommand::Rendered(input))
+            .map_err(SendError::from)
+    }
+
     /// Closes Codex's standard input. Codex 0.171.0 then exits.
     pub fn close_input(&mut self) {
         self.driver.close_input();
@@ -225,6 +235,15 @@ impl HarnessAdapter for CodexAdapter {
             self.wait_ready()?;
         }
         self.execute(command)
+    }
+
+    fn prompt_rendered(&mut self, input: InputId, frames: Vec<String>) -> Result<(), SendError> {
+        self.wait_ready()?;
+        self.execute_rendered(Rendered::Prompt { input, frames })
+    }
+
+    fn steer_rendered(&mut self, input: InputId, frames: Vec<String>) -> Result<(), SendError> {
+        self.execute_rendered(Rendered::Steer { input, frames })
     }
 
     fn next_event(&mut self, limit: Duration) -> Option<Event> {

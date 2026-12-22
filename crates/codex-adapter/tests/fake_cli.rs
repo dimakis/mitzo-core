@@ -671,3 +671,57 @@ fn a_turn_codex_began_is_reported() {
         }]
     );
 }
+
+/// The kernel's driver writes inputs it has already rendered: each frame
+/// becomes one text item, verbatim, under the input's ID; a steer goes into
+/// the running turn and is refused, with nothing written, when none runs.
+#[test]
+fn rendered_inputs_are_written_frame_for_frame() {
+    let mut f = spawn(
+        "rendered",
+        &with_turn(vec![
+            json!({"expect": "turn/steer"}),
+            json!({"send": {"id": "$id", "result": {"turnId": "t-1"}}}),
+            turn_completed("completed"),
+        ]),
+    );
+    f.ready();
+    let a: &mut dyn HarnessAdapter = &mut f.a;
+    assert_eq!(
+        a.steer_rendered(input("early"), vec!["too soon".into()]),
+        Err(SendError::NoTurnRunning)
+    );
+    assert!(matches!(
+        a.prompt_rendered(input("in-1"), vec![]),
+        Err(SendError::InvalidInput(_))
+    ));
+    a.prompt_rendered(input("in-1"), vec!["frame one".into(), "frame two".into()])
+        .unwrap();
+    f.until(|e| *e == Event::TurnAnnounced);
+    let a: &mut dyn HarnessAdapter = &mut f.a;
+    assert!(matches!(
+        a.prompt_rendered(input("in-2"), vec!["x".into()]),
+        Err(SendError::TurnRunning)
+    ));
+    a.steer_rendered(input("st-1"), vec!["steered".into()])
+        .unwrap();
+    f.until(result);
+    let start = f.wrote(|v| v["method"] == "turn/start");
+    assert_eq!(start["params"]["clientUserMessageId"], "in-1");
+    assert_eq!(
+        start["params"]["input"],
+        json!([
+            {"type": "text", "text": "frame one"},
+            {"type": "text", "text": "frame two"}
+        ])
+    );
+    let steer = f.wrote(|v| v["method"] == "turn/steer");
+    assert_eq!(steer["params"]["expectedTurnId"], "t-1");
+    assert_eq!(steer["params"]["clientUserMessageId"], "st-1");
+    assert_eq!(steer["params"]["input"][0]["text"], "steered");
+    assert!(
+        !f.lines()
+            .iter()
+            .any(|v| v["params"]["clientUserMessageId"] == "early")
+    );
+}

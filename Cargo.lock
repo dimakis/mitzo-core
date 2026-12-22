@@ -837,6 +837,7 @@ name = "mitzo-claude-driver"
 version = "0.0.0"
 dependencies = [
  "mitzo-admission",
+ "mitzo-codex-adapter",
  "mitzo-harness",
  "mitzo-kernel",
  "serde_json",

@@ -4,11 +4,11 @@
 
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use mitzo_claude_driver::{Diagnostic, Driver, DriverConfig, InstanceIo, KernelGone, KernelSink};
+use mitzo_claude_driver::{Driver, DriverConfig, InstanceIo};
 use mitzo_harness::LaunchPlan;
-use mitzo_kernel::ids::{InstanceNo, SessionId, ToolName, TurnId};
+use mitzo_kernel::ids::{InstanceNo, ToolName, TurnId};
 use mitzo_kernel::op::ReportKind;
 use mitzo_kernel::ports::{
     Delivery, Dest, HarnessAction, HarnessEvent, Outbound, ProviderAction, Transport,
@@ -16,138 +16,12 @@ use mitzo_kernel::ports::{
 use mitzo_kernel::record::ContentKind;
 use serde_json::{Value, json};
 
-const WAIT: Duration = Duration::from_secs(10);
-const S: SessionId = SessionId(7);
-const I: InstanceNo = InstanceNo(1);
 const T: TurnId = TurnId(0x00112233_44556677_8899aabb_ccddeeff);
 const T2: TurnId = TurnId(0xffeeddcc_bbaa9988_77665544_33221100);
 
-#[derive(Default)]
-struct Recorded {
-    events: Vec<(SessionId, InstanceNo, HarnessEvent)>,
-    ready: Vec<SessionId>,
-    diagnostics: Vec<Diagnostic>,
-    /// Everything the kernel was told, in order: `event`, `ready` or
-    /// `diag:<code>`.
-    order: Vec<String>,
-}
+mod common;
 
-/// A kernel that records what it is told.
-#[derive(Default)]
-struct Kernel {
-    rec: Mutex<Recorded>,
-    changed: Condvar,
-    gone: std::sync::atomic::AtomicBool,
-}
-
-impl KernelSink for Kernel {
-    fn harness(
-        &self,
-        session: SessionId,
-        instance: InstanceNo,
-        event: HarnessEvent,
-    ) -> Result<(), KernelGone> {
-        if self.gone.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(KernelGone);
-        }
-        let mut rec = self.rec.lock().unwrap();
-        rec.events.push((session, instance, event));
-        rec.order.push("event".into());
-        self.changed.notify_all();
-        Ok(())
-    }
-
-    fn transport_ready(&self, session: SessionId) -> Result<(), KernelGone> {
-        let mut rec = self.rec.lock().unwrap();
-        rec.ready.push(session);
-        rec.order.push("ready".into());
-        self.changed.notify_all();
-        Ok(())
-    }
-
-    fn diagnostic(&self, d: Diagnostic) {
-        let mut rec = self.rec.lock().unwrap();
-        rec.order.push(format!("diag:{}", d.code));
-        rec.diagnostics.push(d);
-        self.changed.notify_all();
-    }
-}
-
-impl Kernel {
-    /// Wait until `f` holds of what was recorded.
-    fn until<R>(&self, what: &str, f: impl Fn(&Recorded) -> Option<R>) -> R {
-        let end = Instant::now() + WAIT;
-        let mut rec = self.rec.lock().unwrap();
-        loop {
-            if let Some(r) = f(&rec) {
-                return r;
-            }
-            let left = end.saturating_duration_since(Instant::now());
-            assert!(
-                !left.is_zero(),
-                "timed out waiting for {what}; events {:?}, diagnostics {:?}",
-                rec.events,
-                rec.diagnostics
-            );
-            rec = self.changed.wait_timeout(rec, left).unwrap().0;
-        }
-    }
-
-    fn events(&self) -> Vec<HarnessEvent> {
-        let rec = self.rec.lock().unwrap();
-        rec.events.iter().map(|(_, _, e)| e.clone()).collect()
-    }
-
-    /// Wait for the `n`th event (from 1).
-    fn event(&self, n: usize) -> HarnessEvent {
-        self.until(&format!("event {n}"), |r| {
-            r.events.get(n - 1).map(|(s, i, e)| {
-                assert_eq!((*s, *i), (S, I));
-                e.clone()
-            })
-        })
-    }
-}
-
-/// What the driver wrote to Claude Code's standard input.
-#[derive(Clone, Default)]
-struct Written(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Written {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(b);
-        Ok(b.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Written {
-    fn lines(&self) -> Vec<Value> {
-        String::from_utf8(self.0.lock().unwrap().clone())
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
-    }
-
-    fn wrote(&self, f: impl Fn(&Value) -> bool) -> Value {
-        let end = Instant::now() + WAIT;
-        loop {
-            if let Some(l) = self.lines().into_iter().find(|l| f(l)) {
-                return l;
-            }
-            assert!(
-                Instant::now() < end,
-                "not written; wrote {:?}",
-                self.lines()
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-}
+use common::{I, Kernel, S, WAIT, Written};
 
 struct Claude {
     driver: Driver,
