@@ -15,7 +15,7 @@ name = "mitzo-relay"
 path = "src/bin/mitzo-relay.rs"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 # rcgen (re-exported) for the network proxy's per-session certificate
 # authority (kernel note §4.7), on the workspace's backend.
 mitzo-crypto-provider = { path = "../crypto-provider", features = ["rcgen", "tls"] }
