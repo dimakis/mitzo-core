@@ -1,3 +1,4 @@
+# Refused (validator: unknown_step at steps[1].owner_choice.options_from): An owner's choice takes its options from a step of the definition.
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1

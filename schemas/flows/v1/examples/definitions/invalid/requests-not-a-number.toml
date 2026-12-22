@@ -1,3 +1,4 @@
+# Refused (schema: definition_invalid at roles.reviewer.budget.requests): The request budget must be a number (section 4.1).
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1

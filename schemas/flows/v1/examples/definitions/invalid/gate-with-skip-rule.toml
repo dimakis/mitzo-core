@@ -1,3 +1,4 @@
+# Refused (schema: definition_invalid at steps[4].skip_if): A gate step takes no skip rule.
 flow_id = "implement-review"
 version = 1
 scorecard_schema = 1
