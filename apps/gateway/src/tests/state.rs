@@ -570,6 +570,22 @@ async fn caught_up_to(index: &NeedsYou, e: &LoggedEvent) {
     .expect("the index caught up");
 }
 
+/// Waits until the index stands exactly at `e`, the log's head. An index
+/// loaded from a store that is ahead of this log first carries that stored
+/// cursor, past the head, until the follower finds it belongs to another
+/// log and starts again; [`caught_up_to`] would take that cursor as caught
+/// up and read the stored names.
+async fn caught_up_exactly_to(index: &NeedsYou, e: &LoggedEvent) {
+    let at = Cursor::At(e.position);
+    tokio::time::timeout(WAIT, async {
+        while index.view().kernel_cursor() != at {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the index caught up to the head of this log");
+}
+
 /// Each session carries its name, where the name comes from, and when the
 /// owner last wrote, from the gateway's index as of the answer's cursor: the
 /// first line of the first input, whoever wrote it; only the owner's input
@@ -772,7 +788,7 @@ async fn a_name_outlives_a_rotation_but_not_another_log() {
         .unwrap();
     let third = Arc::new(NeedsYou::new());
     let _f3 = follow_index(&rig, third.clone(), store);
-    caught_up_to(&third, &rotated).await;
+    caught_up_exactly_to(&third, &rotated).await;
     let nine = EvSessionId::new("9").unwrap();
     assert_eq!(third.chats().name(&nine).1, NameSource::Number);
 }
