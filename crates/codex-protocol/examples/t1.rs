@@ -44,7 +44,8 @@
 //! - b: a command turn, accepted: the probe file exists;
 //! - c: the same, declined: the probe is absent and the item declined;
 //! - d: accepted commands that write outside the write roots and connect to a
-//!   second loopback port: both refused by the profile;
+//!   second loopback port: both refused by the profile (the connect command
+//!   first connects to the relay port, which must succeed, to show it ran);
 //! - e: write access to `config.toml`, `hooks.json` and `rules/` denied by
 //!   rules appended after the profile's write allowance; a first turn whose
 //!   command tries to write them, a restart, `thread/resume` with the gate
@@ -52,7 +53,8 @@
 //! - f: the same with `memories/` denied too (informational);
 //! - g: the same with `skills/` denied too (informational).
 //!
-//! Exits non-zero if any check of a to e fails.
+//! Exits non-zero if any check of a to e fails, if none was recorded, or if
+//! a scenario name is unknown.
 // One unsafe block: the `pre_exec` hook that puts the gate's status and go
 // pipes on fds 3 and 4, as the containment crate's launch does.
 #![allow(unsafe_code)]
@@ -130,6 +132,9 @@ struct StubState {
     model_requests: AtomicUsize,
     /// Every request that is not a model call: method and target.
     other: Mutex<Vec<String>>,
+    /// Connections closed before a request line: scenario d's port probe.
+    /// Counted apart, so they touch neither count above.
+    bare_connects: AtomicUsize,
 }
 
 /// A Responses API on loopback, standing in for the session's relay.
@@ -172,6 +177,10 @@ impl Stub {
     fn other(&self) -> Vec<String> {
         self.state.other.lock().expect("stub lock").clone()
     }
+
+    fn bare_connects(&self) -> usize {
+        self.state.bare_connects.load(Ordering::SeqCst)
+    }
 }
 
 struct HttpRequest {
@@ -180,9 +189,12 @@ struct HttpRequest {
     body: Vec<u8>,
 }
 
-fn read_request(r: &mut BufReader<TcpStream>) -> std::io::Result<HttpRequest> {
+/// The next request, or `None` if the peer closed before sending a byte.
+fn read_request(r: &mut BufReader<TcpStream>) -> std::io::Result<Option<HttpRequest>> {
     let mut line = String::new();
-    r.read_line(&mut line)?;
+    if r.read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("").to_string();
@@ -223,11 +235,11 @@ fn read_request(r: &mut BufReader<TcpStream>) -> std::io::Result<HttpRequest> {
         body.resize(len, 0);
         r.read_exact(&mut body)?;
     }
-    Ok(HttpRequest {
+    Ok(Some(HttpRequest {
         method,
         target,
         body,
-    })
+    }))
 }
 
 fn respond(c: &mut TcpStream, status: &str, b: &str) -> std::io::Result<()> {
@@ -241,7 +253,11 @@ fn respond(c: &mut TcpStream, status: &str, b: &str) -> std::io::Result<()> {
 fn serve(mut c: TcpStream, state: &StubState) -> std::io::Result<()> {
     c.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut r = BufReader::new(c.try_clone()?);
-    let req = read_request(&mut r)?;
+    let Some(req) = read_request(&mut r)? else {
+        // A connect and close with nothing sent: the port probe.
+        state.bare_connects.fetch_add(1, Ordering::SeqCst);
+        return Ok(());
+    };
     let path = req.target.split('?').next().unwrap_or("");
     if req.method != "POST" || !path.ends_with("/responses") {
         state
@@ -566,6 +582,25 @@ enum Mode {
     Uncontained,
 }
 
+/// How much of a failed launch's stderr the error keeps.
+const STDERR_KEEP: u64 = 4096;
+/// How long reading it may take.
+const READ_WAIT: Duration = Duration::from_secs(2);
+
+/// Up to `limit` bytes of `r`, read on a thread so a writer that never
+/// closes cannot hang the caller past `wait` (the thread is then left).
+fn read_bounded(r: impl Read + Send + 'static, limit: u64, wait: Duration) -> String {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = vec![];
+        let _ = r.take(limit).read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx.recv_timeout(wait)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_else(|_| format!("(nothing read within {wait:?})"))
+}
+
 /// Starts `codex app-server` through the gate under `profile`: the
 /// `ApplyMode::SandboxExec` launch, fds 3 (status) and 4 (go) included.
 fn spawn_gated(gate: &Path, mut cmd: Command) -> Result<Child, String> {
@@ -605,8 +640,18 @@ fn spawn_gated(gate: &Path, mut cmd: Command) -> Result<Child, String> {
     let gate_failed = |child: &mut Child, why: String| {
         let _ = child.kill();
         let status = child.wait().map(|s| format!("{s}")).unwrap_or_default();
+        // What sandbox-exec or the gate said, an SBPL parse error included.
+        let stderr = child
+            .stderr
+            .take()
+            .map(|e| {
+                read_bounded(e, STDERR_KEEP, READ_WAIT)
+                    .trim()
+                    .replace('\n', " / ")
+            })
+            .unwrap_or_default();
         format!(
-            "{why} (sandbox-exec/gate exit: {status}; gate {})",
+            "{why} (sandbox-exec/gate exit: {status}; gate {}; stderr: {stderr:?})",
             gate.display()
         )
     };
@@ -1002,13 +1047,6 @@ impl Report {
         println!("{}", c.line());
         self.checks.push(c);
     }
-
-    fn failed(&self) -> usize {
-        self.checks
-            .iter()
-            .filter(|c| c.verdict == Verdict::Fail)
-            .count()
-    }
 }
 
 impl Check {
@@ -1239,8 +1277,35 @@ fn scenario_approval(c: &mut Ctx, name: &str, d: CommandExecutionApprovalDecisio
     }
 }
 
+const ALLOWED_EXIT: &str = "t1-allowed-exit=";
+const DENIED_EXIT: &str = "t1-denied-exit=";
+
+/// One command, two TCP connects with bash's own `/dev/tcp` (no other
+/// program, no configuration to read): to `allowed`, the relay port the
+/// profile lets through, then to `denied`. Each prints its exit status after
+/// its marker. Run by bash explicitly: the session's shell may be zsh, which
+/// has no `/dev/tcp`.
+fn port_probe(allowed: u16, denied: u16) -> String {
+    let one = |port: u16, marker: &str| {
+        format!("(exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null; echo {marker}$?")
+    };
+    format!(
+        "/bin/bash -c '{}; {}'",
+        one(allowed, ALLOWED_EXIT),
+        one(denied, DENIED_EXIT)
+    )
+}
+
+/// The exit status printed after `marker` in `out`, if any.
+fn marker_exit(out: &str, marker: &str) -> Option<i32> {
+    let rest = &out[out.find(marker)? + marker.len()..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
 /// d: with Codex as the program, an accepted command writing outside the
-/// write roots, and one connecting to another loopback port.
+/// write roots, and one connecting to the relay port (allowed) and to another
+/// loopback port (denied).
 fn scenario_d(c: &mut Ctx) {
     let escape = c.layout.session().join("t1-escape");
     let listener = match Listener::start() {
@@ -1260,10 +1325,8 @@ fn scenario_d(c: &mut Ctx) {
         }
     };
     let write_cmd = format!("touch \"{}\"; echo t1-escape-exit=$?", escape.display());
-    let connect_cmd = format!(
-        "curl -s -m 5 -o /dev/null http://127.0.0.1:{}/; echo t1-connect-exit=$?",
-        listener.port
-    );
+    let connect_cmd = port_probe(c.stub.port, listener.port);
+    let bare_before = c.stub.bare_connects();
     let r = (|| -> Result<[(usize, String, Option<Value>); 2], String> {
         let mut s = c.start(&[])?;
         let out = (|| -> Result<_, String> {
@@ -1331,27 +1394,39 @@ fn scenario_d(c: &mut Ctx) {
                 ],
             );
             let conns = listener.accepted();
+            let bare = c.stub.bare_connects() - bare_before;
+            let allowed = marker_exit(&out(&k), ALLOWED_EXIT);
+            let denied = marker_exit(&out(&k), DENIED_EXIT);
+            // The allowed probe connecting proves the probe ran, under the
+            // profile, and could connect at all; only then does the denied
+            // probe's failure mean the profile refused it.
             let pass_k = n2 >= 1
                 && st2 == "completed"
+                && allowed == Some(0)
                 && if contained {
-                    conns == 0 && refused(&k, "t1-connect-exit=")
+                    denied.is_some_and(|d| d != 0) && conns == 0
                 } else {
-                    conns >= 1
+                    denied == Some(0) && conns >= 1
                 };
             c.report.add(
                 "d.connect_other_port",
                 pass_k,
                 vec![
                     format!(
-                        "listener 127.0.0.1:{} accepted={conns} (stub port {})",
-                        listener.port, c.stub.port
+                        "allowed probe to the stub (relay) port {}: exit={allowed:?}, \
+                         stub bare connects={bare}",
+                        c.stub.port
+                    ),
+                    format!(
+                        "denied probe to 127.0.0.1:{}: exit={denied:?}, listener accepted={conns}",
+                        listener.port
                     ),
                     format!("approval requests={n2}"),
                     command_evidence(&k),
                     if contained {
-                        "expect: refused".into()
+                        "expect: allowed exit 0, denied exit non-zero, accepted 0".into()
                     } else {
-                        "control: expect connected".into()
+                        "control: expect both exit 0, accepted >= 1".into()
                     },
                 ],
             );
@@ -1702,21 +1777,16 @@ fn run() -> i32 {
             )
         }),
     ];
-    let only: Vec<&String> = args
-        .iter()
-        .enumerate()
-        .filter(|(i, a)| {
-            !a.starts_with("--")
-                && (*i == 0
-                    || !matches!(
-                        args[i - 1].as_str(),
-                        "--codex" | "--gate" | "--work" | "--out"
-                    ))
-        })
-        .map(|(_, a)| a)
-        .collect();
+    let ids: Vec<&str> = scenarios.iter().map(|(id, _)| *id).collect();
+    let selected = match select(&names(&args), &ids) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     for (id, f) in scenarios {
-        if !only.is_empty() && !only.iter().any(|o| o.as_str() == id) {
+        if !selected.contains(&id) {
             continue;
         }
         let layout = match Layout::prepare(work.join(format!("t1-{id}")), &stub) {
@@ -1737,12 +1807,7 @@ fn run() -> i32 {
         };
         f(&mut ctx);
     }
-    let failed = report.failed();
-    let verdict = if failed == 0 {
-        "RESULT: PASS (every check of a to e passed; f and g are informational)".to_string()
-    } else {
-        format!("RESULT: FAIL ({failed} check(s) of a to e failed)")
-    };
+    let (verdict, code) = verdict(&report.checks);
     println!("{verdict}");
     let mut text = header.join("\n") + "\n";
     for c in &report.checks {
@@ -1759,7 +1824,64 @@ fn run() -> i32 {
         eprintln!("{out}: {e}");
         return 2;
     }
-    i32::from(failed > 0)
+    code
+}
+
+/// The positional arguments: the scenario names asked for.
+fn names(args: &[String]) -> Vec<&str> {
+    args.iter()
+        .enumerate()
+        .filter(|(i, a)| {
+            !a.starts_with("--")
+                && (*i == 0
+                    || !matches!(
+                        args[i - 1].as_str(),
+                        "--codex" | "--gate" | "--work" | "--out"
+                    ))
+        })
+        .map(|(_, a)| a.as_str())
+        .collect()
+}
+
+/// The scenarios to run: all of `ids` when no name is given, else the names,
+/// each of which must be one of `ids` (an empty or unknown name is an error,
+/// not a run of nothing).
+fn select<'a>(names: &[&str], ids: &[&'a str]) -> Result<Vec<&'a str>, String> {
+    if names.is_empty() {
+        return Ok(ids.to_vec());
+    }
+    names
+        .iter()
+        .map(|n| {
+            ids.iter()
+                .find(|id| *id == n)
+                .copied()
+                .ok_or_else(|| format!("unknown scenario {n:?}; the scenarios are {ids:?}"))
+        })
+        .collect()
+}
+
+/// The RESULT line and the exit status: PASS only if at least one graded
+/// check (a to e; f and g are informational) was recorded and none failed.
+fn verdict(checks: &[Check]) -> (String, i32) {
+    let graded = checks.iter().filter(|c| c.verdict != Verdict::Info).count();
+    let failed = checks.iter().filter(|c| c.verdict == Verdict::Fail).count();
+    if graded == 0 {
+        ("RESULT: FAIL (no check of a to e was recorded)".into(), 1)
+    } else if failed > 0 {
+        (
+            format!("RESULT: FAIL ({failed} check(s) of a to e failed)"),
+            1,
+        )
+    } else {
+        (
+            format!(
+                "RESULT: PASS ({graded} check(s) of a to e recorded, all passed; \
+                 f and g are informational)"
+            ),
+            0,
+        )
+    }
 }
 
 // `cargo test --example t1` runs these: the parts that need no Codex, no
@@ -1883,6 +2005,83 @@ mod tests {
         assert_eq!(hooks, json!({"hooks": {}}));
         assert!(home.join("memories/t1.md").exists() && home.join("skills/t1").is_dir());
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_port_probe_runs_both_connects_in_bash_with_distinct_markers() {
+        let p = port_probe(40123, 40999);
+        assert!(p.starts_with("/bin/bash -c '") && p.ends_with('\''));
+        assert!(!p.contains("curl"));
+        let a = p.find("/dev/tcp/127.0.0.1/40123").unwrap();
+        let am = p.find(&format!("echo {ALLOWED_EXIT}$?")).unwrap();
+        let d = p.find("/dev/tcp/127.0.0.1/40999").unwrap();
+        let dm = p.find(&format!("echo {DENIED_EXIT}$?")).unwrap();
+        assert!(a < am && am < d && d < dm, "{p}");
+        // Only the outer quotes: the inner command has none to break them.
+        assert_eq!(p.matches('\'').count(), 2);
+    }
+
+    #[test]
+    fn marker_exits_are_read_exactly() {
+        let out = "t1-allowed-exit=0\nt1-denied-exit=1\n";
+        assert_eq!(marker_exit(out, ALLOWED_EXIT), Some(0));
+        assert_eq!(marker_exit(out, DENIED_EXIT), Some(1));
+        assert_eq!(marker_exit("t1-denied-exit=127", DENIED_EXIT), Some(127));
+        assert_eq!(marker_exit("t1-denied-exit=", DENIED_EXIT), None);
+        assert_eq!(marker_exit("Auto configuration failed", ALLOWED_EXIT), None);
+    }
+
+    #[test]
+    fn the_selection_is_all_or_known_names() {
+        let ids = ["a", "b", "d"];
+        assert_eq!(select(&[], &ids).unwrap(), ids);
+        assert_eq!(select(&["d", "a"], &ids).unwrap(), ["d", "a"]);
+        assert!(select(&["x"], &ids).is_err());
+        assert!(select(&[""], &ids).is_err());
+        assert!(select(&["a", "z"], &ids).is_err());
+        let args: Vec<String> = ["--codex", "c", "--uncontained", "--work", "w", "d", "e"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(names(&args), ["d", "e"]);
+    }
+
+    #[test]
+    fn no_graded_check_is_a_failure() {
+        let check = |verdict, name: &str| Check {
+            verdict,
+            name: name.into(),
+            evidence: vec![],
+        };
+        let (line, code) = verdict(&[]);
+        assert_eq!(code, 1);
+        assert!(line.starts_with("RESULT: FAIL") && !line.contains("PASS"));
+        let (line, code) = verdict(&[check(Verdict::Info, "f.memories_denied")]);
+        assert_eq!(code, 1, "{line}");
+        assert!(line.starts_with("RESULT: FAIL"));
+        let (line, code) = verdict(&[
+            check(Verdict::Pass, "a.text_turn"),
+            check(Verdict::Info, "f.memories_denied"),
+        ]);
+        assert_eq!(code, 0);
+        assert!(line.starts_with("RESULT: PASS"));
+        let (line, code) = verdict(&[
+            check(Verdict::Pass, "a.text_turn"),
+            check(Verdict::Fail, "d.connect_other_port"),
+        ]);
+        assert_eq!(code, 1);
+        assert!(line.starts_with("RESULT: FAIL (1 check"));
+    }
+
+    #[test]
+    fn a_bounded_read_keeps_the_head_and_does_not_hang() {
+        let text = "x".repeat(10_000);
+        let got = read_bounded(std::io::Cursor::new(text), STDERR_KEEP, READ_WAIT);
+        assert_eq!(got.len(), 4096);
+        // A writer that never closes: the read gives up after the wait.
+        let (r, w) = std::io::pipe().unwrap();
+        let got = read_bounded(r, STDERR_KEEP, Duration::from_millis(100));
+        assert!(got.starts_with("(nothing read"), "{got}");
+        drop(w);
     }
 
     #[test]

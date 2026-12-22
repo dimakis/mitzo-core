@@ -22,7 +22,8 @@
 # 4. Writes one plain-text report: both runs' checks, then the sandbox
 #    violations the unified log recorded during the runs.
 #
-# Exits non-zero if either run fails a check of a to e.
+# Exits non-zero if either run fails a check of a to e, records none, or is
+# given an unknown scenario name.
 #
 # The work directory is under the repository's target directory, never the
 # system temporary directory (the launch plan keeps CODEX_HOME out of it).
@@ -53,6 +54,10 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+if [ "$CONTROL" = 0 ] && [ "$CONTAINED" = 0 ]; then
+  echo "--no-control and --control-only together would run nothing" >&2
+  exit 2
+fi
 
 if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
   echo "T1a runs on macOS arm64 only (the digest is pinned for darwin-arm64)" >&2
