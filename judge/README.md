@@ -1,8 +1,13 @@
 # Judge
 
-Everything that decides whether a kernel change is correct lives here, and it
-is a **protected path**: a change needs the owner's approval (see
-`.github/CODEOWNERS` and the README).
+Everything that decides whether a kernel change is correct lives here. Two
+parts are code-owned and need the owner's approval: `waivers/` and the
+`JUDGING_REVISION` marker, the only files by which a merge changes what the
+judge enforces on later pull requests. The rest is not code-owned (the
+owner's decision of 2026-12-22; see the README, "Protected paths"): a change
+goes in its own pull request, never as a side effect of kernel work, and
+merges after the normal gate. A pull request is always judged by the judge
+pinned on the default branch, not its own.
 
 | Path | Contents |
 |---|---|
@@ -98,8 +103,8 @@ but contained, so the code under test cannot change the verdict:
 
 `runner/` is the scenario runner, built by `run.sh` from the judging revision
 with its own pinned toolchain. It is a separate Rust workspace, so the
-candidate never builds or links it, and it sits under this protected path, so
-changing it needs the same approval as any other part of the judge.
+candidate never builds or links it, and it sits under `judge/`, so a change
+to it follows the same rule as any other part of the judge.
 
 It knows nothing about the table's contents:
 
