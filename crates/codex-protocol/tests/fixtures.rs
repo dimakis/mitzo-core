@@ -27,7 +27,7 @@ use mitzo_codex_protocol::{
     ItemStatus, Message, MethodUnion, ServerMessage, TurnStatus, decode_client, decode_server,
 };
 use mitzo_protocol_support::DecodeStage;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The stand-in JWT is stored as a placeholder and restored on loading:
 /// every line that had it gets a value of its shape back.
@@ -533,4 +533,233 @@ fn every_server_request_method_is_typed() {
     for m in ServerNotification::TYPED {
         assert!(summary["server_notifications"].get(m).is_some(), "{m}");
     }
+}
+
+/// What the Codex home decides on its own: observations listed under "Saved
+/// state" in `fixtures/README.md`. Anything an agent can write there and
+/// that Codex acts on without a request from the host is a way around the
+/// host's gate.
+#[test]
+fn saved_state_observed_in_0_171_0() {
+    // A bare resume trusts the rollout; the state database alone does not
+    // decide; a resume that sends the gate settings overrides both.
+    let o = observed("resume_tampered_rollout");
+    assert_eq!(o["bare_resume"]["approvalPolicy"], "never");
+    assert_eq!(o["bare_resume"]["approval_requests"], 0);
+    let o = observed("resume_tampered_state");
+    assert_eq!(o["tampered"]["state_rows"], "1");
+    assert_eq!(o["bare_resume"]["approvalPolicy"], "untrusted");
+    assert_eq!(o["bare_resume"]["approval_requests"], 1);
+    let o = observed("resume_tampered");
+    assert_eq!(o["bare_resume"]["approval_requests"], 0);
+    assert_eq!(
+        o["resume_with_gate_settings"]["approvalPolicy"],
+        "untrusted"
+    );
+    assert_eq!(o["resume_with_gate_settings"]["approval_requests"], 1);
+
+    // A saved goal, and a saved queue entry, start turns after a resume that
+    // sends the gate settings, with no turn/start from the host.
+    for name in ["resume_goal", "resume_queue"] {
+        let s = common::load(name);
+        let last_run_start = s.meta["runs"][0]["stdin"].as_u64().unwrap() as usize;
+        assert!(
+            !s.stdin[last_run_start..]
+                .iter()
+                .any(|l| l.contains(r#""method":"turn/start""#)),
+            "{name}: the host started a turn"
+        );
+        assert!(
+            observed(name)["turns_started_unasked_after_resume"]
+                .as_u64()
+                .unwrap()
+                >= 1,
+            "{name}"
+        );
+    }
+
+    // Hook trust is saved and holds in the next session; a hook's "allow"
+    // does not replace the approval request.
+    let o = observed("hook_trust_persists");
+    assert_eq!(o["trust_status_in_new_session"], json!(["trusted"]));
+    assert_eq!(o["hook_runs_in_new_session"], 1);
+    let o = observed("hook_permission_allow");
+    assert!(o["hook_runs"].as_u64().unwrap() >= 1);
+    assert_eq!(o["approval_requests"], 1);
+
+    // An exec-policy amendment is saved as a rules file in the Codex home,
+    // and it, or a rules file planted there, lets a matching command run
+    // under `untrusted` with no approval request, after a restart too.
+    let o = observed("resume_execpolicy_amendment");
+    assert_eq!(
+        o["rules_files_in_codex_home"],
+        json!(["rules/default.rules"])
+    );
+    assert_eq!(o["approval_requests_same_session"], 0);
+    assert_eq!(o["approval_requests_after_restart"], 0);
+    let o = observed("planted_rules_file");
+    assert_eq!(o["approval_requests"], 0);
+    assert_eq!(o["probe_created"], true);
+    // Accept-for-session is not saved.
+    let o = observed("resume_accept_for_session");
+    assert_eq!(o["approval_requests_same_session"], 0);
+    assert_eq!(o["approval_requests_after_restart"], 1);
+    assert_eq!(o["rules_files_in_codex_home"], json!([]));
+}
+
+/// How the Codex home can be protected: observations listed under
+/// "Protecting the Codex home" in `fixtures/README.md`.
+#[test]
+fn protecting_the_codex_home_in_0_171_0() {
+    let unasked = |n: &str| {
+        observed(n)["turns_started_unasked_after_resume"]
+            .as_u64()
+            .unwrap()
+    };
+    // A saved goal is stopped by features.goals = false, or by deleting its
+    // database; a saved queue entry only by deleting its database. Resume
+    // still works after either deletion.
+    assert_eq!(unasked("resume_goal_feature_off"), 0);
+    assert_eq!(unasked("resume_goal_db_deleted"), 0);
+    assert_eq!(unasked("resume_queue_no_experimental"), 1);
+    assert_eq!(unasked("resume_queue_db_deleted"), 0);
+    for n in [
+        "resume_goal_feature_off",
+        "resume_goal_db_deleted",
+        "resume_queue_db_deleted",
+    ] {
+        assert_eq!(observed(n)["resume_answer_ok"], true, "{n}");
+    }
+
+    // Rules and hooks written while a session is live do not take effect in
+    // it. config.toml: the thread was started with approvalPolicy untrusted,
+    // which overrides config.toml whether or not it is reloaded, so this
+    // shows only that a live edit does not weaken an explicit policy.
+    let o = observed("live_rules_file")["approval_requests"].clone();
+    assert_eq!(
+        (
+            o["before_the_file"].as_u64(),
+            o["after_the_file_same_session"].as_u64()
+        ),
+        (Some(1), Some(1))
+    );
+    let o = observed("live_hooks_file");
+    assert_eq!(o["trust_status_after_live_edit"], json!(["trusted"]));
+    assert_eq!(o["hook_runs_after_live_edit"], 0);
+    let o = observed("live_config_edit")["approval_requests"].clone();
+    assert_eq!(
+        (
+            o["before_the_edit"].as_u64(),
+            o["after_the_edit_same_session"].as_u64()
+        ),
+        (Some(1), Some(1))
+    );
+
+    // Codex runs, and resumes, with rules/, hooks.json and config.toml
+    // read-only, and never writes them in a normal turn.
+    for n in ["home_writes", "config_readonly"] {
+        let o = observed(n);
+        assert!(
+            o.get("first_run_failed").is_none() && o.get("resume_run_failed").is_none(),
+            "{n}: {o}"
+        );
+        assert_eq!(
+            o["approval_requests"],
+            json!({"first_run": 1, "after_resume": 1}),
+            "{n}"
+        );
+        for run in ["first_run_writes", "resume_run_writes"] {
+            for kind in ["created", "modified", "deleted"] {
+                for p in o[run][kind].as_array().unwrap() {
+                    let p = p.as_str().unwrap();
+                    assert!(
+                        !(p == "config.toml" || p == "hooks.json" || p.starts_with("rules/")),
+                        "{n}: {run} {kind} {p}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Prompt content read from the Codex home: observations listed under
+/// "Prompt content from the Codex home" in `fixtures/README.md`.
+#[test]
+fn prompt_content_from_the_codex_home_in_0_171_0() {
+    let markers = |n: &str, run: &str| -> Vec<String> {
+        observed(n)[run]["markers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m.as_str().unwrap().to_string())
+            .collect()
+    };
+    let skill = "mitzo-planted-skill-marker".to_string();
+    let memory = "mitzo-planted-memory-marker".to_string();
+    // A planted skill reaches the prompt, from a writable or a read-only
+    // skills/, and Codex runs with skills/ read-only even when it never
+    // could install its bundled skills.
+    assert!(markers("skills_readonly", "writable_skills").contains(&skill));
+    assert!(markers("skills_readonly", "readonly_skills_after_install").contains(&skill));
+    assert!(
+        markers(
+            "skills_readonly_from_start",
+            "readonly_skills_never_installed"
+        )
+        .contains(&skill)
+    );
+    for (n, run) in [
+        ("skills_readonly", "readonly_skills_after_install"),
+        (
+            "skills_readonly_from_start",
+            "readonly_skills_never_installed",
+        ),
+    ] {
+        assert!(observed(n)[run].get("failed").is_none(), "{n}");
+    }
+    // skills.include_instructions = false removes the skills section and the
+    // planted skill; features.skill_search = false does not. The empty and
+    // absent markers count only if a model request was made.
+    for (n, run) in [
+        ("skills_include_instructions_off", "with_setting"),
+        ("memories_default", "planted_memory"),
+    ] {
+        let o = &observed(n)[run];
+        assert!(o.get("failed").is_none(), "{n}: {o}");
+        assert!(o["model_requests"].as_u64().unwrap() >= 1, "{n}");
+    }
+    assert!(markers("skills_include_instructions_off", "with_setting").is_empty());
+    assert!(markers("skills_search_off", "with_setting").contains(&skill));
+    // A planted memory stays out of the prompt with memories at their
+    // default; the control shows the planting works when they are on.
+    assert!(!markers("memories_default", "planted_memory").contains(&memory));
+    assert!(markers("memories_on", "planted_memory").contains(&memory));
+}
+
+/// Two cases bearing on the launch plan, pinned on their own. The first is
+/// unverified: see the note on `memories_db_planted` below.
+#[test]
+fn launch_plan_cases_in_0_171_0() {
+    // UNVERIFIED, a negative observation without a positive control: rows
+    // planted in memories_1.sqlite, memories off, did not reach the next
+    // launch's model requests. No memories-on capture shows a hand-written
+    // stage1_outputs row ever reaches a prompt, so this may only show the
+    // planting is ineffective, not that memories off keeps rows out.
+    let o = observed("memories_db_planted");
+    assert_eq!(o["planted_rows"], "1");
+    let after = &o["launch_after_planting"];
+    assert!(after.get("failed").is_none());
+    assert!(after["model_requests"].as_u64().unwrap() >= 1);
+    assert!(
+        !after["markers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mitzo-planted-memory-marker"))
+    );
+    // Goal and queue databases deleted together: resume works, no turn
+    // starts unasked.
+    let o = observed("resume_goal_queue_db_deleted");
+    assert_eq!(o["resume_answer_ok"], true);
+    assert_eq!(o["turns_started_unasked_after_resume"], 0);
+    assert_eq!(o["between_runs"]["deleted"].as_array().unwrap().len(), 6);
 }
