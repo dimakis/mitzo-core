@@ -650,7 +650,10 @@ impl Assembly<'_> {
             (_, Err(u)) => return Body::Unavailable(format!("needs the diff: {}", u.reason)),
             (None, Ok(_)) => return Body::Unavailable("the step has no head yet".into()),
         };
-        let hunks = new_side_hunks(&diff);
+        let hunks = match new_side_hunks(&diff) {
+            Ok(h) => h,
+            Err(e) => return Body::Unavailable(format!("the diff could not be read: {e}")),
+        };
         if hunks.is_empty() {
             return Body::Empty;
         }
@@ -739,34 +742,158 @@ fn prefix_within(t: &str, max: usize) -> &str {
     &t[..end]
 }
 
-/// Each changed file's new-side hunks, `(start, count)`, in diff order. A
-/// deleted file (`+++ /dev/null`) has none.
-fn new_side_hunks(diff: &str) -> Vec<(String, Vec<(u64, u64)>)> {
-    let mut out: Vec<(String, Vec<(u64, u64)>)> = Vec::new();
+/// One changed file's path and its new-side hunks, `(start, count)`.
+type FileHunks = (String, Vec<(u64, u64)>);
+
+/// Each changed file's new-side hunks, in diff order. A deleted file
+/// (`+++ /dev/null`) has none.
+///
+/// A hunk's body is read by its `@@` counts, so a line inside it is never a
+/// header, whatever its text: an added line `++ x` appears as `+++ x` and
+/// stays a line of its hunk. A `+++ ` header is accepted only between hunks,
+/// straight after its `--- ` line. A diff this cannot read (a header path
+/// it does not understand, a malformed hunk) is an error with its reason,
+/// never a silently shorter list.
+fn new_side_hunks(diff: &str) -> Result<Vec<FileHunks>, String> {
+    let mut out: Vec<FileHunks> = Vec::new();
     let mut current: Option<usize> = None;
-    for line in diff.lines() {
-        if let Some(path) = line.strip_prefix("+++ ") {
-            current = path.strip_prefix("b/").map(|p| {
-                out.push((p.to_owned(), Vec::new()));
-                out.len() - 1
-            });
-        } else if let (Some(i), Some(rest)) = (current, line.strip_prefix("@@ "))
-            && let Some(range) = new_range(rest)
-        {
-            out[i].1.push(range);
+    // Lines of the current hunk still to come, old side and new side.
+    let (mut old_left, mut new_left) = (0u64, 0u64);
+    let mut after_minus = false;
+    for (n, line) in diff.lines().enumerate() {
+        let at = n + 1;
+        if old_left > 0 || new_left > 0 {
+            match line.as_bytes().first() {
+                // Some tools drop the space of an empty context line.
+                Some(b' ') | None => {
+                    old_left = old_left.saturating_sub(1);
+                    new_left = new_left.saturating_sub(1);
+                }
+                Some(b'-') => old_left = old_left.saturating_sub(1),
+                Some(b'+') => new_left = new_left.saturating_sub(1),
+                // `\ No newline at end of file` counts for neither side.
+                Some(b'\\') => {}
+                Some(_) => {
+                    return Err(format!("diff line {at}: not a line of the hunk it is in"));
+                }
+            }
+            continue;
         }
+        if line.starts_with("--- ") {
+            after_minus = true;
+            continue;
+        }
+        if let Some(path) = line.strip_prefix("+++ ") {
+            if !after_minus {
+                return Err(format!(
+                    "diff line {at}: a `+++` header with no `---` before it"
+                ));
+            }
+            after_minus = false;
+            current = match header_path(path).map_err(|e| format!("diff line {at}: {e}"))? {
+                None => None,
+                Some(p) => {
+                    out.push((p, Vec::new()));
+                    Some(out.len() - 1)
+                }
+            };
+            continue;
+        }
+        after_minus = false;
+        if let Some(rest) = line.strip_prefix("@@ ") {
+            let (old, new) = hunk_counts(rest)
+                .ok_or_else(|| format!("diff line {at}: a hunk header it cannot read"))?;
+            old_left = old;
+            new_left = new.1;
+            if let Some(i) = current {
+                out[i].1.push(new);
+            }
+        }
+        // Anything else between hunks (`diff --git`, `index`, modes,
+        // renames) names no lines.
     }
     out.retain(|(_, r)| !r.is_empty());
-    out
+    Ok(out)
 }
 
-/// `-a,b +c,d @@ ...` → `(c, d)`; a missing count is 1.
-fn new_range(rest: &str) -> Option<(u64, u64)> {
-    let plus = rest.split_whitespace().find(|w| w.starts_with('+'))?;
-    let mut it = plus[1..].splitn(2, ',');
-    let start = it.next()?.parse().ok()?;
-    let count = it.next().map_or(Some(1), |c| c.parse().ok())?;
-    Some((start, count))
+/// The path a `+++ ` header names on the new side: `None` for a deleted
+/// file (`/dev/null`). Git writes `b/PATH`, or `"b/PATH"` with C-style
+/// escapes when the path has unusual characters.
+fn header_path(raw: &str) -> Result<Option<String>, String> {
+    // A header may end with a tab and a timestamp.
+    let raw = raw.split('\t').next().unwrap_or(raw);
+    if raw == "/dev/null" {
+        return Ok(None);
+    }
+    let path = if raw.starts_with('"') {
+        unquote(raw)?
+    } else {
+        raw.to_owned()
+    };
+    match path.strip_prefix("b/") {
+        Some(p) if !p.is_empty() => Ok(Some(p.to_owned())),
+        _ => Err(format!("a `+++` path without the `b/` prefix: {raw}")),
+    }
+}
+
+/// A git-quoted path: `"..."` with `\\`, `\"`, `\a`, `\b`, `\f`, `\n`, `\r`,
+/// `\t`, `\v` and three-digit octal bytes, which together are UTF-8.
+fn unquote(q: &str) -> Result<String, String> {
+    let inner = q
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .ok_or_else(|| format!("an unterminated quoted path: {q}"))?;
+    let mut bytes = Vec::with_capacity(inner.len());
+    let mut it = inner.bytes();
+    while let Some(b) = it.next() {
+        if b != b'\\' {
+            bytes.push(b);
+            continue;
+        }
+        let e = it
+            .next()
+            .ok_or_else(|| format!("a quoted path ends in `\\`: {q}"))?;
+        bytes.push(match e {
+            b'\\' => b'\\',
+            b'"' => b'"',
+            b'a' => 0x07,
+            b'b' => 0x08,
+            b'f' => 0x0c,
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'v' => 0x0b,
+            b'0'..=b'7' => {
+                let (d2, d3) = (it.next(), it.next());
+                match (d2, d3) {
+                    (Some(d2 @ b'0'..=b'7'), Some(d3 @ b'0'..=b'7')) => {
+                        let v = u32::from(e - b'0') * 64
+                            + u32::from(d2 - b'0') * 8
+                            + u32::from(d3 - b'0');
+                        u8::try_from(v).map_err(|_| format!("an octal escape above 255 in {q}"))?
+                    }
+                    _ => return Err(format!("a short octal escape in {q}")),
+                }
+            }
+            other => return Err(format!("an unknown escape `\\{}` in {q}", other as char)),
+        });
+    }
+    String::from_utf8(bytes).map_err(|_| format!("a quoted path that is not UTF-8: {q}"))
+}
+
+/// `-a,b +c,d @@ ...` → `(b, (c, d))`; a missing count is 1.
+fn hunk_counts(rest: &str) -> Option<(u64, (u64, u64))> {
+    let mut words = rest.split_whitespace();
+    let (minus, plus) = (words.next()?, words.next()?);
+    let side = |w: &str, sign: char| -> Option<(u64, u64)> {
+        let mut it = w.strip_prefix(sign)?.splitn(2, ',');
+        let start = it.next()?.parse().ok()?;
+        let count = it.next().map_or(Some(1), |c| c.parse().ok())?;
+        Some((start, count))
+    };
+    let (_, old) = side(minus, '-')?;
+    let new = side(plus, '+')?;
+    Some((old, new))
 }
 
 /// The line ranges to show, 1-based and inclusive, widened by `context`,

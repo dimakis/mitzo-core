@@ -344,6 +344,68 @@ fn every_code_source_is_read_at_the_step_s_head() {
     assert!(!text.contains("53: line 53"));
 }
 
+/// The review's excerpts with `diff` and `src/lib.rs` at head a, and
+/// nothing else: a path the diff never changed cannot be read.
+fn excerpts_for(diff: &str) -> (SourceState, String) {
+    let watch = FakeWatch::default()
+        .diff(&h('a'), diff)
+        .text(&h('a'), "src/lib.rs", &lib_rs());
+    let c = assemble(&v1(), "review", Some(&h('a')), &run(), &watch).unwrap();
+    (source(&c, SourceKind::Excerpts).state.clone(), text_of(&c))
+}
+
+#[test]
+fn an_added_line_that_looks_like_a_header_stays_a_line_of_its_hunk() {
+    // Added lines `++ b/other.rs` and `++ x` show as `+++ ...` inside the
+    // first hunk; the second hunk (new line 95) still belongs to src/lib.rs,
+    // and other.rs, which the diff never changed, is never read.
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n\
+                @@ -10,2 +10,4 @@ fn f()\n line 10\n+++ b/other.rs\n+++ x\n line 11\n\
+                @@ -93 +95 @@\n-old\n+line 95\n";
+    let (state, text) = excerpts_for(diff);
+    assert_eq!(state, SourceState::Delivered);
+    // Lines up to 100 are only reached through the second hunk (95 + 40,
+    // clamped); the first alone stops at 53.
+    assert!(text.contains("100: line 100\n"), "{text}");
+    assert!(!text.contains("other.rs ("));
+}
+
+#[test]
+fn a_quoted_header_path_is_read() {
+    let diff = "diff --git \"a/src/lib.rs\" \"b/src/lib.rs\"\n--- \"a/src/lib.rs\"\n\
+                +++ \"b/src/l\\151b.rs\"\n@@ -10,2 +10,3 @@\n-old\n+new\n+newer\n";
+    let (state, text) = excerpts_for(diff);
+    assert_eq!(state, SourceState::Delivered);
+    assert!(text.contains("### src/lib.rs (lines 1-52)\n"), "{text}");
+}
+
+#[test]
+fn a_hunk_without_counts_counts_one_line() {
+    // `@@ -5 +5 @@`: one line each side; the next header starts a new file.
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -5 +5 @@\n-old\n+line 5\n\
+                --- a/gone.rs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n";
+    let (state, text) = excerpts_for(diff);
+    assert_eq!(state, SourceState::Delivered);
+    assert!(text.contains("### src/lib.rs (lines 1-45)\n"), "{text}");
+    assert!(!text.contains("### gone.rs"));
+}
+
+#[test]
+fn a_diff_it_cannot_read_leaves_the_excerpts_out_and_says_why() {
+    // A header path without `b/`: not silently skipped.
+    let diff = "--- src/lib.rs\n+++ src/lib.rs\n@@ -10 +10 @@\n-old\n+new\n";
+    let (state, text) = excerpts_for(diff);
+    match state {
+        SourceState::LeftOut { reason, stated } => {
+            assert!(stated);
+            assert!(reason.contains("the diff could not be read"), "{reason}");
+            assert!(reason.contains("without the `b/` prefix"), "{reason}");
+        }
+        other => panic!("expected the excerpts left out, got {other:?}"),
+    }
+    assert!(text.contains("[excerpts left out: the diff could not be read"));
+}
+
 #[test]
 fn the_digest_and_byte_counts_are_recorded_and_stable() {
     let d = v1();
