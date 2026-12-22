@@ -1947,7 +1947,7 @@ wave waits only for the first.
 3. **Later, if interactive tests need it: a scripted kernel.** A server that
    speaks the kernel's client interface, built on the Judge's reference
    model at a pinned judging revision. It lives under `apps/`, never under
-   the judge's protected path, and no kernel crate depends on it, because
+   the judge's path, and no kernel crate depends on it, because
    the candidate must never build or link its judge. How it takes the
    reference model at a pinned revision, now that the application shares
    this repository, is for that step to settle (section 13).
