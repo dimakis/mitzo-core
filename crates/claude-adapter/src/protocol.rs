@@ -24,7 +24,10 @@ use mitzo_claude_protocol::control::{
 };
 use mitzo_claude_protocol::input::UserInput;
 use mitzo_claude_protocol::output::{ResultMessage, SystemMessage, UserBody, UserRole};
-use mitzo_claude_protocol::{Extra, InputMessage, OutputMessage, PermissionMode, ResultSubtype};
+use mitzo_claude_protocol::{
+    DecodeError, Extra, InputMessage, OutputMessage, PermissionMode, ResultSubtype,
+};
+use mitzo_harness::driver::{self, SendFault};
 use serde_json::{Map, Value};
 
 use crate::events::{
@@ -32,6 +35,7 @@ use crate::events::{
     TurnOrigin, TurnOutcome, UncertainCause, UserContent, Violation,
 };
 use crate::process::ProcessExit;
+use crate::wire::ClaudeCodec;
 
 /// The text Claude Code 2.1.322 puts in the result of a call that was
 /// stopped while running.
@@ -967,6 +971,64 @@ impl Protocol {
                 },
                 events,
             ),
+        }
+    }
+}
+
+/// The Claude protocol state as the shared stdio driver drives it. Each
+/// method is the inherent one of the same name; a driver's violation is
+/// recorded as this crate's [`Violation`].
+impl driver::Protocol for Protocol {
+    type Codec = ClaudeCodec;
+    type Command = Command;
+    type Event = Event;
+    type Receipt = Option<TurnId>;
+    type Error = CommandError;
+
+    fn prepare(&self, cmd: &Command) -> Result<InputMessage, CommandError> {
+        Protocol::prepare(self, cmd)
+    }
+
+    fn commit(&mut self, cmd: Command, events: &mut VecDeque<Event>) -> Option<TurnId> {
+        Protocol::commit(self, cmd, events)
+    }
+
+    fn on_output(&mut self, msg: OutputMessage, events: &mut VecDeque<Event>) {
+        Protocol::on_output(self, msg, events);
+    }
+
+    fn on_violation(
+        &mut self,
+        violation: driver::Violation<DecodeError>,
+        events: &mut VecDeque<Event>,
+    ) {
+        self.violate(violation.into(), events);
+    }
+
+    fn input_closed(&mut self) {
+        Protocol::input_closed(self);
+    }
+
+    fn output_closed(&mut self, events: &mut VecDeque<Event>) {
+        Protocol::output_closed(self, events);
+    }
+
+    fn exited(&mut self, exit: ProcessExit, events: &mut VecDeque<Event>) {
+        Protocol::exited(self, exit, events);
+    }
+
+    fn stopped(&mut self, exit: Option<ProcessExit>) {
+        Protocol::stopped(self, exit);
+    }
+}
+
+impl From<SendFault> for CommandError {
+    fn from(f: SendFault) -> Self {
+        match f {
+            SendFault::Unencodable(e) => CommandError::Unencodable(e),
+            SendFault::WriteFailed(e) => CommandError::WriteFailed(e),
+            SendFault::WriteUncertain(e) => CommandError::WriteUncertain(e),
+            SendFault::WriterBusy => CommandError::WriterBusy,
         }
     }
 }

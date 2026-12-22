@@ -1,0 +1,32 @@
+format = 1
+id = "close-while-opening"
+row = "S3"
+title = "A close while opening stops the session; it closes once quiesced"
+
+[[step]]
+action = "session.open"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.close_requested s1", "session.stopping s1 cause=close"]] }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.quiesced s1"],
+  ["session.cleanup s1"],
+  ["session.closed s1"],
+] }

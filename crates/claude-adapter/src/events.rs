@@ -204,6 +204,20 @@ pub enum Violation {
     WriteUncertain(String),
 }
 
+impl From<mitzo_harness::driver::Violation<DecodeError>> for Violation {
+    /// A violation the stdio driver met, as this adapter reports it.
+    fn from(v: mitzo_harness::driver::Violation<DecodeError>) -> Self {
+        use mitzo_harness::driver::Violation as V;
+        match v {
+            V::Undecodable(e) => Violation::Undecodable(e),
+            V::LineTooLong { limit } => Violation::LineTooLong { limit },
+            V::NotUtf8 => Violation::NotUtf8,
+            V::ReadFailed(e) => Violation::ReadFailed(e),
+            V::WriteUncertain(e) => Violation::WriteUncertain(e),
+        }
+    }
+}
+
 /// One fact about the process, in the order the adapter saw it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {

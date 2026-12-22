@@ -1,0 +1,33 @@
+format = 1
+id = "cmd-restart-waits-for-cancelling-turn"
+row = "CMD-restart"
+title = "A restart while a turn is cancelling is recorded and stops the session when that turn ends"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.restart_requested s1"]] }
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.stopping s1 cause=restart", "turn.ended t1 reason=cancelled"]] }

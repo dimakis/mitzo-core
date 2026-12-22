@@ -17,8 +17,11 @@
 //!   ([`protocol::Protocol::commit`]); output messages become events
 //!   ([`protocol::Protocol::on_output`]). Fixture replays drive it directly.
 //! - [`Adapter`]: the same state over real pipes, with a bounded reader and
-//!   writer and an exit poll. Launch through the session harness with
-//!   [`Transport::harness`], or a plain child with [`Transport::spawn`].
+//!   writer and an exit poll. Those are the shared stdio driver,
+//!   [`mitzo_harness::driver::Driver`], which this crate gives its codec
+//!   ([`ClaudeCodec`]) and protocol state; nothing of the driver is copied
+//!   here. Launch through the session harness with [`Transport::harness`],
+//!   or a plain child with [`Transport::spawn`].
 //! - [`claude_argv`]: the arguments the protocol needs.
 //!
 //! ## What 2.1.322 does, and how it is reported
@@ -62,4 +65,4 @@ pub use events::{
 pub use mitzo_claude_protocol::{CLAUDE_CODE_VERSION, CommandState};
 pub use process::{Containment, HarnessStart, Process, ProcessExit, Stopped, Transport};
 pub use protocol::{Command, CommandError, Lifecycle, Status};
-pub use wire::Line;
+pub use wire::{ClaudeCodec, Line};

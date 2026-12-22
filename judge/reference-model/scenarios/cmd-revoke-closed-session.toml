@@ -1,0 +1,42 @@
+format = 1
+id = "cmd-revoke-closed-session"
+row = "CMD-revoke"
+title = "Revoking the grant of a closed session that was never revoked has no effect"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "observe.log"
+
+# The command table's `closed` column: the grant ended with the session.
+[[step]]
+action = "grant.revoke"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

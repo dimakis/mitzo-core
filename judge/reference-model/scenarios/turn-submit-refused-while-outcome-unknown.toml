@@ -1,0 +1,51 @@
+format = 1
+id = "turn-submit-refused-while-outcome-unknown"
+row = "T1"
+title = "No new turn starts while an operation of the session is outcome_unknown"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "unknown_outcome" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.unknown_acknowledged c1"],
+  ["session.opening s1 instance=2", "turn.waiting t2 origin=owner"],
+] }

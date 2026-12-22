@@ -25,7 +25,7 @@ type CommandFn = Gateway['command'];
 
 function setup(
   command: CommandFn = async () => admitted,
-  deps: Partial<ChatDeps> & Partial<Pick<Gateway, 'sessions' | 'session'>> & { outbox?: FakeOutbox } = {},
+  deps: Partial<ChatDeps> & Partial<Pick<Gateway, 'sessions' | 'session' | 'turns'>> & { outbox?: FakeOutbox } = {},
 ) {
   let n = 0;
   const sent: unknown[] = [];
@@ -42,7 +42,12 @@ function setup(
     },
     sessions: deps.sessions ?? (async () => ({ ok: true, value: { cursor: 'start', value: [] } })),
     session: deps.session ?? (async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } })),
+    // No turn starts: a chat is read from the start, unless a test gives some.
+    turns: deps.turns ?? (async () => ({ ok: true, value: { cursor: 'start', value: [] } })),
     registerPush: async () => ({ ok: true, value: null }),
+    devices: async () => ({ ok: true, value: [] }),
+    removeDevice: async () => ({ ok: true, value: null }),
+    renewLogin: async () => ({ ok: true, value: { device: 'd', expiresAt: 0 } }),
     needsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
     postMessage: routes.postMessage,
     messages: routes.messages,
@@ -52,7 +57,7 @@ function setup(
     liftHold: routes.liftHold,
     dismissNeedsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
   };
-  const { sessions: _s, session: _r, outbox: _o, ...rest } = deps;
+  const { sessions: _s, session: _r, turns: _t, outbox: _o, ...rest } = deps;
   const store = createChatStore({
     gateway,
     factory: (url) => new FakeSource(url),

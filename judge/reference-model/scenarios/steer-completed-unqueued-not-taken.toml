@@ -1,0 +1,33 @@
+format = 1
+id = "steer-completed-unqueued-not-taken"
+row = "T9a"
+title = "A steer reported completed without having been reported queued is not taken, and ends the instance"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "completed" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.stopping s1 cause=steer_unresolved", "steer.discarded st1", "turn.ended t1 reason=completed"]] }
