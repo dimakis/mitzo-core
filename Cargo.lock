@@ -875,6 +875,8 @@ name = "mitzo-codex-protocol"
 version = "0.0.0"
 dependencies = [
  "fastrand",
+ "libc",
+ "mitzo-containment",
  "mitzo-protocol-support",
  "serde",
  "serde_json",
