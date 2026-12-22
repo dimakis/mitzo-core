@@ -1,0 +1,329 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/flows/v1/scorecard.schema.json",
+  "title": "Flows: a run's scorecard, scorecard schema version 1",
+  "description": "The fixed record a run leaves when it reaches a terminal state (docs/flows.md section 4.7). Its version is its own, separate from any flow's, so changing a flow never changes what is measured. A value that could not be measured is {\"null\": <reason>}, never zero and never a bare null.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["scorecard_schema", "identity", "executor", "steps", "outcome", "roles", "review", "gate", "owner", "time", "late_quality", "cost"],
+  "properties": {
+    "scorecard_schema": {"const": 1},
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run", "flow_id", "version", "digest", "work_item", "task_class", "repository", "pull_request", "started_at", "ended_at", "assignment"],
+      "properties": {
+        "run": {"$ref": "common.schema.json#/$defs/run_id"},
+        "flow_id": {"$ref": "common.schema.json#/$defs/flow_id"},
+        "version": {"type": "integer", "minimum": 1},
+        "digest": {"$ref": "#/$defs/digest"},
+        "work_item": {"type": "string", "minLength": 1, "maxLength": 200},
+        "task_class": {"$ref": "common.schema.json#/$defs/task_class"},
+        "repository": {"$ref": "common.schema.json#/$defs/repository"},
+        "pull_request": {"oneOf": [{"type": "integer", "minimum": 1}, {"$ref": "#/$defs/null"}]},
+        "started_at": {"$ref": "#/$defs/timestamp"},
+        "ended_at": {"$ref": "#/$defs/timestamp"},
+        "assignment": {
+          "enum": ["default", "trial_draw", "picked"],
+          "description": "How the version was assigned (section 9): the flow's default, a recorded trial draw, or picked by hand."
+        }
+      }
+    },
+    "executor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "build", "effective", "budgets", "overrides"],
+      "properties": {
+        "kind": {
+          "enum": ["advisory", "enforced"],
+          "description": "advisory: the existing application, which asks the implementer to follow the steps (section 8, decision F8). enforced: the runner. The two are never compared."
+        },
+        "build": {"type": "string", "minLength": 1, "maxLength": 200},
+        "effective": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["profiles"],
+          "description": "The revisions and digests of what the run used that the definition digest does not cover.",
+          "properties": {
+            "worker_template": {"$ref": "#/$defs/pinned"},
+            "consultation_policy": {"$ref": "#/$defs/pinned"},
+            "profiles": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["role", "id", "revision"],
+                "properties": {
+                  "role": {"$ref": "common.schema.json#/$defs/local_name"},
+                  "id": {"$ref": "common.schema.json#/$defs/profile_id"},
+                  "revision": {"type": "integer", "minimum": 1}
+                }
+              }
+            }
+          }
+        },
+        "budgets": {
+          "type": "object",
+          "propertyNames": {"$ref": "common.schema.json#/$defs/local_name"},
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["requests"],
+            "properties": {
+              "requests": {"type": "integer", "minimum": 1},
+              "turns": {"type": "integer", "minimum": 1},
+              "fresh_starts": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
+        "overrides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["command", "field", "from", "to"],
+            "description": "A bound raised to continue a stopped run (section 4.6): recorded on the run, never a new version.",
+            "properties": {
+              "command": {"type": "string", "minLength": 1, "maxLength": 256},
+              "field": {"type": "string", "minLength": 1, "maxLength": 300},
+              "from": {"type": "integer", "minimum": 0},
+              "to": {"type": "integer", "minimum": 0}
+            }
+          }
+        }
+      },
+      "if": {"properties": {"kind": {"const": "advisory"}}},
+      "then": {"properties": {"effective": {"required": ["profiles", "worker_template", "consultation_policy"]}}}
+    },
+    "steps": {
+      "type": "array",
+      "description": "The observed trace. For an enforced run it is read from the ledger; for an advisory run from what the existing application records, with unknown where it records nothing.",
+      "items": {"$ref": "#/$defs/step_observation"}
+    },
+    "outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "ready_to_land", "landed"],
+      "properties": {
+        "state": {"$ref": "#/$defs/terminal"},
+        "ready_to_land": {"type": "boolean"},
+        "landed": {"$ref": "#/$defs/landed"}
+      },
+      "if": {"properties": {"state": {"properties": {"state": {"const": "ready_to_land"}}}}},
+      "then": {"properties": {"ready_to_land": {"const": true}}},
+      "else": {"properties": {"ready_to_land": {"const": false}, "landed": {"const": "unobservable"}}}
+    },
+    "roles": {
+      "type": "object",
+      "propertyNames": {"$ref": "common.schema.json#/$defs/local_name"},
+      "additionalProperties": {"$ref": "#/$defs/role_usage"}
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rounds_used", "findings", "last_verdict_named_head"],
+      "properties": {
+        "rounds_used": {"$ref": "#/$defs/count"},
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["round", "blocking", "other"],
+            "properties": {
+              "round": {"type": "integer", "minimum": 1},
+              "blocking": {"$ref": "#/$defs/count"},
+              "other": {"$ref": "#/$defs/count"}
+            }
+          }
+        },
+        "last_verdict_named_head": {"oneOf": [{"type": "boolean"}, {"$ref": "#/$defs/null"}]}
+      }
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["centaur_cycles", "centaur_findings", "red_ci_runs"],
+      "properties": {
+        "centaur_cycles": {"$ref": "#/$defs/count"},
+        "centaur_findings": {"$ref": "#/$defs/count"},
+        "red_ci_runs": {"$ref": "#/$defs/count"}
+      }
+    },
+    "owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["messages", "approvals_asked", "approvals_answered", "stops", "choices", "overrides"],
+      "properties": {
+        "messages": {"$ref": "#/$defs/count"},
+        "approvals_asked": {"$ref": "#/$defs/count"},
+        "approvals_answered": {"$ref": "#/$defs/count"},
+        "stops": {"$ref": "#/$defs/count"},
+        "choices": {"$ref": "#/$defs/count"},
+        "overrides": {"$ref": "#/$defs/count"}
+      }
+    },
+    "time": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["wall_ms", "to_landed_ms"],
+      "properties": {
+        "wall_ms": {"$ref": "#/$defs/milliseconds", "description": "From start to the run's terminal state, whatever it is (outcome.state)."},
+        "to_landed_ms": {"oneOf": [{"type": "integer", "minimum": 0}, {"const": "pending"}, {"$ref": "#/$defs/null"}], "description": "Late field: milliseconds from start to the observed merge, pending until observed, or a null with its reason (not_applicable for a run that never landed)."}
+      }
+    },
+    "late_quality": {
+      "enum": ["reverted", "fixed_forward", "none_seen", "pending", "unobservable"],
+      "description": "Late field, observed for 14 days after landing; pending until then; unobservable for a run that never landed."
+    },
+    "cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["github_requests"],
+      "properties": {
+        "github_requests": {"$ref": "#/$defs/count"}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "description": "A run that never reached ready_to_land has no late quality to observe and no time to landing.",
+      "if": {"properties": {"outcome": {"properties": {"ready_to_land": {"const": false}}}}},
+      "then": {"properties": {
+        "late_quality": {"const": "unobservable"},
+        "time": {"properties": {"to_landed_ms": {"const": {"null": "not_applicable"}}}}
+      }}
+    }
+  ],
+  "$defs": {
+    "null_reason": {
+      "enum": ["not_reported", "not_applicable", "not_measured"],
+      "description": "Why a value is missing (section 4.7)."
+    },
+    "null": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["null"],
+      "properties": {"null": {"$ref": "#/$defs/null_reason"}}
+    },
+    "count": {
+      "description": "A whole number of things, or a null with its reason.",
+      "oneOf": [{"type": "integer", "minimum": 0}, {"$ref": "#/$defs/null"}]
+    },
+    "tokens": {
+      "description": "Tokens as the provider reported them, or a null with its reason.",
+      "oneOf": [{"type": "integer", "minimum": 0}, {"$ref": "#/$defs/null"}]
+    },
+    "bytes": {
+      "oneOf": [{"type": "integer", "minimum": 0}, {"$ref": "#/$defs/null"}]
+    },
+    "milliseconds": {
+      "oneOf": [{"type": "integer", "minimum": 0}, {"$ref": "#/$defs/null"}]
+    },
+    "timestamp": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Milliseconds since the Unix epoch."
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "pinned": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "revision"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 200},
+        "revision": {"type": "integer", "minimum": 1},
+        "digest": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "terminal": {
+      "description": "The run's terminal state and its reason (section 3).",
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["state"],
+          "properties": {"state": {"const": "ready_to_land"}}
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["state", "rule"],
+          "properties": {"state": {"const": "stopped"}, "rule": {"$ref": "common.schema.json#/$defs/stop_rule"}}
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["state", "by"],
+          "properties": {"state": {"const": "cancelled"}, "by": {"enum": ["owner"]}}
+        },
+        {
+          "description": "A step failed: the step and its code.",
+          "type": "object", "additionalProperties": false, "required": ["state", "step", "code"],
+          "properties": {
+            "state": {"const": "failed"},
+            "step": {"$ref": "common.schema.json#/$defs/local_name"},
+            "code": {"allOf": [
+              {"$ref": "record.schema.json#/$defs/failure_code"},
+              {"not": {"$ref": "record.schema.json#/$defs/start_failure_code"}}
+            ]}
+          }
+        },
+        {
+          "description": "The start failed, before any step ran: its code and no step.",
+          "type": "object", "additionalProperties": false, "required": ["state", "code"],
+          "properties": {
+            "state": {"const": "failed"},
+            "code": {"$ref": "record.schema.json#/$defs/start_failure_code"}
+          }
+        }
+      ]
+    },
+    "landed": {
+      "description": "Late field: pending until observed, the time it landed, not_landed after it was closed unmerged, or unobservable for a run that never reached ready_to_land.",
+      "oneOf": [
+        {"enum": ["pending", "not_landed", "unobservable"]},
+        {
+          "type": "object", "additionalProperties": false, "required": ["at"],
+          "properties": {"at": {"$ref": "#/$defs/timestamp"}}
+        }
+      ]
+    },
+    "step_observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "observed"],
+      "properties": {
+        "step": {"$ref": "common.schema.json#/$defs/local_name"},
+        "execution": {"$ref": "common.schema.json#/$defs/execution_id"},
+        "round": {"type": "integer", "minimum": 0},
+        "observed": {"enum": ["executed", "skipped", "deviated", "unknown"]},
+        "rule": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "how": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "no_change": {"type": "boolean"}
+      },
+      "allOf": [
+        {"if": {"properties": {"observed": {"const": "skipped"}}}, "then": {"required": ["rule"]}},
+        {"if": {"properties": {"observed": {"const": "deviated"}}}, "then": {"required": ["how"]}},
+        {"if": {"properties": {"observed": {"const": "unknown"}}}, "then": {"required": ["reason"]}}
+      ]
+    },
+    "role_usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["account", "model", "effort", "turns", "requests", "input_tokens", "output_tokens", "cache_tokens", "consultations", "fresh_starts", "tool_errors", "context_bytes"],
+      "properties": {
+        "account": {"$ref": "common.schema.json#/$defs/route_name"},
+        "model": {"$ref": "common.schema.json#/$defs/route_name"},
+        "effort": {"$ref": "common.schema.json#/$defs/route_name"},
+        "turns": {"$ref": "#/$defs/count"},
+        "requests": {"$ref": "#/$defs/count"},
+        "input_tokens": {"$ref": "#/$defs/tokens"},
+        "output_tokens": {"$ref": "#/$defs/tokens"},
+        "cache_tokens": {"$ref": "#/$defs/tokens"},
+        "consultations": {"$ref": "#/$defs/count"},
+        "fresh_starts": {"$ref": "#/$defs/count"},
+        "tool_errors": {"$ref": "#/$defs/count"},
+        "context_bytes": {"$ref": "#/$defs/bytes"}
+      }
+    }
+  }
+}
