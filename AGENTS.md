@@ -5,20 +5,25 @@ the layout and the protected-path rule.
 
 ## Rules
 
-- **Protected paths.** Do not change `contract/`, `schemas/`, `judge/`,
-  `.github/` or the admission suites (`crates/admission/`, the suite rows in
-  `crates/containment/tests/` and the files they rely on; the full list is in
-  `.github/CODEOWNERS`) as a side effect of kernel work. Such a change goes in
-  its own pull request, says why in the description, and waits for the owner's
-  approval. Never weaken a scenario, checker, schema, suite or gate to make a
-  kernel change pass.
+- **Protected paths: the containment boundary.** Do not change `contract/`,
+  `schemas/`, `.github/`, the judge's waivers and judging marker
+  (`judge/waivers/`, `judge/JUDGING_REVISION`) or the admission suites
+  (`crates/admission/`, the suite rows in `crates/containment/tests/` and
+  the files they rely on; the full list is in `.github/CODEOWNERS`) as a
+  side effect of kernel work. Such a change goes in its own pull request,
+  says why in the description, and waits for the owner's approval. The rest
+  of `judge/` is not code-owned, but a change to it still goes in its own
+  pull request and merges only after the normal gate. Never weaken a scenario, checker, schema, suite or gate to make a
+  kernel change pass. (The owner narrowed protection to the containment
+  boundary on 2026-12-22.)
 - **The judge is not yours to pick.** The Judge check uses the revision named by
   `judge/JUDGING_REVISION` on the default branch. Do not try to change which
   judge your pull request runs against.
-- **The public copy of the kernel contract is protected too.**
-  `docs/kernel.md` is code-owned: a change to it needs the owner's approval,
-  like a change to a protected path, and it changes only by a reviewed copy of
-  a later accepted revision of the kernel design note.
+- **The public copy of the kernel contract changes only by a copy.**
+  `docs/kernel.md` changes only by a reviewed copy of a later accepted
+  revision of the kernel design note, never by an edit made here. It is not
+  code-owned: such a copy merges after the normal gate, without the owner's
+  separate approval.
 - **Main stays clean.** Every change goes through a pull request from a branch.
   No force-pushes to shared branches, no admin merges, no bypassing a required
   check.

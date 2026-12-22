@@ -1,6 +1,6 @@
 # judge/reference-model
 
-Protected path. The executable reference model of the operation transition
+Part of the judge, which is not code-owned: a change goes in its own pull request and merges after the normal gate (see `judge/README.md`). The executable reference model of the operation transition
 table (kernel design note, revision 20, section 3; the public copy is
 [`docs/kernel.md`](../../docs/kernel.md)), the scenarios built from
 it, and the planted bugs they must catch.

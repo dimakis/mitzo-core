@@ -822,6 +822,20 @@ refused. With the features of section 4.2 off, the model call is the only
 request Codex makes. A WebSocket attempt was seen only with the built-in
 provider, which the plan never uses.
 
+The relay's profile was then recorded from the request bodies as well
+[src: the `relay_*` scenarios of `crates/codex-protocol/examples/capture.rs`,
+run and reduced to `crates/relay/tests/fixtures/codex-0.171.0.json` by
+`crates/relay/scripts/capture-codex-profile.sh`]. Codex also
+sends `x-openai-internal-codex-responses-lite: true`, and declares its
+tools not in a top-level `tools` field but in an `additional_tools` input
+item with the developer role, as `namespace` tools holding `function` and
+`custom` tools (its code-mode `exec` tool among them). Switching
+`features.code_mode` or `features.code_mode_only` on changed nothing:
+0.171.0 already declares its tools this way. Every request carries
+`store: false` and `include: ["reasoning.encrypted_content"]`, plus
+`client_metadata` and `prompt_cache_key`. Section 5.2 has what the relay
+allows.
+
 ### 4.10 Experiments
 
 X1 to X16 needed no model and no account: a stub answered as the model.
@@ -908,7 +922,7 @@ kind. That check is the whole of the compatibility logic.
 |---|---|---|---|---|
 | Anthropic Messages | `anthropic-messages` | Create a message, count tokens, list models, read one model | Claude Code | Built [src] |
 | OpenAI Chat Completions | `openai-chat` | Create a chat completion, the model reads | A non-harness account (the orchestration design) | Built [src] |
-| OpenAI Responses | `openai-responses` | Create a response, the model reads, and whatever X9 shows Codex needs | Codex | Not built. Slice R2. |
+| OpenAI Responses | `openai-responses` | Create a response, the model reads; X9 and the profile capture showed Codex needs nothing else | Codex | Built, with the `codex-0.171.0` profile (slice R2) [src] |
 | Anthropic on Google Vertex | `anthropic-vertex` | The model is in the path, not the body | Claude Code in its Vertex mode | Named and deferred (section 5.4) |
 
 The Responses provider is not the Chat provider with another path. Its
@@ -922,13 +936,31 @@ under the name `codex-0.171.0`. Code mode, which moves tool declarations
 into a developer message [capture], is one reason it cannot be written from
 the API's documentation.
 
+As built [src: `crates/relay/src/responses.rs`, the crate policy's section
+3b]: `previous_response_id`, `conversation`, `prompt` and `background` are
+refused by name (`field_not_allowed`) even if a policy lists them; `store`
+must be sent and be `false`, because the provider stores a response when
+it is left out and the relay forwards the request's own bytes, and
+`include` passes only as `reasoning.encrypted_content` (a missing or
+`true` `store`, or another `include` value, is `value_not_allowed`); the
+provider-run tools and `mcp` are refused by name (`tool_not_allowed`)
+wherever a tool is declared, including inside a `namespace` and Codex's
+`additional_tools` item; `item_reference` and every provider tool's call
+item are refused (`block_type_not_allowed`); `input_image` and `input_file`
+are refused by default, and a `file_id`, `file_url` or fetched URL is
+refused even when they are enabled (`source_type_not_allowed`). The
+profile adds the two fields, the one item type and the eight headers Codex
+was recorded sending, and nothing else; `openai-organization` and
+`openai-project` stay refused. Refusals are in OpenAI's error shape with
+the typed code in `error.code`.
+
 ### 5.3 Credential kinds
 
 | Kind | Account | Provider | Default base URL | Sent upstream as | Expiry | Refresh | State |
 |---|---|---|---|---|---|---|---|
 | `anthropic-api-key` | An Anthropic API key | `anthropic-messages` | The public API | `x-api-key` | None | n/a | Built [src] |
 | `anthropic-oauth` | A Claude subscription, as a long-lived token the owner creates and enrols explicitly | `anthropic-messages` | The public API | `authorization: Bearer`, with the OAuth beta flag | Declared at enrolment; checked before every forward | None. Refused locally once expired. | Built [src] |
-| `openai-api-key` | An OpenAI Platform API key | `openai-responses`, `openai-chat` | The public API, or an account's gateway as a start setting | `authorization: Bearer` | None | n/a | Built, for the chat provider [src] |
+| `openai-api-key` | An OpenAI Platform API key | `openai-responses`, `openai-chat` | The public API, or an account's gateway as a start setting | `authorization: Bearer` | None | n/a | Built, for both providers [src] |
 | `chatgpt-oauth` | A ChatGPT subscription, as the access token of a Codex login | `openai-responses` | The ChatGPT backend's Codex address [NV] | `authorization: Bearer`, plus a `chatgpt-account-id` header from the record's metadata [capture] | Declared at enrolment. The token's real life is [NV]. | None in version 1 | Not built. Slice K3, after L2. |
 | `google-oauth` | Google Cloud, for Anthropic models on Vertex | `anthropic-vertex` | A regional Vertex address | `authorization: Bearer` | About one hour | Required to be usable | Deferred (section 5.4) |
 
@@ -1204,8 +1236,10 @@ against a stub.
 the crate layout. The suites are the release gate for containment,
 mediation, the sibling probes and refusal to start. The repository's rule
 is that a gate must not be weakened by the code it gates: `contract/`,
-`schemas/`, `judge/` and `.github/` are protected for that reason, and the
-judge runs at a revision a pull request cannot choose. A suite in
+`schemas/` and `.github/` are code-owned for that reason (all of `judge/`
+was too, until the owner narrowed protection to the containment boundary on
+2026-12-22; its waivers and judging marker still are), and the judge runs
+at a revision a pull request cannot choose. A suite in
 `crates/admission` would otherwise be ordinary candidate code, which a
 kernel pull request could edit and pass in the same change. There were
 three ways to close that; the owner chose C, with A first (kernel-v1 r20,
