@@ -1086,7 +1086,10 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
     if !send(&tx, status_event(&first)).await {
         return;
     }
-    let until = expiry_instant(login.expires_at_ms);
+    // When the login expires, as last read: a renewal moves it, so each
+    // recheck takes the store's expiry, and reaching it reads the login again
+    // before the stream is ended.
+    let mut until = expiry_instant(login.expires_at_ms);
     let mut recheck = tokio::time::interval(app.recheck);
     recheck.tick().await;
     let ended = |code: GatewayCode| {
@@ -1105,17 +1108,24 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                 return;
             }
             if tokio::time::Instant::now() >= until {
-                let _ = send(&tx, ended(GatewayCode::LoginExpired)).await;
-                return;
-            }
-            tokio::select! {
-                biased;
-                _ = recheck.tick() => {
-                    if let Some(code) = login_ended(&app, login.id).await {
+                match at_expiry(&app, login.id).await {
+                    Ok(later) => until = later,
+                    Err(code) => {
                         let _ = send(&tx, ended(code)).await;
                         return;
                     }
                 }
+            }
+            tokio::select! {
+                biased;
+                _ = recheck.tick() => match login_recheck(&app, login.id).await {
+                    Err(code) => {
+                        let _ = send(&tx, ended(code)).await;
+                        return;
+                    }
+                    Ok(Some(later)) => until = later,
+                    Ok(None) => {}
+                },
                 () = std::future::ready(()) => {}
             }
             let params = ReadParams {
@@ -1163,18 +1173,23 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                     }
                     tokio::select! {
                         () = tx.closed() => return,
-                        () = tokio::time::sleep_until(until) => {
-                            let _ = send(&tx, ended(GatewayCode::LoginExpired)).await;
-                            return;
-                        }
-                        _ = recheck.tick() => {
-                            // A sign-out elsewhere ends the stream within
-                            // `recheck`, kernel or no kernel.
-                            if let Some(code) = login_ended(&app, login.id).await {
+                        () = tokio::time::sleep_until(until) => match at_expiry(&app, login.id).await {
+                            Ok(later) => until = later,
+                            Err(code) => {
                                 let _ = send(&tx, ended(code)).await;
                                 return;
                             }
-                        }
+                        },
+                        // A sign-out elsewhere ends the stream within
+                        // `recheck`, kernel or no kernel.
+                        _ = recheck.tick() => match login_recheck(&app, login.id).await {
+                            Err(code) => {
+                                let _ = send(&tx, ended(code)).await;
+                                return;
+                            }
+                            Ok(Some(later)) => until = later,
+                            Ok(None) => {}
+                        },
                         _ = live.recv() => {}
                         _ = status.changed() => {}
                         u = outbox_recv(&mut outbox) => {
@@ -1191,16 +1206,21 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
         loop {
             tokio::select! {
                 () = tx.closed() => return,
-                () = tokio::time::sleep_until(until) => {
-                    let _ = send(&tx, ended(GatewayCode::LoginExpired)).await;
-                    return;
-                }
-                _ = recheck.tick() => {
-                    if let Some(code) = login_ended(&app, login.id).await {
+                () = tokio::time::sleep_until(until) => match at_expiry(&app, login.id).await {
+                    Ok(later) => until = later,
+                    Err(code) => {
                         let _ = send(&tx, ended(code)).await;
                         return;
                     }
-                }
+                },
+                _ = recheck.tick() => match login_recheck(&app, login.id).await {
+                    Err(code) => {
+                        let _ = send(&tx, ended(code)).await;
+                        return;
+                    }
+                    Ok(Some(later)) => until = later,
+                    Ok(None) => {}
+                },
                 changed = status.changed() => {
                     if changed.is_err() {
                         return;
@@ -1286,15 +1306,29 @@ async fn relay_update(
 
 /// Why login `id` no longer holds, if it does not. A store that cannot be
 /// read is reported and keeps the stream: expiry still ends it on time.
-async fn login_ended(app: &App, id: i64) -> Option<GatewayCode> {
+/// A stream's login, read again: `Err(code)` once it has ended; otherwise
+/// the expiry it has now, when the store answered. A renewal
+/// (`POST /api/devices/renew`) moves that expiry later.
+async fn login_recheck(app: &App, id: i64) -> Result<Option<tokio::time::Instant>, GatewayCode> {
     match app.logins.state(id).await {
-        Ok(Check::Live(_)) => None,
-        Ok(Check::Expired) => Some(GatewayCode::LoginExpired),
-        Ok(Check::Unknown) => Some(GatewayCode::NotSignedIn),
+        Ok(Check::Live(l)) => Ok(Some(expiry_instant(l.expires_at_ms))),
+        Ok(Check::Expired) => Err(GatewayCode::LoginExpired),
+        Ok(Check::Unknown) => Err(GatewayCode::NotSignedIn),
         Err(e) => {
             app.report("stream_recheck", "store_unavailable", e.to_string());
-            None
+            Ok(None)
         }
+    }
+}
+
+/// At the expiry a stream last knew: the login's later expiry if it was
+/// renewed meanwhile, or the code to end the stream with. A store that
+/// cannot answer then ends it as expired, as the expiry said.
+async fn at_expiry(app: &App, id: i64) -> Result<tokio::time::Instant, GatewayCode> {
+    match login_recheck(app, id).await {
+        Ok(Some(until)) if until > tokio::time::Instant::now() => Ok(until),
+        Ok(_) => Err(GatewayCode::LoginExpired),
+        Err(code) => Err(code),
     }
 }
 

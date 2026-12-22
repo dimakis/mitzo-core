@@ -1286,6 +1286,46 @@ async fn devices_are_listed_and_removing_one_ends_only_its_login() {
     );
 }
 
+/// A stream open when its login is renewed outlives the expiry it started
+/// with (Centaur CEN-092D08764141).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewed_login_keeps_its_open_stream_past_the_old_expiry() {
+    let rig = Rig::new();
+    let wall_ms = || {
+        i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+    // A login that expires 1.5 seconds from now on the wall clock: the
+    // store's clock is set back by the login's hours, less that.
+    rig.memory()
+        .now_ms
+        .store(wall_ms() - 24 * 3_600_000 + 1_500, Ordering::SeqCst);
+    let phone = rig.sign_in().await;
+    let mut stream = rig.events(Some(&phone), "start", None).await;
+    assert_eq!(stream.next().await.unwrap().event, "status");
+
+    // Renewed now: it lasts the login's hours from now.
+    rig.memory().now_ms.store(wall_ms(), Ordering::SeqCst);
+    let (s, _, b) = rig
+        .call(post(
+            "/api/devices/renew",
+            Some(&phone),
+            json!({"passphrase": PASSPHRASE}),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    // Past the old expiry, the stream is still open and still relays.
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    rig.open_session("7");
+    assert_eq!(event_type(&stream.next_kernel().await), "session.opening");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_live_login_is_renewed_with_the_passphrase_and_an_expired_one_is_not() {
     let rig = Rig::new();
