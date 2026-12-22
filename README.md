@@ -105,6 +105,11 @@ apps/                 the application on the kernel; it may depend on crates/,
   maintenance/        a scheduled job's model step as one turn in a session
                       the owner opened: request file in, reply file out,
                       delivered by a named service, once across restarts
+  services/           the second process of the application: named services
+                      (the tool providers, the pull-request watch, the flow
+                      runner) on their own store, reading session state
+                      from the gateway's channel; it holds none of the
+                      owner's credentials
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                scenario runner, scenarios, reference model,
