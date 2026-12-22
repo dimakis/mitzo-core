@@ -28,9 +28,17 @@ While the device is signed in, the controller reads the sessions once
 `name_source` and `last_input_at`), then follows every session's events after
 that read's cursor. Nothing is read from the start of the log for the list.
 
-- An open chat follows its own session's events from the start
-  (`/api/events?after=start&session=ID`) for its transcript, and resumes where
-  it stopped when opened again.
+- An open chat follows its own session's events for its transcript, and
+  resumes where it stopped when opened again. A long chat opens at its end
+  (docs/app.md section 4.5): the gateway's index gives where each of its
+  turns starts (`GET /api/sessions/ID/turns`), and the chat reads its events
+  after the start of its last page of turns (`PAGE_TURNS`), on the session's
+  read (`GET /api/sessions/ID`). "Earlier messages" reads the page before,
+  whole turns, on a stream of its own that closes at the first event shown,
+  and puts it in front; the last one is read from the start of the log and
+  the transcript is then the fold from the start. A page the kernel no longer
+  keeps says so. A chat with fewer turns, or whose turns or read cannot be
+  had, is read from the start (`/api/events?after=start&session=ID`).
 - A stream that closes is opened again after the last cursor it folded, so
   nothing is missed or folded twice.
 - A list read that fails because the gateway or the kernel was unreachable,

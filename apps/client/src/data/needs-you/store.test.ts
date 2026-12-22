@@ -29,6 +29,7 @@ function setup(
     dismissNeedsYou: dismissed,
     sessions: unreachable,
     session: unreachable,
+    turns: unreachable,
     registerPush: unreachable,
     async needsYou(after) {
       asked.push(after);

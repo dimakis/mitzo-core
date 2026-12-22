@@ -125,6 +125,7 @@ describe('the store', () => {
       command: async () => ({ ok: true, value: null }),
       sessions: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
       session: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
+      turns: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
       registerPush: async () => ({ ok: true, value: null }),
       needsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
       ...new FakeOutbox().gateway(),
