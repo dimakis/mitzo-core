@@ -70,6 +70,47 @@ export interface SignedIn {
   expiresAt: number;
 }
 
+/** One device's login (apps/gateway `GET /api/devices`). */
+export interface Device {
+  id: number;
+  device: string;
+  /** When its login expires or expired, in milliseconds since the Unix epoch. */
+  expiresAt: number;
+  state: 'live' | 'expired';
+  /** Registered for push. */
+  push: boolean;
+  /** The device asking. */
+  self: boolean;
+}
+
+/** The gateway's list of devices, checked member by member, or null if it does not fit. */
+export function parseDevices(v: unknown): Device[] | null {
+  if (!isObject(v) || !Array.isArray(v.devices)) return null;
+  const out: Device[] = [];
+  for (const d of v.devices) {
+    if (
+      !isObject(d) ||
+      typeof d.id !== 'number' ||
+      typeof d.device !== 'string' ||
+      typeof d.expires_at !== 'number' ||
+      (d.state !== 'live' && d.state !== 'expired') ||
+      typeof d.push !== 'boolean' ||
+      typeof d.this !== 'boolean'
+    ) {
+      return null;
+    }
+    out.push({
+      id: d.id,
+      device: d.device,
+      expiresAt: d.expires_at,
+      state: d.state,
+      push: d.push,
+      self: d.this,
+    });
+  }
+  return out;
+}
+
 type Fetch = typeof fetch;
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -110,6 +151,12 @@ export interface Gateway {
   session(id: string): Promise<Result<StateRead<unknown>>>;
   /** Registers this device's APNs token for push (the phone app only). */
   registerPush(token: string): Promise<Result<null>>;
+  /** `GET /api/devices`: every device's login, live or expired, oldest first. */
+  devices(): Promise<Result<Device[]>>;
+  /** `POST /api/devices/remove`: ends that device's login and push. Safe to send again. */
+  removeDevice(id: number): Promise<Result<null>>;
+  /** `POST /api/devices/renew`: this device's login, renewed with the passphrase; its new expiry. */
+  renewLogin(passphrase: string): Promise<Result<SignedIn>>;
   /**
    * The Needs-you list (`GET /api/needs-you`). With `after`, the gateway
    * answers once its index has read past that kernel cursor.
@@ -347,6 +394,25 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
     async registerPush(token) {
       const r = await post('/api/push/device', { token });
       return r.ok ? { ok: true, value: null } : r;
+    },
+    async devices() {
+      const r = await call('/api/devices', { method: 'GET' });
+      if (!r.ok) return r;
+      const devices = parseDevices(r.value);
+      return devices ? { ok: true, value: devices } : UNEXPECTED;
+    },
+    async removeDevice(id) {
+      const r = await post('/api/devices/remove', { id });
+      return r.ok ? { ok: true, value: null } : r;
+    },
+    async renewLogin(passphrase) {
+      const r = await post('/api/devices/renew', { passphrase });
+      if (!r.ok) return r;
+      const v = r.value;
+      if (!isObject(v) || typeof v.device !== 'string' || typeof v.expires_at !== 'number') {
+        return UNEXPECTED;
+      }
+      return { ok: true, value: { device: v.device, expiresAt: v.expires_at } };
     },
     async needsYou(after) {
       const q = after && after !== 'start' ? `?after=${encodeURIComponent(after)}` : '';

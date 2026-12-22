@@ -90,6 +90,12 @@ stream connection, an event newer than the listing winning.
   "Complete the stop", "Stop again" and "Lift the hold" as they apply, and it
   lifts when the owner next writes.
 
+Devices (from the chat list's options, `/devices`) lists every device's
+login, live or expired, with this device marked. Another device is removed
+after the owner confirms (its login and notifications end; its agents keep
+running), and this device's login is renewed with the passphrase
+(`GET /api/devices`, `POST /api/devices/remove`, `POST /api/devices/renew`).
+
 Not here yet: changing
 the mode, paging a long chat backwards, and a desktop shell.
 

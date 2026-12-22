@@ -30,6 +30,9 @@ function setup(
     sessions: unreachable,
     session: unreachable,
     registerPush: unreachable,
+    devices: unreachable,
+    removeDevice: unreachable,
+    renewLogin: unreachable,
     async needsYou(after) {
       asked.push(after);
       return answer(after);
