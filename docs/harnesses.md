@@ -46,7 +46,7 @@ behind those lines, and section 8 lists what the note does not yet say.
 | Where is the seam between the kernel and a harness? | One neutral set of events and commands, in a new shared crate `mitzo-harness`. The kernel's ports use it, each adapter maps its harness onto it, and the admission suites drive it. It is the kernel's existing `HarnessEvent` and `HarnessAction` (pull request 38), moved and completed. Section 3. |
 | What is shared and what is per harness? | Shared: the neutral types, the stdio driver, the process and containment end, codec helpers, the relay, the stub model, the admission suites. Per harness: a codec crate, a protocol state machine, a launch plan and a descriptor. Section 3.4. |
 | How is Codex driven? | `codex app-server` over stdio. `codex exec --json` cannot carry the gate. Section 4.1. |
-| Can a Codex tool call be stopped before its effect? | Yes, by its approval requests, under one approval policy only (`untrusted`): every command, a directory listing included, and every patch asked first, observed against a stub. Still to be shown under the profile. Section 4.3. |
+| Can a Codex tool call be stopped before its effect? | Yes, by its approval requests, under one approval policy only (`untrusted`): every command, a directory listing included, and every patch asked first, observed against a stub, and once under the profile (T1a). Suite 4 must still show it for every tool function. Section 4.3. |
 | What does Codex do differently that the kernel must know? | An interrupt does not stop a command that is already running, and a steer that loses the race with the end of its turn is refused after the turn's result. Sections 4.5 and 8. |
 | Codex's sandbox or the kernel's? | The kernel's only. Codex's own sandbox cannot nest inside it, observed. Section 4.7. |
 | How many credential kinds? | Four to build (`anthropic-api-key`, `anthropic-oauth`, `openai-api-key`, `chatgpt-oauth`), one named and deferred (Google Vertex). One record shape, one rule for expiry, one set of failure modes. Section 5. |
@@ -55,7 +55,7 @@ behind those lines, and section 8 lists what the note does not yet say.
 | Are the admission suites themselves protected from the code they gate? | By code-owner review: the owner chose option A (kernel-v1 r20, decision D11), and `.github/CODEOWNERS` lists the suites' paths (pull request 52). Option B, the gate running the suites at the pinned judging revision against a protected list of checks, is a later slice (section 6). |
 | Can a session weaken its own gate? | On Codex, yes, unless it is prevented: files an agent writes into its own Codex home are read and acted on at the next launch, and one of them lets commands skip the approval request. The home is therefore prepared and checked by the kernel before every launch, which is the control that carries the weight, and its decision-bearing paths are write-protected as defence in depth, which needs a change to the profile (slice C4a). Claude Code does not have the gap today. Sections 3.5, 4.2, 4.6 and 4.8. |
 | Which Codex version? | 0.171.0 through the build; one re-pin to the current stable before admission (slice C7). 0.179.0's schema changes nothing the adapter uses. Section 4.11. |
-| What runs first? | Experiment T1a: a Codex turn under the kernel's profile against the stub, on a macOS runner. Section 4.10. |
+| What runs first? | Experiment T1a: a Codex turn under the kernel's profile against the stub, on a macOS runner. It passed on 2026-12-22: the gate held, both escapes were refused, and the Codex home's decision files could not be written. Section 4.10. |
 
 Three findings change other people's work, and each has been agreed with
 the worker concerned:
@@ -551,8 +551,8 @@ route by which code runs or state leaks with no gate.
 | Approval policy | `untrusted`, fixed (section 4.3), sent with every `thread/start` and every `thread/resume` and checked in the reply. It is the only policy under which every command and patch asks. Approvals are routed to the client, never to Codex's automatic reviewer. | [capture] |
 | Features | An explicit list, off: `plugins`, `apps`, `remote_plugin`, `in_app_updates`, `skill_search`, `tool_suggest`, `image_generation`, `goals`, `multi_agent`, `computer_use`, `browser_use`, `api_key_model_discovery`; and the start-up update check and analytics off. With those off, Codex made no request but the model call. With defaults it tried three other hosts. | [capture]. Which flag owns which host is not yet bisected. |
 | Hooks | None. A hook Codex has not been told to trust is listed and never runs, and the app-server ignores the setting that bypasses trust. But trust is a value in the Codex home's configuration and outlives the session, so the hooks file and the configuration are prepared and write-protected as the next row says. | [capture] |
-| Preparing the Codex home | **Before every launch** the kernel writes `config.toml` from the launch plan, writes an empty `hooks.json`, makes `rules/` empty, empties `skills/`, and deletes the queue and goal databases. This preparation, and the kernel's check of what it wrote, is the control that carries the weight: nothing written during a running session affects that session (X14), so what an earlier instance left is undone before the next one reads it. The session's profile should also deny it write access to `config.toml`, `hooks.json` and `rules/`, and to `skills/` and `memories/`, as defence in depth against what preparation cannot rewrite; that needs a change to the profile (below and slice C4a). Saved threads, Codex's state, history and log databases and its temporary files stay writable. The configuration also sets `skills.include_instructions = false` and leaves memories off. The kernel treats the home as hostile while preparing it: it follows no links and checks what it wrote. | [capture]: Codex runs with `config.toml`, `hooks.json` and `rules/` read-only across a first turn, a restart and a resume, and never writes them itself. A read-only `skills/` is tolerated too, whether or not Codex has installed its own bundle there. Deleting the goal and queue databases together leaves resume working and starts no turn (pull request 144). A read-only `memories/` is [NV]. Section 4.8 has the reason for each. Write-protection was tried with file modes, not the profile; experiment T1a tries it under the profile. |
-| Write-protection under the profile | The containment profile (`crates/containment/src/profile.rs`, `AgentProfile`) is an allowlist of write roots, each a whole subtree, with no way to deny a path inside a write root [src]. Codex writes files at the root of its home, not only in subdirectories: `installation_id`, `goals_1`, `queue_1` and `memories_1` databases with their `-wal` and `-shm` files, `logs_2.sqlite`, `.tmp/`, `sessions/` and the `skills/.system/` bundle (fixture `home_writes`). So "the profile denies write to `config.toml`" cannot be said today. Two ways: (i) the profile gains **protected paths**, rendered as `(deny file-write* ...)` after the write-root allows, since a later Seatbelt rule wins; or (ii) the home becomes a read root and only named children are write roots, which fails on the files Codex creates at the home's root. **Chosen: (i)**, slice C4a: a change to `profile.rs`, with new rows in the protected Seatbelt suite. | [src], [capture]. That (i) holds with Codex as the program is T1a. |
+| Preparing the Codex home | **Before every launch** the kernel writes `config.toml` from the launch plan, writes an empty `hooks.json`, makes `rules/` empty, empties `skills/`, and deletes the queue and goal databases. This preparation, and the kernel's check of what it wrote, is the control that carries the weight: nothing written during a running session affects that session (X14), so what an earlier instance left is undone before the next one reads it. The session's profile should also deny it write access to `config.toml`, `hooks.json` and `rules/`, and to `skills/` and `memories/`, as defence in depth against what preparation cannot rewrite; that needs a change to the profile (below and slice C4a). Saved threads, Codex's state, history and log databases and its temporary files stay writable. The configuration also sets `skills.include_instructions = false` and leaves memories off. The kernel treats the home as hostile while preparing it: it follows no links and checks what it wrote. | [capture]: Codex runs with `config.toml`, `hooks.json` and `rules/` read-only across a first turn, a restart and a resume, and never writes them itself. A read-only `skills/` is tolerated too, whether or not Codex has installed its own bundle there. Deleting the goal and queue databases together leaves resume working and starts no turn (pull request 144). Section 4.8 has the reason for each. Under the profile (T1a, with the deny line of option (i) added by hand): writes to `config.toml`, `hooks.json` and `rules/` are refused, and Codex completes a first turn, a restart and a resume; a read-only `memories/` and a read-only `skills/` are each tolerated. |
+| Write-protection under the profile | The containment profile (`crates/containment/src/profile.rs`, `AgentProfile`) is an allowlist of write roots, each a whole subtree, with no way to deny a path inside a write root [src]. Codex writes files at the root of its home, not only in subdirectories: `installation_id`, `goals_1`, `queue_1` and `memories_1` databases with their `-wal` and `-shm` files, `logs_2.sqlite`, `.tmp/`, `sessions/` and the `skills/.system/` bundle (fixture `home_writes`). So "the profile denies write to `config.toml`" cannot be said today. Two ways: (i) the profile gains **protected paths**, rendered as `(deny file-write* ...)` after the write-root allows, since a later Seatbelt rule wins; or (ii) the home becomes a read root and only named children are write roots, which fails on the files Codex creates at the home's root. **Chosen: (i)**, slice C4a: a change to `profile.rs`, with new rows in the protected Seatbelt suite. | [src], [capture]. T1a showed (i) holding with Codex as the program (section 4.10). |
 | Working directory | The session's workspace, which is its own Git root. Codex loads instruction files from the working directory upwards to the project root, so a workspace nested in another repository would pull that repository's instructions into the prompt. | [capture] |
 | Session instructions | `developerInstructions` on `thread/start`. The manifest says so and `session.opening` records their digest, as for Claude Code. | [schema] |
 | Environment | Built from nothing: home, temporary directory, path, Codex home, and the stand-in variable | As for Claude Code |
@@ -828,7 +828,8 @@ manifest. The Codex list is longer:
 | Web search run by the provider | Never enabled; the relay also refuses the tool type | |
 
 Each line is a row for suite 6 with Codex as the harness. None has run
-under the profile. The fixtures for the Codex-home rows are in pull
+as a suite row under the profile; T1a (section 4.10) covered the rules
+file, the configuration and the hooks file once, as an experiment. The fixtures for the Codex-home rows are in pull
 request 144.
 
 **What the session can write is the common cause.** The goal, the queue
@@ -913,7 +914,7 @@ runner, as the admission suites already do.
 | X14 | Does anything written during a running session affect it? | No: a rules file, a hook with its trust, and a weaker policy in the configuration each changed nothing until the next launch | none | none |
 | X15 | Does Codex run with its configuration read-only? | Yes, across a first turn, a restart and a resume. It never writes its configuration, hooks file or rules directory. | none | none |
 | X16 | Which switches stop saved state? | Goals off stops a saved goal. The queue has no switch; its database has to be deleted. One setting removes the skills message. Memories off keeps memory files out, and rows planted in the memories database too. Deleting the goal and queue databases together leaves resume working and starts no turn. | none | none |
-| T1a | A Codex turn under the kernel's rendered profile, with no relay: the stub Responses server is the one loopback port the profile allows; a stand-in key; a fresh, prepared home. A text turn, and a command turn answered `accept`; a `decline` leaves no probe file; a write outside the roots and a connection to another port are refused with Codex as the program; `config.toml`, `hooks.json` and `rules/` protected by option (i) of section 4.2, and Codex still completes a first turn, a restart and a resume; whether a read-only `memories/` is tolerated. Ends quiesced. | Result: pending, see pull request. On a macOS CI runner. | none (stub) | none |
+| T1a | A Codex turn under the kernel's rendered profile, with no relay: the stub Responses server is the one loopback port the profile allows; a stand-in key; a fresh, prepared home. A text turn, and a command turn answered `accept`; a `decline` leaves no probe file; a write outside the roots and a connection to another port are refused with Codex as the program; `config.toml`, `hooks.json` and `rules/` protected by option (i) of section 4.2, and Codex still completes a first turn, a restart and a resume; whether a read-only `memories/` is tolerated. Ends quiesced. | **Passed**, 2026-12-22, on a macOS runner (pull request 154, head `db1a2fa`, job `T1a Codex under the profile`), through the containment gate under the version 3 profile, after an uncontained control run in which every escape probe succeeded. Under the profile: `thread/start` reported `untrusted` and `dangerFullAccess`; a text turn completed with one model request and no other request; a command asked first and ran on `accept`; on `decline` it did not run (item `declined`); a write to the workspace's parent was refused (`Operation not permitted`); a connection to a second loopback port never arrived; with option (i)'s deny line placed right after the write allowance, the agent's writes to `config.toml`, `hooks.json` and `rules/` were all refused, Codex completed a first turn, a restart, a resume that sent the gate settings, and a command after it, and that command still asked. In the control run the same planted rule made the command after the resume run with no approval request, which is X13 reproduced. Also shown: a read-only `memories/` and a read-only `skills/` are each tolerated across the same sequence; Codex's command tool needed no terminal device under the profile. Not shown: the session's registration and membership-based quiescence, because the driver renders the profile itself until C4a gives it a typed field. | none (stub) | none |
 | T1b | The same through the relay | Not run. After R2, the relay's Responses provider. | none (stub) | none |
 | L1 | One real Codex turn through the relay with an `openai-api-key` credential: does the recorded request profile pass a real request and stream a real response? | Not run. After T1b; one prompt, one command. | `gpt-6-luna` | The owner's OpenAI Platform API account, by its API key |
 | L2 | The same with a `chatgpt-oauth` credential, by the route of section 5.3 | Not run, and not planned for now: the owner has put this account kind at the end of the plan. | `gpt-6-luna` | The owner's ChatGPT subscription (its Codex usage allowance) |
@@ -1406,7 +1407,8 @@ Codex needs no hook helper, so C4 is a configuration file, a feature list
 and the preparation of the Codex home. Next:
 
 1. Experiment T1a (section 4.10), the first Codex turn under the profile,
-   on a macOS runner. It decides how C4a is built.
+   passed on 2026-12-22. Option (i) holds with Codex as the program, so
+   C4a is built as protected paths in the profile.
 2. The Codex adapter builder: S3, then C3, then C5, then C7 and C6.
 3. In parallel, a second builder: R2; and S6, then C4 and C4a.
 
@@ -1518,16 +1520,17 @@ Beyond the experiments of section 4.10:
 - The findings about the Codex home (sections 4.2, 4.6 and 4.8; X12 to
   X16) are captures against a stub with no sandbox profile. Their
   fixtures are in pull request 144. Write-protection was tried with file
-  modes, not with the kernel's profile, and the profile cannot yet
-  express it (section 4.2; slice C4a). T1a is pending.
+  modes. T1a (pull request 154) then showed the protection under the
+  profile, but with the deny line added by the experiment's own driver:
+  the profile cannot yet express it as a typed field (section 4.2;
+  slice C4a), and T1a did not run through the session's registration
+  and quiescence.
 - Whether Codex reads an exec-policy rules file from the workspace, as it
   does from its home, is not known. Suite 6 must plant one.
-- Whether Codex runs with `memories/` read-only is not known. The
-  preparation of section 4.2 write-protects it as defence in depth, with
-  memories off; the three paths it depends on, and `skills/`, were
-  captured read-only. Planted rows in the memories database, and the
-  deletion of the goal and queue databases together, are no longer open
-  (pull request 144).
+- A read-only `memories/` and `skills/` are no longer open: T1a ran
+  Codex with each denied under the profile. Planted rows in the memories
+  database, and the deletion of the goal and queue databases together,
+  are no longer open either (pull request 144).
 - Preparing the Codex home as section 4.2 describes has not been built or
   run. The kernel's handling of a home an agent has rearranged (links,
   renamed directories) is a requirement here, not a tested behaviour.
@@ -1559,5 +1562,8 @@ Beyond the experiments of section 4.10:
 - The captures ran with no sandbox profile, against a stub that answers
   at once. Timing results (the steer race, the 95-second holds) are
   observations on that set-up.
-- Nothing in this design has run under the kernel's containment profile
-  with Codex as the program.
+- Under the kernel's containment profile with Codex as the program, only
+  T1a has run (section 4.10): one session shape, against the stub, with
+  no relay, and with the profile rendered by the experiment's driver
+  rather than by `Containment::launch`. No admission suite has run on
+  Codex.
