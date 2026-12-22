@@ -1,0 +1,379 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/flows/v1/definition.schema.json",
+  "title": "Flows, version 1: a flow definition",
+  "description": "One flow definition (docs/flows.md section 4). Its canonical form is TOML; this schema applies to the TOML document's data model (tables as objects, arrays of tables as arrays). Rules that cross fields or need the admitted manifest are the validator's, listed in README.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["flow_id", "version", "scorecard_schema", "max_wall_time", "roles", "steps"],
+  "properties": {
+    "flow_id": {"$ref": "common.schema.json#/$defs/flow_id"},
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The version number within its flow (section 5). A draft carries the number it will be published as."
+    },
+    "scorecard_schema": {
+      "const": 1,
+      "description": "The scorecard schema version this definition's runs record (section 4.7)."
+    },
+    "max_wall_time": {
+      "$ref": "common.schema.json#/$defs/duration",
+      "description": "The run's deadline for new work, recorded as its one due time at start (sections 4.5 and 4.6). It fences deliveries; it does not cut a running turn."
+    },
+    "roles": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"$ref": "common.schema.json#/$defs/local_name"},
+      "additionalProperties": {"$ref": "#/$defs/role"}
+    },
+    "recipes": {
+      "type": "object",
+      "propertyNames": {"$ref": "common.schema.json#/$defs/local_name"},
+      "additionalProperties": {"$ref": "#/$defs/recipe"}
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/step"}
+    },
+    "loops": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/loop"}
+    }
+  },
+  "$defs": {
+    "role": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"$ref": "common.schema.json#/$defs/role_kind"}
+      },
+      "if": {"properties": {"kind": {"const": "external"}}},
+      "then": {"$ref": "#/$defs/external_role"},
+      "else": {"$ref": "#/$defs/opened_role"}
+    },
+    "external_role": {
+      "description": "An existing session outside the run, named by filled_by. The runner opens nothing for it, holds no grant on it and delivers nothing to it (section 4.1).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "filled_by"],
+      "properties": {
+        "kind": {"const": "external"},
+        "filled_by": {
+          "$ref": "common.schema.json#/$defs/local_name",
+          "description": "Who fills the role, for example seat: the seat that owns the repository's merge queue."
+        }
+      }
+    },
+    "opened_role": {
+      "description": "A role the run opens a session for: kind session or consultant (sections 4.1 and 6.2). Its request budget and its grant are required.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "route", "mode", "profile", "budget", "grant", "recipe"],
+      "properties": {
+        "kind": {"enum": ["session", "consultant"]},
+        "route": {"$ref": "#/$defs/route"},
+        "mode": {"$ref": "common.schema.json#/$defs/mode"},
+        "profile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "revision"],
+          "description": "A saved agent profile pinned by revision; the pin is part of the digest (section 5).",
+          "properties": {
+            "id": {"$ref": "common.schema.json#/$defs/profile_id"},
+            "revision": {"type": "integer", "minimum": 1}
+          }
+        },
+        "images": {
+          "type": "boolean",
+          "description": "Whether the role may be sent images. Derived from the route's admitted capabilities: the validator refuses true for a text-only route. Absent means false."
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests"],
+          "properties": {
+            "requests": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The role's session request budget, set at open. Enforced by the kernel."
+            },
+            "turns": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The most deliveries the role may be given in one run. Absent means no bound other than the loops' and gates'."
+            },
+            "fresh_starts": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "The most fresh starts of the role's session in one run. Absent means 0."
+            }
+          }
+        },
+        "grant": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["working_copy", "network", "tools"],
+          "description": "What the role's session may reach, as the kernel's grant states it at open. Its tools always include flow_report; the validator refuses a tool the admitted manifest marks as opening a session.",
+          "properties": {
+            "working_copy": {"enum": ["read", "write"]},
+            "network": {
+              "enum": ["none", "repository"],
+              "description": "none, or the run's repository through the kernel's relay."
+            },
+            "tools": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"$ref": "common.schema.json#/$defs/tool_name"},
+              "contains": {"const": "flow_report"}
+            }
+          }
+        },
+        "recipe": {"$ref": "common.schema.json#/$defs/local_name"},
+        "retire_at_context": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "description": "The fraction of the context window at which the role gets a handover and a fresh start (section 4.6)."
+        }
+      }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["harness", "account", "model", "effort"],
+      "description": "Harness, model account, model and reasoning effort. Fixed by the version; there is no fallback at run time (section 4.1).",
+      "properties": {
+        "harness": {"$ref": "common.schema.json#/$defs/route_name"},
+        "account": {"$ref": "common.schema.json#/$defs/route_name"},
+        "model": {"$ref": "common.schema.json#/$defs/route_name"},
+        "effort": {"$ref": "common.schema.json#/$defs/route_name"}
+      }
+    },
+    "recipe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sources", "max_bytes"],
+      "description": "A context recipe (section 4.3): sources added in order, under a hard byte cap.",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/source"}
+        },
+        "max_bytes": {"type": "integer", "minimum": 1},
+        "head_must_match": {
+          "type": "boolean",
+          "description": "The role's report must name the head the step started for, or the step fails with head_mismatch. Absent means false."
+        },
+        "output": {
+          "$ref": "common.schema.json#/$defs/report_schema",
+          "description": "The report schema the role's flow_report is validated against. Absent means done."
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["source"],
+      "properties": {
+        "source": {"$ref": "common.schema.json#/$defs/source_kind"},
+        "required": {
+          "type": "boolean",
+          "description": "Only a required source can fail a step with context_unavailable. Absent means false."
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"source": {"enum": ["brief", "plan", "gate_report", "handover"]}}},
+          "then": {"properties": {"source": true, "required": true}, "additionalProperties": false}
+        },
+        {
+          "if": {"properties": {"source": {"const": "diff"}}},
+          "then": {
+            "required": ["at"],
+            "additionalProperties": false,
+            "properties": {"source": true, "required": true, "at": {"const": "head"}}
+          }
+        },
+        {
+          "if": {"properties": {"source": {"const": "excerpts"}}},
+          "then": {
+            "required": ["around", "lines"],
+            "additionalProperties": false,
+            "properties": {
+              "source": true,
+              "required": true,
+              "around": {"const": "diff"},
+              "lines": {"type": "integer", "minimum": 0, "maximum": 1000}
+            }
+          }
+        },
+        {
+          "if": {"properties": {"source": {"const": "files"}}},
+          "then": {
+            "required": ["paths"],
+            "additionalProperties": false,
+            "properties": {
+              "source": true,
+              "required": true,
+              "paths": {
+                "oneOf": [
+                  {"const": "from_brief"},
+                  {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "maxLength": 1024}}
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"source": {"const": "findings"}}},
+          "then": {
+            "required": ["from", "rounds"],
+            "additionalProperties": false,
+            "properties": {
+              "source": true,
+              "required": true,
+              "from": {"$ref": "common.schema.json#/$defs/local_name"},
+              "rounds": {"const": "previous"}
+            }
+          }
+        }
+      ]
+    },
+    "step": {
+      "description": "Exactly one of role (a role turn), gate, owner_choice or hand_off (section 4.2).",
+      "type": "object",
+      "required": ["id"],
+      "oneOf": [
+        {"required": ["role"]},
+        {"required": ["gate"]},
+        {"required": ["owner_choice"]},
+        {"required": ["hand_off"]}
+      ],
+      "allOf": [
+        {"if": {"required": ["role"]}, "then": {"$ref": "#/$defs/role_step"}},
+        {"if": {"required": ["gate"]}, "then": {"$ref": "#/$defs/gate_step"}},
+        {"if": {"required": ["owner_choice"]}, "then": {"$ref": "#/$defs/owner_choice_step"}},
+        {"if": {"required": ["hand_off"]}, "then": {"$ref": "#/$defs/hand_off_step"}}
+      ]
+    },
+    "role_step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "role"],
+      "properties": {
+        "id": {"$ref": "common.schema.json#/$defs/local_name"},
+        "role": {"$ref": "common.schema.json#/$defs/local_name"},
+        "skip_if": {"$ref": "#/$defs/predicate"},
+        "until": {
+          "const": "pull_request_open",
+          "description": "The step also needs a pull request for the run to exist, however long ago it was opened."
+        },
+        "for_head": {
+          "const": "unreviewed",
+          "description": "Run at once for the current head if no execution of this step for that head has ended; otherwise wait for pull_request_head_changed."
+        }
+      }
+    },
+    "gate_step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "gate"],
+      "dependentRequired": {"on_fail": ["max_returns"], "max_returns": ["on_fail"]},
+      "description": "A gate step reads recorded facts. It takes no skip rule. Without on_fail, its first failure ends the run stopped {gate_returns}, as with max_returns = 0.",
+      "properties": {
+        "id": {"$ref": "common.schema.json#/$defs/local_name"},
+        "gate": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "common.schema.json#/$defs/gate"}
+        },
+        "on_fail": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enter", "at"],
+          "description": "Enter the named loop at the named step, as a new loop entry with round 1.",
+          "properties": {
+            "enter": {"$ref": "common.schema.json#/$defs/local_name"},
+            "at": {"$ref": "common.schema.json#/$defs/local_name"}
+          }
+        },
+        "max_returns": {"type": "integer", "minimum": 0}
+      }
+    },
+    "owner_choice_step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "owner_choice"],
+      "description": "A question to the owner with the options a role reported (section 4.2). Section 4.2 gives no syntax for this kind; owner_choice.options_from names the role step whose plan report carries the options.",
+      "properties": {
+        "id": {"$ref": "common.schema.json#/$defs/local_name"},
+        "owner_choice": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["options_from"],
+          "properties": {
+            "options_from": {"$ref": "common.schema.json#/$defs/local_name"}
+          }
+        },
+        "skip_if": {"$ref": "#/$defs/predicate"}
+      }
+    },
+    "hand_off_step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "hand_off"],
+      "description": "A recorded hand-off to an external role. Nothing is delivered; the run is ready_to_land at once.",
+      "properties": {
+        "id": {"$ref": "common.schema.json#/$defs/local_name"},
+        "hand_off": {"$ref": "common.schema.json#/$defs/local_name"}
+      }
+    },
+    "loop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "steps", "max_rounds", "exit_when", "on_exhausted"],
+      "properties": {
+        "id": {"$ref": "common.schema.json#/$defs/local_name"},
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "common.schema.json#/$defs/local_name"}
+        },
+        "max_rounds": {"type": "integer", "minimum": 1},
+        "exit_when": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}\\.[a-z][a-z0-9_]{0,62} == '[a-z][a-z0-9_]{0,62}'$",
+          "description": "One comparison over a step's reported field: <step>.<field> == '<value>'. There is no other expression language."
+        },
+        "on_exhausted": {"enum": ["stop", "continue_to_gate"]}
+      }
+    },
+    "predicate": {
+      "description": "A skip rule: exactly one predicate from the closed list, or a combination with all or any (section 4.2).",
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "task_class": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "common.schema.json#/$defs/task_class"}
+        },
+        "diff_lines_at_most": {"type": "integer", "minimum": 0},
+        "paths_only": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "minLength": 1, "maxLength": 1024}
+        },
+        "last_verdict": {"$ref": "common.schema.json#/$defs/verdict"},
+        "all": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/predicate"}},
+        "any": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/predicate"}}
+      }
+    }
+  }
+}

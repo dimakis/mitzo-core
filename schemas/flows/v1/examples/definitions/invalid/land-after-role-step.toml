@@ -1,0 +1,39 @@
+# The smallest runnable flow: one implementer, the repository's gate, landing.
+flow_id = "implement-only"
+version = 1
+scorecard_schema = 1
+max_wall_time = "8h"
+
+[roles.implementer]
+kind = "session"
+route = { harness = "claude-code", account = "acct-a", model = "model-text", effort = "default" }
+mode = "auto"
+profile = { id = "implementer", revision = 1 }
+budget = { requests = 200 }
+grant = { working_copy = "write", network = "repository", tools = ["flow_report"] }
+recipe = "implement"
+
+[roles.lander]
+kind = "external"
+filled_by = "seat"
+
+[recipes.implement]
+sources = [{ source = "brief" }, { source = "gate_report" }]
+max_bytes = 32000
+
+[[steps]]
+id = "implement"
+role = "implementer"
+until = "pull_request_open"
+
+[[steps]]
+id = "merge_gate"
+gate = ["repository_gate"]
+
+[[steps]]
+id = "polish"
+role = "implementer"
+
+[[steps]]
+id = "land"
+hand_off = "lander"
