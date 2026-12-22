@@ -15,6 +15,7 @@ mod canonical;
 mod definition;
 mod diff;
 pub mod lists;
+pub mod machine;
 mod parse;
 mod report;
 mod rules;

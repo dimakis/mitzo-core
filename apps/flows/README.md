@@ -13,6 +13,7 @@ application crate: nothing under `crates/` may depend on it.
 | `canonical`, `digest` | The canonical TOML 1.0 form, written by this crate, not a serializer, so a dependency upgrade cannot change it, and `sha256:<hex>` of it. The rules are in `src/canonical.rs`. Key order, set order and values equal to their defaults do not change the digest; a profile revision does |
 | `diff` | Every field that differs between two versions, named by step and loop ID rather than by position. Changes that widen what a run may spend or reach (a new route, a higher budget, a mode change, more reach, a removed gate) are marked and come first |
 | `parse_report` | Checks a `flow_report` argument against `report.schema.json`. Binding it to its caller and execution is the runner's |
+| `machine::Machine` | The step machine (slice 4a): a run's order, loops, skips, gate returns and stops as a pure function of the definition and the recorded events, returning what to deliver, ask or hand off next. No storage; replay gives the same actions |
 
 ## Version 1, pinned
 
@@ -34,3 +35,6 @@ changes. Changing them is a deliberate act: it changes version 1's tag.
   order, defaults, and changes that must change the digest.
 - `tests/diff.rs`: each kind of widening change, and changes that widen
   nothing.
+- `tests/machine.rs`: section 4.2's seven traces for version 1, and the
+  other rules of slice 4a: skips with their facts, unique execution IDs,
+  the review bound, report binding, `no_report` and `head_mismatch`.
