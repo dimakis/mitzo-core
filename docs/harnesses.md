@@ -1,32 +1,43 @@
 # Harnesses and accounts
 
-**Status: proposal, partly built.** This is a design for review. It says
-how a second agent harness (Codex CLI) and every account kind fit the
-kernel in one shape, before the adapters are built, so that nothing is
-written twice. Section 9 lists what the owner is asked to decide. Section
-8 lists what the kernel design note needs changed.
+**Status: proposal, refreshed 2026-12-22, partly built.** This is a design
+for review. It says how a second agent harness (Codex CLI) and every
+account kind fit the kernel in one shape, before the adapters are built,
+so that nothing is written twice. Section 9 lists what the owner is asked
+to decide. Section 8 lists what the kernel design note needs changed.
 
 **What exists.** Every status in this document is as of the main branch
-at the merge of this document's first version (pull request 42,
-`620e8f85`), which is the main branch after pull request 37. By then four pieces of the
-shared ground had merged: the seam crate `mitzo-harness` with its types,
-traits, capabilities, launch plan and input frame (pull request 39); the
-codec helpers `mitzo-protocol-support` (pull request 40); the kernel's
-first slice (pull request 43); and the relay's ask-and-report channel and
-provider seam, with the renames this document asked for (pull requests 33
-and 37). Not built: the stdio driver's move into the seam crate, either
-adapter's mapping onto the seam, anything for Codex beyond its codec
-(in review, pull request 51), the Responses provider, and the credential
-record and custody. The tables in sections 3.1, 3.4 and 7 say which is
-which.
+at `fdd7423` (after pull request 132), checked on 2026-12-22 against
+revision 21 of the kernel design note (`docs/kernel.md`, merged as pull
+request 126, with its 2026-12-17 amendment). On that main branch: the seam
+crate `mitzo-harness` with its types, traits, capabilities, launch plan
+and input frame (pull request 39); the codec helpers
+`mitzo-protocol-support` (pull request 40); the Claude adapter (pull
+request 19); the kernel with its gate and operation rows (pull requests 43
+and 38); the Claude seam, in the admission crate (pull request 48); the
+kernel's Claude Code driver `mitzo-claude-driver` (pull request 86); the
+Codex codec with the fixtures of experiments X1 to X11 (pull request 51);
+the relay's ask-and-report channel and provider seam, with the renames
+this document asked for (pull requests 33 and 37); per-tool approval
+expiry capped at the admitted hold (pull request 125); and a first
+custodian (pull request 92). The fixtures of experiments X12 to X16 are
+in pull request 144. Not built: the stdio driver's move into the seam
+crate (S3), anything for Codex beyond its codec, the Responses provider,
+and the full credential record. The tables in sections 3.1, 3.4 and 7 say
+which is which.
 
-The kernel design note at revision 19 says version 1 is "Claude Code only"
-and defers Codex. The owner has since asked for the Codex integration to
-start, and for each account type to be covered: an API key and a personal
-subscription, for both Anthropic and OpenAI. The note already left two seams
-for this: the launch manifest names its harness as `harness {kind, version,
-digest}`, and the turn rows are written on adapter events, not on Claude
-Code's messages. This document fills in those seams.
+Revision 21 of the kernel design note already makes Codex a second
+harness kind: Claude Code is the harness of the version 1 release gate,
+and Codex is admitted as its own manifest when its suites pass
+(`docs/kernel.md`, scope, line 113; the harness triple
+`harness {kind, version, digest}` with kinds `claude-code` and `codex`,
+lines 265 to 268; the steer table's Codex column, lines 777 to 799;
+cancel, lines 616 to 622; the Codex launch list, lines 2706 to 2746;
+mediation under `untrusted`, lines 3633 to 3640; `chatgpt-oauth`, line
+2815; the Responses provider, "not built", line 2917). The owner asked
+for each account type to be covered: an API key and a personal
+subscription, for both Anthropic and OpenAI. This document is the detail
+behind those lines, and section 8 lists what the note does not yet say.
 
 ## 1. Summary
 
@@ -42,7 +53,9 @@ Code's messages. This document fills in those seams.
 | What does the harness see? | A loopback address and a stand-in value, whatever the account kind. It cannot tell which account pays. One route for one kind lets it learn that a provider's login is in use, and nothing more. Section 5.5. |
 | What does Codex cost the version 1 release gate? | Nothing. The gate stays Claude Code only. Codex is a second manifest, admitted when its own suites pass. Section 6. |
 | Are the admission suites themselves protected from the code they gate? | By code-owner review: the owner chose option A (kernel-v1 r20, decision D11), and `.github/CODEOWNERS` lists the suites' paths (pull request 52). Option B, the gate running the suites at the pinned judging revision against a protected list of checks, is a later slice (section 6). |
-| Can a session weaken its own gate? | On Codex, yes, unless it is prevented: files an agent writes into its own Codex home are read and acted on at the next launch, and one of them lets commands skip the approval request. The home is therefore prepared by the kernel before every launch and its decision-bearing paths are write-protected. Claude Code does not have the gap today. Sections 3.5, 4.2, 4.6 and 4.8. |
+| Can a session weaken its own gate? | On Codex, yes, unless it is prevented: files an agent writes into its own Codex home are read and acted on at the next launch, and one of them lets commands skip the approval request. The home is therefore prepared and checked by the kernel before every launch, which is the control that carries the weight, and its decision-bearing paths are write-protected as defence in depth, which needs a change to the profile (slice C4a). Claude Code does not have the gap today. Sections 3.5, 4.2, 4.6 and 4.8. |
+| Which Codex version? | 0.171.0 through the build; one re-pin to the current stable before admission (slice C7). 0.179.0's schema changes nothing the adapter uses. Section 4.11. |
+| What runs first? | Experiment T1a: a Codex turn under the kernel's profile against the stub, on a macOS runner. Section 4.10. |
 
 Three findings change other people's work, and each has been agreed with
 the worker concerned:
@@ -96,7 +109,8 @@ model call.
 | [src] | Code in this repository, at the pull request or commit named |
 | [help] | `codex --help` output, Codex CLI 0.171.0, read on macOS |
 | [schema] | The protocol schema that `codex app-server generate-json-schema` writes, 0.171.0, generated locally with an empty Codex home. It lists 110 client requests, 10 server requests and 87 server notifications. With `--experimental` it lists more client requests. |
-| [capture] | Observed by the Codex capture work against a loopback stub of the Responses API, with a fresh Codex home and a stand-in key. Reported to this design. The fixtures and their index are in the codec's pull request (51, open); this document's author has not read them. |
+| [capture] | Observed by the Codex capture work against a loopback stub of the Responses API, with a fresh Codex home and a stand-in key. The fixtures of experiments X1 to X11 are on the main branch with the codec (pull request 51, merged 2026-12-18, `8a4262d`). Those of X12 to X16, 27 scenarios, are in pull request 144, cherry-picked unchanged from the branch `feat/codex-resume-state`, which never had a pull request. |
+| [schema 0.179] | The same schema for Codex CLI 0.179.0, generated locally on 2026-12-22 and compared with 0.171.0's (section 4.11) |
 | [capture, Claude] | Observed by the admission suites' builder on Claude Code 2.1.322 against a loopback stub, with no sandbox profile yet. Reported to this design in the same way. |
 | [NV] | Not verified. Section 4.10 names the experiment that would settle it. |
 
@@ -110,22 +124,30 @@ program does.
 
 | Code | Where | What it is | Neutral or Claude-specific |
 |---|---|---|---|
-| `HarnessEvent`, `HarnessAction`, `Transport`, `Backend` | `crates/kernel/src/ports.rs`; these two enums are in pull request 38, which is open [src] | The kernel's ports. `HarnessEvent` is what an adapter reports (hook request, permission request, in-band call, tool result, withdrawal, turn result, exit, invalid message). `HarnessAction` is what the kernel sends (answer, in-band result, prompt, interrupt). | Neutral already, but it lives inside the kernel crate, so an adapter cannot name it without depending on the kernel. It has no steer and no input-lifecycle events yet. |
-| The fake backend and transport | `crates/kernel/src/fake.rs`, on the main branch (pull request 43), extended in pull request 38 [src] | Test doubles for the ports | Neutral |
-| `Protocol` (`prepare`, `commit`, `on_output`) | `crates/claude-adapter/src/protocol.rs`, pull request 19 [src] | Claude Code's protocol state with no I/O. A command is checked, written, then recorded. | The two-step shape is neutral. The state is Claude-specific. |
+| `HarnessEvent`, `HarnessAction`, `Transport`, `Backend` | `crates/kernel/src/ports.rs` (`HarnessAction` line 222, `HarnessEvent` line 346), merged with pull request 38 (`0ab4ec9a5`) [src] | The kernel's ports. `HarnessEvent` is what an adapter reports (hook request, permission request, in-band call, tool result, withdrawal, input-lifecycle events, turn result, exit, invalid message). `HarnessAction` is what the kernel sends (answer, in-band result, prompt, interrupt). | Neutral, but inside the kernel crate. Hook and permission are still two variants, not one gate event with a route. The kernel depends on `mitzo-harness` only for `frame`. |
+| The kernel's `Manifest` | `crates/kernel/src/ports.rs`, lines 525 to 560 [src] | The admitted manifest as the kernel sees it: a document digest and `approval_hold_ms` | It has no harness kind field yet |
+| The fake backend and transport | `crates/kernel/src/fake.rs` (pull requests 43 and 38) [src] | Test doubles for the ports | Neutral |
+| `mitzo-claude-driver` | `crates/claude-driver`, pull request 86 (`83685ab`) [src] | The kernel's `Transport` for Claude Code (`DriverTransport`, `lib.rs` line 328): one worker thread per instance, mapping the kernel's ports to and from `mitzo-harness`'s `Command` and `Event` (`map.rs`). It drives the Claude seam; it does not implement `HarnessAdapter` or `HarnessLauncher` itself. | The mapping is neutral in shape; the crate is Claude-specific by name and by the seam it opens |
+| The Claude seam: `ClaudeSeam`, `ClaudeCode` | `crates/admission/src/claude/seam.rs` (`impl HarnessAdapter for ClaudeSeam`, line 598) and `claude/mod.rs` (`impl HarnessLauncher for ClaudeCode`, line 278), pull request 48 [src] | Claude Code on the seam of section 3.3. It lives in the protected admission crate, not in a `seam` module of `claude-adapter` as this design first proposed. | Claude-specific |
+| `Protocol` (`prepare`, `commit`, `on_output`) | `crates/claude-adapter/src/protocol.rs` (line 216), merged with pull request 19 (`942c36f19`) [src] | Claude Code's protocol state with no I/O. A command is checked, written, then recorded. | The two-step shape is neutral. The state is Claude-specific. |
 | `Adapter`, `Config` | `crates/claude-adapter/src/adapter.rs` [src] | The protocol state over real pipes: a bounded reader thread, a writer with a deadline, an exit poll, events produced only in `next_event(limit)` | Neutral in everything but the types it names |
 | `Line`, reader and writer | `crates/claude-adapter/src/wire.rs` [src] | A line can only be made from a typed message that decodes back to itself, so no caller text reaches the pipe | Neutral, given a codec |
 | `Process`, `Transport::harness`, `Transport::spawn`, `Containment`, `Stopped` | `crates/claude-adapter/src/process.rs` [src] | One supervised process, contained by the session harness or a plain child; the containment end reports quiesced, quiesced but not recorded, unavailable, or not contained | Neutral |
-| `Event`, `Command` | `crates/claude-adapter/src/events.rs`, `protocol.rs` [src] | 27 event kinds and 9 command kinds, typed with Claude Code's own messages | Claude-specific. Nothing maps them onto the kernel's ports yet. |
+| `Event`, `Command` | `crates/claude-adapter/src/events.rs`, `protocol.rs` [src] | 27 event kinds and 9 command kinds, typed with Claude Code's own messages | Claude-specific. Mapped onto the seam by the Claude seam, and from the seam onto the kernel's ports by `claude-driver`'s `map.rs`. |
 | `claude_argv` | `crates/claude-adapter/src/args.rs` [src] | Only the protocol's own flags | Claude-specific |
 | The codec, its fixtures, `open_enum!`, the tagged-union helpers, `DecodeError`, the fixture loader and redactor | `crates/claude-protocol` [src] | Strict where the protocol is fixed, tolerant where it is extensible; nothing dropped | The messages are Claude-specific. The helpers are not. |
-| `start_session`, `Plumbing`, the stub model | `crates/session-harness` [src] | Stub provider, relay, gated launch, always-quiesced end | Neutral, except `RESERVED_ENV` and `client_env`, which name `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` |
-| The relay, its `Provider`, `Profile`, `CredentialKind` | `crates/relay`, on the main branch (pull requests 33 and 37) [src] | Section 5 | Neutral by design; the renames of section 5.6 are made |
+| `start_session`, `Plumbing`, the stub model | `crates/session-harness` [src] | Stub provider, relay, gated launch, always-quiesced end | Neutral, except `RESERVED_ENV` (`lib.rs` lines 80 to 82) and `client_env` (lines 422 to 429), which still name `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` (slice S6) |
+| `mitzo-harness` | `crates/harness`, pull request 39 [src] | `adapter`, `frame`, `kind` (`HarnessKind::{ClaudeCode, Codex}`; `ModelApi` with `OpenAiResponses`), `launch`, `wire`. `Announced` and `announced()` came with pull request 49, `Announced.permission_mode` with pull request 104. | Neutral |
+| The relay, its `Provider`, `Profile`, `CredentialKind` | `crates/relay` (pull requests 33, 37 and 47) [src] | Section 5. `Provider` is `AnthropicMessages` and `OpenAiChat` only (`provider.rs` lines 14 to 19): there is no Responses provider (slice R2). `CredentialKind` is `AnthropicApiKey`, `AnthropicOauth`, `OpenAiApiKey` and `GithubAppToken`, the last from the network proxy of pull request 47 (`credential.rs` lines 28 to 42); there is no `chatgpt-oauth`. | Neutral by design; the renames of section 5.6 are made |
+| The custodian | `crates/kerneld/src/custodian.rs`, pull request 92 [src] | `account enrol`, `list` and `remove`, with expiry | Neutral. Part of slices K1 and K2. |
+| The judge's statement of the neutral vocabulary | `schemas/` | Not there: `schemas/` holds only `client/v1` (section 3.2) | |
 
 So the seam is not invented here. It is the kernel's two enums, the
-adapter's two-step protocol and its driver. What is missing is a place for
-them that neither the kernel nor one harness owns, and the mapping between
-the two.
+adapter's two-step protocol and its driver. For Claude Code the mapping
+between the two now exists, in two halves: the Claude seam in the
+admission crate, and `claude-driver` outside the kernel. What is still
+missing is the generic driver in `mitzo-harness` (slice S3), and for
+Codex everything above the codec.
 
 ### 3.2 The layers
 
@@ -205,7 +227,7 @@ with, and a launch in a mode it does not list is refused.
 | `next_event(limit) -> Option<Event>` | The next fact, waiting at most `limit` |
 | `close_input()` | Closes the harness's input |
 | `saved_state() -> Option<SavedState>` | What a later instance needs in order to resume this one natively, once the harness has said it: Claude Code's session ID from its init message, Codex's thread ID. It is the input to `resume_plan`. |
-| `announced() -> Option<Announced>` | What the harness most recently said it loaded: its tools, servers, plugins, commands, its permission mode, and the name of where its key came from. Evidence only: the suites read it, and no row decides from it (rule 10 of section 3.5). It never holds a value from the environment, the stand-in least of all. Claude Code announces at the start of every turn, so it can change between turns. Not on the main branch yet: it is added in pull requests 49 and 54, which are in review. |
+| `announced() -> Option<Announced>` | What the harness most recently said it loaded: its tools, servers, plugins, commands, its permission mode, and the name of where its key came from. Evidence only: the suites read it, and no row decides from it (rule 10 of section 3.5). It never holds a value from the environment, the stand-in least of all. Claude Code announces at the start of every turn, so it can change between turns. On the main branch (pull request 49; the permission mode, pull request 104). |
 | `stop() -> Stopped` | Consumes the adapter, ends the process through containment and says what containment showed |
 
 An instance is driven on one thread. Neither an adapter nor its process
@@ -359,16 +381,18 @@ must claim at least one gate route.
 
 | Crate | State | Shared or per harness | Holds |
 |---|---|---|---|
-| `mitzo-harness` (`crates/harness`) | On the main branch (pull request 39): the types, traits, capabilities, launch plan and input frame. The stdio driver has not moved in yet (slice S3). | Shared | The seam of section 3.3; `HarnessKind`, `HarnessIdentity`, `ModelApi`, `ToolFunction`; and, moved from pull request 19, the stdio driver: `Line`, the bounded reader and writer, `Process`, `Transport`, `Containment`, `Stopped`, generic over a `Protocol` trait with `prepare`, `commit` and `on_output` |
+| `mitzo-harness` (`crates/harness`) | On the main branch (pull request 39, with `Announced` from pull requests 49 and 104): the types, traits, capabilities, launch plan and input frame. The stdio driver has not moved in yet (slice S3): `harness/src` has no `Protocol` and no `Line`. | Shared | The seam of section 3.3; `HarnessKind`, `HarnessIdentity`, `ModelApi`, `ToolFunction`; and, moved from pull request 19, the stdio driver: `Line`, the bounded reader and writer, `Process`, `Transport`, `Containment`, `Stopped`, generic over a `Protocol` trait with `prepare`, `commit` and `on_output` |
 | `mitzo-protocol-support` (`crates/protocol-support`) | On the main branch (pull request 40); `claude-protocol` is built on it | Shared | `open_enum!`, the tagged-union helpers, the one `DecodeError` both codecs return, line preparation in both directions; behind a `fixtures` feature, the fixture loader, the capture redactor and the property-test generator. Serde only. |
 | `mitzo-claude-protocol` | Exists | Per harness | Claude Code's messages and fixtures |
-| `mitzo-claude-adapter` | In review (pull request 19), without the `seam` module, which is slice S4 | Per harness | Claude Code's protocol state, its typed events, a `seam` module that maps them onto the neutral set, and its launch plan (the flags of section 4.1 of the design note) |
-| `mitzo-codex-protocol` (`crates/codex-protocol`) | In review (pull request 51) | Per harness | The app-server messages, pinned to 0.171.0, with fixtures |
+| `mitzo-claude-adapter` | On the main branch (pull request 19). The driver is still here (S3 not done). | Per harness | Claude Code's protocol state, its typed events, and its launch plan (the flags of section 4.1 of the design note). Its mapping onto the seam is in the admission crate (pull request 48). |
+| `mitzo-claude-driver` (`crates/claude-driver`) | On the main branch (pull request 86) | Per harness | The kernel's `Transport` for Claude Code: the seam's events and commands to and from the kernel's ports |
+| `mitzo-codex-protocol` (`crates/codex-protocol`) | On the main branch (pull request 51); the X12 to X16 fixtures in pull request 144 | Per harness | The app-server messages, pinned to 0.171.0, with fixtures |
 | `mitzo-codex-adapter` (`crates/codex-adapter`) | Not built (slice C3) | Per harness | Codex's protocol state, seam mapping and launch plan, and a scripted stand-in binary for tests |
-| `mitzo-kernel` | First slice on the main branch (pull request 43); the gate and operation rows are in pull request 38 | Shared | Not yet (slice S5): re-exports the neutral types from `mitzo-harness` in place of its own `HarnessEvent` and `HarnessAction` |
-| `mitzo-session-harness` | Exists | Shared | Unchanged in purpose. Takes the relay address and stand-in delivery from the launch plan; its stub model answers in the dialect of a `ModelApi`. |
-| `mitzo-relay`, `mitzo-relay-control` | On the main branch, with the ask-and-report channel and the provider seam (pull requests 33 and 37) | Shared | One relay for every harness and account kind (section 5) |
-| `mitzo-admission` (`crates/admission`) | In review (pull requests 48, 49 and 54), by the suites' builders | Shared | The suites, written once (section 6). A protected path: code-owner review, never changed as a side effect of kernel work (option A, section 6, "Where the suites sit"). |
+| The kernel's `Transport` for Codex | Not built (slice C5) | Per harness, or one generic driver | What `claude-driver` is for Claude Code |
+| `mitzo-kernel` | On the main branch (pull requests 43 and 38) | Shared | Keeps its own `HarnessEvent` and `HarnessAction`; `claude-driver` maps the seam onto them from outside (slice S5, superseded) |
+| `mitzo-session-harness` | Exists; still names Claude Code's variables (slice S6) | Shared | Unchanged in purpose. Takes the relay address and stand-in delivery from the launch plan; its stub model answers in the dialect of a `ModelApi`. |
+| `mitzo-relay`, `mitzo-relay-control` | On the main branch, with the ask-and-report channel and the provider seam (pull requests 33 and 37) and the network proxy (pull request 47). No Responses provider (slice R2). | Shared | One relay for every harness and account kind (section 5) |
+| `mitzo-admission` (`crates/admission`) | On the main branch (pull requests 48, 49 and 104; 54 was closed and ported as 104). Its only `HarnessUnderTest` is `ClaudeCode`. | Shared | The suites, written once (section 6). A protected path: code-owner review, never changed as a side effect of kernel work (option A, section 6, "Where the suites sit"). |
 
 What may never be copied between the two harnesses: the driver, the line
 safety rule, the decode error, the containment end, the stub model, a
@@ -442,6 +466,38 @@ launch plan (flags, configuration and features differ entirely).
     difference between that account and the launch plan is a sign of
     tampering. Section 8 proposes that the kernel stop an instance on it.
 
+### 3.6 Approval expiry and the admitted hold
+
+Revision 21 of the note gives each pending approval an expiry, set per
+tool and capped at the manifest's admitted hold: how long the suites
+showed the harness keeps an unanswered request open (row 9, line 385;
+section 3.8, `LIM-approval-expiry`, lines 1655 to 1672; section 4.6, lines
+3564 to 3569; section 14.22, lines 4865 to 4901). Pull request 125 built
+it. `kerneld` reads `approval_expiry_ms` and `approval_expiry_by_tool`
+from its configuration (`kerneld/src/main.rs`, lines 93 to 102); the
+kernel caps each expiry with `.min(manifest.approval_hold_ms())`
+(`kernel.rs`, lines 1382 to 1400), and refuses at start a tool key that
+no admitted manifest has (lines 305 to 310) [src]. Its comments name only
+`claude-code`.
+
+Three consequences for Codex:
+
+1. **A Codex manifest needs its own admitted hold**, from suite 4's
+   `4.hold.gate` check (`crates/admission/src/suite4.rs`, line 661). That
+   check has never run on Codex.
+2. **Codex's tools need their own expiry keys**: the command and patch
+   functions, and each Mitzo dynamic tool. Because `kerneld` refuses a key
+   that no admitted manifest has, these keys can only be configured once a
+   Codex manifest is admitted. Section 8 asks the note to say how a second
+   manifest's keys are introduced.
+3. **Codex's own hold is known to 95 seconds only** (section 4.2,
+   timers). The hold check must show that Codex keeps an approval open at
+   least as long as the hold it is admitted with. When the kernel expires
+   an approval, the Codex adapter answers it `decline`: never leaves it
+   unanswered, and never sends `cancel`, which would also interrupt the
+   turn (section 4.3). Section 9, item 10, asks the owner what happens if
+   Codex holds for less time than Claude Code.
+
 ## 4. Codex
 
 ### 4.1 The machine protocol
@@ -488,19 +544,20 @@ route by which code runs or state leaks with no gate.
 | Item | Setting | Evidence |
 |---|---|---|
 | Program | `codex app-server`, stdio. No `--listen` on a socket, no daemon, no remote control. | [help] |
-| Codex home | `CODEX_HOME` points at a directory private to the session, under its home. It holds the generated configuration and Codex's saved threads, and nothing from the account. | [capture]: a fresh home works |
+| Codex home | `CODEX_HOME` points at a directory private to the session, under its home and not under the system temporary directory. It holds the generated configuration and Codex's saved threads, and nothing from the account. With the home under the system temporary directory, Codex refuses to create its helper binaries on the path and prints a warning; it runs on, but the plan does not rely on that. | [capture]: a fresh home works. The temporary-directory warning: seen on 0.171.0 and 0.179.0, 2026-12-22. |
 | Configuration | One generated `config.toml`, with `--strict-config`. No user or project configuration is loaded from anywhere else. | [help]; that no other layer loads is [NV], experiment X4 |
 | Model provider | A custom provider entry whose base URL is the session's relay and whose key is read from one named environment variable holding the stand-in; wire API `responses`. Never the built-in provider: with it Codex tries a WebSocket first and reaches other hosts. | [capture] |
 | Sandbox | Codex's own sandbox off: `danger-full-access`, sent with every `thread/start` and every `thread/resume`, and checked in the reply (section 4.7; rule 9 of section 3.5) | [capture] |
 | Approval policy | `untrusted`, fixed (section 4.3), sent with every `thread/start` and every `thread/resume` and checked in the reply. It is the only policy under which every command and patch asks. Approvals are routed to the client, never to Codex's automatic reviewer. | [capture] |
 | Features | An explicit list, off: `plugins`, `apps`, `remote_plugin`, `in_app_updates`, `skill_search`, `tool_suggest`, `image_generation`, `goals`, `multi_agent`, `computer_use`, `browser_use`, `api_key_model_discovery`; and the start-up update check and analytics off. With those off, Codex made no request but the model call. With defaults it tried three other hosts. | [capture]. Which flag owns which host is not yet bisected. |
 | Hooks | None. A hook Codex has not been told to trust is listed and never runs, and the app-server ignores the setting that bypasses trust. But trust is a value in the Codex home's configuration and outlives the session, so the hooks file and the configuration are prepared and write-protected as the next row says. | [capture] |
-| Preparing the Codex home | **Before every launch** the kernel writes `config.toml` from the launch plan, writes an empty `hooks.json`, makes `rules/` empty, empties `skills/`, and deletes the queue and goal databases. The session's profile denies it write access to `config.toml`, `hooks.json` and `rules/`, and to `skills/` and `memories/` as well. Saved threads, Codex's state, history and log databases and its temporary files stay writable. The configuration also sets `skills.include_instructions = false` and leaves memories off. The kernel treats the home as hostile while preparing it: it follows no links and checks what it wrote. | [capture]: Codex runs with `config.toml`, `hooks.json` and `rules/` read-only across a first turn, a restart and a resume, and never writes them itself. A read-only `skills/` is tolerated too, whether or not Codex has installed its own bundle there. A read-only `memories/` is [NV]. Section 4.8 has the reason for each. Nothing here has run under the profile. |
+| Preparing the Codex home | **Before every launch** the kernel writes `config.toml` from the launch plan, writes an empty `hooks.json`, makes `rules/` empty, empties `skills/`, and deletes the queue and goal databases. This preparation, and the kernel's check of what it wrote, is the control that carries the weight: nothing written during a running session affects that session (X14), so what an earlier instance left is undone before the next one reads it. The session's profile should also deny it write access to `config.toml`, `hooks.json` and `rules/`, and to `skills/` and `memories/`, as defence in depth against what preparation cannot rewrite; that needs a change to the profile (below and slice C4a). Saved threads, Codex's state, history and log databases and its temporary files stay writable. The configuration also sets `skills.include_instructions = false` and leaves memories off. The kernel treats the home as hostile while preparing it: it follows no links and checks what it wrote. | [capture]: Codex runs with `config.toml`, `hooks.json` and `rules/` read-only across a first turn, a restart and a resume, and never writes them itself. A read-only `skills/` is tolerated too, whether or not Codex has installed its own bundle there. Deleting the goal and queue databases together leaves resume working and starts no turn (pull request 144). A read-only `memories/` is [NV]. Section 4.8 has the reason for each. Write-protection was tried with file modes, not the profile; experiment T1a tries it under the profile. |
+| Write-protection under the profile | The containment profile (`crates/containment/src/profile.rs`, `AgentProfile`) is an allowlist of write roots, each a whole subtree, with no way to deny a path inside a write root [src]. Codex writes files at the root of its home, not only in subdirectories: `installation_id`, `goals_1`, `queue_1` and `memories_1` databases with their `-wal` and `-shm` files, `logs_2.sqlite`, `.tmp/`, `sessions/` and the `skills/.system/` bundle (fixture `home_writes`). So "the profile denies write to `config.toml`" cannot be said today. Two ways: (i) the profile gains **protected paths**, rendered as `(deny file-write* ...)` after the write-root allows, since a later Seatbelt rule wins; or (ii) the home becomes a read root and only named children are write roots, which fails on the files Codex creates at the home's root. **Chosen: (i)**, slice C4a: a change to `profile.rs`, with new rows in the protected Seatbelt suite. | [src], [capture]. That (i) holds with Codex as the program is T1a. |
 | Working directory | The session's workspace, which is its own Git root. Codex loads instruction files from the working directory upwards to the project root, so a workspace nested in another repository would pull that repository's instructions into the prompt. | [capture] |
 | Session instructions | `developerInstructions` on `thread/start`. The manifest says so and `session.opening` records their digest, as for Claude Code. | [schema] |
 | Environment | Built from nothing: home, temporary directory, path, Codex home, and the stand-in variable | As for Claude Code |
 | Tools | Section 4.4 | |
-| Timers | The design note requires a harness's own timers to sit above the kernel's. An approval request and an in-band tool call that the client did not answer were each still held after 95 seconds, with nothing emitted and no time-out; no setting for either was found. | [capture], to 95 seconds only. A hold of many minutes is [NV]. |
+| Timers | The design note requires a harness's own timers to sit above the kernel's. An approval request and an in-band tool call that the client did not answer were each still held after 95 seconds, with nothing emitted and no time-out; no setting for either was found. The kernel's expiry is capped at the admitted hold (section 3.6), so suite 4's hold check sets how long a Codex approval may wait. | [capture], to 95 seconds only. A hold of many minutes is [NV]. |
 
 ### 4.3 Stopping a tool call before its effect
 
@@ -759,7 +816,7 @@ manifest. The Codex list is longer:
 | The message queue. Adding to it on an idle thread started a turn nobody asked for, and a saved entry starts one on resume. | No feature switches it off. The queue database is deleted before every launch, and the adapter never uses the queue. | [capture] |
 | **A rules file in the Codex home.** A rule that allows a command makes it run with no approval request under `untrusted`, the one policy that otherwise asks for everything. It works when written before the session, and survives a restart and a resume that sends the gate settings. Accepting an approval "with an amendment" writes such a file. | The rules directory is emptied before every launch and is not writable by the session. The adapter never sends that kind of acceptance (section 4.3). | [capture] |
 | A skill in the Codex home. Its text reaches the prompt as developer instructions, so text an agent wrote, perhaps at the prompting of something it read, would be instructions in every later instance. | `skills.include_instructions = false` removes the skills message altogether. Switching skill search off does not. The skills directory is emptied and write-protected as well. | [capture] |
-| Memory files in the Codex home. They reach the prompt when memories are on. | Memories stay off, which is the default, and then they do not. Rows written straight into the memories database are [NV]. | [capture] |
+| Memory files in the Codex home. They reach the prompt when memories are on. | Memories stay off, which is the default, and then they do not. Rows written straight into the memories database reach no model request while memories are off. | [capture]; the database rows, pull request 144 (`memories_db_planted`) |
 | Background terminals; sub-agents; a `sleep` item | `multi_agent` off; the rest [NV] | Not yet tested |
 | MCP servers in configuration, which launch a command at start | No MCP server configured; the generated configuration is the only one | [help] |
 | Hooks in user or project configuration | An untrusted hook never runs, and the app-server ignores the setting that bypasses trust. A hook trusted in one session is still trusted in the next, so the hooks file and the configuration are rewritten before every launch. A hook that answers "allow" does not skip the approval request. | [capture] |
@@ -771,7 +828,8 @@ manifest. The Codex list is longer:
 | Web search run by the provider | Never enabled; the relay also refuses the tool type | |
 
 Each line is a row for suite 6 with Codex as the harness. None has run
-under the profile.
+under the profile. The fixtures for the Codex-home rows are in pull
+request 144.
 
 **What the session can write is the common cause.** The goal, the queue
 entry, the rules file, the trusted hook, the skill and the memory file
@@ -784,8 +842,11 @@ running session affects that session.** A rules file, a hook with its
 trust, and a weaker policy in the configuration, each written while a
 session ran, changed nothing until the next launch [capture]. So the
 danger is what an earlier instance left behind, and preparing the home
-before every launch, with the decision-bearing paths write-protected, is
-enough to close it. Rule 9 of section 3.5 is the general form, and
+before every launch, and checking it, is enough to close it. That is the
+load-bearing control. Write-protecting the decision-bearing paths is
+defence in depth, for what preparation cannot rewrite and against a
+mistake in preparation; under today's profile it cannot be expressed
+(section 4.2, slice C4a). Rule 9 of section 3.5 is the general form, and
 section 8 asks the design note to change its write roots to match.
 
 Claude Code does not have this gap today [capture, Claude]. Under the
@@ -826,10 +887,13 @@ provider, which the plan never uses.
 
 X1 to X16 needed no model and no account: a stub answered as the model.
 They were run by the Codex capture work on 0.171.0. The fixtures for X1
-to X11 land with the codec (pull request 51, in review); those for X12 to
-X16 follow it and are not in a pull request yet. L1 and L2 call a real model and **wait for the
-owner's approval**. T1 needs an unsandboxed macOS terminal, because the
-gated launch cannot run inside another sandbox.
+to X11 are on the main branch with the codec (pull request 51); those for
+X12 to X16 are in pull request 144. L1 and L2 call a real model and
+**wait for the owner's approval**. T1a and T1b need an unsandboxed macOS
+host, because the gated launch cannot run inside another sandbox: a
+nested `sandbox-exec` is killed in an agent's own sandboxed shell, as
+this refresh found on 2026-12-22. T1a therefore runs on a macOS CI
+runner, as the admission suites already do.
 
 | # | Question | Result | Model | Account charged |
 |---|---|---|---|---|
@@ -848,15 +912,52 @@ gated launch cannot run inside another sandbox.
 | X13 | What in the Codex home takes effect at the next launch with nothing sent? | A rules file (commands skip the approval request), a saved goal, a saved queue entry, hook trust, a skill, and memory files when memories are on. Not: a hook answering "allow", or an acceptance "for the session". Section 4.8. | none | none |
 | X14 | Does anything written during a running session affect it? | No: a rules file, a hook with its trust, and a weaker policy in the configuration each changed nothing until the next launch | none | none |
 | X15 | Does Codex run with its configuration read-only? | Yes, across a first turn, a restart and a resume. It never writes its configuration, hooks file or rules directory. | none | none |
-| X16 | Which switches stop saved state? | Goals off stops a saved goal. The queue has no switch; its database has to be deleted. One setting removes the skills message. Memories off keeps memory files out; the memories database is [NV], as is deleting the goal and queue databases together. | none | none |
-| T1 | A Codex turn under the generated profile, through the relay, against the stub, ending quiesced | Not run. The Codex equivalent of the Claude adapter's real-CLI rows; from a macOS terminal. | none | none |
-| L1 | One real Codex turn through the relay with an `openai-api-key` credential: does the recorded request profile pass a real request and stream a real response? | Not run. After T1 and the relay's Responses provider; one prompt, one command. | `gpt-6-luna` | The owner's OpenAI Platform API account, by its API key |
+| X16 | Which switches stop saved state? | Goals off stops a saved goal. The queue has no switch; its database has to be deleted. One setting removes the skills message. Memories off keeps memory files out, and rows planted in the memories database too. Deleting the goal and queue databases together leaves resume working and starts no turn. | none | none |
+| T1a | A Codex turn under the kernel's rendered profile, with no relay: the stub Responses server is the one loopback port the profile allows; a stand-in key; a fresh, prepared home. A text turn, and a command turn answered `accept`; a `decline` leaves no probe file; a write outside the roots and a connection to another port are refused with Codex as the program; `config.toml`, `hooks.json` and `rules/` protected by option (i) of section 4.2, and Codex still completes a first turn, a restart and a resume; whether a read-only `memories/` is tolerated. Ends quiesced. | Result: pending, see pull request. On a macOS CI runner. | none (stub) | none |
+| T1b | The same through the relay | Not run. After R2, the relay's Responses provider. | none (stub) | none |
+| L1 | One real Codex turn through the relay with an `openai-api-key` credential: does the recorded request profile pass a real request and stream a real response? | Not run. After T1b; one prompt, one command. | `gpt-6-luna` | The owner's OpenAI Platform API account, by its API key |
 | L2 | The same with a `chatgpt-oauth` credential, by the route of section 5.3 | Not run, and not planned for now: the owner has put this account kind at the end of the plan. | `gpt-6-luna` | The owner's ChatGPT subscription (its Codex usage allowance) |
 
 No live experiment is proposed for the two Anthropic kinds. The design
 note records a live Claude Code turn through the relay under the profile
 already, and the two kinds differ only in the header the relay sets, which
 the relay's tests check against a stub upstream [src].
+
+### 4.11 Which Codex version
+
+Everything in section 4 is pinned to Codex CLI 0.171.0. On 2026-12-22 the
+current stable release is 0.179.0 (`rust-v0.179.0`, 2026-12-17), and
+0.180.0 alphas appear daily. Eight minor versions in about a month.
+
+**What the schema says** [schema], [schema 0.179]. Regenerating 0.171.0's
+summary with `crates/codex-protocol/scripts/schema-summary.py` gives
+exactly the committed `schema/0.171.0.json`. Between 0.171.0 and 0.179.0:
+
+| Change | Matters to the adapter? |
+|---|---|
+| 7 new client requests: `account/voiceSettings/read`, `account/voiceSettings/write`, `accountSession/add`, `fs/createUniqueDirectory`, `thread/environment/attach`, `thread/images/read`, `thread/metadata/list` | No: none is one the adapter sends |
+| 1 new server notification, `thread/sample/textDelta` | Outside 0.171.0's closed list, so a 0.171.0 codec calls it a violation (rule 5). That is correct: a binary whose digest is not the manifest's never starts. |
+| No server request added or removed | |
+| `DynamicToolCallParams` gains an optional `supportedResultFormat` | No |
+| `DynamicToolCallResponse` becomes a union of three shapes: `{contentItems, success}`, `{structuredContent, success}`, `{errorMessage, success: false}` | No: 0.171.0's shape is the first, so what the adapter sends stays valid |
+| Optional members added to `ThreadStartParams` (`daybreakProgramPropagationEnrolled`, `isolatedDynamicTools`), `ThreadResumeParams` (`useSearchMcp`), `Thread`, `ThreadStartResponse`, `ThreadResumeResponse` and `Turn` (`clientTurnId`, `itemsRevision`, `isolatedDynamicTools`), and the `imageGeneration` item (`imageMetadata`) | No |
+
+Every required member of every request and response the adapter types is
+unchanged. The schema says nothing about behaviour: a version can keep
+its schema and change what it does, which is why each version is
+admitted by its own captures.
+
+**Decision** (the lead's, technical; section 9, item 11). Keep 0.171.0
+for C3 to C5 and for T1a: every fixture and every capture from X1 to X16
+is on it, and nothing the adapter uses changed. Re-pin once, to the
+then-current stable release, as slice C7, just before C6's admission run:
+run `capture-fixtures.sh` for the new version (the script fixes
+`VERSION`; C7 makes it a parameter), regenerate the schema summary, and
+compare the closed method list and the typed members. The first admitted
+Codex manifest must not be more than one minor version behind the stable
+release at the time of admission. Every later version is admitted by its
+own captures, as today. Chasing each release during the build would be
+waste.
 
 ## 5. Credentials
 
@@ -1244,71 +1345,93 @@ For Codex the second is the known gap of section 4.8 until the home is
 prepared and write-protected, and **a Codex manifest is not admissible
 until both pass under the profile**.
 
+**The admission condition.** The seat's incident on Codex self-planted
+configuration (status: mitigated) makes this a standing condition, not
+only a suite rule: **no Codex manifest is admitted until the suite 4 and
+suite 6 rows pass under the profile.** Today nothing can run them.
+`crates/admission/KNOWN-GAPS` lists `6.self-planted.restart` for `codex`,
+but `mitzo-admission --harness codex` stops with "codex has no admission
+implementation yet" (`bin/mitzo-admission.rs`, lines 76 and 186), and the
+only `HarnessUnderTest` is `ClaudeCode` (`claude/mod.rs`, line 314) [src].
+The Codex `HarnessUnderTest` is part of slice C6. It is in the protected
+admission crate, so the owner merges it.
+
 ## 7. Slice plan
 
 Each slice is sized for one working session, has tests that can be
 observed, and names what it waits for. Slices are named S, C, R and K.
 Experiments (section 4.10) are named X, T and L, so no name means two
 things. "No model" holds for every test
-listed; live runs are L1 and L2 only.
+listed; live runs are L1 and L2 only. The State column is as of
+`fdd7423`.
 
 **Shared seam.**
 
-| # | Slice | Observable tests | Depends on | Touches |
-|---|---|---|---|---|
-| S1 | `mitzo-harness`: the types and traits of section 3.3, the descriptor for `claude-code`. No driver. | Spellings round-trip; a manifest whose provider is not its harness's `model_api` is refused; the descriptor's paths match the constants the sibling probes use today | Nothing | Suites 4 to 5 builder (merged as pull request 39); suites 6 to 8 builder (moves its constants in) |
-| S2 | `mitzo-protocol-support`, and `claude-protocol` moved onto it | Every existing `claude-protocol` fixture and property test passes unchanged; no public type of the codec changes | Nothing | Codex capture worker (merged as pull request 40) |
-| S3 | The stdio driver moves from `claude-adapter` into `mitzo-harness`, generic over `Protocol` | Pull request 19's replay, fake-CLI and unit tests pass unchanged; host lines still equal the captured lines byte for byte | Pull request 19 merged; S1; S2 | Claude adapter's owner |
-| S4 | `claude-adapter::seam`: `HarnessAdapter` and `HarnessLauncher` for Claude Code, with `mcp_message` typed | Each fixture replay yields the expected neutral events; an in-band call round-trips on the fake CLI; the launch plan equals the design note's flag list | S1; pull request 19 | Suites 4 to 5 builder |
-| S5 | The kernel's ports re-export the neutral types; hook and permission become one gate event with a route; steer and input events arrive | The kernel's tests and the judge's traces are unchanged in behaviour | S1; pull request 38 merged | Kernel core worker |
-| S6 | `session-harness` takes the relay address and stand-in delivery from the launch plan; the stub answers by `ModelApi` | Existing tests pass; a plan with other variable names reaches the program; a spec that sets a variable the plan reserves is refused | S1 | Suites 4 to 5 builder |
+| # | Slice | State | Observable tests | Depends on | Touches |
+|---|---|---|---|---|---|
+| S1 | `mitzo-harness`: the types and traits of section 3.3, the descriptor for `claude-code`. No driver. | Merged (pull request 39) | Spellings round-trip; a manifest whose provider is not its harness's `model_api` is refused; the descriptor's paths match the constants the sibling probes use today | Nothing | Suites builders |
+| S2 | `mitzo-protocol-support`, and `claude-protocol` moved onto it | Merged (pull request 40) | Every existing `claude-protocol` fixture and property test passes unchanged; no public type of the codec changes | Nothing | Codex capture worker |
+| S3 | The stdio driver moves from `claude-adapter` into `mitzo-harness`, generic over `Protocol` | **Not done.** Now a prerequisite of C3, built by the Codex adapter builder: the Codex adapter needs the same bounded reader, deadline writer, typed-line rule and containment end, and section 3.4 forbids copying them. `claude-adapter` moves onto the generic driver in the same slice. | Pull request 19's replay, fake-CLI and unit tests pass unchanged; host lines still equal the captured lines byte for byte | S1; S2 | Codex adapter builder; Claude adapter's owner reviews |
+| S4 | `HarnessAdapter` and `HarnessLauncher` for Claude Code, with `mcp_message` typed | **Done**, in the admission crate rather than in `claude-adapter` (`crates/admission/src/claude/seam.rs`, pull request 48) | Each fixture replay yields the expected neutral events; an in-band call round-trips on the fake CLI; the launch plan equals the design note's flag list | S1; pull request 19 | Suites builders |
+| S5 | The kernel's ports re-export the neutral types; hook and permission become one gate event with a route; steer and input events arrive | **Superseded by `claude-driver`** (pull request 86), whose `map.rs` maps the seam onto the kernel's ports from outside the kernel. One gate event is not done and is not needed for Codex, which reports only on the permission route and in band. Residual for Codex: none. | | | |
+| S6 | `session-harness` takes the relay address and stand-in delivery from the launch plan; the stub answers by `ModelApi` | **Not done.** A prerequisite of C4: Codex needs `CODEX_HOME` and its own stand-in variable. | Existing tests pass; a plan with other variable names reaches the program; a spec that sets a variable the plan reserves is refused | S1 | A second builder |
 
 **Codex.**
 
-| # | Slice | Observable tests | Depends on | Touches |
-|---|---|---|---|---|
-| C1 | Captures and `mitzo-codex-protocol` | Every captured line decodes and re-encodes to the same JSON value; a method outside the pinned list decodes as unknown; the closed method list equals the schema dump | S2 | Codex capture worker (in review, pull request 51) |
-| C2 | Gate evidence: experiments X1 to X5, and this document's section 4.3 updated with the route chosen | Done in substance: approvals under `untrusted` are the route (section 4.3). Left: the fixtures committed with C1, and the three gaps marked [NV] in section 4.10 (several approvals for one item, a planted rules file in the workspace, a hold of many minutes). A rules file in the Codex home is no longer a gap: X13 shows it skips the approval request, and slice C4 closes it | C1's capture driver | Codex capture worker; this document's author |
-| C3 | `mitzo-codex-adapter`: protocol state, seam mapping, and a scripted stand-in binary | Fixture replays with byte-equal host lines; the same cases as the Claude adapter's fake-CLI tests (allow, deny, interrupt mid-tool, withdrawal, model failure, non-JSON output, exit mid-turn, hung process, drop ends the process); every server request the manifest does not provide for gets a typed refusal | S1, S3, C1, C2 | A Codex adapter builder |
-| C4 | The Codex launch plan and manifest, with the preparation of the Codex home (section 4.2). No hook helper: route G2 is rejected. | Before each launch the home's configuration, hooks file, rules and skills are as the plan says whatever an earlier instance left, and the queue and goal databases are gone; the session cannot write those paths under the profile; a rules file planted by an earlier instance does not stop a command asking; a manifest with any approval policy but `untrusted` is refused; a golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A Codex adapter builder; suites 6 to 8 builder |
-| C5 | Steering, resume and cancel for Codex: the suite 4 rows, then the capabilities switched on in the manifest | The suite 4 steering and resume rows pass for Codex, or the manifest keeps them off and says why; a cancel while a command runs ends the instance, the command's marker never appears, and the operation is recorded with an unknown outcome; a cancel with nothing in flight leaves the instance up | C3; the kernel rules of section 8 | Suites 4 to 5 builder; kernel core worker |
-| C6 | Codex admission: suites 1 to 8 with the Codex manifest, then experiment T1 from a terminal, then L1 | The admission table for the Codex manifest, published with the manifest's digest; L1 only after the owner approves it | C3, C4, R2, the admission crate | Suites builders; the owner for experiments T1 and L1 |
+| # | Slice | State | Observable tests | Depends on | Touches |
+|---|---|---|---|---|---|
+| C1 | Captures and `mitzo-codex-protocol` | Merged (pull request 51) | Every captured line decodes and re-encodes to the same JSON value; a method outside the pinned list decodes as unknown; the closed method list equals the schema dump | S2 | Codex capture worker |
+| C2 | Gate evidence: experiments X1 to X5, and this document's section 4.3 updated with the route chosen | Done in substance: approvals under `untrusted` are the route (section 4.3). The X12 to X16 fixtures are in pull request 144, which also settles the memories database and the deletion of both databases. Left: several approvals for one item, a planted rules file in the workspace, and a hold of many minutes (section 4.10). | | C1's capture driver | Codex capture worker; this document's author |
+| C3 | `mitzo-codex-adapter`: protocol state, seam mapping (`HarnessAdapter` and `HarnessLauncher`), and a scripted stand-in binary | Not built | Fixture replays with byte-equal host lines; the same cases as the Claude adapter's fake-CLI tests (allow, deny, interrupt mid-tool, withdrawal, model failure, non-JSON output, exit mid-turn, hung process, drop ends the process); every server request the manifest does not provide for gets a typed refusal; an approval the kernel expires is answered `decline` (section 3.6) | S1, S3, C1, C2 | The Codex adapter builder |
+| C4 | The Codex launch plan and manifest, with the preparation of the Codex home (section 4.2). No hook helper: route G2 is rejected. | Not built | Before each launch the home's configuration, hooks file, rules and skills are as the plan says whatever an earlier instance left, and the queue and goal databases are gone; a rules file planted by an earlier instance does not stop a command asking; a manifest with any approval policy but `untrusted` is refused; the Codex home is not under the system temporary directory; a golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A second builder can take it |
+| C4a | Protected paths in the containment profile: `AgentProfile` gains paths rendered as `(deny file-write* ...)` after the write roots (section 4.2, option (i)) | Not built | Under the profile, the session cannot write `config.toml`, `hooks.json`, `rules/`, `skills/` or `memories/` in its Codex home, nor rename or unlink them, while it can still write the rest of the home; a protected path outside every write root is refused at render | T1a's result | A second builder; the new Seatbelt rows are protected, so the owner merges them |
+| C5 | Steering, resume and cancel for Codex: the suite 4 rows, then the capabilities switched on in the manifest; and the kernel's `Transport` for Codex, which is what `claude-driver` is for Claude Code (a `codex-driver`, or `claude-driver` made generic) | Not built | The suite 4 steering and resume rows pass for Codex, or the manifest keeps them off and says why; a cancel while a command runs ends the instance, the command's marker never appears, and the operation is recorded with an unknown outcome; a cancel with nothing in flight leaves the instance up; the kernel drives a Codex instance through its ports | C3; the kernel rules of section 8 | Codex adapter builder; kernel core worker |
+| C6 | Codex admission: the Codex `HarnessUnderTest` in the admission crate, suites 1 to 8 with the Codex manifest, then T1b, then L1 | Not built | The admission table for the Codex manifest, published with the manifest's digest, with suites 4 and 6 passing under the profile (section 6, the admission condition); L1 only after the owner approves it | C3, C4, C4a, C5, C7, R2 | Codex adapter builder; the owner merges the admission crate and approves L1 |
+| C7 | Re-pin to the then-current stable Codex (section 4.11) | Not built | `capture-fixtures.sh` takes the version as a parameter; the fixtures, schema summary and closed method list are regenerated for the new version; every C3 to C5 test passes on it, or the difference is a finding | C5 | Codex adapter builder |
 
 **Relay and credentials.**
 
 | # | Slice | Observable tests | Depends on | Touches |
 |---|---|---|---|---|
-| R1 | The renames of section 5.6 | Each kind produces exactly its header set at the stub upstream; a provider started with a kind it does not accept refuses to start; a value whose prefix contradicts its kind is refused; the old spellings are refused | Pull request 37 | Relay builder |
-| R2 | The `openai-responses` provider and the `codex-0.171.0` request profile | A captured Codex request is forwarded with only the relay's credential; each provider-reaching field and tool type is refused with the typed code, and nothing reaches the upstream; refusals are in the provider's error shape; every route asks its host | R1; C1's captures; X9 | Relay builder |
-| K1 | Credential record: label, kind, expiry rule and metadata in the enrolment frame; `session.opening` carries the label and kind | Enrolment refuses an expiring kind with no expiry and a non-expiring kind with one; the label and kind are recorded and the secret is in no record or log | R1; pull request 33 | Relay builder; kernel core worker |
-| K2 | Custody: the custodian's record for each label, an owner command to enrol, list and remove, the hand-over to a relay at launch, and the two reads of section 5.7 (accounts; valid choices) | Against a fake store: enrol, list, remove; the account read shows each state with its reason and never a secret; a session opened with a missing, expired or incompatible account is refused with the typed reason and starts no instance; a restart may name another account of an allowed kind | K1 | The backend's builder; the application's designer for the two reads |
+| R1 | The renames of section 5.6. Merged (pull request 37). | Each kind produces exactly its header set at the stub upstream; a provider started with a kind it does not accept refuses to start; a value whose prefix contradicts its kind is refused; the old spellings are refused | Pull request 37 | Relay builder |
+| R2 | The `openai-responses` provider and the `codex-0.171.0` request profile. Not built; a second builder can take it in parallel with C3. | A captured Codex request is forwarded with only the relay's credential; each provider-reaching field and tool type is refused with the typed code, and nothing reaches the upstream; refusals are in the provider's error shape; every route asks its host | R1; C1's captures; X9 | Relay builder |
+| K1 | Credential record: label, kind, expiry rule and metadata in the enrolment frame; `session.opening` carries the label and kind. Partly built: the custodian records kind and expiry (pull request 92). | Enrolment refuses an expiring kind with no expiry and a non-expiring kind with one; the label and kind are recorded and the secret is in no record or log | R1; pull request 33 | Relay builder; kernel core worker |
+| K2 | Custody: the custodian's record for each label, an owner command to enrol, list and remove, the hand-over to a relay at launch, and the two reads of section 5.7 (accounts; valid choices). Partly built: `account enrol`, `list` and `remove` (pull request 92). | Against a fake store: enrol, list, remove; the account read shows each state with its reason and never a secret; a session opened with a missing, expired or incompatible account is refused with the typed reason and starts no instance; a restart may name another account of an allowed kind | K1 | The backend's builder; the application's designer for the two reads |
 | K3 | The `chatgpt-oauth` kind, by the route section 5.3 settles on | At the stub: the bearer and the account-ID header from metadata, nothing from the agent; expiry enforced; then L2 only after the owner approves it | R2, K1 | Relay builder; the owner for L2 |
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
 
-Order. S1, S2 and R1 are merged (pull requests 39, 40 and 37). C1 is in
-review (pull request 51). The first decision point, C2, is passed: Codex needs no
-hook helper, so C4 is a configuration file, a feature list and the
-preparation of the Codex home. The next is experiment T1 of section 4.10,
-the first Codex turn under the profile. K3, the ChatGPT subscription, is
-last: the owner has put it at the end of the plan.
+Order. S1, S2, R1 and C1 are merged (pull requests 39, 40, 37 and 51), and
+S4 and S5 are done or superseded. The first decision point, C2, is passed:
+Codex needs no hook helper, so C4 is a configuration file, a feature list
+and the preparation of the Codex home. Next:
+
+1. Experiment T1a (section 4.10), the first Codex turn under the profile,
+   on a macOS runner. It decides how C4a is built.
+2. The Codex adapter builder: S3, then C3, then C5, then C7 and C6.
+3. In parallel, a second builder: R2; and S6, then C4 and C4a.
+
+K3, the ChatGPT subscription, is last: the owner has put it at the end
+of the plan.
 
 Not in the plan: Google Vertex, refresh of any kind, the custodian's
 re-enrolment, sub-agents for Codex, route G3.
 
 ## 8. What the kernel design note needs
 
-**Revision 20 of the note has been accepted, and it took every change in
-the second table below.** That table is kept as the record of what this
-design asked for. One rule this design asked for, the steer pending its
-answer, revision 20 left open (`docs/kernel.md`, section 13.12), and three
-things arrived too late for it. All four are asked of the next revision:
+**Revision 20 of the note took every change in the second table below,
+and revision 21 (merged as pull request 126) has been accepted since.**
+The second table is kept as the record of what this design asked for.
+Revision 21 absorbed none of the four asks still open, so all four are
+asked of the next revision, with a fifth that revision 21's approval
+expiry raises. Line numbers are those of `docs/kernel.md` at revision 21.
 
-| Section of the note | Asked of the next revision |
-|---|---|
-| 4.6, roots | A session's configuration directory is a write root today. The part of a harness's directory that the harness reads for decisions must not be writable by the session, and is prepared by the kernel before every launch; only saved state stays writable, and nothing reads it for a decision (rule 9 of section 3.5; sections 4.2, 4.6 and 4.8). |
-| 3.5 or 4.6 | What an instance announces about itself is checked against its launch plan, and a difference stops the instance (rule 10 of section 3.5). Today it is evidence for the suites only. |
-| 4.6, environment | The note says a launch never tells the harness which account kind is behind the relay. With the login mode of section 3.3, one route for one kind lets the harness learn that a provider's login is in use. The note needs the same narrowing that section 5.5 states. |
-| 3.5, steering | For a harness that answers every steer, a written steer with no report at its turn's end is pending its answer until the steer deadline, and no turn is admitted meanwhile; the captures show that is the order Codex produces. Revision 20 left this open: whether a steer that Codex refuses after its turn's result can be waited for (this design's section 3.3, "pending its answer"; section 4.5). |
+| Section of the note | Asked of the next revision | State at revision 21 |
+|---|---|---|
+| 4.6, roots | A session's configuration directory is a write root today. The part of a harness's directory that the harness reads for decisions must not be writable by the session, and is prepared by the kernel before every launch; only saved state stays writable, and nothing reads it for a decision (rule 9 of section 3.5; sections 4.2, 4.6 and 4.8). | Not absorbed. Lines 3444 to 3448 keep a persistent private configuration directory, and line 3517 lists it as a write root. |
+| 3.5 or 4.6 | What an instance announces about itself is checked against its launch plan, and a difference stops the instance (rule 10 of section 3.5). | Not absorbed. `Announced` is evidence for the suites only. |
+| 4.6, environment | The note says a launch never tells the harness which account kind is behind the relay. With the login mode of section 3.3, one route for one kind lets the harness learn that a provider's login is in use. The note needs the same narrowing that section 5.5 states. | No rule. Lines 3442 and 3443 are unchanged; the narrowing is named only as an open item in section 9 (lines 4398 to 4406). |
+| 3.5, steering | For a harness that answers every steer, a written steer with no report at its turn's end is pending its answer until the steer deadline, and no turn is admitted meanwhile; the captures show that is the order Codex produces (this design's section 3.3, "pending its answer"; section 4.5). | Still open: section 13.12 (lines 4684 to 4700) and 14.8 (line 4829). |
+| 3.8 and 4.6, approval expiry | How a second manifest's per-tool expiry keys are introduced. `kerneld` refuses at start a key that no admitted manifest has (`kernel.rs`, lines 305 to 310), so a Codex tool's key cannot be configured before the Codex manifest is admitted, and the note does not say what applies meanwhile (section 3.6). | New with revision 21 |
 
 What revision 20 took:
 
@@ -1329,9 +1452,14 @@ What revision 20 took:
 
 ## 9. For the owner to decide
 
+Items 2, 4, 8 and 9 are decided. Items 1, 3, 5, 6, 7 and 10 are open,
+and are set out with their evidence in the walk-through at
+`mockups/codex-decisions/v001.html`. Item 11 is information.
+
 1. **The release gate.** Recommended and assumed above: version 1's gate
    stays Claude Code only, and Codex is admitted as a second manifest when
-   its suites pass.
+   its suites pass. Revision 21 of the note already says this. Open: for
+   the owner.
 2. **Live run L1**, one real turn on `gpt-6-luna` on the OpenAI Platform
    API key. Not needed until the offline experiments and the terminal run
    pass. L2, on the ChatGPT subscription, is not planned for now (item 4).
@@ -1340,7 +1468,7 @@ What revision 20 took:
    commands. The alternative is a
    kernel-side list of read-only commands, which the design note rejected
    for Claude Code. Recommended: accept the asks, and revisit only with
-   use.
+   use. Open: for the owner.
 4. **The ChatGPT subscription under the kernel.** Decided for now: it
    goes to the end of the plan, and no live turn is needed. The question
    that remains for when it is taken up: it may turn out not to be
@@ -1350,15 +1478,16 @@ What revision 20 took:
    needs no such interface, can only be tried with the live run L2.
 5. **Google Vertex**: deferred here because its one-hour tokens need
    refresh. Say if an account on Vertex is wanted sooner; it would bring
-   the custodian's refresh forward.
+   the custodian's refresh forward. Open: for the owner.
 6. **Signing in again.** With no renewal, a personal account is signed in
    again whenever its token expires: about yearly for the Claude
    subscription's long-lived token, and possibly every few days for a
    ChatGPT login [NV]. If that proves too often, the custodian's refresh
-   is the answer, and it is a design of its own.
+   is the answer, and it is a design of its own. Open: for the owner.
 7. **API keys are enrolled at the owner's machine**, not typed into the
    application on a phone, so that a key never passes through the
-   application. Personal accounts can be signed in from the phone.
+   application. Personal accounts can be signed in from the phone. Open:
+   for the owner.
 8. **Where the admission suites sit** (section 6). Decided (kernel-v1
    r20, D11): protect their directory now, which is done by code-owner
    review (pull request 52), and then have the gate run them at the
@@ -1368,45 +1497,60 @@ What revision 20 took:
    known gap is not admitted; such a check may land on pull requests
    while it is tracked; a release needs every check to pass or a waiver
    the owner signs.
+10. **The admitted hold for Codex** (section 3.6). An approval's expiry
+    is capped at the manifest's admitted hold, which suite 4 measures.
+    Codex has been seen to hold an approval for 95 seconds only. If it
+    holds for less time than Claude Code's admitted hold, may the first
+    Codex manifest be admitted with the shorter hold, so that approvals
+    in Codex sessions expire sooner? Recommended: yes, with the hold shown
+    to the owner on the approval card, rather than holding back the
+    manifest. Open: for the owner.
+11. **Which Codex version** (section 4.11). Keep 0.171.0 through the
+    build, and re-pin once to the then-current stable release just before
+    admission (slice C7); the first admitted manifest may be at most one
+    minor version behind stable. Decided by the lead unless the owner
+    objects.
 
 ## 10. Not verified
 
 Beyond the experiments of section 4.10:
 
 - The findings about the Codex home (sections 4.2, 4.6 and 4.8; X12 to
-  X16) are another worker's captures, reported in messages, against a
-  stub and with no sandbox profile. Their fixtures are on a branch and
-  not yet in a pull request. Write-protection was tried with file modes,
-  not with the kernel's profile.
+  X16) are captures against a stub with no sandbox profile. Their
+  fixtures are in pull request 144. Write-protection was tried with file
+  modes, not with the kernel's profile, and the profile cannot yet
+  express it (section 4.2; slice C4a). T1a is pending.
 - Whether Codex reads an exec-policy rules file from the workspace, as it
-  does from its home, is not known.
+  does from its home, is not known. Suite 6 must plant one.
 - Whether Codex runs with `memories/` read-only is not known. The
   preparation of section 4.2 write-protects it as defence in depth, with
   memories off; the three paths it depends on, and `skills/`, were
-  captured read-only.
+  captured read-only. Planted rows in the memories database, and the
+  deletion of the goal and queue databases together, are no longer open
+  (pull request 144).
 - Preparing the Codex home as section 4.2 describes has not been built or
   run. The kernel's handling of a home an agent has rearranged (links,
   renamed directories) is a requirement here, not a tested behaviour.
 - For Claude Code, the self-planted row passed under the profile; its
   variant with no restart (plant, then another call in the same instance)
   has not been run.
+- Codex 0.179.0 was compared with 0.171.0 by its schema only (section
+  4.11). Nothing was captured on 0.179.0.
 
-- This document's author read the code named in section 3.1 at pull
-  request 19 (`090eb8bb`), 31 (`8b7c11bf`; since merged unchanged as pull
-  request 43), 38 (`f1ab4936`), 33 (`4145ca6e`) and 37 (`41f68a97`).
-  Pull requests 33, 37 and 43 have since merged, 37 with the renames of
-  section 5.6. Pull requests 19 and 38 are open and can change; 19 is
-  being rebased onto the main branch, and its design is what section 3.1
-  describes.
-- The [capture] and [capture, Claude] claims are other workers'
-  observations, reported in messages. Their fixtures are not yet in the
-  repository.
-- Pull requests 39 (`mitzo-harness`) and 40 (`mitzo-protocol-support`)
-  were opened and merged while this was written, to the names agreed
-  here. This document's author checked their public names against section
-  3.3 and has not otherwise read their code. Where the crate and this
-  document differ, the crate is what exists and this document is what
-  was intended; the difference is a finding.
+- This refresh was checked against the main branch at `fdd7423` on
+  2026-12-22. Read for it: `docs/kernel.md` at revision 21; the kernel's
+  `ports.rs`, `kernel.rs` (approval expiry) and `kerneld/src/main.rs`;
+  `crates/claude-driver` (`lib.rs`, `map.rs`); the Claude seam in
+  `crates/admission/src/claude/`; `crates/admission`'s suite 4 hold check,
+  binary and `KNOWN-GAPS`; `crates/harness`; `crates/session-harness`
+  (`RESERVED_ENV`, `client_env`, `SessionSpec`); `crates/relay`
+  (`provider.rs`, `credential.rs`); `crates/containment/src/profile.rs`;
+  `crates/kerneld/src/custodian.rs`; and `crates/codex-protocol` with
+  the fixtures of pull request 144, whose tests pass locally. Where the
+  code and this document differ, the code is what exists and this
+  document is what was intended; the difference is a finding.
+- The [capture, Claude] claims are other workers' observations, reported
+  in messages.
 - The Codex binary was not inspected. Everything about Codex here is from
   its help text, its generated schema and the captures.
 - The address of the ChatGPT backend and the lifetime of its access token
