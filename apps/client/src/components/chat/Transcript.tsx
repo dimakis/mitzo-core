@@ -14,6 +14,7 @@ import {
   turnEndText,
 } from '../../data/chat/describe';
 import type { TranscriptItem } from '../../data/chat/model';
+import { describeRefusal } from '../../data/refusals';
 import { ActionOutcome } from './ActionOutcome';
 import { Icon } from './Icon';
 import { Markdown } from './Markdown';
@@ -346,16 +347,69 @@ export const TranscriptRow = memo(function TranscriptRow({
 });
 
 /**
+ * Above a long chat's first page: "Earlier" while there are turns before it,
+ * and why not when they could not be read (docs/app.md section 4.5).
+ */
+function Earlier({ session }: { session: string }) {
+  const earlier = useChat((s) => s.transcripts[session]?.earlier);
+  const load = useChat((s) => s.earlier);
+  if (!earlier || earlier.state === 'none') return null;
+  if (earlier.state === 'loading') {
+    return (
+      <p className="chat-earlier" role="status">
+        Reading earlier messages…
+      </p>
+    );
+  }
+  if (earlier.state === 'failed') {
+    const r = earlier.refusal;
+    // A page whose start the kernel no longer serves is gone for good.
+    if (r.code === 'history_rotated') {
+      return (
+        <p className="chat-earlier" role="status">
+          Earlier messages are no longer kept.
+        </p>
+      );
+    }
+    return (
+      <p className="chat-earlier chat-earlier--error" role="status">
+        Earlier messages could not be read: {describeRefusal(r).text}{' '}
+        <button type="button" className="chat-earlier-button" onClick={() => void load(session)}>
+          Try again
+        </button>
+      </p>
+    );
+  }
+  return (
+    <p className="chat-earlier">
+      <button type="button" className="chat-earlier-button" onClick={() => void load(session)}>
+        Earlier messages
+      </button>
+    </p>
+  );
+}
+
+/**
  * The session's rows, then the owner's messages it does not show yet, kept
- * scrolled to the end while the reader is there.
+ * scrolled to the end while the reader is there. Rows put in front (an
+ * earlier page) keep the reader's place.
  */
 export function Transcript({ session, items }: { session: string; items: TranscriptItem[] }) {
   const ref = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
+  const shown = useRef<{ first?: string; height: number }>({ height: 0 });
   const unsent = useUnsentCount(session);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el && atEnd.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const first = items[0]?.key;
+    if (atEnd.current) {
+      el.scrollTop = el.scrollHeight;
+    } else if (shown.current.first !== undefined && first !== shown.current.first) {
+      // An earlier page went in front: stay on the rows being read.
+      el.scrollTop += el.scrollHeight - shown.current.height;
+    }
+    shown.current = { first, height: el.scrollHeight };
   }, [items, unsent]);
   return (
     <div
@@ -368,6 +422,7 @@ export function Transcript({ session, items }: { session: string; items: Transcr
         atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
       }}
     >
+      <Earlier session={session} />
       {items.length === 0 && unsent === 0 ? (
         <p className="chat-empty">Nothing in this chat yet.</p>
       ) : (

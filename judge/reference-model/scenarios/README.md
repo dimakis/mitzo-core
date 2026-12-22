@@ -1,6 +1,6 @@
 # judge/reference-model/scenarios
 
-Protected path. Language-neutral scenarios, one `<id>.toml` file each, citing
+Part of the judge, which is not code-owned: a change goes in its own pull request and merges after the normal gate (see `judge/README.md`). Language-neutral scenarios, one `<id>.toml` file each, citing
 a row ID from `../table-rows.txt`. The file format and loading rules are the
 runner's (`../../runner/src/scenario.rs`); the action vocabulary and the
 witness and record strings are in `../README.md`.

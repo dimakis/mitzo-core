@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mitzo_crypto_provider::rcgen;
+use mitzo_harness::ModelApi;
 use mitzo_relay::Upstream;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
@@ -84,6 +85,40 @@ pub type Responder = Arc<dyn Fn(&UpstreamRequest) -> StubResponse + Send + Sync>
 pub fn messages_responder(reply: &str) -> Responder {
     let reply = reply.to_string();
     Arc::new(move |req: &UpstreamRequest| messages_reply(&reply, req))
+}
+
+/// A [`ModelApi`] the stub model does not answer in yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnsupportedModelApi(pub ModelApi);
+
+impl std::fmt::Display for UnsupportedModelApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the stub model does not answer in {} yet",
+            self.0.as_str()
+        )
+    }
+}
+
+impl std::error::Error for UnsupportedModelApi {}
+
+/// The stub model for a harness that speaks `api` (its descriptor's
+/// [`mitzo_harness::HarnessDescriptor::model_api`]), answering every model
+/// request with `reply`.
+///
+/// Only [`ModelApi::AnthropicMessages`] is implemented
+/// ([`messages_responder`]). The OpenAI dialects return
+/// [`UnsupportedModelApi`] rather than an answer in the wrong dialect: they
+/// are to be written from captured fixtures (the Responses provider is slice
+/// R2), and a harness launched against a stub it cannot read would fail for
+/// a reason that is not the one under test. The scripted stub
+/// ([`crate::script_responder`]) makes the same choice.
+pub fn stub_responder(api: ModelApi, reply: &str) -> Result<Responder, UnsupportedModelApi> {
+    match api {
+        ModelApi::AnthropicMessages => Ok(messages_responder(reply)),
+        ModelApi::OpenAiResponses | ModelApi::OpenAiChat => Err(UnsupportedModelApi(api)),
+    }
 }
 
 fn messages_reply(reply: &str, req: &UpstreamRequest) -> StubResponse {
@@ -429,6 +464,21 @@ mod tests {
             (200, br#"{"input_tokens":10}"#.to_vec())
         );
         assert_eq!(messages_reply("x", &req("/v1/models", "")).status, 404);
+    }
+
+    #[test]
+    fn the_stub_answers_by_model_api_and_refuses_one_it_cannot_speak() {
+        let r = stub_responder(ModelApi::AnthropicMessages, "by-api").unwrap();
+        let a = r(&req("/v1/messages", r#"{"model":"m"}"#));
+        assert_eq!(
+            a,
+            messages_reply("by-api", &req("/v1/messages", r#"{"model":"m"}"#))
+        );
+        for api in [ModelApi::OpenAiResponses, ModelApi::OpenAiChat] {
+            let e = stub_responder(api, "x").err();
+            assert_eq!(e, Some(UnsupportedModelApi(api)));
+            assert!(e.unwrap().to_string().contains(api.as_str()));
+        }
     }
 
     #[test]
