@@ -171,11 +171,13 @@ class Proc:
         return "\n".join(text.splitlines()[-lines:])
 
 
-def run(stage: str, argv: list[str], stdin: str | None = None) -> str:
+def run(
+    stage: str, argv: list[str], stdin: str | None = None, env: dict[str, str] | None = None
+) -> str:
     """Runs a short command; its standard output, or a Failure."""
     try:
         done = subprocess.run(
-            argv, input=stdin, capture_output=True, text=True, timeout=WAIT, check=False
+            argv, input=stdin, capture_output=True, text=True, timeout=WAIT, check=False, env=env
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Failure(stage, f"{Path(argv[0]).name}: {e}") from e
@@ -223,6 +225,19 @@ def pg_bindir() -> Path:
     )
 
 
+def pg_env() -> dict[str, str]:
+    """The environment PostgreSQL's commands run with. On macOS a server
+    started from a shell with no locale variables refuses to start ("postmaster
+    became multithreaded during startup ... Set the LC_ALL environment variable
+    to a valid locale"), so the cluster gets one there whatever the caller's
+    shell has. en_US.UTF-8 is always installed on macOS. The cluster itself is
+    made with --no-locale, so this changes nothing it stores."""
+    env = dict(os.environ)
+    if platform_key() == "macos":
+        env["LC_ALL"] = "en_US.UTF-8"
+    return env
+
+
 class Postgres:
     """A throwaway database with the gateway's role and schema provisioned."""
 
@@ -238,6 +253,7 @@ class Postgres:
         self.pg_ctl = ""
         self.psql = ""
         self.server = ""
+        self.env = pg_env()
 
     def start(self) -> None:
         bindir = pg_bindir()
@@ -255,6 +271,7 @@ class Postgres:
                 "--no-locale",
                 "--no-sync",
             ],
+            env=self.env,
         )
         # A Unix socket in our own directory and no TCP listener, so nothing
         # else on the machine is touched or can connect.
@@ -267,15 +284,17 @@ class Postgres:
                 "-o", f"-h '' -k {sockets} -p 5432",
                 "-w", "-t", "60", "start",
             ],
+            env=self.env,
         )
         self.server = f"host={sockets} port=5432"
-        version = run("postgres", [self.psql, "--version"]).strip()
+        version = run("postgres", [self.psql, "--version"], env=self.env).strip()
         say(f"postgres: a throwaway cluster ({version}), Unix socket only")
         self.sql("postgres", f"CREATE DATABASE {self.DB}")
         run(
             "postgres",
             [self.psql, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", self.conninfo(self.DB),
              "-f", str(PROVISION)],
+            env=self.env,
         )
 
     def conninfo(self, db: str, user: str | None = None) -> str:
@@ -286,6 +305,7 @@ class Postgres:
             "postgres",
             [self.psql, "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1",
              "-d", self.conninfo(db), "-c", statement],
+            env=self.env,
         ).strip()
 
     def gateway_conninfo(self) -> str:
@@ -296,7 +316,9 @@ class Postgres:
         if not self.started:
             return True
         try:
-            run("postgres stop", [self.pg_ctl, "-D", str(self.cluster), "-m", "immediate", "stop"])
+            run("postgres stop", [self.pg_ctl, "-D", str(self.cluster), "-m", "immediate", "stop"],
+                env=self.env,
+            )
         except Failure as e:
             say(f"cleanup: {e}")
             return False
