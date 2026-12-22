@@ -12,16 +12,20 @@
 //! | [`wire`] | [`Command`]s the kernel sends a harness instance and [`Event`]s the adapter reports, keyed by the harness's own tool-call IDs and the kernel's input IDs |
 //! | [`frame`] | The kernel's frame around each input part: the one grammar, renderer and decoder, delimited by the input's random identifier |
 //! | [`adapter`] | [`HarnessAdapter`]: one live instance over a [`Transport`] |
+//! | [`driver`] | The stdio driver every adapter runs on: a bounded reader, a writer with a deadline, typed lines that decode back before they are written, and the exit poll, generic over a harness's [`driver::Codec`] and [`driver::Protocol`] |
 //!
 //! Adapters report facts and execute commands; they decide nothing. Whether a
 //! tool may run, and what an event means for the session, is the kernel's
 //! decision (kernel-v1 sections 2 and 3).
 //!
-//! This crate holds types and traits only. Implementations live with each
-//! harness's adapter; the test-only extension used by the admission suites
-//! lives in `mitzo-admission`.
+//! Besides the types and traits, this crate holds the one harness-neutral
+//! implementation every adapter shares, the [`driver`], and a plain child
+//! process for tests ([`Transport::spawn`]). Each harness's codec, protocol
+//! state and seam mapping live with its adapter; the test-only extension
+//! used by the admission suites lives in `mitzo-admission`.
 
 pub mod adapter;
+pub mod driver;
 pub mod frame;
 pub mod kind;
 pub mod launch;

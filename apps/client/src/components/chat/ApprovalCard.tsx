@@ -3,7 +3,7 @@
 // no timer of its own: it shows when the kernel will deny it, and goes away on
 // the event that answers it, from this device or another (docs/app.md 4.3).
 
-import { useChat, actionKey } from '../../data/chat/store';
+import { useChat, actionKey, modeChanging } from '../../data/chat/store';
 import type { Mode, TranscriptItem } from '../../data/chat/model';
 import { asText } from './Transcript';
 import { ActionOutcome } from './ActionOutcome';
@@ -45,12 +45,13 @@ export function ApprovalCard({
   mode: Mode;
 }) {
   const key = actionKey.op(session, op.op);
-  const modeKey = actionKey.mode(session);
+  const modeKey = actionKey.modeCard(session);
   const action = useChat((s) => s.actions[key]);
   const approve = useChat((s) => s.approve);
   const reject = useChat((s) => s.reject);
   const setMode = useChat((s) => s.setMode);
-  const switching = useChat((s) => s.actions[modeKey]?.state === 'sending');
+  // A change from the header or from here: one mode change at a time.
+  const switching = useChat((s) => modeChanging(s, session));
   const sending = action?.state === 'sending';
   const args = op.arguments === undefined ? undefined : asText(op.arguments);
   return (
@@ -104,7 +105,7 @@ export function ApprovalCard({
               type="button"
               className="perm-banner-btn"
               disabled={sending || switching}
-              onClick={() => void setMode(session, 'auto')}
+              onClick={() => void setMode(session, 'auto', modeKey)}
             >
               Switch this chat to Auto
             </button>

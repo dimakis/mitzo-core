@@ -75,6 +75,73 @@
   font-size: var(--text-xs);
 }
 
+/* The mode, changeable at any time (docs/app.md section 4.5) */
+.chat-mode {
+  flex: 0 0 auto;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.chat-mode-select {
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--workspace-line);
+  border-radius: 8px;
+  background: var(--workspace-bg);
+  color: var(--workspace-text);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.chat-mode-select:disabled {
+  opacity: 0.6;
+}
+
+/* Closing the chat: two taps, because it discards work */
+.chat-close-button {
+  flex: 0 0 auto;
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--workspace-line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--workspace-text);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.chat-close-confirm {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-top: 1px solid var(--workspace-line);
+  font-size: var(--text-sm);
+}
+
+.chat-close-confirm > p {
+  margin: 0;
+}
+
+.chat-close-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.chat-close-actions > button {
+  min-height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--workspace-line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--workspace-text);
+  font: inherit;
+}
+
+.chat-close-actions > .chat-close-confirm-btn {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
 /* The transcript */
 .chat-messages {
   flex: 1;
@@ -97,6 +164,24 @@
   color: var(--text-dim);
   padding: 3rem 1rem;
   font-size: var(--text-md);
+}
+
+/* Above a long chat's first page */
+.chat-earlier {
+  text-align: center;
+  color: var(--text-dim);
+  padding: 0.5rem 1rem;
+  font-size: var(--text-sm);
+}
+
+.chat-earlier-button {
+  font: inherit;
+  color: var(--workspace-accent);
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.3rem 0.9rem;
+  cursor: pointer;
 }
 
 /* Bubbles */
