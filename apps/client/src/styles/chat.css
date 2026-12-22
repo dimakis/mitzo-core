@@ -97,6 +97,51 @@
   opacity: 0.6;
 }
 
+/* Closing the chat: two taps, because it discards work */
+.chat-close-button {
+  flex: 0 0 auto;
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--workspace-line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--workspace-text);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.chat-close-confirm {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-top: 1px solid var(--workspace-line);
+  font-size: var(--text-sm);
+}
+
+.chat-close-confirm > p {
+  margin: 0;
+}
+
+.chat-close-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.chat-close-actions > button {
+  min-height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--workspace-line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--workspace-text);
+  font: inherit;
+}
+
+.chat-close-actions > .chat-close-confirm-btn {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
 /* The transcript */
 .chat-messages {
   flex: 1;
