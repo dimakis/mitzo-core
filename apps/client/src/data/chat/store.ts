@@ -288,7 +288,6 @@ function answerOf(v: unknown): string | undefined {
     : undefined;
 }
 
-/** The standard turn "Ask again" submits (docs/app.md section 4.3). */
 /** Whether a mode change for the session is being sent, from either control. */
 export function modeChanging(s: Pick<ChatState, 'actions'>, session: string): boolean {
   return (
@@ -297,6 +296,7 @@ export function modeChanging(s: Pick<ChatState, 'actions'>, session: string): bo
   );
 }
 
+/** The standard turn "Ask again" submits (docs/app.md section 4.3). */
 export function askAgainPrompt(tool: string, op: string): string {
   return (
     `Your request to use ${tool} (operation ${op}) was denied because its approval expired ` +
