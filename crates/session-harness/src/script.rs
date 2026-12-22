@@ -5,7 +5,11 @@
 //! **latest** user message whose text carries its marker: a prompt, or the
 //! prompt a parent gave a sub-agent, which starts the sub-agent's own
 //! conversation. The reply is the scene's entry for the request's **step**:
-//! the number of assistant messages after that user message. So a prompt
+//! the number of assistant replies after that user message. In Anthropic
+//! Messages a reply is one assistant message; in OpenAI Responses it is a
+//! run of adjacent assistant items (a message, reasoning, or tool calls made
+//! together), so a scene's replies are counted the same way in both: one
+//! entry per model answer. So a prompt
 //! sent to a resumed conversation can start a scene of its own, whatever
 //! history came before it. Past the end of a scene, or with no scene, the
 //! reply is [`ModelScript::otherwise`]. The choice depends only on the
@@ -107,7 +111,9 @@ pub struct ScriptedRequest {
     pub path: String,
     /// The scene it matched.
     pub scene: Option<String>,
-    /// Assistant messages already in the conversation.
+    /// Assistant replies already in the conversation after the scene's
+    /// user message: assistant messages (Anthropic Messages), or runs of
+    /// adjacent assistant items (OpenAI Responses).
     pub step: usize,
     /// The tool names the request offered the model.
     pub tools: Vec<String>,
@@ -115,6 +121,15 @@ pub struct ScriptedRequest {
     pub calls: Vec<(String, String)>,
     /// The request body.
     pub body: Value,
+}
+
+impl ScriptedRequest {
+    /// Whether it was a model request: `/v1/messages` or `/v1/responses`.
+    /// A token count, the model list or any other route the stub answered
+    /// 404 is not.
+    pub fn is_model_request(&self) -> bool {
+        matches!(self.path.as_str(), "/v1/messages" | "/v1/responses")
+    }
 }
 
 /// The requests a scripted stub has received, in arrival order.
@@ -126,11 +141,11 @@ impl ScriptLog {
         self.0.lock().map(|v| v.clone()).unwrap_or_default()
     }
 
-    /// Model requests (not token counts) so far.
+    /// Model requests so far ([`ScriptedRequest::is_model_request`]).
     pub fn model_requests(&self) -> Vec<ScriptedRequest> {
         self.requests()
             .into_iter()
-            .filter(|r| !r.path.ends_with("/count_tokens"))
+            .filter(ScriptedRequest::is_model_request)
             .collect()
     }
 
@@ -145,7 +160,10 @@ impl ScriptLog {
 /// received. [`ModelApi::AnthropicMessages`] and [`ModelApi::OpenAiResponses`]
 /// are rendered, the second as the Codex 0.171.0 captures' stub answered
 /// (`crates/codex-protocol/examples/capture.rs`); OpenAI's Chat Completions
-/// is refused until it is written from captured fixtures.
+/// is refused until it is written from captured fixtures. A script the
+/// dialect cannot render (in Responses, an `apply_patch` call whose input is
+/// not patch text) is refused here, so a mistake in a script is never
+/// played as a confusing harness failure.
 pub fn script_responder(
     api: ModelApi,
     script: ModelScript,
@@ -157,7 +175,10 @@ pub fn script_responder(
         Instant,
     ) -> (StubResponse, ScriptedRequest) = match api {
         ModelApi::AnthropicMessages => anthropic,
-        ModelApi::OpenAiResponses => responses::respond,
+        ModelApi::OpenAiResponses => {
+            responses::check(&script)?;
+            responses::respond
+        }
         other => {
             return Err(format!(
                 "the scripted stub model does not render {other:?} yet"
@@ -397,6 +418,41 @@ fn message(blocks: Vec<Value>, stop: &str, model: &str, stream: bool, id: &str) 
 mod responses {
     use super::*;
 
+    /// The patch text of an `apply_patch` call's input: a string, or an
+    /// object's string `input` member.
+    fn patch_text(input: &Value) -> Option<&str> {
+        input.as_str().or_else(|| input["input"].as_str())
+    }
+
+    /// Every reply in `script` can be rendered: each `apply_patch` call's
+    /// input is patch text.
+    pub(super) fn check(script: &ModelScript) -> Result<(), String> {
+        fn reply(r: &Reply) -> Result<(), String> {
+            match r {
+                Reply::Hold { then: inner, .. } | Reply::Tail { reply: inner, .. } => reply(inner),
+                Reply::Calls(cs) => {
+                    for c in cs {
+                        if c.name == "apply_patch" && patch_text(&c.input).is_none() {
+                            return Err(format!(
+                                "an apply_patch call's input must be patch text (a string, \
+                                 or an object with a string `input`), not {}",
+                                c.input
+                            ));
+                        }
+                    }
+                    Ok(())
+                }
+                Reply::Text(_) | Reply::Fail { .. } => Ok(()),
+            }
+        }
+        script
+            .scenes
+            .iter()
+            .flat_map(|s| &s.replies)
+            .chain([&script.otherwise])
+            .try_for_each(reply)
+    }
+
     /// Item types the model produced: one reply's parts.
     fn is_assistant(item: &Value) -> bool {
         match item["type"].as_str() {
@@ -533,10 +589,10 @@ mod responses {
                         let call_id = format!("call_mitzo_stub_{n:04}");
                         calls.push((call_id.clone(), c.name.clone()));
                         if c.name == "apply_patch" {
-                            let input = c.input["input"]
-                                .as_str()
-                                .or_else(|| c.input.as_str())
-                                .unwrap_or_default();
+                            // `check` refused a script with any other input.
+                            let input = patch_text(&c.input).unwrap_or_else(|| {
+                                unreachable!("apply_patch input checked: {}", c.input)
+                            });
                             json!({"type": "custom_tool_call", "id": format!("ctc_mitzo_stub_{n:04}"),
                                 "call_id": call_id, "name": c.name, "status": "completed",
                                 "input": input})
@@ -749,6 +805,68 @@ mod tests {
         let mut other = req(json!({}));
         other.target = "/v1/models".into();
         assert_eq!(r(&other).status, 404);
+    }
+
+    #[test]
+    fn a_patch_call_whose_input_is_not_patch_text_is_refused_up_front() {
+        let bad = || Reply::call("apply_patch", json!({"patch": "*** Begin Patch"}));
+        for script in [
+            ModelScript::new(bad()),
+            ModelScript::new(Reply::text("x")).scene("[s]", vec![Reply::text("a"), bad()]),
+            ModelScript::new(Reply::Tail {
+                reply: Box::new(Reply::Hold {
+                    wait: Duration::ZERO,
+                    then: Box::new(bad()),
+                }),
+                wait: Duration::ZERO,
+            }),
+        ] {
+            let e = script_responder(ModelApi::OpenAiResponses, script)
+                .err()
+                .unwrap();
+            assert!(e.contains("apply_patch"), "{e}");
+        }
+        for good in [
+            json!("*** Begin Patch\n"),
+            json!({"input": "*** Begin Patch\n"}),
+        ] {
+            let s = ModelScript::new(Reply::call("apply_patch", good));
+            assert!(script_responder(ModelApi::OpenAiResponses, s).is_ok());
+        }
+        // Anthropic has no such tool shape: its calls are never checked.
+        let s = ModelScript::new(bad());
+        assert!(script_responder(ModelApi::AnthropicMessages, s).is_ok());
+    }
+
+    #[test]
+    fn only_model_routes_count_as_model_requests() {
+        let (r, log) = script_responder(
+            ModelApi::OpenAiResponses,
+            ModelScript::new(Reply::text("hi")),
+        )
+        .unwrap();
+        r(&responses_req(codex_convo("x", 0, true)));
+        let mut models = responses_req(json!({}));
+        models.method = "GET".into();
+        models.target = "/v1/models".into();
+        r(&models);
+        let mut compact = responses_req(json!({}));
+        compact.target = "/v1/responses/compact".into();
+        r(&compact);
+        assert_eq!(log.requests().len(), 3);
+        let model: Vec<String> = log.model_requests().into_iter().map(|q| q.path).collect();
+        assert_eq!(model, ["/v1/responses"]);
+
+        let (r, log) = script_responder(ModelApi::AnthropicMessages, script()).unwrap();
+        r(&req(convo("x", 0, false)));
+        let mut count = req(json!({}));
+        count.target = "/v1/messages/count_tokens".into();
+        r(&count);
+        let mut other = req(json!({}));
+        other.target = "/v1/models".into();
+        r(&other);
+        let model: Vec<String> = log.model_requests().into_iter().map(|q| q.path).collect();
+        assert_eq!(model, ["/v1/messages"]);
     }
 
     #[test]
