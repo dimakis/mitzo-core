@@ -366,7 +366,7 @@ jobs:
 
       # The Node version is the client's .nvmrc, not whatever the runner image
       # ships. No package-manager cache (see the Judge workflow).
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         if: hashFiles('apps/client/**') != ''
         with:
           node-version-file: apps/client/.nvmrc
