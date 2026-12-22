@@ -96,7 +96,11 @@ async fn caught_up(index: &NeedsYou, at: Position) -> Arc<View> {
 
 /// Ask and Agent in turn: each a change of mode, which the list ignores.
 fn toggled(i: usize) -> Mode {
-    if i % 2 == 0 { Mode::Ask } else { Mode::Agent }
+    if i.is_multiple_of(2) {
+        Mode::Ask
+    } else {
+        Mode::Agent
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
