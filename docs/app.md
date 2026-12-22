@@ -47,7 +47,7 @@ separate design session and is referenced here, not designed (section 5.4).
 | Kernel | The long-lived process this repository builds. It owns sessions, turns, operations, approvals and the log. |
 | Session, turn, operation, approval, grant, mode, origin | The kernel's own terms, used here exactly as the kernel design note defines them. |
 | Gateway | The application's first process. It signs the owner's devices in and relays the owner's commands and the kernel's events. |
-| Services | The application's second process. It provides the Mitzo tools to sessions and runs the session inbox and the pull-request watch. |
+| Services | The application's second process. It provides the Mitzo tools to sessions and runs the session inbox, the pull-request watch and the flow runner. |
 | Owned state | A fact that only the application knows, kept in one of the application's two stores. |
 | Derived state | A fact computed from someone else's log up to a cursor, kept only to be fast, and safe to delete. |
 | Cache | The last reading of an outside source that has no log to follow, kept with the time it was read, and safe to delete. |
@@ -121,6 +121,7 @@ gateway ──► orchestrator        (pipeline events by cursor; his commands)
 gateway ──► work-item service   (the owner's own reads and edits)
 gateway ──► GitHub              (the owner's merge, with his own login)
 orchestrator ──► services       (a pipeline's last stage hands one wake to the inbox)
+flow runner ──► inbox           (both in services: each role's turn of a flow, by execution ID)
 ```
 
 Each process has its own store. The gateway reads the services' store and
@@ -132,7 +133,7 @@ never writes it. Services never open the gateway's store (section 3.4).
 | Orchestrator | Pipelines, triggers, the run ledger | No login and no model credential. A credential of its own that names it to the application's services, for its hand-overs (section 3.4). | Does not touch a session. |
 | Work-item service | Work items, briefs, artifacts, revisions | Nothing of the kernel's | Does not touch a session. |
 | Gateway | Sign-in, devices, the relay of commands and events, the owner's messages that are waiting to be sent, derived indexes | The owner's role at the kernel; the owner's GitHub login, used only for his own merge | Stops no turn. Devices reconnect and read from their cursors. While it is down the inbox delivers nothing (section 3.4). |
-| Services | Tool providers, the session inbox, pull-request watch, the rooms module | A provider's role and a service's role at the kernel; a read-only GitHub credential of its own for the pull-request watch | Stops no turn. A Mitzo tool call already sent waits for it to return, up to the call's deadline. |
+| Services | Tool providers, the session inbox, pull-request watch, the rooms module, the flow runner and its run ledger (`docs/flows.md`, section 6) | A provider's role and a service's role at the kernel; a read-only GitHub credential of its own for the pull-request watch | Stops no turn. A Mitzo tool call already sent waits for it to return, up to the call's deadline. |
 | Client | What is on screen, and an outbox | A device login | Nothing. |
 
 Two properties of the kernel make this arrangement simple, and the
@@ -1290,14 +1291,16 @@ delivers it. The owner's own waiting messages have the same shape and obey
 the same rules, and the gateway delivers them (section 4.5), because only
 the gateway holds his credential (rule 5).
 
-Rows come from four places: the application's own tools (a message between
-agents, a wake an agent sets), the pull-request watch, rooms, and the
-orchestrator, whose pipelines can end by waking a session. However a row
-arrives, it is handed over the same way:
+Rows come from five places: the application's own tools (a message between
+agents, a wake an agent sets), the pull-request watch, rooms, the
+orchestrator, whose pipelines can end by waking a session, and the flow
+runner, which hands each role's turn of a flow to that role's session
+(`docs/flows.md`, section 6.3). However a row arrives, it is handed over
+the same way:
 
 - **By key, and in a group.** The creator gives the hand-over a key of its
-  own (a pipeline uses its run and stage) and a group it chose, such as a
-  pipeline or a room. A hand-over repeated with the same key returns the
+  own (a pipeline uses its run and stage, a flow its execution ID) and a
+  group it chose, such as a pipeline, a flow run or a room. A hand-over repeated with the same key returns the
   same row, also after either side has restarted. It never makes a second
   row.
 - **Accepted durably, or refused with a reason.** The answer comes only
