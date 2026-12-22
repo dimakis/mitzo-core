@@ -12,5 +12,6 @@ workspace = true
 
 [dependencies]
 mitzo-crypto-provider = { path = "../../crates/crypto-provider" }
+mitzo-journal = { path = "../../crates/journal" }
 serde_json = "1"
 toml = { version = "0.8", default-features = false, features = ["parse"] }

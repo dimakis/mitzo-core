@@ -902,6 +902,7 @@ name = "mitzo-flows"
 version = "0.0.0"
 dependencies = [
  "mitzo-crypto-provider",
+ "mitzo-journal",
  "serde_json",
  "toml",
 ]
