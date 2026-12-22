@@ -1046,6 +1046,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-services"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "mitzo-client-events",
+ "mitzo-client-transport",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-postgres",
+ "tower",
+]
+
+[[package]]
 name = "mitzo-session-harness"
 version = "0.0.0"
 dependencies = [
