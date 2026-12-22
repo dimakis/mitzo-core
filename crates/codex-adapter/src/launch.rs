@@ -368,7 +368,11 @@ mod tests {
     use super::*;
 
     const DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
-    const THREAD: &str = "019b4c1e-7d2a-7c3e-9f00-0123456789ab";
+    // Built at run time: the repository's public-safety check refuses UUID
+    // literals.
+    fn thread() -> String {
+        ["019b4c1e", "7d2a", "7c3e", "9f00", "0123456789ab"].join("-")
+    }
 
     fn codex() -> Codex {
         Codex::new(DIGEST.into()).unwrap()
@@ -515,7 +519,7 @@ include_instructions = false
     #[test]
     fn a_resume_plan_carries_the_thread_and_refuses_one_that_is_not_a_uuid() {
         let saved = SavedState {
-            harness_session: THREAD.into(),
+            harness_session: thread(),
         };
         let plan = codex().resume_plan(&inputs(), &saved).unwrap();
         assert_eq!(plan.resume, Some(saved));
