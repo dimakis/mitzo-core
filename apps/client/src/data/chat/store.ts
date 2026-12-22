@@ -101,8 +101,10 @@ export const actionKey = {
   stop: (session: string) => `stop:${session}`,
   /** Lifting the session's hold. */
   hold: (session: string) => `hold:${session}`,
-  /** A mode change from an approval card. */
+  /** A mode change, from the chat's header or an approval card. */
   mode: (session: string) => `mode:${session}`,
+  /** Closing the chat from its screen. */
+  close: (session: string) => `close:${session}`,
   /** "Ask again" for an approval that expired. */
   ask: (session: string, op: string) => `ask:${session}:${op}`,
   /** A Needs-you item's action, one key per item (an approval uses `op` instead). */
@@ -192,6 +194,12 @@ export interface ChatState extends Chats {
    * Auto"). The kernel then revalidates any waiting approval under it.
    */
   setMode(session: string, mode: 'ask' | 'agent' | 'auto'): Promise<boolean>;
+  /**
+   * Closes the chat (`session.close` at its latest revision). The kernel
+   * cancels a running turn and ends the instance; the screen shows "Closed"
+   * from the kernel's `session.closed` event, not from the answer.
+   */
+  close(session: string): Promise<boolean>;
   /**
    * Submits one standard turn asking the agent to repeat a request whose
    * approval expired (section 4.3). Offered once for each operation.
@@ -1244,6 +1252,16 @@ export function createChatStore(deps: ChatDeps = {}) {
           return false;
         }
         return run(key, { method: 'session.set_mode', session, expect: v.session_revision, mode });
+      },
+
+      async close(session) {
+        const key = actionKey.close(session);
+        const v = chatOf(session)?.view;
+        if (!v) {
+          setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
+          return false;
+        }
+        return run(key, { method: 'session.close', session, expect: v.session_revision });
       },
 
       async askAgain(session, op, tool) {
