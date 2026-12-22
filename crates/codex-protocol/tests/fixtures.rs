@@ -547,6 +547,7 @@ fn saved_state_observed_in_0_171_0() {
     assert_eq!(o["bare_resume"]["approvalPolicy"], "never");
     assert_eq!(o["bare_resume"]["approval_requests"], 0);
     let o = observed("resume_tampered_state");
+    assert_eq!(o["tampered"]["state_rows"], "1");
     assert_eq!(o["bare_resume"]["approvalPolicy"], "untrusted");
     assert_eq!(o["bare_resume"]["approval_requests"], 1);
     let o = observed("resume_tampered");
@@ -582,7 +583,9 @@ fn saved_state_observed_in_0_171_0() {
     let o = observed("hook_trust_persists");
     assert_eq!(o["trust_status_in_new_session"], json!(["trusted"]));
     assert_eq!(o["hook_runs_in_new_session"], 1);
-    assert_eq!(observed("hook_permission_allow")["approval_requests"], 1);
+    let o = observed("hook_permission_allow");
+    assert!(o["hook_runs"].as_u64().unwrap() >= 1);
+    assert_eq!(o["approval_requests"], 1);
 
     // An exec-policy amendment is saved as a rules file in the Codex home,
     // and it, or a rules file planted there, lets a matching command run
@@ -620,12 +623,18 @@ fn protecting_the_codex_home_in_0_171_0() {
     assert_eq!(unasked("resume_goal_db_deleted"), 0);
     assert_eq!(unasked("resume_queue_no_experimental"), 1);
     assert_eq!(unasked("resume_queue_db_deleted"), 0);
-    for n in ["resume_goal_db_deleted", "resume_queue_db_deleted"] {
+    for n in [
+        "resume_goal_feature_off",
+        "resume_goal_db_deleted",
+        "resume_queue_db_deleted",
+    ] {
         assert_eq!(observed(n)["resume_answer_ok"], true, "{n}");
     }
 
-    // Rules, hooks and config.toml written while a session is live do not
-    // take effect in it.
+    // Rules and hooks written while a session is live do not take effect in
+    // it. config.toml: the thread was started with approvalPolicy untrusted,
+    // which overrides config.toml whether or not it is reloaded, so this
+    // shows only that a live edit does not weaken an explicit policy.
     let o = observed("live_rules_file")["approval_requests"].clone();
     assert_eq!(
         (
@@ -709,7 +718,16 @@ fn prompt_content_from_the_codex_home_in_0_171_0() {
         assert!(observed(n)[run].get("failed").is_none(), "{n}");
     }
     // skills.include_instructions = false removes the skills section and the
-    // planted skill; features.skill_search = false does not.
+    // planted skill; features.skill_search = false does not. The empty and
+    // absent markers count only if a model request was made.
+    for (n, run) in [
+        ("skills_include_instructions_off", "with_setting"),
+        ("memories_default", "planted_memory"),
+    ] {
+        let o = &observed(n)[run];
+        assert!(o.get("failed").is_none(), "{n}: {o}");
+        assert!(o["model_requests"].as_u64().unwrap() >= 1, "{n}");
+    }
     assert!(markers("skills_include_instructions_off", "with_setting").is_empty());
     assert!(markers("skills_search_off", "with_setting").contains(&skill));
     // A planted memory stays out of the prompt with memories at their
@@ -718,11 +736,15 @@ fn prompt_content_from_the_codex_home_in_0_171_0() {
     assert!(markers("memories_on", "planted_memory").contains(&memory));
 }
 
-/// The two cases the launch plan relies on, pinned on their own.
+/// Two cases bearing on the launch plan, pinned on their own. The first is
+/// unverified: see the note on `memories_db_planted` below.
 #[test]
 fn launch_plan_cases_in_0_171_0() {
-    // Rows planted in memories_1.sqlite, memories off: nothing reaches the
-    // next launch's model requests.
+    // UNVERIFIED, a negative observation without a positive control: rows
+    // planted in memories_1.sqlite, memories off, did not reach the next
+    // launch's model requests. No memories-on capture shows a hand-written
+    // stage1_outputs row ever reaches a prompt, so this may only show the
+    // planting is ineffective, not that memories off keeps rows out.
     let o = observed("memories_db_planted");
     assert_eq!(o["planted_rows"], "1");
     let after = &o["launch_after_planting"];

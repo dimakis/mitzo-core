@@ -761,7 +761,7 @@ async fn a_name_outlives_a_rotation_but_not_another_log() {
     let mut other = named.clone();
     other.session = Some(EvSessionId::new("9").unwrap());
     let mut chats = Chats::default();
-    chats.apply(&other);
+    chats.apply(&other, Cursor::Start);
     store
         .save(&Stored {
             cursor: Cursor::At(Position::new(rotated.position.seq + 100, 0)),
@@ -775,4 +775,109 @@ async fn a_name_outlives_a_rotation_but_not_another_log() {
     caught_up_to(&third, &rotated).await;
     let nine = EvSessionId::new("9").unwrap();
     assert_eq!(third.chats().name(&nine).1, NameSource::Number);
+}
+
+/// Turn `turn` of session `s` starts at once, with its own input.
+fn turn_input(rig: &Rig, s: &str, turn: u128) -> LoggedEvent {
+    rig.source
+        .commit(
+            &rig.hub,
+            vec![(
+                Some(EvSessionId::new(s).unwrap()),
+                Event::TurnStarted(TurnStarted {
+                    turn: TurnId::from_bits(turn),
+                    origin: Origin::Owner,
+                    from_steer: None,
+                    input_digest: digest(3),
+                    content: Some(InputContent {
+                        prompt: format!("Turn {turn}"),
+                        seed: None,
+                    }),
+                }),
+            )],
+        )
+        .unwrap();
+    rig.source.all().last().unwrap().clone()
+}
+
+/// Where each turn of a session starts (`GET /api/sessions/ID/turns`), from
+/// the index: oldest first, each with the cursor of the event before it, so
+/// that the session's events read after that cursor begin exactly at the
+/// turn (application spec, sections 3.3 and 4.5: a long chat opens at its
+/// end and pages backwards).
+#[tokio::test(flavor = "multi_thread")]
+async fn each_turn_start_reads_from_exactly_that_turn() {
+    let rig = Rig::new();
+    let cookie = rig.sign_in().await;
+    let _f = follow_index(
+        &rig,
+        rig.app.needs_you.clone(),
+        Arc::new(IndexStore::memory()),
+    );
+    rig.open_session("1");
+    let first = turn_input(&rig, "1", 1);
+    // Another session's events between this session's turns.
+    rig.open_session("2");
+    let second = turn_input(&rig, "1", 2);
+    turn_input(&rig, "2", 3);
+    let third = turn_input(&rig, "1", 4);
+    caught_up_to(&rig.app.needs_you, &third).await;
+
+    let (s, _, b) = rig.call(get("/api/sessions/1/turns", Some(&cookie))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let turns = b["turns"].as_array().unwrap();
+    let at: Vec<&str> = turns.iter().map(|t| t["at"].as_str().unwrap()).collect();
+    let starts = [&first, &second, &third].map(|e| e.position.to_string());
+    assert_eq!(at, starts.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(turns[0]["turn"], TurnId::from_bits(1).as_str());
+    // As of the index's cursor, which has read every turn.
+    assert_eq!(b["cursor"], third.position.to_string());
+    // Each `after` is the event just before its turn in the log, of any session.
+    let log = rig.source.all();
+    for (t, start) in turns.iter().zip(&starts) {
+        let i = log
+            .iter()
+            .position(|e| e.position.to_string() == *start)
+            .unwrap();
+        assert_eq!(t["after"], log[i - 1].position.to_string(), "{t}");
+        // The session's events after it begin with the turn itself.
+        let mut stream = rig
+            .events_for(&cookie, t["after"].as_str().unwrap(), "1", None)
+            .await;
+        assert_eq!(
+            stream.next_kernel().await.id.as_deref(),
+            Some(start.as_str())
+        );
+    }
+
+    // A session with no input has none; another session's turns are its own.
+    let (s, _, b) = rig.call(get("/api/sessions/2/turns", Some(&cookie))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["turns"].as_array().unwrap().len(), 1);
+    let (s, _, b) = rig.call(get("/api/sessions/9/turns", Some(&cookie))).await;
+    assert_eq!(
+        (s, b["turns"].as_array().unwrap().len()),
+        (StatusCode::OK, 0)
+    );
+}
+
+/// The turn starts need a login, as every read; a malformed session is
+/// refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn turn_starts_need_a_login_and_a_session() {
+    let rig = Rig::new();
+    let (s, _, b) = rig.call(get("/api/sessions/1/turns", None)).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "not_signed_in")
+    );
+    let cookie = rig.sign_in().await;
+    let (s, _, b) = rig
+        .call(get("/api/sessions/not%20one/turns", Some(&cookie)))
+        .await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::BAD_REQUEST, "bad_request"),
+        "{b}"
+    );
 }

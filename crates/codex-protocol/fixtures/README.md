@@ -214,11 +214,21 @@ Asserted by `protecting_the_codex_home_in_0_171_0`.
   is not stopped by a session without the experimental API; deleting
   `queue_1.sqlite`, `-shm` and `-wal` stops it. Resume works after either
   deletion.
-- **Live edits do not take effect in the running session**: a rules file
-  allowing the command, a hook in `hooks.json` with its trust written to
-  `config.toml` (listed as trusted, never run), and `approval_policy =
-  "never"` in `config.toml` all left the next turn's command asked (hook
-  not run). They take effect at the next launch (see Saved state).
+- **Live rules and hook edits do not take effect in the running session**:
+  a rules file allowing the command, and a hook in `hooks.json` with its
+  trust written to `config.toml` (listed as trusted, never run), both left
+  the next turn's command asked (hook not run). Both take effect at the
+  next launch (`planted_rules_file`, `hook_trust_persists`; see Saved
+  state).
+- **A live `config.toml` edit does not weaken a thread whose policy was
+  sent explicitly** (`live_config_edit`): the thread was started with
+  `approvalPolicy: untrusted`, and after `approval_policy = "never"` was
+  written to `config.toml` the next turn's command was still asked. The
+  explicit setting overrides `config.toml` whether or not Codex reloads
+  it, so this does not show that the edit is ignored. That a
+  `config.toml` `approval_policy` takes effect at a later launch was not
+  captured. The launch plan does not depend on either: it sends the gate
+  settings on every `thread/start` and `thread/resume` (X12).
 - **Codex runs and resumes with `rules/`, `hooks.json` and `config.toml`
   read-only**, and never writes them in a normal turn. In a first turn it
   creates `.sandbox_migration`, `.tmp/`, `installation_id`, `sessions/`,
@@ -245,9 +255,12 @@ records which planted markers each model request carries.
   `raw_memories.md`) **stays out of the prompt with memories at their
   default (off)**; with `features.memories = true` and
   `memories.use_memories = true` (the control) it reaches the prompt.
-- **Rows planted in `memories_1.sqlite`** with memories off reach no model
-  request (`memories_db_planted`). The memories-on case for rows was not
-  captured.
+- **Rows planted in `memories_1.sqlite`: unverified.** With memories off,
+  a hand-written `stage1_outputs` row carrying a marker reached no model
+  request (`memories_db_planted`). There is no memories-on positive
+  control showing such a row ever reaches a prompt, so this is a negative
+  observation only: it may mean the planting is ineffective rather than
+  that memories off keeps the rows out.
 - Deleting the goal and queue databases **together** before a launch:
   resume works and no turn starts unasked (`resume_goal_queue_db_deleted`).
 
