@@ -1,0 +1,102 @@
+# A review loop that stops when exhausted, so its gate needs no centaur_clean;
+# combined skip predicates; an image-capable route with images = true; an
+# owner's choice between a planner's options.
+flow_id = "plan-pick-review"
+version = 3
+scorecard_schema = 1
+max_wall_time = "2d"
+
+[roles.planner]
+kind = "consultant"
+route = { harness = "claude-code", account = "acct-a", model = "model-vision", effort = "high" }
+mode = "ask"
+profile = { id = "planner", revision = 4 }
+images = true
+budget = { requests = 40, turns = 1, fresh_starts = 0 }
+grant = { working_copy = "read", network = "none", tools = ["flow_report"] }
+recipe = "plan"
+
+[roles.implementer]
+kind = "session"
+route = { harness = "codex", account = "acct-b", model = "model-text", effort = "default" }
+mode = "agent"
+profile = { id = "implementer", revision = 2 }
+images = false
+budget = { requests = 300, fresh_starts = 2 }
+grant = { working_copy = "write", network = "repository", tools = ["flow_report", "memory_search"] }
+recipe = "implement"
+retire_at_context = 0.5
+
+[roles.reviewer]
+kind = "consultant"
+route = { harness = "claude-code", account = "acct-a", model = "model-vision", effort = "medium" }
+mode = "ask"
+profile = { id = "reviewer", revision = 3 }
+budget = { requests = 60, turns = 4, fresh_starts = 4 }
+grant = { working_copy = "read", network = "none", tools = ["flow_report"] }
+recipe = "review"
+
+[roles.lander]
+kind = "external"
+filled_by = "seat"
+
+[recipes.plan]
+sources = [{ source = "brief" }, { source = "files", paths = ["docs/*.md", "README.md"] }]
+max_bytes = 48000
+output = "plan"
+
+[recipes.implement]
+sources = [{ source = "brief" }, { source = "plan", required = true },
+           { source = "findings", from = "review", rounds = "previous" },
+           { source = "gate_report" }, { source = "handover" }]
+max_bytes = 64000
+output = "done"
+
+[recipes.review]
+sources = [{ source = "brief" }, { source = "diff", at = "head", required = true },
+           { source = "excerpts", around = "diff", lines = 20 }]
+max_bytes = 96000
+head_must_match = true
+output = "review_verdict"
+
+[[steps]]
+id = "design"
+role = "planner"
+skip_if = { any = [{ task_class = ["docs"] }, { all = [{ diff_lines_at_most = 0 }, { paths_only = ["docs/**"] }] }] }
+
+[[steps]]
+id = "pick"
+owner_choice = { options_from = "design" }
+skip_if = { task_class = ["docs"] }
+
+[[steps]]
+id = "implement"
+role = "implementer"
+until = "pull_request_open"
+
+[[loops]]
+id = "review"
+steps = ["review", "address"]
+max_rounds = 2
+exit_when = "review.verdict == 'approve'"
+on_exhausted = "stop"
+
+[[steps]]
+id = "review"
+role = "reviewer"
+for_head = "unreviewed"
+
+[[steps]]
+id = "address"
+role = "implementer"
+skip_if = { last_verdict = "approve" }
+
+[[steps]]
+id = "merge_gate"
+gate = ["ci_green", "repository_gate"]
+on_fail = { enter = "review", at = "address" }
+max_returns = 1
+
+[[steps]]
+id = "land"
+hand_off = "lander"
