@@ -1330,6 +1330,12 @@ impl Engine {
         let Some(m) = self.known(id).await? else {
             return Err(GatewayCode::UnknownMessage);
         };
+        if matches!(m.state, MessageState::TakenBack) {
+            // A take-back already carried out answers the same again: its
+            // answer can be lost, and a retry must not read as a refusal,
+            // which would look the same as a message being sent.
+            return Ok(m);
+        }
         if !m.can_take_back() {
             return Err(GatewayCode::NotWaiting);
         }

@@ -1,0 +1,35 @@
+format = 1
+id = "op-withdraw-after-end"
+row = "20b"
+title = "At an interrupt the harness withdraws a request row 10 already cancelled: nothing is written"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness deny c1 hook cancelled", "harness interrupt t1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.withdraw"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "cancelled" }

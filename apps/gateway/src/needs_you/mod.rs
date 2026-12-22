@@ -149,6 +149,7 @@ use tokio::sync::{broadcast, watch};
 use crate::chats::Chats;
 use crate::kernel::{Kernel, Live, ReadError, Status, code_str};
 use crate::pg::Lazy;
+use crate::push::{Notice, Push};
 use crate::{Diagnostic, DiagnosticSink};
 
 pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
@@ -158,7 +159,10 @@ pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
 /// 3: the stored index carries the chats; a format-2 index, which has none,
 /// is read again from the start so that every chat still in the log is
 /// named.
-pub const FORMAT: i32 = 3;
+/// 4: each chat also carries where its turns start; a format-3 index is
+/// read again from the start, its chats carried over, so that every turn
+/// still in the log is found.
+pub const FORMAT: i32 = 4;
 
 /// The kernel source's code before the index's first read.
 pub const NOT_STARTED: &str = "not_started";
@@ -249,10 +253,30 @@ struct Parts {
 pub struct NeedsYou {
     view: watch::Sender<Arc<View>>,
     parts: Mutex<Parts>,
+    badge: Mutex<BadgeState>,
     /// The chats as of the kernel source's cursor or later: set before
     /// the view moves, so a reader who sees the view at a cursor reads
     /// chats at least as new.
     chats: Mutex<Arc<Chats>>,
+}
+
+/// The icon's count: the list's length, pushed whenever it changes, but only
+/// while the index is caught up (a catch-up's pages are points in the past).
+#[derive(Default)]
+struct BadgeState {
+    push: Option<Arc<dyn Push>>,
+    caught_up: bool,
+    last: Option<u32>,
+}
+
+impl std::fmt::Debug for BadgeState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BadgeState")
+            .field("push", &self.push.is_some())
+            .field("caught_up", &self.caught_up)
+            .field("last", &self.last)
+            .finish()
+    }
 }
 
 impl Default for NeedsYou {
@@ -285,7 +309,46 @@ impl NeedsYou {
         Self {
             view,
             parts: Mutex::new(parts),
+            badge: Mutex::new(BadgeState::default()),
             chats: Mutex::new(Arc::new(Chats::default())),
+        }
+    }
+
+    /// Where the icon's count goes.
+    pub fn set_push(&self, push: Arc<dyn Push>) {
+        self.badge
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push = Some(push);
+    }
+
+    /// Whether the kernel source is caught up: only then is the count pushed.
+    /// Becoming caught up pushes it if it changed meanwhile.
+    fn set_caught_up(&self, caught_up: bool) {
+        self.badge
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .caught_up = caught_up;
+        if caught_up {
+            self.push_badge();
+        }
+    }
+
+    /// Pushes the list's count if it changed since the last push.
+    ///
+    /// The count is read under the badge lock: every view update calls this
+    /// after it publishes, so whichever caller takes the lock last reads the
+    /// latest view, and a caller holding an older one cannot push after it
+    /// (Centaur CEN-17D7C298E5A8).
+    fn push_badge(&self) {
+        let mut b = self.badge.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = u32::try_from(self.view().items.len()).unwrap_or(u32::MAX);
+        if !b.caught_up || b.last == Some(count) {
+            return;
+        }
+        if let Some(push) = &b.push {
+            push.badge(count);
+            b.last = Some(count);
         }
     }
 
@@ -338,17 +401,21 @@ impl NeedsYou {
     }
 
     fn update(&self, f: impl FnOnce(&mut Parts)) {
-        let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
-        f(&mut parts);
-        let view = compose(&parts);
-        self.view.send_if_modified(|old| {
-            if **old == view {
-                false
-            } else {
-                *old = Arc::new(view);
-                true
-            }
-        });
+        {
+            let mut parts = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
+            f(&mut parts);
+            let view = compose(&parts);
+            self.view.send_if_modified(|old| {
+                if **old == view {
+                    false
+                } else {
+                    *old = Arc::new(view);
+                    true
+                }
+            });
+        }
+        // Any change of count, from any source (a dismissal included).
+        self.push_badge();
     }
 
     fn publish(&self, cursor: Cursor, fold: &Fold, health: Health, code: Option<&str>) {
@@ -787,9 +854,50 @@ struct Follower {
     unsaved: u64,
     /// When the fold was last written.
     saved_at: std::time::Instant,
+    push: Arc<dyn Push>,
+    /// The approvals notified and not yet withdrawn.
+    notified: BTreeSet<String>,
     /// A chat was named since the last write: written at once, since its
     /// first input may later be rotated out of the log.
     names_unsaved: bool,
+}
+
+/// The waiting approvals' IDs.
+fn waiting_approvals(items: &[Item]) -> impl Iterator<Item = String> + '_ {
+    items
+        .iter()
+        .filter(|i| i.kind == ItemKind::ApprovalWaiting)
+        .map(|i| i.id.clone())
+}
+
+/// A waiting approval's notice: its kind and its chat, and no content. The
+/// chat is named by its number: the name devices show is the first line of
+/// its first input, which is content.
+fn notice(item: &Item) -> Notice {
+    Notice {
+        key: item.id.clone(),
+        kind: item.kind.as_str().to_owned(),
+        chat: item
+            .session
+            .as_ref()
+            .map_or_else(|| "Mitzo".to_owned(), |s| format!("Chat {s}")),
+        path: format!("/needs-you?item={}", query_escape(&item.id)),
+        // The icon's count is the index's own push (`NeedsYou::set_push`).
+        badge: None,
+    }
+}
+
+/// Percent-encodes everything but the unreserved characters.
+fn query_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// The most events applied between two writes of the index.
@@ -821,7 +929,9 @@ impl Follower {
         for e in events {
             if Cursor::At(e.position) > self.cursor {
                 self.fold.apply(e);
-                if Chats::concerns(e) && Arc::make_mut(&mut self.chats).apply(e) {
+                // The cursor is the event before `e` in the log: the follower
+                // reads every event, unfiltered, in order.
+                if Chats::concerns(e) && Arc::make_mut(&mut self.chats).apply(e, self.cursor) {
                     self.names_unsaved = true;
                 }
                 self.cursor = Cursor::At(e.position);
@@ -896,6 +1006,28 @@ impl Follower {
     fn publish(&self, health: Health, code: Option<&str>) {
         self.index.set_chats(self.chats.clone());
         self.index.publish(self.cursor, &self.fold, health, code);
+    }
+
+    /// Notifies each approval that has started waiting since the last
+    /// notify, and withdraws each that has left the list, answered on any
+    /// device, expired or cancelled (slice 14). Content-free. Called only
+    /// when the fold has caught up with the log's head, and on live events:
+    /// a catch-up page is a point in the past, and an approval waiting there
+    /// may have been answered long ago.
+    fn notify(&mut self) {
+        let view = self.index.view();
+        let waiting: BTreeSet<String> = waiting_approvals(&view.items).collect();
+        for gone in self.notified.difference(&waiting) {
+            self.push.withdraw(gone, None);
+        }
+        for item in view
+            .items
+            .iter()
+            .filter(|i| i.kind == ItemKind::ApprovalWaiting && !self.notified.contains(&i.id))
+        {
+            self.push.notify(notice(item));
+        }
+        self.notified = waiting;
     }
 
     /// What is stored, as far as it can be used: the index in this format,
@@ -1006,6 +1138,7 @@ pub async fn follow(
     index: Arc<NeedsYou>,
     kernel: Kernel,
     store: Arc<IndexStore>,
+    push: Arc<dyn Push>,
     diag: DiagnosticSink,
 ) {
     // Subscribed first: what arrives while the log is read is kept, and
@@ -1025,13 +1158,21 @@ pub async fn follow(
         saved_items: Vec::new(),
         unsaved: 0,
         saved_at: std::time::Instant::now(),
+        push,
+        notified: BTreeSet::new(),
         names_unsaved: false,
     };
     f.loaded = f.load_stored().await;
     f.saved_items = f.fold.items();
+    // What the stored index already held was notified before a restart:
+    // only approvals that start waiting after it are notified now.
+    f.notified = waiting_approvals(&f.saved_items).collect();
+    f.index.set_push(f.push.clone());
     f.publish(Health::CouldntCheck, Some(NOT_STARTED));
     let mut retry = READ_RETRY;
     'catch_up: loop {
+        // Behind the head: nothing is notified, and the count is not pushed.
+        f.index.set_caught_up(false);
         loop {
             let params = ReadParams {
                 after: After::from(f.cursor),
@@ -1049,6 +1190,11 @@ pub async fn follow(
                     f.save_if_due().await;
                     f.publish(Health::Ok, None);
                     if done {
+                        // At the head: now the list is the present. The
+                        // count is pushed before the notices, as on a live
+                        // event (Centaur CEN-78564805AF9D).
+                        f.index.set_caught_up(true);
+                        f.notify();
                         break;
                     }
                 }
@@ -1120,6 +1266,7 @@ pub async fn follow(
                         if f.apply(&events) {
                             f.save_if_due().await;
                             f.publish(Health::Ok, None);
+                            f.notify();
                         }
                     }
                     Ok(Live::Resubscribed) | Err(broadcast::error::RecvError::Lagged(_)) => {

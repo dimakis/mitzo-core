@@ -124,6 +124,7 @@ export function Chats() {
                   Signed in as {auth.device} until {new Date(auth.expiresAt).toLocaleString()}.
                 </p>
               )}
+              <Link to="/devices">Devices</Link>
               <button type="button" onClick={() => void signOut()}>
                 Sign out
               </button>

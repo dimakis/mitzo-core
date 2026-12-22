@@ -680,6 +680,34 @@ async fn a_held_message_can_be_taken_back_and_one_handed_over_cannot() {
 }
 
 #[tokio::test]
+async fn a_take_back_already_carried_out_answers_the_same_again() {
+    let mut r = running().await;
+    r.post("m2", "one").await.unwrap();
+    r.events().await;
+    r.post("m3", "two").await.unwrap();
+    let back = r.take_back("m3").await.unwrap();
+    assert_eq!(back.state, MessageState::TakenBack);
+    // Its answer was lost and the device asks again: the same message, not
+    // a refusal, which would read as one being sent.
+    let again = r.take_back("m3").await.unwrap();
+    assert_eq!(again.state, MessageState::TakenBack);
+    assert_eq!(again.rev, back.rev, "it was not taken back twice");
+    // Over a restart, the store answers the same too.
+    r.restart().await;
+    assert_eq!(
+        r.take_back("m3").await.unwrap().state,
+        MessageState::TakenBack
+    );
+    r.fake.take_steer();
+    r.events().await;
+    assert_eq!(
+        r.fake.texts(),
+        ["turn:start", "steer:one"],
+        "nothing more went"
+    );
+}
+
+#[tokio::test]
 async fn a_harness_that_takes_no_steer_gets_the_message_as_the_next_turn() {
     let mut r = running().await;
     r.fake.m().steerable = false;

@@ -1,0 +1,40 @@
+format = 1
+id = "op-withdraw-after-allow"
+row = "21"
+title = "A withdrawal after the allow was sent changes nothing; the harness must still report a result"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.withdraw"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "completed" }

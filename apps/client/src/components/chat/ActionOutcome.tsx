@@ -7,10 +7,11 @@ import { describeRefusal } from '../../data/refusals';
 import { useChat } from '../../data/chat/store';
 
 const NO_EFFECT: Record<string, string> = {
-  compose: 'Nothing changed: the kernel had nothing to do.',
-  cancel: 'Nothing to stop: the turn had already ended.',
   op: 'Nothing changed: it was already answered.',
+  needs: 'Nothing changed: the kernel had nothing to do.',
+  close: 'Nothing changed: the chat was already closed or closing.',
 };
+const NO_EFFECT_DEFAULT = 'Nothing changed: the kernel had nothing to do.';
 
 export function ActionOutcome({
   actionKey,
@@ -27,20 +28,33 @@ export function ActionOutcome({
     const kind = actionKey.slice(0, actionKey.indexOf(':'));
     return (
       <p className={className} role="status">
-        {NO_EFFECT[kind] ?? NO_EFFECT.compose}{' '}
+        {NO_EFFECT[kind] ?? NO_EFFECT_DEFAULT}{' '}
         <button type="button" onClick={() => dismiss(actionKey)}>
           OK
         </button>
       </p>
     );
   }
-  const { text, next } = describeRefusal(action.refusal);
+  // An approval answer that arrived after the approval was answered or had
+  // expired: the kernel's answer is a `stale` refusal, and nothing was written
+  // (kernel note, row 11).
+  const late =
+    actionKey.startsWith('op:') &&
+    action.state === 'refused' &&
+    action.refusal.source === 'command' &&
+    action.refusal.code === 'stale';
+  const { text, next } = late
+    ? {
+        text: 'Too late: the kernel refused the answer as stale, because this approval had already been answered or had expired. Nothing was done.',
+        next: '',
+      }
+    : describeRefusal(action.refusal);
   return (
     <p className={`${className} ${className}--error`} role="alert">
       {text}{' '}
       {action.state === 'uncertain' ? (
         <button type="button" onClick={() => void retry(actionKey)}>
-          Send again
+          {action.request?.kind === 'take_back' ? 'Take back again' : 'Send again'}
         </button>
       ) : (
         <>

@@ -234,6 +234,38 @@ exists (it brings notifications), this is the application on the phone.
 If Safari says the connection is not private, step 5's trust setting is
 off, or the phone is not on the tailnet.
 
+## Push notifications
+
+Optional: the gateway can notify the phone's shell through Apple Push
+Notification service. Download the app's APNs signing key (a `.p8` file)
+from the Apple developer account, put it in the installation's secrets
+(needed because the gateway runs as a LaunchAgent, which must not depend
+on macOS privacy access to `~/Downloads`, and where a clean-out cannot
+quietly break push), then:
+
+```
+install -m 600 ~/Downloads/AuthKey_ABC123DEFG.p8 ~/.mitzo-app/secrets/apns.p8
+S push ~/.mitzo-app/secrets/apns.p8 --team-id TEAMID --key-id ABC123DEFG
+```
+
+`--topic` is the app's bundle ID, `dev.mitzo.core` by default.
+`--environment` is `development` for a shell installed from Xcode, or
+`production` for TestFlight or the App Store.
+
+The key file stays where it is: `gateway.json` records only its path, and
+its contents are never read, copied or printed. The command merges the
+push section into the existing `gateway.json`, keeping everything it
+already has; the old file is kept beside the new one as
+`gateway.json.backup`, and running the command again with the same
+arguments changes nothing.
+
+The restart and one test notification are yours; the command prints both:
+
+```
+S restart gateway
+~/.mitzo-app/bin/mitzo-gateway push-test --config ~/.mitzo-app/gateway/gateway.json
+```
+
 ## Day to day
 
 | Command | What |

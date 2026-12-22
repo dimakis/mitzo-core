@@ -82,8 +82,14 @@ pub struct Config {
     pub native_deadline_ms: u64,
     /// Rows T5 and T6: how long a cancel may take, in milliseconds.
     pub cancel_deadline_ms: u64,
-    /// Row 9: approval expiry, a policy value (section 3.8).
+    /// Row 9: approval expiry, a policy value (section 3.8): the default.
     pub approval_expiry_ms: u64,
+    /// Section 3.8 (the owner's decision of 2026-12-17, note section 14.22):
+    /// the expiry for named tools, by their exact name in a manifest's tool
+    /// table, in place of the default. A name no admitted manifest has is
+    /// refused at the start ([`StartError::Config`]). Every value, like the
+    /// default, is capped at the session's manifest's admitted hold.
+    pub approval_expiry_by_tool: BTreeMap<ToolName, u64>,
     /// Section 3.8: operations in flight for one session.
     pub max_in_flight: usize,
     /// Section 3.8: pending approvals for one session.
@@ -144,6 +150,10 @@ pub enum StartError {
     /// Step R1 could not record a recovery outcome, for a reason other than
     /// storage. Every earlier session's processes were ended.
     Recovery(String),
+    /// The configuration is refused before anything is read or ended: a
+    /// per-tool approval expiry names a tool no admitted manifest has
+    /// (section 3.8).
+    Config(String),
     /// Section 3.10: this start cannot pay for its own recovery pass. Every
     /// earlier session's processes were ended; raise the bound.
     NoRoom {
@@ -160,6 +170,7 @@ impl fmt::Display for StartError {
             Self::Untrusted(why) => write!(f, "the log cannot be trusted: {why}"),
             Self::StorageFailed(why) => write!(f, "storage failed at start: {why}"),
             Self::Recovery(why) => write!(f, "recovery could not be recorded: {why}"),
+            Self::Config(why) => write!(f, "the configuration is refused: {why}"),
             Self::NoRoom { needed, free } => write!(
                 f,
                 "the start needs {needed} bytes for its recovery pass and {free} are free; raise the bound"
@@ -288,6 +299,17 @@ impl<S: Storage + Clone> Kernel<S> {
             random,
             custodian,
         } = ports;
+        // Section 3.8: a per-tool expiry names a tool of an admitted
+        // manifest, or the configuration is refused before the log is read.
+        if let Some(tool) = cfg
+            .approval_expiry_by_tool
+            .keys()
+            .find(|t| !cfg.manifests.values().any(|m| m.tools().contains_key(*t)))
+        {
+            return Err(StartError::Config(format!(
+                "approval_expiry_by_tool names {tool}, which no admitted manifest's tool table has"
+            )));
+        }
         // Section 3.10: every charge includes a step's framing for this owner.
         cfg.reserve.step_framing = Step::framing(&cfg.owner);
         // Step R0: the lock is held (the caller took it); read the log.
@@ -1351,22 +1373,30 @@ impl<S: Storage> Kernel<S> {
             .filter(|m| m.digest() == s.manifest)
     }
 
-    /// How long an approval of a session lasts (row 9): the configured
-    /// policy value, capped at the hold its manifest's admission showed to
-    /// work (sections 3.8 and 4.6). An operation reaches an approval only
-    /// through its manifest's tool table, so a session with no admitted
-    /// manifest has none to time; if one did, it would expire at once.
-    pub(crate) fn approval_expiry_ms(&self, sid: SessionId) -> u64 {
+    /// How long an approval of a session's call to `tool` lasts (row 9):
+    /// the configured policy value for that tool, or the default, capped at
+    /// the hold its manifest's admission showed to work (sections 3.8 and
+    /// 4.6). An operation reaches an approval only through its manifest's
+    /// tool table, so a session with no admitted manifest has none to time;
+    /// if one did, it would expire at once.
+    pub(crate) fn approval_expiry_ms(&self, sid: SessionId, tool: &ToolName) -> u64 {
         self.manifest_of(sid)
-            .map_or(0, |m| self.manifest_approval_expiry_ms(m))
+            .map_or(0, |m| self.manifest_approval_expiry_ms(m, Some(tool)))
     }
 
-    /// How long an approval lasts under `manifest`: the configured policy
-    /// value, capped at the manifest's admitted hold (sections 3.8 and
-    /// 4.6). Row 9 and the manifests read both use it, so the owner is shown
-    /// the expiry the kernel enforces.
-    pub(crate) fn manifest_approval_expiry_ms(&self, manifest: &Manifest) -> u64 {
-        self.cfg.approval_expiry_ms.min(manifest.approval_hold_ms())
+    /// How long an approval lasts under `manifest`: the configured value
+    /// for `tool` if it has one, else the default, capped at the manifest's
+    /// admitted hold (sections 3.8 and 4.6). Row 9 and the manifests read
+    /// both use it, so the owner is shown the expiry the kernel enforces.
+    pub(crate) fn manifest_approval_expiry_ms(
+        &self,
+        manifest: &Manifest,
+        tool: Option<&ToolName>,
+    ) -> u64 {
+        tool.and_then(|t| self.cfg.approval_expiry_by_tool.get(t))
+            .copied()
+            .unwrap_or(self.cfg.approval_expiry_ms)
+            .min(manifest.approval_hold_ms())
     }
 
     /// A tool's entry in a session's manifest (row 1a: none is

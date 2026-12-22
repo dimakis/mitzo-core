@@ -8,48 +8,25 @@
 //!   relay, and ending it runs the containment end, which reports whether
 //!   the session was shown quiescent.
 //! - [`Transport::spawn`]: a plain child process, for tests with the fake
-//!   CLI. Ending it kills and reaps the child only; nothing is shown about
-//!   processes it started, and [`Containment::NotContained`] says so.
+//!   CLI ([`mitzo_harness::Transport::spawn`]). Ending it kills and reaps the
+//!   child only; nothing is shown about processes it started, and
+//!   [`Containment::NotContained`] says so.
+//!
+//! [`ProcessExit`] and [`Containment`] are the seam's own
+//! ([`mitzo_harness`]). [`Process`] and [`Stopped`] are this crate's, because
+//! a stop here also carries the session harness's report, which the seam
+//! cannot name.
 
 use std::io::{Read, Write};
-use std::os::unix::process::ExitStatusExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
+use mitzo_harness::driver::Supervised;
 use mitzo_session_harness::{
     End, Exit, HarnessError, LiveSession, SessionReport, SessionSpec, Started, start_session,
 };
 
-/// How the process ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProcessExit {
-    /// It exited with this code.
-    Code(i32),
-    /// A signal ended it.
-    Signal(i32),
-}
-
-impl ProcessExit {
-    fn from_status(s: ExitStatus) -> Option<Self> {
-        s.code()
-            .map(ProcessExit::Code)
-            .or_else(|| s.signal().map(ProcessExit::Signal))
-    }
-}
-
-/// What ending the process showed about the processes it may have started.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Containment {
-    /// Containment showed that no process of the session is left.
-    Quiesced,
-    /// Containment showed quiescence, but recording the end failed.
-    QuiescedNotRecorded { error: String },
-    /// Containment could not show quiescence: processes of the session may
-    /// still be running.
-    Unavailable { reason: String },
-    /// The process was not contained: only it was killed and reaped.
-    NotContained,
-}
+pub use mitzo_harness::{Containment, ProcessExit};
 
 /// What [`crate::Adapter::stop`] did.
 #[derive(Clone, Debug)]
@@ -75,6 +52,18 @@ pub struct Stopped {
     pub report: Option<Box<SessionReport>>,
 }
 
+impl From<mitzo_harness::Stopped> for Stopped {
+    /// The seam's stop, with no session report.
+    fn from(s: mitzo_harness::Stopped) -> Self {
+        Stopped {
+            exit: s.exit,
+            was_running: s.was_running,
+            containment: s.containment,
+            report: None,
+        }
+    }
+}
+
 /// One process the adapter supervises.
 pub trait Process: std::fmt::Debug {
     /// Its process id.
@@ -83,6 +72,26 @@ pub trait Process: std::fmt::Debug {
     fn exit(&mut self, limit: Duration) -> Option<ProcessExit>;
     /// Ends it, within bounds the implementation documents.
     fn stop(self: Box<Self>) -> Stopped;
+}
+
+impl Supervised for Box<dyn Process> {
+    type Stopped = Stopped;
+
+    fn pid(&self) -> Option<i32> {
+        (**self).pid()
+    }
+
+    fn exit(&mut self, limit: Duration) -> Option<ProcessExit> {
+        (**self).exit(limit)
+    }
+
+    fn stop(self) -> Stopped {
+        <dyn Process>::stop(self)
+    }
+
+    fn stopped_exit(stopped: &Stopped) -> Option<ProcessExit> {
+        stopped.exit
+    }
 }
 
 /// The pipes and the process of one Claude Code run.
@@ -143,23 +152,37 @@ impl Transport {
     }
 
     /// Spawns `cmd` as a plain, uncontained child with piped standard input
-    /// and output. Its standard error is left as `cmd` sets it.
-    pub fn spawn(mut cmd: Command) -> std::io::Result<Self> {
-        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(std::io::Error::other("the child has no piped stdio"));
-        };
+    /// and output. Its standard error is left as `cmd` sets it. Ending it
+    /// kills the child and reaps it, waiting at most five seconds.
+    pub fn spawn(cmd: Command) -> std::io::Result<Self> {
+        let mitzo_harness::Transport {
+            input,
+            output,
+            process,
+        } = mitzo_harness::Transport::spawn(cmd)?;
         Ok(Self {
-            stdin: Box::new(stdin),
-            stdout: Box::new(stdout),
-            process: Box::new(ChildProcess {
-                child,
-                exit: None,
-                reap_limit: Duration::from_secs(5),
-            }),
+            stdin: input,
+            stdout: output,
+            process: Box::new(Seam(process)),
         })
+    }
+}
+
+/// A process of the seam's, as this crate's: its stop carries no report.
+#[derive(Debug)]
+struct Seam(Box<dyn mitzo_harness::Process>);
+
+impl Process for Seam {
+    fn pid(&self) -> Option<i32> {
+        self.0.pid()
+    }
+
+    fn exit(&mut self, limit: Duration) -> Option<ProcessExit> {
+        self.0.exit(limit)
+    }
+
+    fn stop(self: Box<Self>) -> Stopped {
+        self.0.stop().into()
     }
 }
 
@@ -215,79 +238,6 @@ impl Process for HarnessProcess {
             was_running: report.exit == Exit::Running,
             containment,
             report: Some(Box::new(report)),
-        }
-    }
-}
-
-/// A plain child process.
-#[derive(Debug)]
-struct ChildProcess {
-    child: Child,
-    exit: Option<ProcessExit>,
-    /// How long [`Process::stop`] waits to reap the killed child.
-    reap_limit: Duration,
-}
-
-impl ChildProcess {
-    fn poll(&mut self, limit: Duration) -> Option<ProcessExit> {
-        let start = Instant::now();
-        while self.exit.is_none() {
-            match self.child.try_wait() {
-                Ok(Some(s)) => self.exit = ProcessExit::from_status(s),
-                Ok(None) if start.elapsed() < limit => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                // Not exited within the limit, or not waitable.
-                _ => break,
-            }
-        }
-        self.exit
-    }
-}
-
-impl Process for ChildProcess {
-    fn pid(&self) -> Option<i32> {
-        i32::try_from(self.child.id()).ok()
-    }
-
-    fn exit(&mut self, limit: Duration) -> Option<ProcessExit> {
-        self.poll(limit)
-    }
-
-    /// Kills the child if it is running and reaps it, waiting at most five
-    /// seconds.
-    fn stop(mut self: Box<Self>) -> Stopped {
-        let (was_running, exit) = self.kill_and_reap();
-        Stopped {
-            exit,
-            was_running,
-            containment: Containment::NotContained,
-            report: None,
-        }
-    }
-}
-
-impl ChildProcess {
-    /// Kills the child if it is running, then reaps it within the bound:
-    /// (whether it was running, its exit if reaped).
-    fn kill_and_reap(&mut self) -> (bool, Option<ProcessExit>) {
-        let was_running = self.poll(Duration::ZERO).is_none();
-        if was_running {
-            // An error here means it already exited; reaping says which.
-            let _ = self.child.kill();
-        }
-        let limit = self.reap_limit;
-        (was_running, self.poll(limit))
-    }
-}
-
-impl Drop for ChildProcess {
-    /// A child dropped unstopped (in a [`Transport`] never given to an
-    /// adapter, say) is killed, so nothing outlives supervision. After
-    /// `stop` it has exited, and this does nothing.
-    fn drop(&mut self) {
-        if self.exit.is_none() {
-            self.kill_and_reap();
         }
     }
 }

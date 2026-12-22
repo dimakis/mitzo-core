@@ -667,6 +667,28 @@ fn the_provider_and_its_base_url_are_checked_start_settings() {
             "usage_profile_provider_mismatch",
         ),
         (
+            vec!["--provider", "openai-responses", "--model", "m2"],
+            "usage_model_not_one",
+        ),
+        (
+            vec![
+                "--provider",
+                "openai-responses",
+                "--profile",
+                "claude-code-2.1.322",
+            ],
+            "usage_profile_provider_mismatch",
+        ),
+        // Each profile names its provider, whichever flag comes first.
+        (
+            vec!["--profile", "codex-0.171.0"],
+            "usage_profile_provider_mismatch",
+        ),
+        (
+            vec!["--profile", "codex-0.171.0", "--provider", "openai-chat"],
+            "usage_profile_provider_mismatch",
+        ),
+        (
             vec!["--base-url", "http://api.openai.com"],
             "base_url_scheme",
         ),
@@ -712,6 +734,24 @@ fn the_provider_and_its_base_url_are_checked_start_settings() {
     let (code, rest, err) = r.stop();
     assert_eq!(code, 0, "{err}");
     assert_eq!(final_frame(&rest).asks, 0);
+    // So does a Responses relay with the Codex profile.
+    let r = Running::start_with(
+        &[
+            "--name",
+            "codex",
+            "--provider",
+            "openai-responses",
+            "--model",
+            "gpt-test",
+            "--profile",
+            "codex-0.171.0",
+        ],
+        "openai-api-key",
+        "relay-test-openai-key-EEEE-zz",
+    );
+    let (code, rest, err) = r.stop();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(final_frame(&rest).asks, 0);
 }
 
 #[test]
@@ -720,6 +760,8 @@ fn a_kind_the_provider_does_not_take_will_not_start() {
     for (provider, kind, model) in [
         ("openai-chat", "anthropic-api-key", "gpt-test"),
         ("openai-chat", "anthropic-oauth", "gpt-test"),
+        ("openai-responses", "anthropic-api-key", "gpt-test"),
+        ("openai-responses", "anthropic-oauth", "gpt-test"),
         ("anthropic-messages", "openai-api-key", "m"),
     ] {
         let (exit, out, err) = refused_with(

@@ -9,26 +9,36 @@ import type { Gateway, NeedsYouView, Result } from '../gateway';
 import { useSession } from '../store';
 import { createNeedsYouStore, needsYouCount } from './store';
 import { approvalItem, storageItem, viewOf } from './test-fixtures';
+import { FakeOutbox } from '../chat/test-fixtures';
 
 const unreachable = async (): Promise<Result<never>> => ({
   ok: false,
   refusal: { source: 'network', code: 'unreachable' },
 });
 
-function setup(answer: (after?: string) => Promise<Result<NeedsYouView>>) {
+function setup(
+  answer: (after?: string) => Promise<Result<NeedsYouView>>,
+  dismissed: (id: string) => Promise<Result<null>> = async () => ({ ok: true, value: null }),
+) {
   const asked: (string | undefined)[] = [];
   const gateway: Gateway = {
     signIn: unreachable,
     signOut: unreachable,
     me: unreachable,
     command: unreachable,
+    dismissNeedsYou: dismissed,
     sessions: unreachable,
     session: unreachable,
+    turns: unreachable,
     registerPush: unreachable,
+    devices: unreachable,
+    removeDevice: unreachable,
+    renewLogin: unreachable,
     async needsYou(after) {
       asked.push(after);
       return answer(after);
     },
+    ...new FakeOutbox().gateway(),
   };
   return { store: createNeedsYouStore({ gateway }), asked };
 }
@@ -101,6 +111,35 @@ describe('the needs-you store', () => {
     useSession.setState({ auth: { state: 'signed_in', device: 'iPhone', expiresAt: 1 } });
     await store.getState().refresh();
     expect(useSession.getState().auth.state).toBe('signed_out');
+  });
+
+  it('a dismissal reads the list again; a failed one says why and keeps the item', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let items = [approvalItem(), storageItem()];
+    let refuse = false;
+    const ids: string[] = [];
+    const { store, asked } = setup(
+      async () => ({ ok: true, value: viewOf(items) }),
+      async (id) => {
+        ids.push(id);
+        if (refuse) return { ok: false, refusal: { source: 'gateway', code: 'store_unavailable' } };
+        items = items.filter((i) => i.id !== id);
+        return { ok: true, value: null };
+      },
+    );
+    useChat.setState({ cursor: 'c1.9.0' });
+    await store.getState().refresh('c1.9.0');
+    expect(await store.getState().dismiss('storage_near_bound')).toBe(true);
+    expect(store.getState().view?.items.map((i) => i.id)).toEqual(['approval_waiting:1:g1.1']);
+    expect(asked.at(-1)).toBe('c1.9.0');
+    refuse = true;
+    expect(await store.getState().dismiss('approval_waiting:1:g1.1')).toBe(false);
+    expect(store.getState().dismissing['approval_waiting:1:g1.1']).toEqual({
+      source: 'gateway',
+      code: 'store_unavailable',
+    });
+    expect(store.getState().view?.items).toHaveLength(1);
+    expect(ids).toEqual(['storage_near_bound', 'approval_waiting:1:g1.1']);
   });
 
   it('a new kernel status reads again; signing out (no status) does not', async () => {

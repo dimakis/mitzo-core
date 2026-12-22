@@ -1,8 +1,13 @@
 # Judge
 
-Everything that decides whether a kernel change is correct lives here, and it
-is a **protected path**: a change needs the owner's approval (see
-`.github/CODEOWNERS` and the README).
+Everything that decides whether a kernel change is correct lives here. Two
+parts are code-owned and need the owner's approval: `waivers/` and the
+`JUDGING_REVISION` marker, the only files by which a merge changes what the
+judge enforces on later pull requests. The rest is not code-owned (the
+owner's decision of 2026-12-22; see the README, "Protected paths"): a change
+goes in its own pull request, never as a side effect of kernel work, and
+merges after the normal gate. A pull request is always judged by the judge
+pinned on the default branch, not its own.
 
 | Path | Contents |
 |---|---|
@@ -15,7 +20,7 @@ is a **protected path**: a change needs the owner's approval (see
 | `runner/` | The scenario runner (`mitzo-judge`), its own Rust workspace. See below. |
 | `table-rows.txt` | The transition-table row IDs scenarios may cite. Empty until the table is accepted. |
 | `scenarios/` | Conformance scenarios driven through the operation transition table. |
-| `reference-model/` | Executable reference model of the transition table. |
+| `reference-model/` | Executable reference model of the transition table, with its staged scenarios, row list and planted bugs. A member of the runner's workspace. See its README. |
 | `checker/` | Compares observed kernel histories with the reference model. |
 | `planted-bugs/` | Known-bad kernel variants the judge must reject. |
 | `waivers/` | Explicit, owner-approved exceptions, each with a reason and an expiry. |
@@ -98,8 +103,8 @@ but contained, so the code under test cannot change the verdict:
 
 `runner/` is the scenario runner, built by `run.sh` from the judging revision
 with its own pinned toolchain. It is a separate Rust workspace, so the
-candidate never builds or links it, and it sits under this protected path, so
-changing it needs the same approval as any other part of the judge.
+candidate never builds or links it, and it sits under `judge/`, so a change
+to it follows the same rule as any other part of the judge.
 
 It knows nothing about the table's contents:
 
@@ -126,7 +131,13 @@ It knows nothing about the table's contents:
 Exit codes of `mitzo-judge run`: 0 conformant (or empty with `--allow-empty`),
 1 refused, 2 usage or loading error, 3 empty without `--allow-empty`.
 
-**No scenarios are defined yet.** `run.sh` passes `--allow-empty`, so the judge
-passes with the explicit verdict "NOT CONFORMANCE": it proves only that the
-candidate builds. The row list, the scenarios and the reference model land
-with the accepted transition table, and `--allow-empty` goes then.
+The row-ID list may mark a row `reserved` (`S10 reserved`): it is part of the
+table, but no scenario may cite it yet. `Coverage` reports which rows a set of
+scenarios cites, with reserved rows apart.
+
+**No scenarios are defined here yet.** `run.sh` passes `--allow-empty`, so the
+judge passes with the explicit verdict "NOT CONFORMANCE": it proves only that
+the candidate builds. The reference model and its scenarios are built section
+by section in `reference-model/`, where they run against the model in CI. They
+move here when a kernel adapter can drive a candidate, and `--allow-empty`
+goes then.

@@ -3,100 +3,18 @@
 // checked, and its items are then the last it gave. Each item names its
 // chat, why it waits, for how long, and the commands that resolve it.
 
-import { memo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { ActionOutcome } from '../components/chat/ActionOutcome';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Item } from '../components/needs-you/Item';
 import { MitzoBrand } from '../components/shell';
 import { TabBar } from '../components/TabBar';
-import { relativeTime } from '../data/chat/describe';
-import { chatName } from '../data/chat/model';
-import { actionKey, useChat } from '../data/chat/store';
-import type { NeedsYouItem, Resolve } from '../data/gateway';
-import { itemSentence, kindTitle, resolveLabel, sourceText } from '../data/needs-you/describe';
+import { useChat } from '../data/chat/store';
+import { sourceText } from '../data/needs-you/describe';
 import { useNeedsYou } from '../data/needs-you/store';
 import { describeRefusal } from '../data/refusals';
 import '../styles/chat-shared.css';
 import '../styles/chat-list.css';
 import '../styles/needs-you.css';
-
-/** The action key an item's command goes under: an approval shares its chat card's. */
-export function itemKey(item: NeedsYouItem): string {
-  const op = item.detail.op;
-  if (item.kind === 'approval_waiting' && item.session && typeof op === 'string') {
-    return actionKey.op(item.session, op);
-  }
-  return actionKey.needs(item.id);
-}
-
-function CommandButton({ item, r }: { item: NeedsYouItem; r: Extract<Resolve, { by: 'command' }> }) {
-  const command = useChat((s) => s.command);
-  const key = itemKey(item);
-  const sending = useChat((s) => s.actions[key]?.state === 'sending');
-  const needs = r.needs ?? [];
-  const [value, setValue] = useState('');
-  const label = resolveLabel(r);
-  const send = () => {
-    const body: Record<string, unknown> = { ...r.command };
-    for (const n of needs) body[n] = Number(value);
-    void command(key, body as Parameters<typeof command>[1]);
-  };
-  if (needs.length === 0) {
-    return (
-      <button type="button" className="needs-you-action" disabled={sending} onClick={send}>
-        {label}
-      </button>
-    );
-  }
-  const valid = /^[0-9]+$/.test(value);
-  return (
-    <span className="needs-you-value">
-      <input
-        type="number"
-        inputMode="numeric"
-        min={0}
-        aria-label={`${label}: requests`}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-      />
-      <button type="button" className="needs-you-action" disabled={sending || !valid} onClick={send}>
-        {label}
-      </button>
-    </span>
-  );
-}
-
-const Item = memo(function Item({ item, now }: { item: NeedsYouItem; now: number }) {
-  const session = useChat((s) => (item.session ? s.sessions[item.session] : undefined));
-  const where = item.session ? (session ? chatName(session) : `Chat ${item.session}`) : 'Mitzo';
-  return (
-    <li className="needs-you-item" id={item.id} data-kind={item.kind}>
-      <div className="needs-you-item-head">
-        <span className="needs-you-kind">{kindTitle(item.kind)}</span>
-        <time dateTime={new Date(item.since).toISOString()}>{relativeTime(item.since, now)}</time>
-      </div>
-      {item.session ? (
-        <Link className="needs-you-where" to={`/chats/${encodeURIComponent(item.session)}`}>
-          {where}
-        </Link>
-      ) : (
-        <span className="needs-you-where">{where}</span>
-      )}
-      <p className="needs-you-sentence">{itemSentence(item)}</p>
-      <div className="needs-you-actions">
-        {item.resolve.map((r, i) =>
-          r.by === 'command' ? (
-            <CommandButton key={i} item={item} r={r} />
-          ) : r.by === 'outside' ? (
-            <p key={i} className="needs-you-outside">
-              {resolveLabel(r)}
-            </p>
-          ) : null,
-        )}
-      </div>
-      <ActionOutcome actionKey={itemKey(item)} className="chat-status-message" />
-    </li>
-  );
-});
 
 export function NeedsYou() {
   const view = useNeedsYou((s) => s.view);
@@ -104,6 +22,30 @@ export function NeedsYou() {
   const items = view?.items ?? [];
   const blocking = items.filter((i) => i.group === 'blocking');
   const decisions = items.filter((i) => i.group === 'decision');
+  // A notification opens `?item=ID` (slice 14).
+  const [params] = useSearchParams();
+  const opened = params.get('item');
+  // The list held may be from before the notification (the app was in the
+  // background, or the stream is behind): opening an item reads the list
+  // again, and only that read, or a later one, can say the item has gone.
+  const refresh = useNeedsYou((s) => s.refresh);
+  const readSeq = useNeedsYou((s) => s.readSeq);
+  // The read that can answer for the opened item, tied to that item: a read
+  // made for one item never answers for the next one opened.
+  const [checkedFrom, setCheckedFrom] = useState<{ item: string; from: number } | null>(null);
+  useEffect(() => {
+    if (opened === null) return;
+    setCheckedFrom({ item: opened, from: useNeedsYou.getState().nextReadSeq() });
+    void refresh(useChat.getState().cursor);
+  }, [opened, refresh]);
+  const listed = opened !== null && items.some((i) => i.id === opened);
+  const checked =
+    checkedFrom !== null &&
+    checkedFrom.item === opened &&
+    readSeq >= checkedFrom.from &&
+    !failure;
+  const openedGone = opened !== null && !listed && checked;
+  const openedChecking = opened !== null && !listed && !checked;
   // Times are as of this render; nothing ticks (FE-12).
   const now = Date.now();
   return (
@@ -133,12 +75,22 @@ export function NeedsYou() {
             </p>
           ) : null;
         })}
+        {openedGone && (
+          <p className="chat-status-message" role="status">
+            That item no longer needs you: it was answered or resolved.
+          </p>
+        )}
+        {openedChecking && (
+          <p className="chat-status-message" role="status">
+            Checking that item…
+          </p>
+        )}
         {blocking.length > 0 && (
           <section aria-label="Blocking an agent">
             <p className="conversation-list-caption">Blocking an agent</p>
             <ul className="needs-you-list">
               {blocking.map((i) => (
-                <Item key={i.id} item={i} now={now} />
+                <Item key={i.id} item={i} now={now} opened={i.id === opened} />
               ))}
             </ul>
           </section>
@@ -148,7 +100,7 @@ export function NeedsYou() {
             <p className="conversation-list-caption">Your decision, nothing blocked</p>
             <ul className="needs-you-list">
               {decisions.map((i) => (
-                <Item key={i.id} item={i} now={now} />
+                <Item key={i.id} item={i} now={now} opened={i.id === opened} />
               ))}
             </ul>
           </section>

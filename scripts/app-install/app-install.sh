@@ -11,6 +11,10 @@
 #   app-install.sh tls [--renew|--new-ca]  a local CA for the tailnet name, and the gateway's certificate
 #   app-install.sh gateway [--repo NAME=PATH]...
 #                                          the passphrase and gateway.json
+#   app-install.sh push KEY_FILE --team-id ID --key-id ID...
+#                                          [--topic TOPIC] [--environment development|production]
+#                                          the APNs push section of gateway.json; the key file
+#                                          stays where it is, and only its path is recorded
 #   app-install.sh enrol LABEL [--kind K]  enrol a model account (the value is typed, never echoed)
 #   app-install.sh plists                  write and lint the launchd agents, and install them
 #   app-install.sh start | stop            load or unload the three agents, in order
@@ -585,6 +589,104 @@ PY
   ok "gateway.json: listen $ip:$GATEWAY_PORT (tailnet only), TLS, database $DATABASE"
 }
 
+# --- push ---------------------------------------------------------------------
+
+# Adds the APNs push section to an existing gateway.json, so the gateway can
+# notify the phone's shell. The key file stays where the owner put it: only
+# its path is recorded here, and its contents are never read, copied or
+# printed. Running the command again with the same arguments changes
+# nothing; when it does change the file, the old one is kept beside it as
+# gateway.json.backup. The restart and the test notification are the owner's
+# steps, printed, not run.
+cmd_push() {
+  local key team keyid topic="dev.mitzo.core" environment="development"
+  key="${1:-}"
+  [ -n "$key" ] || die "push: the APNs key file is the first argument: $0 push KEY_FILE --team-id ID --key-id ID"
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --team-id)
+        [ -n "${2:-}" ] || die "push: --team-id needs the team ID from the Apple developer account"
+        team="$2"; shift 2 ;;
+      --key-id)
+        [ -n "${2:-}" ] || die "push: --key-id needs the key ID from the Apple developer account"
+        keyid="$2"; shift 2 ;;
+      --topic)
+        [ -n "${2:-}" ] || die "push: --topic needs the app's bundle ID"
+        topic="$2"; shift 2 ;;
+      --environment)
+        case "${2:-}" in
+          development|production) environment="$2" ;;
+          *) die "push: --environment is development or production, not ${2:-}" ;;
+        esac
+        shift 2 ;;
+      *) die "push: unknown argument $1" ;;
+    esac
+  done
+  [ -n "${team:-}" ] || die "push: --team-id is required (the team ID from the Apple developer account)"
+  [ -n "${keyid:-}" ] || die "push: --key-id is required (the key ID from the Apple developer account)"
+  # Ten capital letters and digits, as the gateway's apple_id checks them
+  # (apns.rs): a malformed ID would pass here and stop the gateway at its
+  # restart, the failure this command exists to prevent.
+  [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || die "push: --team-id is ten capital letters and digits, as Apple shows it"
+  [[ "$keyid" =~ ^[A-Z0-9]{10}$ ]] || die "push: --key-id is ten capital letters and digits, as Apple shows it"
+  check_root 1
+  [ -e "$GW/gateway.json" ] || die "the gateway is not configured; run: $0 gateway"
+  [ -f "$key" ] || die "push: no key file at $key"
+  [ -r "$key" ] || die "push: $key is not readable"
+  [ -s "$key" ] || die "push: $key is empty"
+  # The gateway refuses a key readable by others (config's read_secret), so
+  # the same is refused here, before a restart loads it and goes down.
+  python3 -c 'import os,sys; sys.exit(0 if os.stat(sys.argv[1]).st_mode & 0o077 == 0 else 1)' "$key" ||
+    die "push: $key is readable by others; make it the owner's alone (chmod 600)"
+  # A bundle ID, as the gateway's is_topic checks it.
+  [[ "$topic" =~ ^[A-Za-z0-9.-]+$ ]] && [[ "$topic" == *.* ]] && [ "${#topic}" -le 155 ] ||
+    die "push: topic '$topic' is not a bundle ID such as dev.mitzo.core"
+  # The merge: the same gateway.json with a push section, keeping every key
+  # it already has. Nothing but the path ever leaves the key file. The
+  # heredoc is not inside a command substitution: macOS's bash 3.2 does not
+  # skip a heredoc body inside one. Status comes back as the exit code: 0
+  # the file changed, 3 it already had this push section.
+  rc=0
+  python3 - "$GW/gateway.json" "$key" "$keyid" "$team" "$topic" "$environment" <<'PY' || rc=$?
+import json, os, shutil, sys
+path, key, key_id, team_id, topic, environment = sys.argv[1:]
+key = os.path.abspath(key)
+with open(path) as f:
+    config = json.load(f)
+push = {
+    "apns": {
+        "key_file": key,
+        "key_id": key_id,
+        "team_id": team_id,
+        "topic": topic,
+        "environment": environment,
+    }
+}
+if config.get("push") == push:
+    sys.exit(3)
+# The old file is kept; the new one appears whole or not at all, and stays
+# the owner's alone, like the file it replaces.
+shutil.copy2(path, path + ".backup")
+tmp = path + ".new"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump({**config, "push": push}, f, indent=2)
+    f.write("\n")
+os.replace(tmp, path)
+PY
+  case "$rc" in
+    0)
+      ok "gateway.json: push to $topic ($environment); the old file is kept at $GW/gateway.json.backup"
+      say "restart the gateway to serve it: $0 restart gateway"
+      say "then send the phone one test notification: $BIN/mitzo-gateway push-test --config $GW/gateway.json" ;;
+    3)
+      ok "gateway.json already has this push configuration; nothing changed" ;;
+    *)
+      die "push: merging gateway.json failed (exit $rc); the file is left as it was" ;;
+  esac
+}
+
 # --- launchd -----------------------------------------------------------------
 
 plist() {
@@ -798,6 +900,7 @@ main() {
     kerneld) cmd_kerneld "$@" ;;
     tls) cmd_tls "$@" ;;
     gateway) cmd_gateway "$@" ;;
+    push) cmd_push "$@" ;;
     enrol) cmd_enrol "$@" ;;
     plists) cmd_plists ;;
     start) cmd_start ;;

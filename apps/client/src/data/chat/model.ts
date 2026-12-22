@@ -73,6 +73,8 @@ export type TranscriptItem =
       text?: string;
       at: number;
       started: boolean;
+      /** The ID of the command that made it: `gw.<message>.<n>` for one the gateway sent for the owner. */
+      command?: string;
     }
   | {
       kind: 'steer';
@@ -84,6 +86,8 @@ export type TranscriptItem =
       at: number;
       status: SteerStatus;
       cause?: string;
+      /** The ID of the command that made it. */
+      command?: string;
     }
   | {
       kind: 'content';
@@ -141,6 +145,8 @@ export interface ChatSession {
   steerRows: Record<string, number>;
   /** Index in `items` of each turn's input row. */
   inputRows: Record<string, number>;
+  /** Index in `items` of the input or steer row each command made. */
+  commandRows: Record<string, number>;
   /** How many operations are awaiting approval, and how many are outcome_unknown. */
   opsAwaiting: number;
   opsUnknown: number;
@@ -172,10 +178,11 @@ type Data = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined);
 
-function dataOf(e: KernelEvent): { data: Data; at: number } {
+function dataOf(e: KernelEvent): { data: Data; at: number; command?: string } {
   const raw = (typeof e.raw === 'object' && e.raw !== null ? e.raw : {}) as Data;
   const data = (typeof raw.data === 'object' && raw.data !== null ? raw.data : {}) as Data;
-  return { data, at: num(raw.at) ?? 0 };
+  const command = str(raw.command_id);
+  return { data, at: num(raw.at) ?? 0, ...(command ? { command } : {}) };
 }
 
 function contentOf(data: Data): Data | undefined {
@@ -216,13 +223,14 @@ function newSession(id: string, data: Data, at: number, revision: number): ChatS
     opRows: {},
     steerRows: {},
     inputRows: {},
+    commandRows: {},
     opsAwaiting: 0,
     opsUnknown: 0,
     lastCursor: 'start',
   };
 }
 
-type RowMap = 'opRows' | 'steerRows' | 'inputRows';
+type RowMap = 'opRows' | 'steerRows' | 'inputRows' | 'commandRows';
 
 /**
  * A copy of a session that may be changed. Its array and maps are copied the
@@ -248,6 +256,9 @@ class Draft {
     const items = this.items();
     items.push(item);
     if (index) this.index(index.map, index.id, items.length - 1);
+    if ((item.kind === 'input' || item.kind === 'steer') && item.command) {
+      this.index('commandRows', item.command, items.length - 1);
+    }
   }
   index(map: RowMap, id: string, i: number) {
     if (!this.copied.has(map)) {
@@ -335,7 +346,7 @@ const SESSION_NOTICES = new Set([
   'adapter.protocol_violation',
 ]);
 
-function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
+function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, command?: string) {
   const s = d.s;
   const v = s.view;
   const turn = str(data.turn);
@@ -384,7 +395,16 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
         d.needsRead = true;
       }
       d.push(
-        { kind: 'input', key: e.cursor, turn, origin, ...(text !== undefined ? { text } : {}), at, started },
+        {
+          kind: 'input',
+          key: e.cursor,
+          turn,
+          origin,
+          ...(text !== undefined ? { text } : {}),
+          at,
+          started,
+          ...(command ? { command } : {}),
+        },
         { map: 'inputRows', id: turn },
       );
       return;
@@ -414,6 +434,7 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number) {
           ...(text !== undefined ? { text } : {}),
           at,
           status: 'accepted',
+          ...(command ? { command } : {}),
         },
         { map: 'steerRows', id: steer },
       );
@@ -563,7 +584,7 @@ export function applyEvents(
     cursor = e.cursor;
     const id = e.session;
     if (id === undefined) continue;
-    const { data, at } = dataOf(e);
+    const { data, at, command } = dataOf(e);
     let d = drafts.get(id);
     const prev = d?.s ?? state.sessions[id];
     if (!prev) {
@@ -591,7 +612,7 @@ export function applyEvents(
     if (e.type === 'session.opening') {
       if (prev) relaunch(d, e, data, at);
     } else {
-      applyToSession(d, e, data, at);
+      applyToSession(d, e, data, at, command);
     }
   }
   if (drafts.size === 0) return { ...state, cursor };
