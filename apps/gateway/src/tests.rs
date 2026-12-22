@@ -10,6 +10,10 @@
 //! expiry ends only that device's requests and stream (brief test 6, against
 //! the fake service; `src/tests/real_kernel.rs` runs it, with the kernel
 //! note's mid-turn disconnect, against `mitzo-kerneld`'s daemon).
+//!
+//! Tests declared with `both!` run on the fake and on the real kernel (slice
+//! 12): see `src/tests/backends.rs`, which lists the tests that stay on the
+//! fake and why.
 
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
@@ -147,6 +151,7 @@ struct Rig {
     app: Arc<App>,
     pump: Option<Pump>,
     diags: Arc<Mutex<Vec<Diagnostic>>>,
+    counters: Counters,
 }
 
 impl Rig {
@@ -223,6 +228,7 @@ impl Rig {
             app: Arc::new(app),
             pump: Some(pump),
             diags,
+            counters: Counters::default(),
         }
     }
 
@@ -230,69 +236,6 @@ impl Rig {
         match &self.app.logins {
             Logins::Memory(m) => m,
             Logins::Postgres(_) => unreachable!(),
-        }
-    }
-
-    async fn call(&self, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Value) {
-        let r = router(self.app.clone()).oneshot(req).await.unwrap();
-        let status = r.status();
-        let headers = r.headers().clone();
-        let bytes = r.into_body().collect().await.unwrap().to_bytes();
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap()
-        };
-        (status, headers, body)
-    }
-
-    async fn sign_in(&self) -> String {
-        let (status, headers, _) = self
-            .call(post(
-                "/api/sign-in",
-                None,
-                json!({"passphrase": PASSPHRASE, "device": "phone"}),
-            ))
-            .await;
-        assert_eq!(status, StatusCode::OK);
-        let cookie = headers
-            .get(header::SET_COOKIE)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned();
-        assert!(cookie.contains("HttpOnly") && cookie.contains("Secure"));
-        assert!(cookie.contains("SameSite=Strict"));
-        cookie.split(';').next().unwrap().to_owned()
-    }
-
-    async fn command(&self, cookie: Option<&str>, cmd: &CommandParams) -> (StatusCode, Value) {
-        let (s, _, b) = self
-            .call(post(
-                "/api/command",
-                cookie,
-                serde_json::to_value(cmd).unwrap(),
-            ))
-            .await;
-        (s, b)
-    }
-
-    async fn events(&self, cookie: Option<&str>, after: &str, last: Option<&str>) -> Stream {
-        let mut req = Request::get(format!("/api/events?after={after}"));
-        if let Some(c) = cookie {
-            req = req.header(header::COOKIE, c);
-        }
-        if let Some(l) = last {
-            req = req.header("last-event-id", l);
-        }
-        let r = router(self.app.clone())
-            .oneshot(req.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        Stream {
-            status: r.status(),
-            body: r.into_body(),
-            buf: String::new(),
         }
     }
 
@@ -661,53 +604,44 @@ async fn an_unreachable_kernel_is_said_so() {
     assert_eq!(gateway_code(&b), "kernel_unreachable");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn events_arrive_by_cursor_with_no_gap_or_duplicate() {
-    let rig = Rig::new();
+both!(events_arrive_by_cursor_with_no_gap_or_duplicate);
+async fn events_arrive_by_cursor_with_no_gap_or_duplicate<R: TestRig>() {
+    let rig = R::start(Setup::default());
     let cookie = rig.sign_in().await;
-    rig.open_session("1");
+    let one = rig.open_session().await;
+    let before = rig.log();
     let mut stream = rig.events(Some(&cookie), "start", None).await;
     assert_eq!(stream.status, StatusCode::OK);
-    let a = stream.next_kernel().await;
-    let b = stream.next_kernel().await;
-    assert_eq!(event_type(&a), "session.opening");
-    assert_eq!(event_type(&b), "session.open");
+    let read = stream.next_kernels(before.len()).await;
+    assert_eq!(ids_of(&read), cursors(&before));
+    assert_eq!(states_of(&read, &one), ["session.opening", "session.open"]);
     // The kernel's own shape: the logged event, as the kernel's wire has it.
-    let logged: Value = serde_json::from_str(&a.data).unwrap();
-    assert_eq!(logged["cursor"].as_str(), a.id.as_deref());
+    let logged: Value = serde_json::from_str(&read[0].data).unwrap();
+    assert_eq!(logged["cursor"].as_str(), read[0].id.as_deref());
     // Live, from the one subscription.
-    rig.open_session("2");
-    let c = stream.next_kernel().await;
-    let d = stream.next_kernel().await;
-    assert_eq!(
-        [event_type(&c), event_type(&d)],
-        ["session.opening", "session.open"]
-    );
-    let all: Vec<_> = rig
-        .source
-        .all()
-        .iter()
-        .map(|e| e.position.to_string())
-        .collect();
-    assert_eq!(
-        vec![a.id.clone(), b.id.clone(), c.id.clone(), d.id.clone()],
-        all.iter().cloned().map(Some).collect::<Vec<_>>()
-    );
+    let two = rig.open_session().await;
+    let log = rig.log();
+    let live = stream.next_kernels(log.len() - before.len()).await;
+    assert_eq!(ids_of(&live), cursors(&log[before.len()..]));
+    assert_eq!(states_of(&live, &two), ["session.opening", "session.open"]);
     // A reconnecting device sends its last cursor and gets what follows.
     drop(stream);
-    let mut again = rig.events(Some(&cookie), "start", b.id.as_deref()).await;
-    assert_eq!(again.next_kernel().await.id, c.id);
-    assert_eq!(again.next_kernel().await.id, d.id);
+    let last = read.last().unwrap().id.clone();
+    let mut again = rig.events(Some(&cookie), "start", last.as_deref()).await;
+    assert_eq!(ids_of(&again.next_kernels(live.len()).await), ids_of(&live));
     // From an explicit cursor, too.
     let mut from = rig
-        .events(Some(&cookie), c.id.as_deref().unwrap(), None)
+        .events(Some(&cookie), live[0].id.as_deref().unwrap(), None)
         .await;
-    assert_eq!(from.next_kernel().await.id, d.id);
+    assert_eq!(
+        ids_of(&from.next_kernels(live.len() - 1).await),
+        ids_of(&live[1..])
+    );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_cursor_ahead_of_the_log_gets_the_kernels_refusal() {
-    let rig = Rig::new();
+both!(a_cursor_ahead_of_the_log_gets_the_kernels_refusal);
+async fn a_cursor_ahead_of_the_log_gets_the_kernels_refusal<R: TestRig>() {
+    let rig = R::start(Setup::default());
     let cookie = rig.sign_in().await;
     let mut stream = rig.events(Some(&cookie), "c1.99.0", None).await;
     let end = stream.end().await;
@@ -1164,7 +1098,13 @@ mod needs_you;
 
 // ----- The real kernel (docs/app.md section 9, slice 12) -----
 
+mod backends;
 mod real_kernel;
+
+use backends::{
+    Counters, Front, RealRig, Setup, TestRig, Waiting, both, cursors, ids_of, in_session,
+    session_of, states_of,
+};
 
 // ----- Devices (docs/app.md section 3.8, slice 2) -----
 
