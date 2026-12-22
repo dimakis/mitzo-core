@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use mitzo_codex_adapter::{CodexAdapter, Config, Handshake, Phase, ThreadOpen};
 use mitzo_harness::{
-    Command, Containment, Event, GateRoute, HarnessAdapter, InputId, InputPart, Origin,
-    ProcessExit, SendError, Transport,
+    Command, Containment, ContentKind, Event, GateRoute, HarnessAdapter, InputId, InputPart,
+    Origin, ProcessExit, SendError, Transport,
 };
 use serde_json::{Value, json};
 
@@ -216,6 +216,7 @@ fn a_plain_turn_then_end_of_input() {
         vec![
             Event::TurnAnnounced,
             Event::Content {
+                kind: ContentKind::Output,
                 text: "hello back".into()
             },
             Event::TurnResult {
@@ -474,6 +475,7 @@ fn a_failed_model_request() {
     f.a.execute(prompt("in-1", "go")).unwrap();
     let ev = f.until(result);
     assert!(ev.contains(&Event::Content {
+        kind: ContentKind::Output,
         text: "Codex reported an error: stub: refused".into()
     }));
     assert_eq!(

@@ -60,7 +60,7 @@ use mitzo_codex_adapter::{
 };
 use mitzo_codex_protocol::decode_server;
 use mitzo_harness::driver::Protocol;
-use mitzo_harness::{Command, Event, GateRoute, InputId, InputPart, Origin, frame};
+use mitzo_harness::{Command, ContentKind, Event, GateRoute, InputId, InputPart, Origin, frame};
 use mitzo_protocol_support::fixtures::{self, Scenario};
 use serde_json::{Value, json};
 
@@ -428,9 +428,11 @@ fn plain_two_text_turns() {
         content,
         [
             &Event::Content {
+                kind: ContentKind::Output,
                 text: "stub-reply-ok".into()
             },
             &Event::Content {
+                kind: ContentKind::Output,
                 text: "stub-reply-ok".into()
             }
         ]
@@ -597,7 +599,7 @@ fn a_failed_model_request() {
         ["Ready", "Announced", "TurnResult(in-1,error)"]
     );
     assert!(results[0].events.iter().any(
-        |e| matches!(e, Event::Content { text } if text.starts_with("Codex reported an error"))
+        |e| matches!(e, Event::Content { text, .. } if text.starts_with("Codex reported an error"))
     ));
 }
 
