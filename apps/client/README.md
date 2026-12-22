@@ -106,6 +106,12 @@ stream connection, an event newer than the listing winning.
   chat shows "Closed" from the kernel's `session.closed` event, not from the
   answer.
 
+Devices (from the chat list's options, `/devices`) lists every device's
+login, live or expired, with this device marked. Another device is removed
+after the owner confirms (its login and notifications end; its agents keep
+running), and this device's login is renewed with the passphrase
+(`GET /api/devices`, `POST /api/devices/remove`, `POST /api/devices/renew`).
+
 Not here yet: a desktop shell.
 
 ## Rules for porting a screen
