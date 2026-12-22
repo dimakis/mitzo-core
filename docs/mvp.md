@@ -381,10 +381,9 @@ is a design or owner's step that blocks others:
 | 29 | No dependency |
 | C1, C2 | No dependency, with decision 6 at (a) |
 | F-0, F-1a | No dependency |
-| R-7 | Against fixtures; R-1 follows 18 |
 
-N4, N10, 25 and 26 can be built against stubs now and land when their
-Integrates-after column is met.
+N4, N10, 25, 26 and R-7 (against recorded room entries) can be built
+against stubs now and land when their Integrates-after column is met.
 
 ## 4. Decisions for the owner
 
