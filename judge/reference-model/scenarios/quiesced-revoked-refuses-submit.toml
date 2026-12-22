@@ -1,0 +1,42 @@
+format = 1
+id = "quiesced-revoked-refuses-submit"
+row = "S8"
+title = "A revocation recorded on a quiesced session makes the next submit refused"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "quiesced" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["grant.revoked s1"]] }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "revoked" }

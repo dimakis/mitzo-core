@@ -81,6 +81,14 @@ faults! {
     NativeClockRunsDuringApproval,
     /// Row 24: a revocation waits for the native tool's report.
     RevokeWaitsForReport,
+    /// The command table: revoking the grant of a closed or abandoned
+    /// session is recorded instead of having no effect.
+    RevokeRecordedWhenClosed,
+    /// Rule 4 of opening from inside another: a provider other than the
+    /// one serving the operation repeats the open of its child.
+    RepeatOpenByOtherProvider,
+    /// INPUT-ID: a steer may reuse an earlier turn's ID.
+    SteerReusesTurnId,
     /// Row 27: a late native result reconciles an unknown outcome.
     NativeUnknownReconciled,
     /// Row 28: query answers are recorded without limit.
@@ -96,4 +104,35 @@ faults! {
     AskAllowsEdit,
     /// Section 3.11: a named-tool override may name an "always asks" tool.
     OverrideAcceptsAlwaysAsks,
+    /// Row T5: a cancel the instance answers in time still stops the session
+    /// (revision 17's rule, superseded on Claude Code 2.1.322).
+    CancelStopsSession,
+    /// Row T9: a steer still queued when its turn is cancelled leaves later.
+    QueuedSteerLeavesAfterCancel,
+    /// Row T9a: a steer reported completed without having been reported
+    /// queued is recorded taken.
+    SteerTakenWithoutQueued,
+    /// Row T10: a left-over steer never reported queued becomes a turn
+    /// ("relax only on positive evidence").
+    SteerTurnWithoutEvidence,
+    /// Row T10 and the steer table: a cancelled turn's left-over steer
+    /// becomes a turn instead of ending the instance.
+    SteerTurnAfterCancel,
+    /// Row T10a: a turn begun by row T10 has no start deadline.
+    NoSteerStartDeadline,
+    /// Row T10a: a turn or result for an input other than the running
+    /// turn's is accepted.
+    UnmatchedInputAccepted,
+    /// Row S8: a launch goes ahead while the earlier launch's markers are
+    /// not recorded removed.
+    LaunchBesideMarkers,
+    /// Row S9: a close of an `unavailable` session records it closed
+    /// without quiescence.
+    CloseWithoutQuiescence,
+    /// Section 3.5, opening from inside another, rule 3: one approval opens
+    /// a second child.
+    SecondChildForOneApproval,
+    /// Rule 1: the open's configuration is not compared with the approved
+    /// operation's arguments.
+    OpenConfigUnchecked,
 }
