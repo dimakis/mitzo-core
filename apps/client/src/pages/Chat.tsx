@@ -4,20 +4,20 @@
 
 import { useEffect, useMemo } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ApprovalCard } from '../components/chat/ApprovalCard';
+import { ActionOutcome } from '../components/chat/ActionOutcome';
+import { ApprovalCard, offersAuto } from '../components/chat/ApprovalCard';
 import { Composer } from '../components/chat/Composer';
 import { Icon } from '../components/chat/Icon';
+import { ModeControl } from '../components/chat/ModeControl';
 import { StopStatus } from '../components/chat/StopStatus';
 import { Transcript } from '../components/chat/Transcript';
 import { chatStateText, streamText } from '../data/chat/describe';
 import { describeRefusal } from '../data/refusals';
-import { chatName, pendingApprovals, type Mode } from '../data/chat/model';
-import { useChat } from '../data/chat/store';
+import { chatName, pendingApprovals } from '../data/chat/model';
+import { actionKey, useChat } from '../data/chat/store';
 import { useOpen } from '../data/open/store';
 import '../styles/chat-shared.css';
 import '../styles/chat.css';
-
-const MODE_NAMES: Record<Mode, string> = { ask: 'Ask', agent: 'Agent', auto: 'Auto' };
 
 export function Chat() {
   const { session = '' } = useParams();
@@ -33,6 +33,9 @@ export function Chat() {
   const stopped = transcriptStream ? streamText(transcriptStream) : null;
   const outboxRead = useChat((s) => s.outboxRead);
   const name = listed ? chatName(listed) : transcript ? chatName(transcript) : `Chat ${session}`;
+  // "Switch this chat to Auto" on the approval card shares the mode's action,
+  // and the card shows its outcome; the header shows it otherwise.
+  const cardSwitches = !!chat && !!approvals[0] && offersAuto(approvals[0], chat.view.mode);
   // The admitted manifests say what this chat's harness can do; read once.
   useEffect(() => {
     const open = useOpen.getState();
@@ -49,13 +52,13 @@ export function Chat() {
           <div className="workspace-controls-context">
             <h1 className="sr-only">Conversation</h1>
             <strong className="workspace-controls-profile">{name}</strong>
-            {chat && (
-              <span>
-                {chatStateText(chat)} · {MODE_NAMES[chat.view.mode]}
-              </span>
-            )}
+            {chat && <span>{chatStateText(chat)}</span>}
           </div>
+          {chat && <ModeControl session={session} mode={chat.view.mode} state={chat.view.state} />}
         </div>
+        {chat && !cardSwitches && (
+          <ActionOutcome actionKey={actionKey.mode(session)} className="chat-status-message" />
+        )}
       </div>
       {stopped && (
         <p className="chat-status-message" role="status">
