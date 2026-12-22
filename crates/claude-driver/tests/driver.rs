@@ -164,6 +164,8 @@ fn plan() -> LaunchPlan {
         files: vec![],
         tools: vec![],
         in_band: vec![],
+        instructions: None,
+        resume: None,
     }
 }
 

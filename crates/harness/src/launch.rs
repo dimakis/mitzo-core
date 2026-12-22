@@ -50,14 +50,23 @@ impl RelayDelivery {
         }
     }
 
+    /// Codex's: the stand-in in `MITZO_RELAY_KEY`, the variable its
+    /// generated configuration's custom provider names as `env_key`. The
+    /// address is in that provider entry's `base_url`, not the environment
+    /// (harness design section 4.9).
+    pub fn codex() -> RelayDelivery {
+        RelayDelivery {
+            base_url_var: None,
+            stand_in_var: "MITZO_RELAY_KEY".into(),
+        }
+    }
+
     /// The delivery a harness kind's plan uses unless its launcher says
-    /// otherwise ([`HarnessLauncher::relay_delivery`]). `None` for a kind
-    /// whose plan has not fixed its names yet (Codex: its stand-in variable
-    /// is chosen by its launch plan, slice C4), so nothing guesses them.
+    /// otherwise ([`HarnessLauncher::relay_delivery`]).
     pub fn default_for(kind: HarnessKind) -> Option<RelayDelivery> {
         match kind {
             HarnessKind::ClaudeCode => Some(RelayDelivery::claude_code()),
-            HarnessKind::Codex => None,
+            HarnessKind::Codex => Some(RelayDelivery::codex()),
         }
     }
 
@@ -242,6 +251,16 @@ pub struct LaunchPlan {
     pub files: Vec<ConfigFile>,
     pub tools: Vec<ToolEntry>,
     pub in_band: Vec<InBandTool>,
+    /// The session's standing instructions, as the plan gives them. A
+    /// harness that reads them from its argv has them there as well
+    /// (Claude Code); one that receives them in its protocol takes them from
+    /// here when it is opened (Codex: `developerInstructions`).
+    pub instructions: Option<String>,
+    /// What this instance continues: `None` for a fresh instance, the saved
+    /// state for a [`HarnessLauncher::resume_plan`]. As with `instructions`,
+    /// a harness that resumes through its protocol (Codex: `thread/resume`)
+    /// takes it from here when it is opened.
+    pub resume: Option<SavedState>,
 }
 
 impl LaunchPlan {
@@ -369,7 +388,15 @@ mod tests {
         );
         assert!(d.validate().is_ok());
         assert_eq!(RelayDelivery::default_for(HarnessKind::ClaudeCode), Some(d));
-        assert_eq!(RelayDelivery::default_for(HarnessKind::Codex), None);
+    }
+
+    #[test]
+    fn codexs_relay_delivery_is_one_stand_in_variable() {
+        let d = RelayDelivery::codex();
+        assert_eq!(d.base_url_var, None);
+        assert_eq!(d.names(), ["MITZO_RELAY_KEY"]);
+        assert!(d.validate().is_ok());
+        assert_eq!(RelayDelivery::default_for(HarnessKind::Codex), Some(d));
     }
 
     #[test]
@@ -462,7 +489,7 @@ mod tests {
         let claude = Fake(&CLAUDE, id(HarnessKind::ClaudeCode));
         assert_eq!(claude.relay_delivery(), Some(RelayDelivery::claude_code()));
         let codex = Fake(&CODEX, id(HarnessKind::Codex));
-        assert_eq!(codex.relay_delivery(), None);
+        assert_eq!(codex.relay_delivery(), Some(RelayDelivery::codex()));
     }
 
     #[test]
@@ -488,6 +515,8 @@ mod tests {
                 },
             ],
             in_band: vec![],
+            instructions: None,
+            resume: None,
         };
         assert_eq!(plan.function_of("Bash"), Some(ToolFunction::Shell));
         assert_eq!(plan.function_of("Read"), None);

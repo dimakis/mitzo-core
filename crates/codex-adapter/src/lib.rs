@@ -20,6 +20,9 @@
 //! - [`CodexAdapter`]: the same state over real pipes, through
 //!   [`mitzo_harness::driver::Driver`] (nothing of the driver is copied
 //!   here), and [`mitzo_harness::HarnessAdapter`] over it.
+//! - [`Codex`] ([`launch`]): the launch plan, the seam's
+//!   [`mitzo_harness::HarnessLauncher`] for Codex (harness design section
+//!   4.2), and its [`DESCRIPTOR`].
 //! - `mitzo-fake-codex`: a scripted stand-in for `codex app-server`, for
 //!   tests.
 //!
@@ -73,10 +76,12 @@
 
 mod adapter;
 mod codec;
+pub mod launch;
 pub mod protocol;
 
 pub use adapter::{CodexAdapter, Config};
 pub use codec::{CodexCodec, Line};
+pub use launch::{Codex, DESCRIPTOR};
 pub use mitzo_codex_protocol::CODEX_CLI_VERSION;
 pub use protocol::{
     APPROVAL_POLICY, APPROVALS_REVIEWER, ApprovalKind, CodexCommand, CodexProtocol, CommandError,
