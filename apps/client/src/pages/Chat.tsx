@@ -6,6 +6,7 @@ import { useEffect, useMemo } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ActionOutcome } from '../components/chat/ActionOutcome';
 import { ApprovalCard } from '../components/chat/ApprovalCard';
+import { CloseButton, CloseConfirm, useCloseAsk } from '../components/chat/CloseChat';
 import { Composer } from '../components/chat/Composer';
 import { Icon } from '../components/chat/Icon';
 import { ModeControl } from '../components/chat/ModeControl';
@@ -33,6 +34,7 @@ export function Chat() {
   const stopped = transcriptStream ? streamText(transcriptStream) : null;
   const outboxRead = useChat((s) => s.outboxRead);
   const name = listed ? chatName(listed) : transcript ? chatName(transcript) : `Chat ${session}`;
+  const [askingClose, toggleClose, closeAsked] = useCloseAsk(session);
   // The admitted manifests say what this chat's harness can do; read once.
   useEffect(() => {
     const open = useOpen.getState();
@@ -52,9 +54,18 @@ export function Chat() {
             {chat && <span>{chatStateText(chat)}</span>}
           </div>
           {chat && <ModeControl session={session} mode={chat.view.mode} state={chat.view.state} />}
+          {chat && <CloseButton state={chat.view.state} asking={askingClose} onAsk={toggleClose} />}
         </div>
         {/* The header's own mode change; the approval card's shows on the card. */}
         {chat && <ActionOutcome actionKey={actionKey.mode(session)} className="chat-status-message" />}
+        {chat && (
+          <CloseConfirm
+            session={session}
+            state={chat.view.state}
+            asking={askingClose}
+            onDone={closeAsked}
+          />
+        )}
       </div>
       {stopped && (
         <p className="chat-status-message" role="status">

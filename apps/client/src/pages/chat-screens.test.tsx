@@ -620,6 +620,115 @@ describe("the chat's mode, in its header", () => {
   });
 });
 
+describe('closing a chat from its screen', () => {
+  const openRunning = async () => {
+    const s = script();
+    await open('/chats/1', [
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'List the files')),
+    ]);
+    return s;
+  };
+  const confirm = () => screen.queryByRole('region', { name: 'Close the chat' });
+
+  it('asks first, then sends one close at the revision, and shows Closed from the kernel', async () => {
+    const s = await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    // One tap only asks: nothing is sent.
+    expect(commands).toHaveLength(0);
+    expect(confirm()).toHaveTextContent('A running turn is cancelled');
+    await userEvent.click(
+      within(confirm() as HTMLElement).getByRole('button', { name: 'Close the chat' }),
+    );
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0].command).toEqual({ method: 'session.close', session: '1', expect: 3 });
+    expect(confirm()).toBeNull();
+    // Admitted is not closed: the chat says so only on the kernel's events.
+    expect(screen.getByLabelText('Message Mitzo')).not.toBeDisabled();
+    await stream(
+      s.ev('session.stopping', { cause: 'close' }),
+      s.ev('session.quiesced', {}),
+      s.ev('session.closed', {}),
+    );
+    const heading = screen.getByText('Closed', { selector: '.workspace-controls-context > span' });
+    expect(heading).toBeInTheDocument();
+    expect(screen.getByLabelText('Message Mitzo')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+  });
+
+  it('"Keep it" sends nothing', async () => {
+    await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await userEvent.click(within(confirm() as HTMLElement).getByRole('button', { name: 'Keep it' }));
+    expect(confirm()).toBeNull();
+    expect(commands).toHaveLength(0);
+  });
+
+  it('shows a refusal in words', async () => {
+    answer = () => json(409, { refused: { code: 'stale' } });
+    await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await userEvent.click(
+      within(confirm() as HTMLElement).getByRole('button', { name: 'Close the chat' }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The session changed since this screen was drawn.',
+    );
+  });
+
+  it('an uncertain close is sent again unchanged, under the same command ID', async () => {
+    answer = () => json(502, { gateway: { code: 'outcome_unknown' } });
+    await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await userEvent.click(
+      within(confirm() as HTMLElement).getByRole('button', { name: 'Close the chat' }),
+    );
+    const alert = await screen.findByRole('alert');
+    answer = admitted;
+    await userEvent.click(within(alert).getByRole('button', { name: 'Send again' }));
+    await vi.waitFor(() => expect(commands).toHaveLength(2));
+    expect(commands[1]).toEqual(commands[0]);
+  });
+
+  it('a close the kernel had nothing to do for says so', async () => {
+    answer = () => json(200, { result: { answer: 'no_effect' } });
+    await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await userEvent.click(
+      within(confirm() as HTMLElement).getByRole('button', { name: 'Close the chat' }),
+    );
+    expect(
+      await screen.findByText('Nothing changed: the chat was already closed or closing.', {
+        exact: false,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it('an open question to close does not follow the owner to another chat', async () => {
+    views = [wireView('1'), wireView('2', { name: 'Other chat', name_source: 'first_input' })];
+    await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    expect(confirm()).not.toBeNull();
+    // Straight to another chat, as a notification's tap does: the same page stays.
+    await act(async () => {
+      window.history.pushState({}, '', '/chats/2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(await screen.findByText('Other chat')).toBeInTheDocument();
+    expect(confirm()).toBeNull();
+    expect(commands).toHaveLength(0);
+  });
+
+  it('a closed chat offers no close', async () => {
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.closed', {})]);
+    expect(await screen.findByLabelText('Message Mitzo')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+  });
+});
+
 describe('a long chat', () => {
   /** A chat of `n` turns, each a question, an answer and its end. */
   function longChat(n: number) {

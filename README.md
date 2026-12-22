@@ -64,6 +64,10 @@ crates/
   codex-protocol/     typed codec for the Codex CLI app-server JSON-RPC
                       protocol, with fixtures captured from the pinned version
                       against a stub model and its schema summary
+  codex-adapter/      drives one Codex app-server process over that protocol
+                      on the harness seam: launch handshake with the gate
+                      settings checked, approvals, in-band tools, turns and
+                      exits as neutral events; decides nothing
   harness/            the harness seam: harness kinds, capabilities, launch
                       plans and the neutral command and event set shared by
                       the kernel, the adapters and the admission suites
