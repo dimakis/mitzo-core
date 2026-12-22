@@ -531,7 +531,9 @@ fn check_spec(spec: &SessionSpec) -> Result<(), HarnessError> {
         .relay_delivery
         .names()
         .into_iter()
-        .find(|k| SESSION_ENV.contains(k))
+        // `PATH` is set by the harness too (`session_env`), though it is
+        // not in `SESSION_ENV` because a spec may choose its value.
+        .find(|k| SESSION_ENV.contains(k) || *k == "PATH")
     {
         return bad(format!(
             "the relay delivery names {k}, which the harness sets"
@@ -1246,6 +1248,15 @@ mod tests {
             RelayDelivery {
                 base_url_var: Some("K".into()),
                 stand_in_var: "K".into(),
+            },
+            // The harness sets PATH itself (session_env).
+            RelayDelivery {
+                base_url_var: Some("PATH".into()),
+                stand_in_var: "K".into(),
+            },
+            RelayDelivery {
+                base_url_var: None,
+                stand_in_var: "PATH".into(),
             },
             RelayDelivery {
                 base_url_var: None,
