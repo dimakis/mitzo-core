@@ -1,0 +1,67 @@
+format = 1
+id = "origin-from-authenticated-caller"
+row = "ORIGIN"
+title = "A provider's input carries agent:<session> for an operation it serves, service:<name> otherwise; never the payload's claim"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", args = { child = "s2", purpose = "review" } }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "u1", caller = "provider:mitzo", for_call = "c1" }
+expect = { reply = "ok", sent = ["harness prompt u1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.started u1 origin=agent:s1"]] }
+
+[[step]]
+action = "harness.turn_result"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "u2", caller = "provider:mitzo" }
+expect = { reply = "ok", sent = ["harness prompt u2"] }
+
+[[step]]
+action = "turn.steer"
+input = { session = "s2", turn = "u2", steer = "sx" }
+expect = { reply = "ok", sent = ["harness steer sx"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["turn.ended u1 reason=completed"],
+  ["turn.started u2 origin=service:mitzo"],
+  ["turn.steer sx turn=u2 origin=owner"],
+  ["steer.written sx"],
+] }

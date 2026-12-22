@@ -1,0 +1,43 @@
+format = 1
+id = "steer-not-delivered-on-cancel"
+row = "T9"
+title = "A steer still queued at the gate when the turn is cancelled is never written"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["turn.steer st1 turn=t1 origin=owner"],
+  ["steer.not_delivered st1", "turn.cancelling t1 cause=owner"],
+] }
+
+[[step]]
+action = "harness.reading"
+input = { reading = true }
+expect = { sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "observe.steer"
+input = { steer = "st1" }
+expect = { state = "not_delivered" }
