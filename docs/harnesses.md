@@ -1204,8 +1204,9 @@ against a stub.
 the crate layout. The suites are the release gate for containment,
 mediation, the sibling probes and refusal to start. The repository's rule
 is that a gate must not be weakened by the code it gates: `contract/`,
-`schemas/`, `judge/` and `.github/` are protected for that reason, and the
-judge runs at a revision a pull request cannot choose. A suite in
+`schemas/` and `.github/` are code-owned for that reason (`judge/` was too,
+until the owner narrowed protection to the containment boundary on
+2026-12-22), and the judge runs at a revision a pull request cannot choose. A suite in
 `crates/admission` would otherwise be ordinary candidate code, which a
 kernel pull request could edit and pass in the same change. There were
 three ways to close that; the owner chose C, with A first (kernel-v1 r20,
