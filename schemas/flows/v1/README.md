@@ -23,6 +23,33 @@ schemas that need the owner's review.
 | `examples/definitions.json` | Every definition fixture, with the code and field each refused one is refused with, and why |
 | `examples/manifest.json` | A stub of the two facts the validator needs from the admitted manifest: which routes take images, and which Mitzo tools open a session |
 | `examples/reports.json` | Accepted and refused reports, each refused one with its reason |
+| `scorecard.schema.json` | A run's scorecard, **scorecard schema version 1** (section 4.7), with its executor and step-trace groups (slice 1b) |
+| `record.schema.json` | One record of the runner's run ledger (section 6.4): the start intent and its outcomes, step intents and ends, hand-overs, reports, gate reads, restarts, the stop intent and cancel settling, overrides, run states, the scorecard and late fields; the closed lists of failure codes and waiting reasons (slice 1b) |
+| `examples/scorecards.json` | Accepted scorecards (advisory and enforced, in several terminal states) and refused ones, each with its reason |
+| `examples/records.json` | Accepted and refused ledger records, each refused one with its reason |
+
+## The scorecard and the ledger (slice 1b)
+
+- **Missing is never zero.** A value that could not be measured is
+  `{"null": <reason>}` with a reason from `not_reported`, `not_applicable`
+  or `not_measured`. A bare JSON `null`, or `{}`, is refused. Counts, tokens,
+  bytes and milliseconds are whole numbers of at least 0; anything else is
+  refused as outside its unit.
+- **Executor.** `advisory` (the existing application, section 8) or
+  `enforced` (the runner). An advisory scorecard must record the worker
+  template and consultation policy revisions it used. Overrides are listed
+  with their command.
+- **Step trace.** Each observation is `executed`, `skipped` (with its rule),
+  `deviated` (with how) or `unknown` (with why).
+- **Outcome and late fields.** `ready_to_land` follows the terminal state.
+  A run that never reached it has `landed` and `late_quality` both
+  `unobservable`. `landed`, `late_quality` and `to_landed_ms` are `pending`
+  until the weekly review's code stage records them as `late_field` records,
+  never by rewriting a scorecard.
+- **Ledger records** carry a `seq`, the runner's clock, the run and one
+  record type from a closed list. The intents (start, hand-over, restart and
+  stop) carry the stable IDs that the kernel commands and inbox hand-overs
+  reuse. A stop intent is either a stop rule or the owner's cancel.
 
 ## The data model
 
