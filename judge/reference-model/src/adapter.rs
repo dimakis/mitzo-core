@@ -15,7 +15,7 @@ use toml::{Table, Value};
 
 use crate::config::Config;
 use crate::fault::Fault;
-use crate::model::{Caller, Effect, Mode, Model, Via, WriteFault};
+use crate::model::{Caller, Effect, Mode, Model, StartChoice, StartKind, Via, WriteFault};
 
 /// Drives the reference model, optionally with planted faults.
 #[derive(Debug)]
@@ -138,8 +138,52 @@ fn args(step: &Step) -> Result<String, AdapterError> {
 
 fn caller(step: &Step) -> Result<Caller, AdapterError> {
     Caller::parse(text(step, "caller", Some("owner"))?)
-        .ok_or_else(|| bad(step, "caller is owner or provider:<name>"))
+        .ok_or_else(|| bad(step, "caller is owner, provider:<name> or service:<name>"))
 }
+
+/// What a restart or a submit sets for the next launch: `start` and `seed`.
+fn start_choice(step: &Step) -> Result<StartChoice, AdapterError> {
+    let start = opt_text(step, "start")?
+        .map(|kind| StartKind::parse(kind).ok_or_else(|| bad(step, "start is resume or fresh")))
+        .transpose()?;
+    let seed = opt_text(step, "seed")?.map(str::to_owned);
+    Ok(StartChoice { start, seed })
+}
+
+/// Commands only the owner may send (section 3.5, "Which role may send
+/// what"); from any other role they are refused `forbidden` at step 3.
+const OWNER_ONLY: &[&str] = &[
+    "turn.cancel",
+    "session.close",
+    "session.restart",
+    "grant.revoke",
+    "session.mode",
+    "session.overrides",
+    "session.budget",
+    "session.retry",
+    "session.abandon",
+    "approval.approve",
+    "approval.reject",
+    "op.acknowledge",
+];
+
+/// Commands that name a session. From the owner they must name one the
+/// scenario opened: no code in the closed list answers a session that does
+/// not exist, so naming one is a malformed scenario. A provider or a service
+/// is refused `forbidden` there instead, whether or not it exists.
+const NAMES_SESSION: &[&str] = &[
+    "turn.submit",
+    "turn.steer",
+    "turn.cancel",
+    "session.close",
+    "session.restart",
+    "grant.revoke",
+    "session.mode",
+    "session.overrides",
+    "session.budget",
+    "session.retry",
+    "session.abandon",
+];
 
 fn strings(items: Vec<String>) -> Value {
     Value::Array(items.into_iter().map(Value::String).collect())
@@ -187,7 +231,31 @@ impl Adapter for ModelAdapter {
     fn step(&mut self, step: &Step) -> Result<Observation, AdapterError> {
         let s = text(step, "session", Some("s1"))?.to_owned();
         let provider = text(step, "provider", Some("mitzo"))?.to_owned();
-        let e = match step.action.as_str() {
+        let action = step.action.as_str();
+        // A caller authenticates as a configured name (section 3.6, step 1);
+        // the scenario cannot name any other.
+        let who = caller(step)?;
+        if who
+            .name()
+            .is_some_and(|n| !self.config.providers.iter().any(|p| p == n))
+        {
+            return Err(bad(step, "the caller is not a configured name"));
+        }
+        if OWNER_ONLY.contains(&action) || NAMES_SESSION.contains(&action) {
+            if !self.model().may_send(&who, action) {
+                return Ok(effect(self.model().forbidden()));
+            }
+            if who == Caller::Owner
+                && NAMES_SESSION.contains(&action)
+                && !self.model().knows_session(&s)
+            {
+                return Err(bad(
+                    step,
+                    &format!("names session '{s}', which was never opened"),
+                ));
+            }
+        }
+        let e = match action {
             "config" => {
                 if !self.configurable {
                     return Err(bad(step, "config must come before every other step"));
@@ -202,13 +270,23 @@ impl Adapter for ModelAdapter {
                 let mode = Mode::parse(text(step, "mode", Some("agent"))?)
                     .ok_or_else(|| bad(step, "mode is ask, agent or auto"))?;
                 let overrides = list(step, "overrides")?;
+                let serves = list(step, "serves")?;
                 let caller = caller(step)?;
                 let opened_for = opt_text(step, "opened_for")?.map(str::to_owned);
                 let config = args(step)?;
-                self.model().open(
+                let m = self.model();
+                // Session labels are the judge's handles for the sessions
+                // the kernel creates; a label already in use names another
+                // session, except in rule 3's repeat, which opens nothing.
+                if m.knows_session(&s) && !m.is_repeat_open(&caller, opened_for.as_deref(), &config)
+                {
+                    return Err(bad(step, &format!("session label '{s}' is already in use")));
+                }
+                m.open(
                     &s,
                     mode,
                     &overrides,
+                    &serves,
                     &caller,
                     opened_for.as_deref(),
                     &config,
@@ -219,32 +297,57 @@ impl Adapter for ModelAdapter {
                 let mode = Mode::parse(text(step, "mode", Some("agent"))?)
                     .ok_or_else(|| bad(step, "mode is ask, agent or auto"))?;
                 let overrides = list(step, "overrides")?;
+                let serves = list(step, "serves")?;
                 let turn = text(step, "turn", Some("t1"))?.to_owned();
                 let m = self.model();
-                m.open(&s, mode, &overrides, &Caller::Owner, None, "");
+                if m.knows_session(&s) {
+                    return Err(bad(step, &format!("session label '{s}' is already in use")));
+                }
+                m.open(&s, mode, &overrides, &serves, &Caller::Owner, None, "");
                 m.launch(&s, true);
-                m.submit(&s, &turn, &Caller::Owner, None, None)
+                m.submit(
+                    &s,
+                    &turn,
+                    &Caller::Owner,
+                    None,
+                    None,
+                    &StartChoice::default(),
+                )
             }
             "turn.submit" => {
                 let turn = text(step, "turn", None)?.to_owned();
                 let caller = caller(step)?;
                 let for_call = opt_text(step, "for_call")?.map(str::to_owned);
                 let stale = flag(step, "stale", false)?;
+                let choice = start_choice(step)?;
                 let m = self.model();
+                if m.knows_input(&turn) {
+                    return Err(bad(
+                        step,
+                        &format!("input label '{turn}' is already in use"),
+                    ));
+                }
                 let revision = if stale {
                     m.session_revision(&s).map(|r| r.saturating_sub(1))
                 } else {
                     None
                 };
-                m.submit(&s, &turn, &caller, for_call.as_deref(), revision)
+                m.submit(&s, &turn, &caller, for_call.as_deref(), revision, &choice)
             }
             "turn.steer" => {
                 let turn = text(step, "turn", None)?.to_owned();
                 let label = text(step, "steer", None)?.to_owned();
                 let caller = caller(step)?;
                 let for_call = opt_text(step, "for_call")?.map(str::to_owned);
-                self.model()
-                    .steer(&s, &turn, &label, &caller, for_call.as_deref())
+                let instance = opt_number(step, "instance")?;
+                let m = self.model();
+                if m.knows_input(&label) {
+                    return Err(bad(
+                        step,
+                        &format!("input label '{label}' is already in use"),
+                    ));
+                }
+                m.steer(&s, &turn, &label, &caller, for_call.as_deref(), instance)
             }
             "session.retry" => self.model().retry(&s),
             "session.abandon" => self.model().abandon(&s),
@@ -257,7 +360,11 @@ impl Adapter for ModelAdapter {
                 self.model().cancel(&s, &turn)
             }
             "session.close" => self.model().close(&s),
-            "session.restart" => self.model().restart(&s),
+            "session.restart" => {
+                let instance = opt_number(step, "instance")?;
+                let choice = start_choice(step)?;
+                self.model().restart(&s, instance, &choice)
+            }
             "grant.revoke" => self.model().revoke(&s),
             "session.mode" => {
                 let mode = Mode::parse(text(step, "mode", None)?)
@@ -361,11 +468,11 @@ impl Adapter for ModelAdapter {
                 let event = text(step, "event", None)?.to_owned();
                 if !matches!(
                     event.as_str(),
-                    "queued" | "started" | "completed" | "cancelled"
+                    "queued" | "started" | "completed" | "cancelled" | "refused"
                 ) {
                     return Err(bad(
                         step,
-                        "event is queued, started, completed or cancelled",
+                        "event is queued, started, completed, cancelled or refused",
                     ));
                 }
                 self.model().input_event(&s, &input, &event)
@@ -452,6 +559,9 @@ impl Adapter for ModelAdapter {
                     .steer_state(&label)
                     .map_or("none", |x| x.name());
                 return Ok(one("state", Value::String(state.to_owned())));
+            }
+            "observe.notices" => {
+                return Ok(one("notices", strings(self.model().take_notices())));
             }
             "observe.counter" => {
                 let name = text(step, "name", None)?.to_owned();

@@ -1,7 +1,7 @@
 format = 1
 id = "f4-quiesced-write-absent"
 row = "F4"
-title = "Quiescence that cannot be recorded is scanned again at the next start"
+title = "Quiescence that cannot be recorded: clients are told kernel.failing {storage}, and the next start scans again"
 
 [[step]]
 action = "start"
@@ -31,6 +31,12 @@ input = { kind = "absent" }
 action = "containment.report"
 input = { result = "quiesced" }
 expect = { reply = "storage_failed" }
+
+# Point 5: connected clients are told kernel.failing {storage}, a notice on
+# the connection from memory; unavailable {storage} is never a state.
+[[step]]
+action = "observe.notices"
+expect = { notices = ["kernel.failing reason=storage"] }
 
 [[step]]
 action = "kernel.restart"
