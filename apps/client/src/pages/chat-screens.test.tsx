@@ -666,6 +666,59 @@ describe('a long chat', () => {
     expect(questions()).toEqual(range(13 - PAGE_TURNS, 12));
   });
 
+  it('a chat whose last page the log no longer keeps is read from the oldest event still kept', async () => {
+    const { events, starts } = longChat(12);
+    turnStarts = { '1': starts };
+    views = [wireView('1', { name: 'Question 1', name_source: 'first_input', mode: 'auto' })];
+    listCursor = events[events.length - 1].cursor;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    window.history.pushState({}, '', '/chats/1');
+    render(<App />);
+    // The gateway's turn starts outlive a rotation: the last page's start is gone.
+    const last = starts[12 - PAGE_TURNS];
+    const page = await streamAt(chatUrl(last.after));
+    await act(async () => {
+      page.emit('refused', JSON.stringify({ code: 'history_rotated' }));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    // Read from the start instead: the log now begins at turn 10, without the opening.
+    const whole = await streamAt(chatUrl('start'));
+    const kept = eventsAfter(events, starts[9].after);
+    await send(whole, kept);
+    expect(questions()).toEqual(range(10, 12));
+    expect(screen.queryByRole('button', { name: 'Earlier messages' })).toBeNull();
+    expect(screen.queryByText('Earlier messages are no longer kept.')).toBeNull();
+    // Its view is the session's read, not one made up for a missing opening.
+    await vi.waitFor(() => expect(useChat.getState().transcripts['1'].chats.sessions['1'].view.mode).toBe('auto'));
+    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Idle');
+    expect(console.warn).toHaveBeenCalledWith(
+      '[mitzo] transcript page rotated out; read from the start',
+      expect.objectContaining({ stage: 'transcript_page', code: 'history_rotated', session: '1' }),
+    );
+  });
+
+  it('paging back to a log that rotated past the opening keeps the session read', async () => {
+    const { events, starts } = longChat(8);
+    turnStarts = { '1': starts };
+    // A mode the fold could only guess without the opening.
+    views = [wireView('1', { name: 'Question 1', name_source: 'first_input', mode: 'auto' })];
+    // A read is as of the log's end, after every event the chat shows.
+    listCursor = events[events.length - 1].cursor;
+    window.history.pushState({}, '', '/chats/1');
+    render(<App />);
+    const last = starts[8 - PAGE_TURNS];
+    await send(await streamAt(chatUrl(last.after)), eventsAfter(events, last.after));
+    expect(questions()).toEqual(range(9 - PAGE_TURNS, 8));
+    // Earlier reads from the start, where the log now begins at turn 2.
+    await userEvent.click(screen.getByRole('button', { name: 'Earlier messages' }));
+    const first = await streamAt(chatUrl('start'));
+    await send(first, eventsAfter(events, starts[1].after));
+    expect(questions()).toEqual(range(2, 8));
+    // The view is the session's read again, not one guessed for the missing opening.
+    await vi.waitFor(() => expect(useChat.getState().transcripts['1'].chats.sessions['1'].view.mode).toBe('auto'));
+    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Idle');
+  });
+
   it('a chat whose turn starts cannot be read is read from the start, as before', async () => {
     const { events } = longChat(8);
     views = [wireView('1', { name: 'Question 1', name_source: 'first_input' })];
