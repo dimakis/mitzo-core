@@ -106,7 +106,7 @@ stream connection, an event newer than the listing winning.
   chat shows "Closed" from the kernel's `session.closed` event, not from the
   answer.
 
-Not here yet: paging a long chat backwards, and a desktop shell.
+Not here yet: a desktop shell.
 
 ## Rules for porting a screen
 
