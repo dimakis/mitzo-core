@@ -169,6 +169,15 @@ impl<S: Storage> Kernel<S> {
                 harness: harness.clone(),
                 capabilities: m.capabilities(),
                 accounts: m.accounts().clone(),
+                approval_expiry_ms: self.manifest_approval_expiry_ms(m, None),
+                approval_expiry_by_tool: self
+                    .cfg
+                    .approval_expiry_by_tool
+                    .keys()
+                    .filter(|t| m.tools().contains_key(*t))
+                    .map(|t| (t.clone(), self.manifest_approval_expiry_ms(m, Some(t))))
+                    .collect(),
+                prototype: m.is_prototype(),
             })
             .collect();
         Ok(AsOf {

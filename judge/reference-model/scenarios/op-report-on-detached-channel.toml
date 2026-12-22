@@ -1,0 +1,29 @@
+format = 1
+id = "op-report-on-detached-channel"
+row = "1a"
+title = "Once the session stops, the kernel no longer reads the instance's channel: a report there creates nothing and gets no answer"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read", via = "hook" }
+expect = { reply = "detached" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "none" }

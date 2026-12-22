@@ -492,6 +492,56 @@ fn read_state_the_manifests_read() {
     assert_eq!(m.len(), 1);
     assert_eq!(m[0].harness, HARNESS);
     assert!(m[0].accounts.contains_key(ACCOUNT_KIND));
+    assert!(!m[0].prototype);
+    assert_eq!(m[0].approval_expiry_ms, common::APPROVAL_EXPIRY);
+}
+
+/// Section 4.6 (decision D3): a prototype is marked, the mark is covered by
+/// the digest, and the read shows it with the capped approval expiry.
+#[test]
+fn read_state_the_manifests_read_shows_a_prototype_and_its_capped_expiry() {
+    let plain = common::test_manifest(true);
+    let marked = plain.clone().prototype();
+    assert!(marked.is_prototype());
+    assert_ne!(plain.digest(), marked.digest());
+    let hold = common::APPROVAL_EXPIRY / 2;
+    let rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        let m = mitzo_kernel::ports::Manifest::new(
+            common::manifest(),
+            plain.accounts().clone(),
+            plain.capabilities(),
+            plain.tools().clone(),
+            hold,
+        )
+        .prototype();
+        c.manifests.insert(HARNESS.to_owned(), m);
+    });
+    let m = rig.kernel.read_manifests(&Caller::Owner).unwrap().value;
+    assert!(m[0].prototype);
+    assert_eq!(m[0].approval_expiry_ms, hold);
+    assert!(m[0].approval_expiry_by_tool.is_empty());
+}
+
+/// Section 3.8: the read shows each tool's own expiry as it applies,
+/// capped at the hold, beside the default.
+#[test]
+fn read_state_the_manifests_read_shows_each_tools_own_expiry_capped() {
+    let rig = Rig::start_with_config(mitzo_journal::sim::SimStorage::new(), |c| {
+        c.approval_expiry_by_tool = std::collections::BTreeMap::from([
+            (ToolName::new("Bash"), common::APPROVAL_EXPIRY / 4),
+            (ToolName::new("post"), common::APPROVAL_EXPIRY * 4),
+        ]);
+    });
+    let m = rig.kernel.read_manifests(&Caller::Owner).unwrap().value;
+    assert_eq!(m[0].approval_expiry_ms, common::APPROVAL_EXPIRY);
+    assert_eq!(
+        m[0].approval_expiry_by_tool,
+        std::collections::BTreeMap::from([
+            (ToolName::new("Bash"), common::APPROVAL_EXPIRY / 4),
+            // The test manifest's hold is the default expiry.
+            (ToolName::new("post"), common::APPROVAL_EXPIRY),
+        ])
+    );
 }
 
 #[test]

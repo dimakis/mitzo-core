@@ -37,7 +37,7 @@
 //!
 //! After `end`, standard input carries the host's answers, one JSON line
 //! each. Standard output carries the relay's frames: first
-//! `{"type":"ready","port":P,"v":1}`, then asks, reports and, when it stops,
+//! `{"type":"ready","port":P,"v":2}`, then asks, reports and, when it stops,
 //! one final report. The relay waits at most `--answer-timeout` seconds
 //! (1 to 600, default 30) for each answer. It stops when standard input
 //! reaches end of file, so it does not outlive the kernel.
@@ -229,6 +229,10 @@ fn read_enrolment(r: &mut impl BufRead) -> Result<(StandIn, Credential), FrameEr
 }
 
 fn main() -> ExitCode {
+    if let Err(e) = mitzo_crypto_provider::check() {
+        eprintln!("mitzo-relay: refused: {e}");
+        return ExitCode::from(2);
+    }
     let args = match parse_args() {
         Ok(a) => a,
         Err(code) => return usage(code),

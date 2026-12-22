@@ -1,0 +1,43 @@
+format = 1
+id = "pol-mitzo-effectful"
+row = "POL-K-effectful"
+title = "An effectful Mitzo tool asks in Ask and Agent and is allowed in Auto"
+
+[[step]]
+action = "start"
+input = { mode = "ask" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.note", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "agent" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.note", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c2" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "mitzo.note", via = "inband" }
+expect = { sent = ["mitzo invoke c3"] }

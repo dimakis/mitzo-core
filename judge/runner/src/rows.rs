@@ -3,6 +3,10 @@
 //! The runner knows no rows itself. It reads them from a file, one ID per
 //! line, so the table can change without touching runner code. Blank lines and
 //! lines starting with `#` are ignored.
+//!
+//! A row the table reserves, one that must not be encoded yet, is listed with
+//! the word `reserved` after its ID (`S10 reserved`). It is part of the table,
+//! so a coverage report shows it, but no scenario may cite it.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -11,10 +15,11 @@ use std::path::{Path, PathBuf};
 /// Longest accepted row ID.
 const MAX_ROW_ID_LEN: usize = 32;
 
-/// The set of row IDs a scenario may cite.
+/// The set of row IDs a scenario may cite, and the rows the table reserves.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RowIds {
     ids: BTreeSet<String>,
+    reserved: BTreeSet<String>,
 }
 
 impl RowIds {
@@ -31,6 +36,7 @@ impl RowIds {
     /// Parse the contents of a row-ID list. `path` only labels errors.
     pub fn parse(path: &Path, text: &str) -> Result<Self, RowsError> {
         let mut ids = BTreeSet::new();
+        let mut reserved = BTreeSet::new();
         for (index, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -41,30 +47,60 @@ impl RowIds {
                 line: Some(index + 1),
                 message,
             };
-            if !is_valid_row_id(line) {
+            let (id, is_reserved) = match line.split_once(char::is_whitespace) {
+                None => (line, false),
+                Some((id, "reserved")) => (id, true),
+                Some((id, rest)) if rest.trim() == "reserved" => (id, true),
+                Some(_) => {
+                    return Err(error(format!(
+                        "'{line}' is not a row ID, or a row ID followed by the word 'reserved'"
+                    )));
+                }
+            };
+            if !is_valid_row_id(id) {
                 return Err(error(format!(
-                    "'{line}' is not a valid row ID (letters, digits, '.', '_' or '-', \
+                    "'{id}' is not a valid row ID (letters, digits, '.', '_' or '-', \
                      starting with a letter or digit, at most {MAX_ROW_ID_LEN} characters)"
                 )));
             }
-            if !ids.insert(line.to_owned()) {
-                return Err(error(format!("row ID '{line}' is listed twice")));
+            if ids.contains(id) || reserved.contains(id) {
+                return Err(error(format!("row ID '{id}' is listed twice")));
+            }
+            if is_reserved {
+                reserved.insert(id.to_owned());
+            } else {
+                ids.insert(id.to_owned());
             }
         }
-        Ok(Self { ids })
+        Ok(Self { ids, reserved })
     }
 
-    /// Whether `id` is a row of the table.
+    /// Whether `id` is a row of the table that a scenario may cite.
     pub fn contains(&self, id: &str) -> bool {
         self.ids.contains(id)
     }
 
-    /// Number of rows listed.
+    /// Whether `id` is a row the table reserves: listed, and not citable.
+    pub fn is_reserved(&self, id: &str) -> bool {
+        self.reserved.contains(id)
+    }
+
+    /// The citable rows, sorted.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.ids.iter().map(String::as_str)
+    }
+
+    /// The reserved rows.
+    pub fn reserved(&self) -> impl Iterator<Item = &str> {
+        self.reserved.iter().map(String::as_str)
+    }
+
+    /// Number of citable rows listed.
     pub fn len(&self) -> usize {
         self.ids.len()
     }
 
-    /// Whether no rows are listed.
+    /// Whether no citable rows are listed.
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }
@@ -74,6 +110,7 @@ impl<S: Into<String>> FromIterator<S> for RowIds {
     fn from_iter<I: IntoIterator<Item = S>>(iter: I) -> Self {
         Self {
             ids: iter.into_iter().map(Into::into).collect(),
+            reserved: BTreeSet::new(),
         }
     }
 }
@@ -133,6 +170,24 @@ mod tests {
         let rows = parse("# populated when the table is accepted\n").unwrap();
         assert!(rows.is_empty());
         assert!(!rows.contains("1"));
+    }
+
+    #[test]
+    fn a_reserved_row_is_listed_and_not_citable() {
+        let rows = parse("1\nS10 reserved\nR0\n").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(!rows.contains("S10"));
+        assert!(rows.is_reserved("S10"));
+        assert_eq!(rows.reserved().collect::<Vec<_>>(), ["S10"]);
+        assert_eq!(rows.ids().collect::<Vec<_>>(), ["1", "R0"]);
+    }
+
+    #[test]
+    fn a_row_listed_both_ways_is_refused() {
+        let err = parse("S10\nS10 reserved\n").unwrap_err();
+        assert_eq!(err.line, Some(2));
+        let err = parse("S10 deferred\n").unwrap_err();
+        assert!(err.message.contains("reserved"), "{err}");
     }
 
     #[test]

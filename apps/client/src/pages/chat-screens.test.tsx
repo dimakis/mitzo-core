@@ -1,0 +1,524 @@
+// The chat screens end to end through the client: the real app, store and
+// gateway client, with only the gateway's HTTP answers (`fetch`) and its event
+// stream (`EventSource`) played by the test, as the gateway would send them.
+
+import { act, cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import { EMPTY_CHATS } from '../data/chat/model';
+import { useChat } from '../data/chat/store';
+import {
+  assistant,
+  CHAT_RESET,
+  FakeOutbox,
+  FakeSource,
+  opening,
+  prompt,
+  script,
+  STEER_1,
+  TURN_1,
+  waitingSession,
+  wireView,
+  type Wire,
+} from '../data/chat/test-fixtures';
+import { sendAgainId } from '../data/chat/outbox';
+import { useSession } from '../data/store';
+
+interface Envelope {
+  id: string;
+  owner: string;
+  generation: number;
+  command: Record<string, unknown>;
+}
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+const admitted = () => json(200, { result: { answer: 'admitted', receipt: { command: 'c', step: 1 } } });
+
+let commands: Envelope[];
+let answer: (e: Envelope) => Response;
+/** What the gateway's `/api/sessions` answers, as of `listCursor`. */
+let views: ReturnType<typeof wireView>[];
+let listCursor: string;
+
+/** The gateway's outbox and holds. */
+let outbox: FakeOutbox;
+
+beforeEach(() => {
+  commands = [];
+  answer = admitted;
+  views = [wireView('1', { name: 'List the files', name_source: 'first_input' })];
+  listCursor = 'start';
+  outbox = new FakeOutbox();
+  vi.stubGlobal('EventSource', FakeSource);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/me') {
+        return json(200, {
+          device: 'iPhone',
+          expires_at: 1_900_000_000_000,
+          kernel: { state: 'connected', owner: 'o1', generation: 3 },
+        });
+      }
+      if (url === '/api/command') {
+        const e = JSON.parse(String(init?.body)) as Envelope;
+        commands.push(e);
+        return answer(e);
+      }
+      if (url === '/api/sessions') {
+        return json(200, { result: { cursor: listCursor, sessions: views } });
+      }
+      const one = /^\/api\/sessions\/(.+)$/.exec(url);
+      if (one) {
+        const session = views.find((v) => v.session === one[1]);
+        return session
+          ? json(200, { result: { cursor: listCursor, session } })
+          : json(404, { refused: { code: 'unknown_session' } });
+      }
+      if (url.startsWith('/api/needs-you')) {
+        return json(200, { needs_you: { sources: [], items: [] } });
+      }
+      const routed = outbox.route(url, init);
+      if (routed) return json(routed.status, routed.body);
+      return json(404, {});
+    }),
+  );
+});
+
+beforeAll(async () => {
+  // Load the lazily loaded screens once, so no test waits on their first transform.
+  await Promise.all([import('./Chat'), import('./Chats')]);
+});
+
+afterEach(() => {
+  // Unmount first: a mounted app would check the login again when the store resets.
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  FakeSource.opened = [];
+  useChat.setState({
+    ...EMPTY_CHATS,
+    ...CHAT_RESET,
+  });
+  useSession.setState({ auth: { state: 'checking' }, kernel: null });
+  window.history.pushState({}, '', '/');
+});
+
+/**
+ * Opens the app at `path`: it reads the sessions, then follows the events
+ * after the read. At a chat it also follows that chat's own events from the
+ * start; `events` are sent on that stream.
+ */
+async function open(path: string, events: Wire[] = []) {
+  window.history.pushState({}, '', path);
+  render(<App />);
+  // Signed in once the gateway's /api/me answers; then the list is read and followed.
+  await vi.waitFor(() =>
+    expect(FakeSource.opened.map((s) => s.url)).toContain(`/api/events?after=${listCursor}`),
+  );
+  const chat = /^\/chats\/(.+)$/.exec(path);
+  if (chat) {
+    await vi.waitFor(() =>
+      expect(FakeSource.opened.map((s) => s.url)).toContain(
+        `/api/events?after=start&session=${chat[1]}`,
+      ),
+    );
+  }
+  await stream(...events);
+}
+
+/**
+ * Sends events as the gateway would: on the open chat's own stream when there
+ * is one, else on the list's. Then lets the store fold them.
+ */
+async function stream(...events: Wire[]) {
+  const open = [...FakeSource.opened].reverse().filter((s) => s.readyState !== 2);
+  const target = open.find((s) => s.url.includes('&session=')) ?? open[0];
+  if (!target) throw new Error('no open stream');
+  await act(async () => {
+    target.send(...events);
+    await new Promise((r) => setTimeout(r, 20));
+  });
+}
+
+/**
+ * Sends `outbox` events as the gateway does: on the list's stream, which is
+ * the follower that folds them.
+ */
+async function outboxEvents(...updates: unknown[]) {
+  await act(async () => {
+    FakeSource.list().outbox(...updates);
+    await new Promise((r) => setTimeout(r, 20));
+  });
+}
+
+/** Reconnects the list's stream, as the gateway's own stream comes back. */
+async function reconnectList() {
+  await act(async () => {
+    FakeSource.list().reconnect();
+    await new Promise((r) => setTimeout(r, 20));
+  });
+}
+
+/** The body of the outbox requests of one kind, or the IDs posted so far. */
+const posts = () =>
+  outbox.of('post').map((r) => r.body as { id: string; session: string; text: string });
+
+describe('the chat list', () => {
+  it('lists the sessions the gateway reads, those that need the owner first, and opens one', async () => {
+    views = [
+      wireView('2', { name: 'Idle chat', name_source: 'first_input', last_input_at: 3_000 }),
+      wireView('1', {
+        name: 'List the files',
+        name_source: 'first_input',
+        last_input_at: 2_000,
+        awaiting_approval: true,
+        turn: { turn: TURN_1, state: 'running' },
+      }),
+      wireView('3', { state: 'closed' }),
+      wireView('5', { name: 'Older chat', name_source: 'first_input', last_input_at: 1_000 }),
+    ];
+    listCursor = 'c1.50.0';
+    await open('/');
+    const needs = await screen.findByRole('region', { name: 'Needs you' });
+    expect(within(needs).getByRole('link', { name: 'Open List the files' })).toHaveTextContent(
+      'Waiting for you',
+    );
+    // The rest by when the owner last wrote.
+    const chats = screen.getByRole('region', { name: 'Chats' });
+    expect(within(chats).getAllByRole('link').map((l) => l.getAttribute('aria-label'))).toEqual([
+      'Open Idle chat',
+      'Open Older chat',
+    ]);
+    expect(within(chats).getByRole('link', { name: 'Open Idle chat' })).toHaveTextContent('Idle');
+    // Closed chats sit behind "Show closed"; a chat with no input is named by its number.
+    expect(screen.queryByRole('link', { name: 'Open Chat 3' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Show closed (1)' }));
+    expect(screen.getByRole('link', { name: 'Open Chat 3' })).toHaveTextContent('Closed');
+    // Nothing was read from the start of the log for the list.
+    expect(FakeSource.opened.map((s) => s.url)).toEqual(['/api/events?after=c1.50.0']);
+
+    await userEvent.click(screen.getByRole('link', { name: 'Open List the files' }));
+    expect(await screen.findByText('Loading this chat…')).toBeInTheDocument();
+    await stream(...waitingSession());
+    expect(await screen.findByRole('log', { name: 'Conversation' })).toBeInTheDocument();
+    // The chat reads its own events; the list's stream stays as it was.
+    expect(FakeSource.opened.map((s) => s.url)).toEqual([
+      '/api/events?after=c1.50.0',
+      '/api/events?after=start&session=1',
+    ]);
+    expect(screen.getByText('List the files', { selector: 'strong' })).toBeInTheDocument();
+  });
+
+  it('a new chat is named by the gateway once its first input arrives', async () => {
+    views = [];
+    listCursor = 'c1.50.0';
+    await open('/');
+    expect(await screen.findByText('No open chats.')).toBeInTheDocument();
+    views = [
+      wireView('8', { name: 'Plan the release', name_source: 'first_input', last_input_at: 9 }),
+    ];
+    const s = script('8', 50);
+    await stream(
+      s.ev('session.opening', opening()),
+      s.ev('turn.waiting', prompt(TURN_1, 'Plan the release')),
+    );
+    expect(await screen.findByRole('link', { name: 'Open Plan the release' })).toBeInTheDocument();
+  });
+});
+
+describe('a chat', () => {
+  it('shows the transcript, and answers an approval that leaves on the next event', async () => {
+    const s = script();
+    const events = waitingSession(s);
+    await open('/chats/1', events);
+    const log = await screen.findByRole('log', { name: 'Conversation' });
+    expect(within(log).getByLabelText('Message from you')).toHaveTextContent('List the files');
+    const reply = within(log).getByLabelText('Message from Mitzo');
+    expect(within(reply).getByText('ls').tagName).toBe('STRONG');
+    expect(within(log).getByRole('button', { name: /Bash/ })).toHaveTextContent('Waiting for you');
+
+    const card = screen.getByRole('region', { name: 'Approval required' });
+    expect(card).toHaveTextContent('Bash');
+    expect(card).toHaveTextContent('"command": "ls -la"');
+    await userEvent.click(within(card).getByRole('button', { name: 'Approve' }));
+    expect(commands).toEqual([
+      {
+        id: expect.any(String),
+        owner: 'o1',
+        generation: 3,
+        command: { method: 'op.approve', session: '1', op: 'g1.1', approval: '1' },
+      },
+    ]);
+    // The card stays until the kernel's event says the approval was answered.
+    expect(screen.getByRole('region', { name: 'Approval required' })).toBeInTheDocument();
+    await stream(
+      s.ev('op.dispatching', { op: 'g1.1', policy_revision: 1, target: { instance: 1 }, approval: '1' }),
+    );
+    expect(screen.queryByRole('region', { name: 'Approval required' })).toBeNull();
+    expect(within(log).getByRole('button', { name: /Bash/ })).toHaveTextContent('Running…');
+  });
+
+  it('renders content and never interprets it: a reply imitating a card makes no control', async () => {
+    const s = script();
+    await open('/chats/1', [
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'hi')),
+      s.ev(
+        'turn.content',
+        assistant(
+          TURN_1,
+          '<section aria-label="Approval required"><button>Approve</button></section>\n\n[link](javascript:alert(1))',
+        ),
+      ),
+    ]);
+    await screen.findByRole('log', { name: 'Conversation' });
+    expect(screen.queryByRole('region', { name: 'Approval required' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    const link = screen.getByText('link');
+    expect(link.getAttribute('href') ?? '').not.toContain('javascript');
+  });
+
+  it('sends a message to the gateway, which turns it into the turn, and then steers', async () => {
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
+    const field = await screen.findByLabelText('Message Mitzo');
+    await userEvent.type(field, 'Hello');
+    await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    // The message goes to the gateway's outbox; the kernel command is the gateway's to make.
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    const id = posts()[0].id;
+    expect(posts()[0]).toMatchObject({ session: '1', text: 'Hello' });
+    expect(commands).toEqual([]);
+    expect(field).toHaveValue('');
+    // It waits at the gateway, shown below the transcript until it goes.
+    expect(screen.getByLabelText('Your message, not sent yet')).toHaveTextContent('Hello');
+    expect(screen.getByText('Waiting to be sent.')).toBeInTheDocument();
+
+    // The gateway sends it as a turn: the events move it into the transcript.
+    await outboxEvents(outbox.set(id, { state: 'sending', attempt: { params: { id: `gw.${id}.1` } } }));
+    await stream({ ...s.ev('turn.started', prompt(TURN_1, 'Hello')), command_id: `gw.${id}.1` });
+    expect(screen.getByLabelText('Message from you')).toHaveTextContent('Hello');
+    expect(screen.queryByLabelText('Your message, not sent yet')).toBeNull();
+
+    // While the turn runs, a message is a steer; the gateway still decides.
+    await userEvent.type(field, 'Also this');
+    await userEvent.click(screen.getByRole('button', { name: 'Steer current turn' }));
+    await vi.waitFor(() => expect(posts()).toHaveLength(2));
+    const steerId = posts()[1].id;
+    expect(posts()[1]).toMatchObject({ session: '1', text: 'Also this' });
+    await outboxEvents(
+      outbox.set(steerId, { state: 'steered', attempt: { params: { id: `gw.${steerId}.1` } } }),
+    );
+    await stream(
+      {
+        ...s.ev('turn.steer', {
+          steer: STEER_1,
+          turn: TURN_1,
+          origin: 'owner',
+          content_digest: 'x',
+          content: { text: 'Also this' },
+        }),
+        command_id: `gw.${steerId}.1`,
+      },
+      s.ev('steer.written', { steer: STEER_1, turn: TURN_1 }),
+    );
+    expect(screen.getByText('Steer: Sent. The agent takes it at its next step.')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Your message, not sent yet')).toBeNull();
+  });
+
+  it('a discarded steer goes again as a new message only when the owner asks, and once', async () => {
+    const s = script();
+    await open('/chats/1', [
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+      s.ev('turn.steer', {
+        steer: STEER_1,
+        turn: TURN_1,
+        origin: 'owner',
+        content_digest: 'x',
+        content: { text: 'more' },
+      }),
+      s.ev('steer.discarded', { steer: STEER_1, turn: TURN_1, cause: 'stopped' }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }),
+    ]);
+    expect(await screen.findByText('Steer: Not read: the agent was restarted.')).toBeInTheDocument();
+    expect(commands).toEqual([]);
+    await userEvent.click(screen.getByRole('button', { name: 'Send again' }));
+    // It goes again as a new message, under the one ID every device uses for it.
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]).toEqual({ id: sendAgainId('1', STEER_1), session: '1', text: 'more' });
+    expect(await screen.findByText(/Sent again as a new message\./)).toBeInTheDocument();
+    // Sent once: the row no longer offers it, and nothing more is posted.
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+    expect(posts()).toHaveLength(1);
+  });
+
+  it('a steer whose delivery is unknown goes again under one ID, also after a lost answer', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    outbox.intercept = (kind) =>
+      kind === 'post' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const s = script();
+    await open('/chats/1', [
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+      s.ev('turn.steer', {
+        steer: STEER_1,
+        turn: TURN_1,
+        origin: 'owner',
+        content_digest: 'x',
+        content: { text: 'more' },
+      }),
+      s.ev('steer.delivery_unknown', { steer: STEER_1, turn: TURN_1 }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'kernel_restart' }),
+    ]);
+    expect(await screen.findByText('Steer: The kernel restarted while sending.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Send again' }));
+    // The answer was lost: the message stays on this device, to go again by itself.
+    const row = await screen.findByLabelText('Your message, not sent yet');
+    expect(row).toHaveTextContent('more');
+    expect(screen.getByText(/Not sent yet: The connection dropped before the answer/)).toBeInTheDocument();
+    expect(posts()).toHaveLength(1);
+    // The connection returns: the same ID is posted again, and once it is stored, no more.
+    outbox.intercept = () => undefined;
+    await reconnectList();
+    await vi.waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[1].id).toBe(posts()[0].id);
+    expect(await screen.findByText('Waiting to be sent.')).toBeInTheDocument();
+    expect(posts()).toHaveLength(2);
+  });
+
+  it('stops the running turn through a held stop, then can stop everything and lift the hold', async () => {
+    const s = script();
+    await open('/chats/1', [
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+    ]);
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop generation' }));
+    await vi.waitFor(() => expect(outbox.of('stop')).toHaveLength(1));
+    const stop = outbox.of('stop')[0].body as {
+      id: string;
+      session: string;
+      commands: { command: Record<string, unknown> }[];
+    };
+    expect(stop.session).toBe('1');
+    expect(stop.commands).toHaveLength(1);
+    expect(stop.commands[0].command).toEqual({ method: 'turn.cancel', session: '1', turn: TURN_1 });
+    // No kernel command leaves this device; the gateway forwards the stop's.
+    expect(commands).toEqual([]);
+    // The hold is shown while the turn still runs.
+    const status = await screen.findByRole('region', { name: 'Stop' });
+    expect(status).toHaveTextContent('Stopping the turn…');
+    await stream(
+      s.ev('turn.cancelling', { turn: TURN_1, cause: 'owner', deadline: 1 }),
+      s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }),
+    );
+    expect(
+      await screen.findByText('Stopped talking. Processes an interrupted tool started may still be running.'),
+    ).toBeInTheDocument();
+    // A plain stop leaves the instance open, so everything can still be stopped.
+    await userEvent.click(screen.getByRole('button', { name: 'Stop everything' }));
+    await vi.waitFor(() => expect(outbox.of('stop')).toHaveLength(2));
+    const restart = outbox.of('stop')[1].body as { commands: { command: Record<string, unknown> }[] };
+    expect(restart.commands).toHaveLength(1);
+    expect(restart.commands[0].command).toEqual({ method: 'session.restart', session: '1', instance: 1 });
+    expect(
+      await screen.findByText('Stopping: waiting for the kernel to show every process stopped.'),
+    ).toBeInTheDocument();
+    await stream(s.ev('session.stopping', { cause: 'restart' }), s.ev('session.quiesced', {}));
+    expect(
+      await screen.findByText('Stopped: the agent and every process it started have ended.'),
+    ).toBeInTheDocument();
+    // The hold lifts from here.
+    await userEvent.click(screen.getByRole('button', { name: 'Lift the hold' }));
+    await vi.waitFor(() => expect(screen.queryByRole('region', { name: 'Stop' })).toBeNull());
+    expect(outbox.of('lift')).toEqual([{ kind: 'lift', id: '1' }]);
+  });
+
+  it("shows the kernel's refusal of a message in words, and gives it back to the composer", async () => {
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
+    const field = await screen.findByLabelText('Message Mitzo');
+    await userEvent.type(field, 'Hello');
+    await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    const id = posts()[0].id;
+    // The kernel refuses the message: the gateway records the refusal.
+    await outboxEvents(outbox.set(id, { state: 'refused', code: 'budget' }));
+    expect(await screen.findByText('Not sent: The budget does not allow this.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Your message, not sent yet')).toHaveTextContent('Hello');
+    // It was never sent, so the owner can take it back.
+    await userEvent.click(screen.getByRole('button', { name: 'Take back' }));
+    await vi.waitFor(() => expect(outbox.of('take_back')).toHaveLength(1));
+    expect(field).toHaveValue('Hello');
+    expect(screen.queryByLabelText('Your message, not sent yet')).toBeNull();
+  });
+
+  it('a message whose post lost its answer is posted again unchanged when the connection returns', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    outbox.intercept = (kind) =>
+      kind === 'post' ? { status: 502, body: { gateway: { code: 'outcome_unknown' } } } : undefined;
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
+    await userEvent.type(await screen.findByLabelText('Message Mitzo'), 'Hello');
+    await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    expect(await screen.findByLabelText('Your message, not sent yet')).toHaveTextContent('Hello');
+    expect(screen.getByText(/Not sent yet: The connection dropped before the answer/)).toBeInTheDocument();
+    expect(posts()).toHaveLength(1);
+    // The connection returns: the same ID is posted again, and nothing more.
+    outbox.intercept = () => undefined;
+    await reconnectList();
+    await vi.waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[1].id).toBe(posts()[0].id);
+    expect(await screen.findByText('Waiting to be sent.')).toBeInTheDocument();
+    expect(posts()).toHaveLength(2);
+  });
+
+  it('shows an event it does not know as unknown, and a state change in words', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = script();
+    await open('/chats/1', [
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('session.from_the_future', {}),
+      s.ev('session.stopping', { cause: 'restart' }),
+      s.ev('session.unavailable', { reason: 'not_quiesced', marker_dir: 'm' }),
+    ]);
+    expect(
+      await screen.findByText('An event this version of Mitzo does not know (session.from_the_future).'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Stopping: the agent is being restarted.')).toBeInTheDocument();
+    expect(
+      screen.getByText('Could not be shown stopped: its processes could not be shown stopped.'),
+    ).toBeInTheDocument();
+  });
+
+  it("the composer says when the chat's own stream is reconnecting, not the list's", async () => {
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
+    const status = await screen.findByRole('region', { name: 'Conversation status' });
+    expect(status).toHaveTextContent('Idle');
+    const chatStream = FakeSource.opened.find((o) => o.url.includes('&session=1'))!;
+    await act(async () => {
+      chatStream.closeFromServer();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(status).toHaveTextContent('Reconnecting: opening the event stream again in 1 s.');
+  });
+
+  it('a closed chat takes no message', async () => {
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.closed', {})]);
+    expect(await screen.findByLabelText('Message Mitzo')).toBeDisabled();
+  });
+});

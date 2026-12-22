@@ -200,4 +200,13 @@ pub struct ManifestView {
     pub capabilities: Capabilities,
     /// The credential kinds it may be opened with, each with its models.
     pub accounts: BTreeMap<String, BTreeSet<String>>,
+    /// How long an approval of its sessions lasts: the configured expiry,
+    /// capped at the hold its admission showed to work (sections 3.8 and
+    /// 4.6).
+    pub approval_expiry_ms: u64,
+    /// The tools of its table with an expiry of their own (section 3.8),
+    /// each as it applies: capped at the same hold.
+    pub approval_expiry_by_tool: BTreeMap<crate::ids::ToolName, u64>,
+    /// Whether it is marked a prototype (section 4.6, decision D3).
+    pub prototype: bool,
 }

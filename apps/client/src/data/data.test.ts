@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { openEventStream, parseKernelEvent, type EventSourceLike } from './events';
 import { createGateway } from './gateway';
 import { createSessionStore } from './store';
+import { FakeOutbox } from './chat/test-fixtures';
 
 function response(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -42,6 +43,56 @@ describe('the gateway', () => {
     });
   });
 
+  it('reads the sessions and one session with their cursor; a kernel refusal is a read refusal', async () => {
+    const fetchImpl = vi.fn(async (url: string) =>
+      url === '/api/sessions'
+        ? response(200, { result: { cursor: 'c1.9.0', sessions: [{ session: '1' }] } })
+        : url === '/api/sessions/7'
+          ? response(200, { result: { cursor: 'c1.9.1', session: { session: '7' } } })
+          : response(404, { refused: { code: 'unknown_session' } }),
+    ) as unknown as typeof fetch;
+    const gw = createGateway(fetchImpl);
+    expect(await gw.sessions()).toEqual({
+      ok: true,
+      value: { cursor: 'c1.9.0', value: [{ session: '1' }] },
+    });
+    expect(await gw.session('7')).toEqual({
+      ok: true,
+      value: { cursor: 'c1.9.1', value: { session: '7' } },
+    });
+    expect(await gw.session('8')).toEqual({
+      ok: false,
+      refusal: { source: 'read', code: 'unknown_session' },
+    });
+    const odd = createGateway(
+      vi.fn(async () => response(200, { result: { sessions: [] } })) as never,
+    );
+    expect(await odd.sessions()).toEqual({
+      ok: false,
+      refusal: { source: 'network', code: 'unexpected_answer' },
+    });
+  });
+
+  it('opens one session’s events with the session filter', () => {
+    const urls: string[] = [];
+    const close = openEventStream(
+      'start',
+      { onEvent: () => {}, onStatus: () => {}, onEnd: () => {} },
+      (url) => {
+        urls.push(url);
+        return {
+          readyState: 1,
+          onerror: null,
+          addEventListener: () => {},
+          close: () => {},
+        } as EventSourceLike;
+      },
+      '7',
+    );
+    close();
+    expect(urls).toEqual(['/api/events?after=start&session=7']);
+  });
+
   it('sends a command as made and returns its result', async () => {
     const envelope = { id: 'c1', owner: 'o', generation: 1, command: { type: 'x' } };
     const fetchImpl = vi.fn(async () => response(200, { result: { answer: 'admitted' } }));
@@ -72,6 +123,12 @@ describe('the store', () => {
       signOut: async () => ({ ok: true, value: null }),
       me: async () => ({ ok: false, refusal: { source: 'gateway', code: 'not_signed_in' } }),
       command: async () => ({ ok: true, value: null }),
+      sessions: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
+      session: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
+      registerPush: async () => ({ ok: true, value: null }),
+      needsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
+      ...new FakeOutbox().gateway(),
+      dismissNeedsYou: async () => ({ ok: false, refusal: { source: 'network', code: 'unreachable' } }),
     });
     await store.getState().check();
     expect(store.getState().auth.state).toBe('signed_out');

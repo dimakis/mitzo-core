@@ -370,12 +370,15 @@ impl<S: Storage> Kernel<S> {
             return;
         }
         let kind = match report.outcome {
-            Outcome::UpstreamRefused { reason, .. } => {
+            Outcome::UpstreamRefused {
+                reason, reset_at, ..
+            } => {
                 let reason = match reason {
                     UpstreamRefusal::CredentialRefused => UpstreamReason::CredentialRefused,
                     UpstreamRefusal::PermissionRefused => UpstreamReason::PermissionRefused,
+                    UpstreamRefusal::LimitReached => UpstreamReason::LimitReached,
                 };
-                self.upstream(session, instance, reason, None, true, now);
+                self.upstream(session, instance, reason, reset_at, true, now);
                 "upstream_refused"
             }
             Outcome::Completed { .. } => "completed",
