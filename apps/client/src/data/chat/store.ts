@@ -109,6 +109,8 @@ export const actionKey = {
    * header, never one in the other's place.
    */
   modeCard: (session: string) => `mode:${session}:card`,
+  /** Closing the chat from its screen. */
+  close: (session: string) => `close:${session}`,
   /** "Ask again" for an approval that expired. */
   ask: (session: string, op: string) => `ask:${session}:${op}`,
   /** A Needs-you item's action, one key per item (an approval uses `op` instead). */
@@ -247,6 +249,12 @@ export interface ChatState extends Chats {
     /** Where its outcome shows: `actionKey.mode` (the header, by default) or `actionKey.modeCard`. */
     key?: string,
   ): Promise<boolean>;
+  /**
+   * Closes the chat (`session.close` at its latest revision). The kernel
+   * cancels a running turn and ends the instance; the screen shows "Closed"
+   * from the kernel's `session.closed` event, not from the answer.
+   */
+  close(session: string): Promise<boolean>;
   /**
    * Submits one standard turn asking the agent to repeat a request whose
    * approval expired (section 4.3). Offered once for each operation.
@@ -1535,6 +1543,16 @@ export function createChatStore(deps: ChatDeps = {}) {
           return false;
         }
         return run(key, { method: 'session.set_mode', session, expect: v.session_revision, mode });
+      },
+
+      async close(session) {
+        const key = actionKey.close(session);
+        const v = chatOf(session)?.view;
+        if (!v) {
+          setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
+          return false;
+        }
+        return run(key, { method: 'session.close', session, expect: v.session_revision });
       },
 
       async askAgain(session, op, tool) {

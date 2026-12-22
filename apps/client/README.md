@@ -101,6 +101,16 @@ stream connection, an event newer than the listing winning.
   `session.set_mode` with the session's revision, and the header shows the
   kernel's mode, changing on its `session.mode_changed` event, not on the
   tap. A closed or abandoned chat shows its mode as text.
+- "Close" in the header asks first, because closing discards work; "Close
+  the chat" then sends one `session.close` with the session's revision. The
+  chat shows "Closed" from the kernel's `session.closed` event, not from the
+  answer.
+
+Devices (from the chat list's options, `/devices`) lists every device's
+login, live or expired, with this device marked. Another device is removed
+after the owner confirms (its login and notifications end; its agents keep
+running), and this device's login is renewed with the passphrase
+(`GET /api/devices`, `POST /api/devices/remove`, `POST /api/devices/renew`).
 
 Not here yet: a desktop shell.
 
