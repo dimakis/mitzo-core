@@ -97,9 +97,12 @@ stream connection, an event newer than the listing winning.
   everything"). The hold and its commands' answers are shown in words, with
   "Complete the stop", "Stop again" and "Lift the hold" as they apply, and it
   lifts when the owner next writes.
+- The header's mode (Ask, Agent, Auto) is a control: choosing one sends one
+  `session.set_mode` with the session's revision, and the header shows the
+  kernel's mode, changing on its `session.mode_changed` event, not on the
+  tap. A closed or abandoned chat shows its mode as text.
 
-Not here yet: changing
-the mode, paging a long chat backwards, and a desktop shell.
+Not here yet: a desktop shell.
 
 ## Rules for porting a screen
 

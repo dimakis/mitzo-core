@@ -530,6 +530,96 @@ describe('a chat', () => {
   });
 });
 
+describe("the chat's mode, in its header", () => {
+  const openIdle = async () => {
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
+    return s;
+  };
+  const modeControl = () => screen.getByRole('combobox', { name: 'Mode' }) as HTMLSelectElement;
+
+  it('offers Ask, Agent and Auto, sends one mode change, and follows the kernel, not the tap', async () => {
+    const s = await openIdle();
+    const select = await screen.findByRole('combobox', { name: 'Mode' });
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'Ask',
+      'Agent',
+      'Auto',
+    ]);
+    expect(modeControl().value).toBe('agent');
+    await userEvent.selectOptions(modeControl(), 'auto');
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0].command).toEqual({
+      method: 'session.set_mode',
+      session: '1',
+      expect: 2,
+      mode: 'auto',
+    });
+    // Admitted is not changed: the header still shows the kernel's mode.
+    expect(modeControl().value).toBe('agent');
+    await stream(s.ev('session.mode_changed', { mode: 'auto', policy_revision: 2 }));
+    expect(modeControl().value).toBe('auto');
+    // Choosing the mode already in force sends nothing.
+    await userEvent.selectOptions(modeControl(), 'auto');
+    expect(commands).toHaveLength(1);
+  });
+
+  it("shows a refusal in words, with no retry, and leaves the kernel's mode", async () => {
+    answer = () => json(409, { refused: { code: 'stale' } });
+    await openIdle();
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Mode' }), 'ask');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('The session changed since this screen was drawn.');
+    expect(within(alert).queryByRole('button', { name: 'Send again' })).toBeNull();
+    expect(modeControl().value).toBe('agent');
+    await userEvent.click(within(alert).getByRole('button', { name: 'OK' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('an uncertain mode change is sent again unchanged, under the same command ID', async () => {
+    answer = () => json(502, { gateway: { code: 'outcome_unknown' } });
+    await openIdle();
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Mode' }), 'ask');
+    const alert = await screen.findByRole('alert');
+    answer = admitted;
+    await userEvent.click(within(alert).getByRole('button', { name: 'Send again' }));
+    await vi.waitFor(() => expect(commands).toHaveLength(2));
+    expect(commands[1]).toEqual(commands[0]);
+    await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it("with a card offering Auto, each control's outcome shows beside it and only there", async () => {
+    answer = () => json(409, { refused: { code: 'stale' } });
+    await open('/chats/1', waitingSession(script()));
+    const card = screen.getByRole('region', { name: 'Approval required' });
+    expect(within(card).getByRole('button', { name: 'Switch this chat to Auto' })).toBeInTheDocument();
+
+    // The header's change: one alert, under the header, none on the card.
+    await userEvent.selectOptions(modeControl(), 'ask');
+    await vi.waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(1));
+    expect(within(card).queryByRole('alert')).toBeNull();
+    const header = screen.getByRole('alert');
+    expect(header.closest('.chat-mobile-topbar')).not.toBeNull();
+    await userEvent.click(within(header).getByRole('button', { name: 'OK' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // The card's change: one alert, on the card, none under the header.
+    await userEvent.click(within(card).getByRole('button', { name: 'Switch this chat to Auto' }));
+    await vi.waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(1));
+    expect(within(card).getByRole('alert')).toHaveTextContent(
+      'The session changed since this screen was drawn.',
+    );
+    expect(commands.map((c) => c.command.mode)).toEqual(['ask', 'auto']);
+  });
+
+  it('a closed chat shows its mode and offers no change', async () => {
+    const s = script();
+    await open('/chats/1', [s.ev('session.opening', opening('ask')), s.ev('session.closed', {})]);
+    expect(await screen.findByText('Ask')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Mode' })).toBeNull();
+  });
+});
+
 describe('a long chat', () => {
   /** A chat of `n` turns, each a question, an answer and its end. */
   function longChat(n: number) {

@@ -101,8 +101,14 @@ export const actionKey = {
   stop: (session: string) => `stop:${session}`,
   /** Lifting the session's hold. */
   hold: (session: string) => `hold:${session}`,
-  /** A mode change from an approval card. */
+  /** A mode change from the chat's header. */
   mode: (session: string) => `mode:${session}`,
+  /**
+   * A mode change from an approval card's "Switch this chat to Auto": its
+   * own key, so its outcome shows on the card and the header's beside the
+   * header, never one in the other's place.
+   */
+  modeCard: (session: string) => `mode:${session}:card`,
   /** "Ask again" for an approval that expired. */
   ask: (session: string, op: string) => `ask:${session}:${op}`,
   /** A Needs-you item's action, one key per item (an approval uses `op` instead). */
@@ -235,7 +241,12 @@ export interface ChatState extends Chats {
    * Changes the chat's mode (docs/app.md section 4.3, "Switch this chat to
    * Auto"). The kernel then revalidates any waiting approval under it.
    */
-  setMode(session: string, mode: 'ask' | 'agent' | 'auto'): Promise<boolean>;
+  setMode(
+    session: string,
+    mode: 'ask' | 'agent' | 'auto',
+    /** Where its outcome shows: `actionKey.mode` (the header, by default) or `actionKey.modeCard`. */
+    key?: string,
+  ): Promise<boolean>;
   /**
    * Submits one standard turn asking the agent to repeat a request whose
    * approval expired (section 4.3). Offered once for each operation.
@@ -319,6 +330,14 @@ function answerOf(v: unknown): string | undefined {
   return typeof v === 'object' && v !== null && typeof (v as { answer?: unknown }).answer === 'string'
     ? (v as { answer: string }).answer
     : undefined;
+}
+
+/** Whether a mode change for the session is being sent, from either control. */
+export function modeChanging(s: Pick<ChatState, 'actions'>, session: string): boolean {
+  return (
+    s.actions[actionKey.mode(session)]?.state === 'sending' ||
+    s.actions[actionKey.modeCard(session)]?.state === 'sending'
+  );
 }
 
 /** The standard turn "Ask again" submits (docs/app.md section 4.3). */
@@ -1509,8 +1528,7 @@ export function createChatStore(deps: ChatDeps = {}) {
         return run(key, command);
       },
 
-      async setMode(session, mode) {
-        const key = actionKey.mode(session);
+      async setMode(session, mode, key = actionKey.mode(session)) {
         const v = chatOf(session)?.view;
         if (!v) {
           setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
