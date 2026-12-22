@@ -198,6 +198,10 @@ pub fn parse_report(v: &Value) -> Result<Report, ReportError> {
                     let opt = Obj::new(m, &ip, &["id", "label"])?;
                     let id = opt.checked("id", crate::parse::is_local_name, "a name")?;
                     let label = opt.string("label", 1, 240)?;
+                    // The owner's answer names one option: IDs are unique.
+                    if options.iter().any(|(seen, _)| *seen == id) {
+                        return err(&opt.field("id"), format!("repeats option `{id}`"));
+                    }
                     options.push((id, label));
                 }
             }

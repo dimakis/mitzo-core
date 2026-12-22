@@ -159,22 +159,29 @@ fn a_removed_gate_widens() {
 
 #[test]
 fn more_reach_widens() {
-    only(
-        &[(
-            REVIEWER_GRANT_AND_RECIPE,
+    // A consultant has read access only, so the grant changes are made on
+    // the reviewer as a session role.
+    const AS_SESSION: (&str, &str) = (
+        "kind = \"consultant\"\nroute = { harness = \"claude-code\", account = \"personal-claude\", model = \"claude-opus-5-5\", effort = \"medium\" }\nmode = \"ask\"\nprofile = { id = \"reviewer\"",
+        "kind = \"session\"\nroute = { harness = \"claude-code\", account = \"personal-claude\", model = \"claude-opus-5-5\", effort = \"medium\" }\nmode = \"ask\"\nprofile = { id = \"reviewer\"",
+    );
+    for (new_grant, field) in [
+        (
             "grant = { working_copy = \"write\", network = \"none\", tools = [\"flow_report\"] }\nrecipe = \"review\"",
-        )],
-        "roles.reviewer.grant.working_copy",
-        Some(Widening::Reach),
-    );
-    only(
-        &[(
-            REVIEWER_GRANT_AND_RECIPE,
+            "roles.reviewer.grant.working_copy",
+        ),
+        (
             "grant = { working_copy = \"read\", network = \"repository\", tools = [\"flow_report\"] }\nrecipe = \"review\"",
-        )],
-        "roles.reviewer.grant.network",
-        Some(Widening::Reach),
-    );
+            "roles.reviewer.grant.network",
+        ),
+    ] {
+        let base = v1_with(&[AS_SESSION]);
+        let new = v1_with(&[AS_SESSION, (REVIEWER_GRANT_AND_RECIPE, new_grant)]);
+        let c = diff(&base, &new);
+        assert_eq!(c.len(), 1, "{c:#?}");
+        assert_eq!(c[0].field, field);
+        assert_eq!(c[0].widening, Some(Widening::Reach));
+    }
     only(
         &[(
             IMPL_GRANT,
