@@ -50,7 +50,7 @@ are in section 8.2 today, and decision 1 asks to move them.
 | 1.1 | `mitzo-kerneld`, `mitzo-gateway` and PostgreSQL run on the Mac from release builds, kept up by launchd, with the gateway serving the client | merged (#110, `docs/install.md`), beside the shadow run's install (#100) | **owner's step**: running the install (section 5, step 5) |
 | 1.2 | `kerneld.json` can name the services the installation uses | merged (#98) | |
 | 1.3 | The end-to-end smoke runs the real binaries together on every pull request (Linux) | merged (#85) | |
-| 1.4 | The smoke opens a real contained session on macOS, survives a daemon restart and closes it with no process left | open #96, behind `main` with conflicts, on hold | The landing worker; **owner's step**: one `scripts/smoke.sh` run (section 5, step 4) |
+| 1.4 | The smoke opens a real contained session on macOS, survives a daemon restart and closes it with no process left | open #96, behind `main` with conflicts, on hold | The MVP 1 close-out worker; **owner's step**: one `scripts/smoke.sh` run (section 5, step 4) |
 | 1.5 | The phone reaches the gateway, over the route today's app uses, with authenticated transport, and the phone app receives push | Route merged (#110: Tailscale, HTTPS with a local CA limited to the Mac's tailnet name). Phone app merged (#118, Capacitor around `apps/client`). Push configuration merged (#134, #135: `app-install.sh push`) | **owner's step**: the App ID, the APNs key, the first iOS build and `app-install.sh push` (section 5, steps 6 and 7) |
 | 1.6 | Devices can be listed and removed, and a login renewed, from a signed-in device | Device logins merged (#71); push registration per login merged (#119). The gateway has `POST` and `DELETE /api/push/device` only; no route lists or removes a device, and the client has no screen for it | **none** |
 
@@ -86,7 +86,7 @@ network but the model relay, and it is marked a prototype.
 | 3.5 | One steer at a time, messages waiting behind it, held messages taken back, Stop's hold (slice 10) | merged: gateway (#108), client (#131) | |
 | 3.6 | Changing Ask, Agent and Auto from the chat's header | Kernel side merged (#62). The header shows the mode as text. The only control that sends a mode change is "Switch this chat to Auto" on an approval card (#114) | **none** for the header |
 | 3.7 | Closing a chat | Kernel side merged. "Close the chat" is offered on a Needs-you item that needs it (#109). Nothing in the client sends a close from the chat screen | **none** for the chat screen |
-| 3.8 | A long chat opens at its end and pages backwards (slice 9's acceptance) | The transcript stays scrolled to its end. No backward page read exists in the client or the gateway, so slice 9 cannot close on its own acceptance | **none** |
+| 3.8 | A long chat opens at its end and pages backwards (slice 9's acceptance) | The transcript stays scrolled to its end. No backward page read exists in the client or the gateway, so slice 9 cannot close on its own acceptance. It needs the gateway's index of where each turn starts (`app.md` sections 3.3 and 4.5) | in flight: the MVP 1 close-out worker |
 | 3.9 | **Recovery the owner can act on** (section 4.5 of `app.md`; slice 12): after a daemon restart, the restart line and its Acknowledge; an unknown outcome shown with its operation and acknowledged, never resent silently; every client disconnected in the middle of a turn and caught up on return; a login that expires in the middle of a turn affects nothing but the device, and its pending approval can be answered after a new sign-in | The Needs-you list carries the unknown-outcome, recovery-hold and unavailable rows with Acknowledge, Restart and Close (#106, #109). The chat screen shows the notices with no control. Slice 12's tests against the real kernel are not written | **none** for slice 12 |
 
 ### 2.4 Needs you, approvals, notifications
@@ -124,13 +124,15 @@ tab.
 Nobody owns: device management (1.6); compaction in the codec and in suite
 5 (2.4); running and recording the prototype's admission (2.5); starting
 the harness in the chat's working copy (3.3b); the mode control in the chat
-header, closing from the chat screen, paging, and slice 12's recovery tests
-(3.6 to 3.9); today's app serving the work-item operations to the gateway
+header, closing from the chat screen, and slice 12's recovery tests (3.6,
+3.7 and 3.9); today's app serving the work-item operations to the gateway
 (5.2); and the Pipelines tab's first cut (6.1a). Lines 5.3 and 6.1b have no
 owner either; decision 1 proposes moving them out.
 
 Of the chat-screen slices, slice 11 (the list and names) meets its
-acceptance on `main`; slice 9 (the transcript) does not until 3.8 lands.
+acceptance on `main` except nesting a worker under the chat that opened it,
+which the close-out worker is checking; slice 9 (the transcript) does not
+meet its acceptance until 3.8 lands.
 
 The owner's own steps are section 5's sitting, plus his merges of the
 containment-boundary pull requests: #96 (`.github/`), #122 and the suite 5
@@ -432,9 +434,32 @@ expect. Send the seat the outputs listed at the end.
    --environment development` (a shell from Xcode), `S restart gateway`,
    and the `push-test` command it prints. Expect one notification on the
    phone, with no content.
-8. **The Work tab, by hand**, if line 5.2 is true: on the phone, open Work;
-   check the tree, a search, an item's page, and one edit, which carries
-   its expected revision and shows in today's app.
+8. **The Work tab, by hand**, if line 5.2 is true (`apps/client/README.md`,
+   "By hand, against the real service"). These are real writes, so use one
+   test item:
+   1. In today's app, make an item named "Work-tab hand run" with one
+      child and one artifact larger than 64 KB.
+   2. Put the credential today's service gives the gateway in
+      `~/.mitzo-app/gateway/work-token` (mode 600), and add a
+      `work_items` block to `gateway.json` with the service's `url` and
+      that `credential_file`. Then `S restart gateway`; `S status` shows
+      it up (a bad block is refused at start-up).
+   3. On the phone, open Work: the tree shows today's items, not
+      "unavailable", and the test item's child under it.
+   4. Search for the item and open it: its brief, children, last updates
+      and artifacts match today's app.
+   5. Start an edit of its brief on the phone, change the brief in today's
+      app, then save on the phone: nothing is overwritten, the page says
+      what changed, and your edit is kept to apply or discard. Apply it:
+      today's app shows exactly one edit from the phone.
+   6. Add an update in today's app, then switch the phone away and back:
+      it appears with no pull.
+   7. Open the large artifact: it reads in full, identical to today's app.
+   8. Stop today's app (or point `url` at an unused port and restart the
+      gateway): Work says the service is unavailable, never an empty list.
+      Restore it and `S restart gateway`.
+   9. Record the date, both commits and a pass or fail for each of 3 to 8
+      with the seat, then archive the test item.
 9. **Read the hold run's report** from step 2, at
    `~/mitzo-suite4-hold-3600.txt`.
 10. **Optional, if there is time:** enrol his personal Claude account
