@@ -37,5 +37,10 @@ tokio-stream = { version = "0.1", default-features = false }
 webpki-roots = "1"
 
 [dev-dependencies]
+# The real kernel for slice 12's tests (src/tests/real_kernel.rs). An
+# application crate may depend on a kernel crate, never the reverse.
+mitzo-journal = { path = "../../crates/journal" }
+mitzo-kernel = { path = "../../crates/kernel" }
+mitzo-kerneld = { path = "../../crates/kerneld" }
 tempfile = "3"
 tower = { version = "0.5", default-features = false, features = ["util"] }
