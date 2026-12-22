@@ -1,22 +1,25 @@
 # Rooms: one group chat for the whole cycle
 
-**Status: design, revision 18. Nothing here is built.** It contains no
-implementation. The owner decided every question in section 10 on
-2026-12-11. Before that the design was reviewed by an independent reviewer
+**Status: design, revision 19. Nothing here is built.** It contains no
+implementation. The owner decided every question in section 10: decisions
+1 to 10 on 2026-12-11, and decisions 11 to 17, the questions the room
+view's mock raised, on 2026-12-22, when he also amended decision 1 for
+pull requests in Auto mode. Before that the design was reviewed by an independent reviewer
 of a different model family and by this repository's automated reviewer,
 and every finding is answered in the text (section 7). Section 12 lists
 what has not been verified.
 
-**Two documents this one cites.** "The kernel design note" is revision 20
-of the kernel design note, accepted, and this document cites its public
-copy in this repository, [`docs/kernel.md`](kernel.md), which keeps the
-note's section numbers and row names. Citations are by section and row,
-such as "kernel 3.5" and "row T1". The owner decided on 2026-12-14 that
-this document cites that public copy, and it lands after the copy does.
-Where this document says what the kernel does, the copy governs. This document was written against revision 19; section 12 lists
-where revision 20 says something different. Revision 21, which the owner
-accepted on 2026-12-14 and which has no public copy yet, is cited as text
-for one matter only, the grant to deliver (sections 5.1, 5.2, 9 and 12). "The application's design" is
+**Two documents this one cites.** "The kernel design note" is the note as
+its public copy in this repository, [`docs/kernel.md`](kernel.md), records
+it: revision 21, accepted on 2026-12-14, with its amendment of 2026-12-17.
+The copy keeps the note's section numbers and row names. Citations are by
+section and row, such as "kernel 3.5" and "row T1". The owner decided on
+2026-12-14 that this document cites that public copy, and it lands after
+the copy does. Where this document says what the kernel does, the copy
+governs. This document was written against revision 19; section 12 lists
+where revision 20 says something different, and which parts of revision
+21 were read (only the grant to deliver: sections 5.1, 5.2, 9 and 12).
+"The application's design" is
 [`docs/app.md`](app.md), in this repository.
 
 ## 0. The answer in ten lines
@@ -38,13 +41,16 @@ for one matter only, the grant to deliver (sections 5.1, 5.2, 9 and 12). "The ap
    rule is decided when a message is dispatched, not when it is posted.
 7. **Three stops.** Starting an implementer is the room's own stop. Only
    the owner's tap opens it: no agent's approval does, and nothing
-   pre-authorises it in version 1. Opening a pull request is to ask the
-   owner in every mode: that is a required property of the kernel's relay
-   slice, which is not written, and nothing enforces it today. Merging is
-   the owner's own act.
-8. **It needs no change to the kernel.** It uses sessions, turn origins,
-   named-tool overrides, events, the session budget and the daily cap as the
-   kernel design note states them.
+   pre-authorises it in version 1. Opening a pull request asks the owner
+   in Ask and Agent mode, and in Auto mode an agent may open one without
+   asking (decision 1, as amended on 2026-12-22): that is a required
+   property of the kernel's relay slice, which is not written, and nothing
+   enforces it today. Merging is the owner's own act, through the merge
+   gate.
+8. **It needs no change to the kernel's core.** It uses sessions, turn
+   origins, named-tool overrides, events, the session budget and the daily
+   cap as the kernel design note states them. It needs one relay policy
+   row for opening a pull request (section 5.4).
 9. **It is small**: a module of the application and one view in its
    client. Three tables, four tools, 2,500 lines of server code and 1,500 of
    view code, each checked in CI.
@@ -65,7 +71,7 @@ for one matter only, the grant to deliver (sections 5.1, 5.2, 9 and 12). "The ap
 | Documents and pull requests are shared | Objects pinned by exact reference (section 3.5) |
 | A reviewer gives a verdict, and may prepare its own workspace | `room.verdict`; a member clones at the pinned commit in its own session |
 | Built fresh on the kernel, with no compatibility with existing sessions | Nothing is imported, migrated or bridged |
-| The room stops for the owner at effectful transitions (start implementing, open a pull request, merge) unless pre-authorised for that room | Section 4.3. Nothing is pre-authorised in version 1 (section 10, decision 1). |
+| The room stops for the owner at effectful transitions (start implementing, open a pull request, merge) unless pre-authorised for that room | Section 4.3. Nothing is pre-authorised in version 1 (section 10, decision 1); a member in Auto mode opens a pull request without a stop (decision 1, as amended). |
 | Each room has a configurable agent-to-agent turn budget | Section 4.1 |
 | Simplicity: delete a mechanism in preference to adding one | Section 2 |
 
@@ -79,7 +85,7 @@ the owner accepted it (section 10, decision 7).
 | Left out | What does the job instead, or what is given up |
 |---|---|
 | Copying a member's final message into the room, which needs a kernel addition | `room.post` does the job |
-| A kernel addition for a third policy tier, so that opening a pull request and merging could be pre-authorised | No pre-authorisation in version 1 (section 10, decision 1) |
+| A kernel addition for a third policy tier, so that opening a pull request and merging could be pre-authorised | No pre-authorisation in version 1 (section 10, decision 1). Opening a pull request in Auto mode needs only a relay policy row that follows the member's mode (section 5.4), not a new tier; merging is never pre-authorised |
 | The room building each member's input from the transcript | A delivery is the mentioning message alone, and the member reads what it missed with `room.read` (section 3.3) |
 | The room's own delivery queue and loop | The application's session inbox, and its path for the owner's own messages (section 5.1) |
 | A `read` or `write` capability set on a member in the room | The member's mode, read from the kernel |
@@ -346,12 +352,13 @@ Ask; `@builder` in Agent or Auto; `@codereview` (another engine) in Ask.
 | 8 | `@codereview` | Clones at that commit. Records `changes`. Posts to `@builder`, citing the commit's pin. | 3 |
 | 9 | `@builder` | Fixes. Pins the new commit, superseding the old. Posts to `@codereview`. | 4 |
 | 10 | `@codereview` | Records `approve`. Posts to `@builder`, citing the new commit's pin. | 5 |
-| 11 | `@builder` | Opens the pull request. | **Stop: the kernel asks the owner** |
-| 12 | The owner | Approves. The pull request is opened and pinned. The automated reviewer reviews it as it does every pull request. | — |
+| 11 | `@builder` | Opens the pull request. | **In Ask or Agent mode, stop: the kernel asks the owner.** In Auto mode, no stop |
+| 12 | The owner | In Ask or Agent mode, approves. The pull request is opened and pinned. The automated reviewer reviews it as it does every pull request. | — |
 | 13 | The owner | Merges, when the merge gate is clean. | **The owner's own act** |
 
 By default the owner acts four times once the plan exists: starting the
-review, Go, approving the pull request, and merging.
+review, Go, approving the pull request, and merging. With the builder in
+Auto mode, three: the pull request opens without his tap.
 
 ### 3.7 Stage is shown, not stored
 
@@ -359,8 +366,12 @@ Each line of pins shows a chip: `draft`, `in review`, `changes requested`,
 `approved`, and for code `PR open` and `merged`. The chips of documents are computed from the room's log.
 
 **The state of a pull request and its current head come from the
-application's pull-request status, not from the log.** Merging is the
-owner's act and writes no room entry. A pull-request pin records one head.
+application's pull-request watch, recorded into the room's log** (decision
+16). Each state the watch observes for a pinned pull request (its head,
+its gate state, merged or closed) is an input the room records as an entry.
+The header's pull-request line shows the latest; the inline entries show
+each change. Merging is the owner's act; the room records it when the watch
+observes it. A pull-request pin records one head.
 When the live head no longer matches it, the pin's verdicts are shown as
 stale, as if the pin had been superseded, until someone pins the new head.
 
@@ -440,7 +451,7 @@ fail its own recovery.
 | Stop | What triggers it | Who enforces it | Can it be pre-authorised for a room? |
 |---|---|---|---|
 | **Start implementing** | An agent's delivery is about to be dispatched to an **implementer**: a member whose mode is not Ask at that moment, and which has not yet been started in this room | The room, in the dispatch check. The room is held and a `stop` entry is written. | **No**, in version 1 (section 10, decision 1). |
-| **Open a pull request** | A member's session opens a pull request | **Not enforced by anything that exists today.** It is a required property of the kernel's relay slice, which is not written: the kernel's policy table has no row for relay requests yet (kernel 3.11). When it has, the room shows that approval inline. | **No**, on the kernel as designed. |
+| **Open a pull request** | A member's session in Ask or Agent mode opens a pull request. In Auto mode there is no stop (decision 1, as amended on 2026-12-22). | **Not enforced by anything that exists today.** It is a required property of the kernel's relay slice, which is not written: the kernel's policy table has no row for relay requests yet (kernel 3.11). When it has, the room shows that approval inline. | **No.** It follows the member's mode, which the owner sets. |
 | **Merge** | — | Nobody but the owner can merge: the kernel's design refuses merge routes for agent sessions (kernel 4.7). The room shows the pull request's gate state; the merge is the owner's action in the application. | **No.** |
 
 **Starting an implementer.** A member whose mode is Agent or Auto can make
@@ -490,10 +501,13 @@ left out:
 That request reaches the session's relay and is to become an operation of
 that session (kernel 4.7). The room does not gate it, holds no GitHub
 credential and adds no card of its own. It requires one thing of the
-relay's policy: **creating a pull request asks the owner in every mode**
-(section 5.4). Until the relay slice provides that, this stop does not
-exist. The kernel does not ask before a push in Auto (kernel 4), so a
-branch can be pushed without a tap. The pull request is the stop.
+relay's policy: **creating a pull request asks the owner in Ask and Agent
+mode, and is allowed without asking in Auto mode** (section 5.4; decision
+1, as amended on 2026-12-22). Until the relay slice provides that, this
+stop does not exist. The kernel does not ask before a push in Auto (kernel
+4), so a branch can be pushed without a tap. In Ask and Agent the pull
+request is the stop; in Auto the merge gate is, and merging stays the
+owner's act.
 
 ### 4.4 What an agent cannot do
 
@@ -636,7 +650,7 @@ offers depends on the reason:
 | **Continue** | `turn_budget`, `no_progress`, `interrupted`, `stopped`, `kernel_refused` | Ends the hold and starts a new window. The waiting deliveries then go through the check in order. |
 | **Go** | `start_implementing` | Marks that implementer started in this room, ends the hold and starts a new window. The delivery that raised the stop then goes through the check with the others, in order. |
 | **Not yet** | `start_implementing` | Drops the one delivery that raised the stop, so this tap starts no turn from it. It changes nothing else: not whether the implementer is started, not the window, not any count. The hold ends, and the other waiting deliveries go through the check in order. |
-| **Drop** | Every hold | Discards every waiting delivery of the room and ends the hold. No new window starts, so a budget that was used is still used. |
+| **Drop** | Every hold | Discards every waiting delivery of the room and ends the hold. No new window starts, so a budget that was used is still used. It sits on the hold card or the information line next to Continue, and asks for a confirmation first (decision 12). |
 
 - **Only Go releases the delivery behind a `start_implementing` hold.**
   Continue is not offered on that hold: the delivery would fail check 6
@@ -694,8 +708,8 @@ Three different acts of the owner, which must not be confused.
 
 | Act | What the room does | What it is on the kernel | Afterwards |
 |---|---|---|---|
-| **Cancel a turn** | Nothing else changes in the room | `turn.cancel` (rows T4, T5). In the member's own chat the application's Stop does this and also holds that member's inbox until the owner lifts it. | The session stays open. **Processes the interrupted tool started may still be running** (kernel 3.5). This is "stop talking", not "stop working". |
-| **Stop a member, or the room** | The room's step below, and a request to restart each stopped member's instance, by the owner's command | The restart command. When the kernel admits it, the turn is cancelled and the session stops; containment then ends every process of it, or reports that it could not (rows T4, S4, S5, S6). | Each member shows what has been observed of it, below. Continue lifts the hold; a stopped member reopens at its next delivery (row S8). |
+| **Cancel a turn** | Nothing else changes in the room | `turn.cancel` (rows T4, T5). In the room, the composer's Stop does this for each member's current turn and nothing more (decision 11). In the member's own chat the application's Stop does this and also holds that member's inbox until the owner lifts it. | The session stays open. **Processes the interrupted tool started may still be running** (kernel 3.5). This is "stop talking", not "stop working". |
+| **Stop a member, or the room** (the Stop in the room's header or Chat settings, labelled apart from the composer's: decision 11) | The room's step below, and a request to restart each stopped member's instance, by the owner's command | The restart command. When the kernel admits it, the turn is cancelled and the session stops; containment then ends every process of it, or reports that it could not (rows T4, S4, S5, S6). | Each member shows what has been observed of it, below. Continue lifts the hold; a stopped member reopens at its next delivery (row S8). |
 | **Remove a member**, or close the room | As stop, and the member leaves the room | `session.close` (row S9). Final. | The member cannot be started again. Its entries stay. |
 
 **The room's step.** One durable step, taken before any restart is
@@ -892,7 +906,9 @@ claim to.** What bounds the damage is below the room:
 - the implementer's containment and its grant: its write roots, and the
   repositories its token can reach (kernel 4.6, 4.7). This is set when the
   member is added, and it is the limit that matters most;
-- opening a pull request asks the owner, and no agent session can merge;
+- opening a pull request asks the owner unless the member is in Auto
+  mode, and no agent session can merge: every merge goes through the merge
+  gate and is the owner's act;
 - the turn budget, and Stop.
 
 **What stays possible.** In Auto, an implementer can run any shell command
@@ -994,8 +1010,8 @@ What rooms needs from the application:
    from the application's records and never from a member (section 3.5).
 
 **A member's session must let the room deliver to it.** Revision 21 of
-the kernel design note, at commit 9c485aec, section 3.5 and the owner's
-decision E1, admits a submit or a steer from a service or a provider only
+the kernel design note (kernel 3.5, and the owner's decision E1, kernel
+14.17) admits a submit or a steer from a service or a provider only
 to a session where that name holds `deliver`, and refuses any other
 target `forbidden`. An agent's mention is a submit that services send as
 the provider of the room tools, naming the `room.post` operation. Below,
@@ -1028,12 +1044,8 @@ session, not a grant of the room's own:
   explicit `deliver` false on a member excludes it. The room relies on
   Add's grant and never on that one.
 
-Revision 21 has landed in the owner's private workspace, and
-`docs/kernel.md` is still the copy of revision 20. So, by the owner's
-decision of 2026-12-11 on how a public document refers to the note (the
-application's design, section 13, item 1), this paragraph cites revision
-21 as text, by revision, commit and section, and quotes none of it, until
-a reviewed copy replaces `docs/kernel.md`.
+`docs/kernel.md` now carries revision 21, so this section cites it by
+section, like the rest of this document.
 
 The module depends only on the kernel's published client and these five
 interfaces. It has its own line budget, checked in CI.
@@ -1199,7 +1211,7 @@ note are used as written.
 |---|---|---|
 | The kernel's tool table | The three effectful room tools are classed effectful and **not** marked "always asks" | Slice 1 (decision 3) |
 | Admission of Claude Code | **The in-band tool route is shown to work** on the pinned version, with the calling session's identifier on the invoke. It has never been observed, and it is the first row of the mediation matrix (kernel 4.6). | Slice 1. Without it there is no room. |
-| The relay slice | Creating a pull request asks the owner in every mode. Relay requests have no policy row yet. | Slice 10 |
+| The relay slice | A policy row for creating a pull request: it asks the owner in Ask and Agent mode and is allowed without asking in Auto mode (decision 1, as amended on 2026-12-22). Relay requests have no policy row yet. **This is a dependency for the kernel's owner:** the requirement rooms stated before was "asks in every mode", and the relay policy has to follow the session's mode instead. | Slice 10 |
 | The relay slice | The reason for a budget refusal reaches the log. As the relay is built it cannot report one, so the owner sees only a failed turn (kernel 3.12). | The room showing `daily_cap` and `session_budget` |
 | The relay slice | A separate GitHub identity for agent sessions (kernel 4.7) | Slice 10 |
 | A Codex adapter | Section 5.5, already admitted by the kernel before the slice starts | Slice 9 |
@@ -1274,10 +1286,27 @@ mention is his act and is not checked.
 - **The owner's own message** shows what became of it for each member it
   mentions, in the kernel's words.
 - **A held room** shows its reason and the taps section 4.5 gives for it:
-  Continue on the budget line, Go and Not yet on a stop card, and Drop in
-  the room's menu.
+  Continue on the budget line, Go and Not yet on a stop card, and Drop
+  next to Continue on the hold card or information line, after a confirm
+  step (decision 12), and in Chat settings.
+- **Two Stops, labelled apart** (decision 11). The composer's Stop cancels
+  the members' current turns only ("stop talking"). The header's Stop, and
+  the one in Chat settings, stops members or the room (section 4.6).
+- **The owner's mention while a stop card is open** is delivered, and the
+  card stays open. If it starts the implementer the card names, the card's
+  "not started" line updates to started (decision 13).
+- **The agents list is the header's member chips with "+ Add"**; a room
+  has no separate Agents menu (decision 14).
+- **Mention with this.** Long-press a message, then "Mention with this":
+  it posts `@member` with a link to that message. There is no separate
+  Forward in version 1 (decision 15).
+- **The pull request** has a header line with its current state, and an
+  inline entry for each change, both drawn from the room's log (section
+  3.7; decision 16).
 - **Room settings**: the turn budget.
-- The owner approves a mock of this view before slice 7 is built.
+- The owner reviewed revision 4 of this view's mock and decided the seven
+  questions it raised on 2026-12-22 (decisions 11 to 17). He approves a
+  mock of this view before slice 7 is built.
 
 ## 7. Review
 
@@ -1354,7 +1383,7 @@ service or a provider only where that name holds `deliver`, and records
 | 7 | **The room view**, after the owner approves its mock. | Every element is drawn from entries and state events alone. The picker yields structured recipients. A reconnecting client shows the same room from its cursor. A member shows working, stopping, unavailable, blocked and a recovery hold from the kernel's state. **Then the owner runs plan, review, revision and approval once on the phone**, with the models and accounts named beforehand, and says whether it is the experience asked for. |
 | 8 | **Stops and "Needs you".** The stop before an implementer; Go and Not yet; what blocks on the owner. | An agent's delivery to an implementer that has not been started holds the room and writes a stop; Go delivers it once. After Go, a further agent mention of that implementer routes. Not yet drops that delivery and the tap starts no turn from it: a status entry records the answer, the hold ends, no window starts and no count changes. With a slot free and no other check failing, a delivery that was waiting for another member is then dispatched and is counted in the current window. With the budget used, that waiting delivery is not dispatched and the room is held `turn_budget`; with the loop rule's condition met, it is held `no_progress`. The owner posts a mention while the stop is open and then taps Not yet: the waiting delivery is counted in the window his post started. After Not yet, with the implementer still not started, a further agent mention of it stops again. The owner mentions the implementer himself while its stop is open and then taps Not yet: that delivery is dropped, the implementer stays started, and a second delivery that was waiting for it passes check 6. Continue is not offered on a `start_implementing` hold, and the owner's own post does not end one. No verdict on the cited pin changes that: an approved object and a rejected one both stop for the owner. An agent's mention of an implementer with no `cites` is refused `cite_required`, and a citation written in the message's text satisfies nothing. A member in Ask is mentioned without `cites` while busy, and the owner switches it to Auto before delivery: the delivery is dropped `cite_required`. The same with `cites`: the room is held `start_implementing`. The stop card shows the cited pin as approved only by each reviewer's latest verdict, and shows a superseded pin or a moved pull-request head as such. While a member's approval is pending, no agent's delivery is dispatched and the owner's mention still routes; a message that was already waiting stays waiting after its recipient is free, and is dispatched exactly once when the approval has been answered. A member with a recovery hold and no approval pending receives its delivery, and its post raises the approval. An approval that expired earlier does not hold the room. A member the owner stopped in its own chat shows `held_by_owner` and gets nothing until he lifts it. A member's mode changing away from Ask makes it not started. |
 | 9 | **A second engine.** A Codex member, through an adapter the kernel has already admitted. Depends on that adapter and on a second provider in the relay; this slice builds neither. | The adapter's admission evidence covers A1 to A7. The tests of slices 1 to 6 and 8 pass unchanged with a scripted Codex harness. A verdict by a member of the other family on an object a Claude member published is recorded with both engines and as `unknown`, never as independent. An engine with no admitted adapter is not in the picker. An agent's delivery to an implementer on an engine whose mediation is weaker than complete is dropped `weak_mediation`; after the owner allows it for the room, the next one is delivered; a member on that engine in Ask is delivered to without the setting. |
-| 10 | **The build cycle.** Commit and pull-request objects; the pull-request chip; the kernel's approval for opening a pull request shown inline. Depends on the relay slice and a GitHub identity for agents. | A commit pin is refused when the commit does not exist. Against the relay's stub, once the relay slice has the policy: opening a pull request raises an approval in Ask, Agent and Auto, and nothing is sent before it is approved. A pull-request pin shows the gate state the application reports. No route by which a member session can merge exists. When the pull request's live head moves past the pinned head, the pin's verdicts show as stale. A commit's publishers are the sessions whose recorded pushes carried it. A member of another family imports a commit that a Claude member made and makes the first recorded push of it: it is listed as a publisher, and no verdict on that commit is recorded as independent. A Claude member's approval of a commit that a Claude member pushed is `no {same_family}`. The owner pushing it again adds the owner and removes no one. |
+| 10 | **The build cycle.** Commit and pull-request objects; the pull-request chip; the kernel's approval for opening a pull request shown inline in Ask and Agent mode. Depends on the relay slice and a GitHub identity for agents. | A commit pin is refused when the commit does not exist. Against the relay's stub, once the relay slice has the policy: opening a pull request raises an approval in Ask and Agent, and nothing is sent before it is approved; in Auto it is opened with no approval and pinned. A pull-request pin shows the gate state the application reports. No route by which a member session can merge exists. When the pull request's live head moves past the pinned head, the pin's verdicts show as stale. A commit's publishers are the sessions whose recorded pushes carried it. A member of another family imports a commit that a Claude member made and makes the first recorded push of it: it is listed as a publisher, and no verdict on that commit is recorded as independent. A Claude member's approval of a commit that a Claude member pushed is `no {same_family}`. The owner pushing it again adds the owner and removes no one. |
 | 11 | **Not built: agents propose members** (section 10, decision 8). Kept as specified in case that decision changes. A fifth tool that opens a session, with `opened_for`. | The proposal asks the owner in every mode. One approval opens exactly one member, with the configuration that was approved. A repeat of the same open with the same configuration returns the same member, whatever its command identifier. The provider loses the receipt of its open and restarts: it repeats the open and gets the same member, and the room has one member. A second, distinct member for the same approval, or a different configuration, is refused. An override that names the tool is refused. |
 
 Slices 1 to 6 and 8 depend on the kernel and on the application's gateway
@@ -1368,12 +1397,14 @@ removed before a room has done a cross-engine review on the owner's phone.
 
 ## 10. Decisions
 
-The owner decided every question below on 2026-12-11. Each row gives the
-question, what was decided, and what was set aside.
+The owner decided questions 1 to 10 on 2026-12-11, and questions 11 to
+17, which his review of the room view's mock (section 6) raised, on
+2026-12-22. On 2026-12-22 he also amended decision 1 (question 17). Each
+row gives the question, what was decided, and what was set aside.
 
 | # | Question | Decided | Set aside |
 |---|---|---|---|
-| 1 | Pre-authorising the stops. Each of the three stops was to be pre-authorisable for a room. As the kernel is designed, an agent session cannot merge, and opening a pull request is to ask in every mode once the relay slice is written. The third, starting an implementer, cannot open on an agent's approval, because version 1 cannot establish that an approval is independent. | **No pre-authorisation in version 1.** The start always asks: one Go for each implementer in each room. Pull requests and merges always need the owner. | A switch for each room that lets agents start implementers with no condition (section 4.3 says what it would allow); opening the start on an approval from a different engine than every publisher; reopening the kernel's rule against overriding an "always asks" tool, or letting agent sessions merge |
+| 1 | Pre-authorising the stops. Each of the three stops was to be pre-authorisable for a room. As the kernel is designed, an agent session cannot merge, and opening a pull request is to ask in every mode once the relay slice is written. The third, starting an implementer, cannot open on an agent's approval, because version 1 cannot establish that an approval is independent. | **No pre-authorisation in version 1.** The start always asks: one Go for each implementer in each room. Merges always need the owner. **Amended on 2026-12-22:** opening a pull request follows the member's mode. It asks the owner in Ask and Agent mode, and in Auto mode an agent may open one from a room without asking; the merge still goes through the merge gate and is the owner's act. This needs a kernel relay policy row (sections 5.4 and 12). Before the amendment: "Pull requests and merges always need the owner." | A switch for each room that lets agents start implementers with no condition (section 4.3 says what it would allow); opening the start on an approval from a different engine than every publisher; reopening the kernel's rule against overriding an "always asks" tool, or letting agent sessions merge |
 | 2 | How a member's words reach the room | **Only through `room.post`.** A turn that ends without a post shows a status line that links to the member's own chat (section 3.2). | Copying the member's final message into the room, which needs a kernel addition and lets the room read session content |
 | 3 | The room's three effectful tools and the "always asks" mark | **Not marked.** They write only inside the installation, bounded by the room's budget (section 3.4). | Marking them, after which every agent post needs a tap |
 | 4 | When the Codex adapter is built | **Now.** The owner decided this for the kernel as a whole: a second harness kind is in scope, admitted by its own launch manifest (kernel 1). | — |
@@ -1383,6 +1414,13 @@ question, what was decided, and what was set aside.
 | 8 | Who adds members | **Only the owner.** An agent asks in the room and the owner taps Add. | An agent proposing a member that the owner approves each time. Slice 11 specifies it and is not built. |
 | 9 | What a new member can read of the room | **The objects, and entries from when it joined**, with a tick box to include the conversation before that | Always the whole conversation |
 | 10 | The daily cap and rooms | **The application offers to set a cap** the first time a room's budget is raised above the default | No prompt |
+| 11 | What the room's two Stops do | **Two acts with two labels.** The composer's Stop cancels the members' current turns only ("stop talking": section 4.6, cancel a turn). The Stop in the header and in Chat settings stops members or the room (section 4.6, stop). | One Stop that does both |
+| 12 | Where Drop is | **On the hold card or the information line, next to Continue, with a confirm step** (section 4.5), as well as in Chat settings | Drop only in Chat settings |
+| 13 | The owner's mention while a stop card is open | **It is delivered, and the card stays open.** The owner's own messages are not held by the room (section 3.2). A mention that starts an implementer marks it started (section 4.3), so the card's "not started" line updates to started; the hold still ends only by his tap on the card. | Holding the owner's mention behind the card; closing the card when he mentions |
+| 14 | Where the room's agents are listed | **One place: the member chips in the header, with "+ Add".** Rooms have no separate Agents menu. | A separate Agents menu |
+| 15 | Forwarding a message to a member | **No separate Forward in version 1.** Long-press a message, then "Mention with this", which posts the `@member` mention with a link to that message. | A Forward action |
+| 16 | How the pull request's state is shown | **A header line with the current pull-request state, and inline log entries for each change.** Both are drawn from the room's log: the state the application's pull-request watch observes is an input recorded into the log (section 3.7). | Reading the live state into the view without recording it |
+| 17 | Agents opening pull requests from a room in Auto mode | **Allowed.** In Auto mode an agent may open a pull request without asking; in Ask and Agent mode it asks. Merges still go through the merge gate and are the owner's act. This amends decision 1 and needs a kernel relay policy row (sections 4.3, 5.4 and 12). | Asking in every mode, as decision 1 first said |
 
 ## 11. Risks in the direction itself
 
@@ -1434,6 +1472,13 @@ question, what was decided, and what was set aside.
   Claude Code. Everything here depends on it.
 - **The relay's policy for requests with an effect is not written.**
   Section 4.3's pull-request stop is a requirement on it, not a fact.
+  Since the owner amended decision 1 on 2026-12-22, that requirement
+  follows the member's mode: creating a pull request asks the owner in Ask
+  and Agent mode and is allowed without asking in Auto mode. **This needs a
+  kernel relay policy row allowing pull-request creation under Auto**, a
+  dependency for the kernel's owner (section 5.4). Until that row exists,
+  the kernel's own policy governs, and where it asks in every mode, so does
+  the room.
 - **Not all of the kernel design note was read.** Read, in revision 19:
   sections 1, 2, 3.1, 3.2, 3.3 (the recovery steps R0 to R6), 3.5 to 3.9,
   3.11, 3.12, the head of 4, 4.1, 4.2, the budget rows of 4.3, 4.6, 4.7, 5,
@@ -1496,10 +1541,8 @@ to this document will fold them in:
 Interface 2 of section 5.1, which revision 20 settled, is folded in.
 
 **What revision 21 changes.** The owner accepted revision 21 of the kernel
-design note on 2026-12-14, and it has landed in his private workspace.
-`docs/kernel.md` is still the copy of revision 20, so revision 21 is cited
-here as text, by revision, commit 9c485aec and section, until a reviewed copy replaces it. Of revision
-21, this document read only its section 3.5 on where a service's or a
+design note on 2026-12-14, and `docs/kernel.md` now carries it, with its
+amendment of 2026-12-17. Of revision 21, this document read only its section 3.5 on where a service's or a
 provider's input may go, and the owner's decision E1. That is folded in: a member's session holds
 `deliver` for the application's service name from Add (section 5.1), and
 an agent's mention reaches only such a session (section 5.2; slice 2).
