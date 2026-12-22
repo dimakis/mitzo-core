@@ -1465,7 +1465,7 @@ row gives the question, what was decided, and what was set aside.
     damage is the implementer's grant, and that is set when the member
     is added.
 
-## 12. Not verified, and what revision 20 of the kernel design note changes
+## 12. Not verified, and what revisions 20 and 21 of the kernel design note change
 
 - **Nothing in this document has been run.**
 - **The in-band tool route** has never been observed on any version of
@@ -1524,9 +1524,11 @@ row gives the question, what was decided, and what was set aside.
   feature** were not measured for this document.
 
 **Where revision 20 says something different.** This document was written
-against revision 19 of the kernel design note. It cites revision 20, which
+against revision 19 of the kernel design note. It cites the public copy in
+`docs/kernel.md`, now revision 21 with its 2026-12-17 amendment, which
 keeps the section numbers cited here. The rows cited were read in revision
-19 and were not each checked again in revision 20, except row 18. In these
+19 and were not each checked again in revisions 20 or 21, except row 18
+(revision 20) and the grant to deliver (revision 21, below). In these
 places revision 20 changes or settles what this text says, and a follow-up
 to this document will fold them in:
 
