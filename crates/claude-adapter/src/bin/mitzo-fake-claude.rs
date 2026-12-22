@@ -14,7 +14,7 @@
 //! | `[fake:garbage]` | a line that is not JSON on standard output, then a text reply |
 //! | `[fake:exit:N]` | exits with code N mid-turn |
 //! | `[fake:then-exit:N]` | a text reply and its result, then exits with code N at once |
-//! | `[fake:hang]` | never answers the turn |
+//! | `[fake:hang]` | never answers the turn, and ignores the end of its input: only a kill ends it |
 //!
 //! Before a tool runs it calls the first `PreToolUse` hook registered in
 //! `initialize`, then asks `can_use_tool` when started with
@@ -303,9 +303,15 @@ impl Fake {
             std::process::exit(code.parse().unwrap_or(3));
         }
         if prompt.contains("[fake:hang]") {
+            // A hung process ignores the end of its input too: only a kill
+            // ends it. Exiting on EOF raced the host's stop, which closes
+            // input before it kills, so the stop sometimes saw exit 0
+            // instead of the kill it is tested to send.
             loop {
                 if let Input::Eof = self.input(None) {
-                    std::process::exit(0);
+                    loop {
+                        std::thread::sleep(Duration::from_secs(3600));
+                    }
                 }
             }
         }
