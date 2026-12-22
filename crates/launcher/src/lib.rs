@@ -39,12 +39,24 @@
 //! logs/<launch>.stderr       the program's standard error, bounded
 //! logs/relay-access.jsonl    every relay's access log
 //! sessions/<session>/home    HOME, writable
-//! sessions/<session>/work    the working directory, writable
+//! sessions/<session>/work    the session's own work directory, writable
 //! sessions/<session>/tmp     TMPDIR, writable
 //! ```
 //!
 //! A session keeps its directories across its launches; a launch is named
 //! `s<session>-i<instance>`.
+//!
+//! ## Where the harness starts
+//!
+//! In the session's workspace (kernel note section 4.6, "Roots": a clone
+//! that belongs to the session, with its `.git` writable), so the harness
+//! finds the repository's instruction files and its shell starts inside the
+//! repository. The workspace is the one grant write root that is a Git
+//! working copy's top: it holds a `.git` directory ([`start_dir`]). With
+//! none, the harness starts in the session's own work directory, as before;
+//! with several, it does too, and the launcher says so. Only the starting
+//! directory changes: the profile's roots and the kernel's policy are the
+//! same either way.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -218,6 +230,58 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// Where one launch's harness starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartDir {
+    /// The session's workspace: the one grant write root that is a Git
+    /// working copy's top.
+    Workspace(PathBuf),
+    /// No grant write root is a working copy: the session's own work
+    /// directory.
+    Own,
+    /// No single workspace could be chosen (several working copies, or a
+    /// root that could not be checked): the session's own work directory,
+    /// and why, for the operator.
+    Undecided(String),
+}
+
+/// Chooses where a launch's harness starts from the grant's write roots,
+/// already resolved (see the crate documentation). A root is a working
+/// copy when it holds a `.git` directory; a `.git` symlink or file does not
+/// count. Reads only that entry's metadata, never anything Git would run.
+///
+/// Decided at each launch, from the grant (fixed at the session's open) and
+/// the roots' contents, so a session's later launches start in the same
+/// place unless the session itself removes or plants a `.git`.
+pub fn start_dir(write_roots: &[PathBuf]) -> StartDir {
+    let mut copies = Vec::new();
+    for root in write_roots {
+        match std::fs::symlink_metadata(root.join(".git")) {
+            Ok(m) if m.is_dir() => copies.push(root.clone()),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return StartDir::Undecided(format!(
+                    "grant write root {} could not be checked for a working copy: {e}",
+                    root.display()
+                ));
+            }
+        }
+    }
+    match copies.len() {
+        0 => StartDir::Own,
+        1 => StartDir::Workspace(copies.remove(0)),
+        _ => StartDir::Undecided(format!(
+            "several grant write roots are working copies ({}); none is the workspace",
+            copies
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
 /// Checks a program before any launch: an absolute `argv[0]` and no
 /// reserved environment variable.
 pub fn check_program(p: &Program) -> Result<(), ConfigError> {
@@ -248,6 +312,67 @@ mod tests {
                 .collect(),
             exec_roots: Vec::new(),
             read_roots: Vec::new(),
+        }
+    }
+
+    /// A directory under `base`, with a `.git` directory when `copy`.
+    fn root(base: &std::path::Path, name: &str, copy: bool) -> PathBuf {
+        let r = base.join(name);
+        std::fs::create_dir_all(&r).unwrap();
+        if copy {
+            std::fs::create_dir(r.join(".git")).unwrap();
+        }
+        r
+    }
+
+    #[test]
+    fn the_harness_starts_in_the_one_working_copy_among_the_grant_roots() {
+        let base = tempfile::tempdir().unwrap();
+        let copy = root(base.path(), "copy", true);
+        let exchange = root(base.path(), "exchange", false);
+        assert_eq!(start_dir(&[]), StartDir::Own);
+        assert_eq!(
+            start_dir(std::slice::from_ref(&copy)),
+            StartDir::Workspace(copy.clone())
+        );
+        // A root that is not a working copy (a job's exchange directory)
+        // is a write root, never the starting directory.
+        assert_eq!(start_dir(std::slice::from_ref(&exchange)), StartDir::Own);
+        assert_eq!(
+            start_dir(&[exchange.clone(), copy.clone()]),
+            StartDir::Workspace(copy)
+        );
+    }
+
+    #[test]
+    fn several_working_copies_choose_none() {
+        let base = tempfile::tempdir().unwrap();
+        let a = root(base.path(), "a", true);
+        let b = root(base.path(), "b", true);
+        match start_dir(&[a.clone(), b.clone()]) {
+            StartDir::Undecided(why) => {
+                assert!(why.contains(&a.display().to_string()), "{why}");
+                assert!(why.contains(&b.display().to_string()), "{why}");
+            }
+            other => panic!("expected undecided, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_git_directory_makes_a_working_copy() {
+        let base = tempfile::tempdir().unwrap();
+        // A `.git` file (a linked worktree's pointer) is not the session's
+        // own clone.
+        let file = root(base.path(), "file", false);
+        std::fs::write(file.join(".git"), "gitdir: /elsewhere\n").unwrap();
+        assert_eq!(start_dir(&[file]), StartDir::Own);
+        // A `.git` symlink to a real repository is not followed.
+        #[cfg(unix)]
+        {
+            let real = root(base.path(), "real", true);
+            let link = root(base.path(), "link", false);
+            std::os::unix::fs::symlink(real.join(".git"), link.join(".git")).unwrap();
+            assert_eq!(start_dir(&[link]), StartDir::Own);
         }
     }
 
