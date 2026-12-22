@@ -703,6 +703,36 @@ describe('closing a chat from its screen', () => {
     expect(commands[1]).toEqual(commands[0]);
   });
 
+  it('a close the kernel had nothing to do for says so', async () => {
+    answer = () => json(200, { result: { answer: 'no_effect' } });
+    await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await userEvent.click(
+      within(confirm() as HTMLElement).getByRole('button', { name: 'Close the chat' }),
+    );
+    expect(
+      await screen.findByText('Nothing changed: the chat was already closed or closing.', {
+        exact: false,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it('an open question to close does not follow the owner to another chat', async () => {
+    views = [wireView('1'), wireView('2', { name: 'Other chat', name_source: 'first_input' })];
+    await openRunning();
+    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    expect(confirm()).not.toBeNull();
+    // Straight to another chat, as a notification's tap does: the same page stays.
+    await act(async () => {
+      window.history.pushState({}, '', '/chats/2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(await screen.findByText('Other chat')).toBeInTheDocument();
+    expect(confirm()).toBeNull();
+    expect(commands).toHaveLength(0);
+  });
+
   it('a closed chat offers no close', async () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.closed', {})]);

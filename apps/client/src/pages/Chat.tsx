@@ -35,7 +35,7 @@ export function Chat() {
   const stopped = transcriptStream ? streamText(transcriptStream) : null;
   const outboxRead = useChat((s) => s.outboxRead);
   const name = listed ? chatName(listed) : transcript ? chatName(transcript) : `Chat ${session}`;
-  const [askingClose, toggleClose, closeAsked] = useCloseAsk();
+  const [askingClose, toggleClose, closeAsked] = useCloseAsk(session);
   // The admitted manifests say what this chat's harness can do; read once.
   useEffect(() => {
     const open = useOpen.getState();
