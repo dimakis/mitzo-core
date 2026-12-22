@@ -1,7 +1,7 @@
 format = 1
 id = "steer-completed-unqueued-not-taken"
 row = "T9a"
-title = "A steer reported completed without having been reported queued is not taken, and ends the instance"
+title = "A completion reported for a steer never reported queued is counted and changes nothing; the steer is left over and the instance is ended"
 
 [[step]]
 action = "start"
@@ -15,6 +15,8 @@ expect = { reply = "ok", sent = ["harness steer st1"] }
 [[step]]
 action = "observe.log"
 
+# Row T9a's guard fails: the adapter never reported st1 queued. The report is
+# not positive evidence, so it is counted and nothing is written.
 [[step]]
 action = "harness.input"
 input = { input = "st1", event = "completed" }
@@ -25,9 +27,22 @@ action = "observe.log"
 expect = { steps = [] }
 
 [[step]]
+action = "observe.counter"
+input = { name = "steer_completed_unqueued" }
+expect = { count = 1 }
+
+[[step]]
+action = "observe.steer"
+input = { steer = "st1" }
+expect = { state = "written" }
+
+# At the turn's end the steer is left over and was never reported queued:
+# row T10's guard fails, so the instance is ended (the steer table's last
+# row).
+[[step]]
 action = "harness.turn_result"
 expect = {}
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["session.stopping s1 cause=steer_unresolved", "steer.discarded st1", "turn.ended t1 reason=completed"]] }
+expect = { steps = [["session.stopping s1 cause=steer_unresolved", "steer.discarded st1 cause=left_over", "turn.ended t1 reason=completed"]] }

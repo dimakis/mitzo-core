@@ -31,7 +31,7 @@ expect = {}
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["protocol_violation sender=provider:other"]] }
+expect = { steps = [["provider.protocol_violation other"]] }
 
 [[step]]
 action = "observe.op"

@@ -22,7 +22,7 @@ expect = { sent = ["harness unknown c1"] }
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["op.outcome_unknown c1 reason=provider_protocol scope=external", "protocol_violation sender=provider:mitzo"]] }
+expect = { steps = [["op.outcome_unknown c1 reason=provider_protocol scope=external", "provider.protocol_violation mitzo"]] }
 
 [[step]]
 action = "observe.op"

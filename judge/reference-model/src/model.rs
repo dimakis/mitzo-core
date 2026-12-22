@@ -49,25 +49,137 @@ impl Via {
     }
 }
 
-/// Who sent a command (section 3.6, step 1).
+/// Who sent a command (section 3.6, step 1), by role (section 3.5, "Which
+/// role may send what").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Caller {
     /// The owner's client.
     Owner,
     /// A provider, by its configured name.
     Provider(String),
+    /// A service, by its configured name. A configured name acts in one
+    /// namespace, as `service:x` and as `provider:x` alike.
+    Service(String),
 }
 
 impl Caller {
-    /// Parse a scenario's `caller`: `owner` or `provider:<name>`.
+    /// Parse a scenario's `caller`: `owner`, `provider:<name>` or
+    /// `service:<name>`.
+    pub fn parse(text: &str) -> Option<Self> {
+        if text == "owner" {
+            return Some(Self::Owner);
+        }
+        let named = |prefix: &str| {
+            text.strip_prefix(prefix)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        };
+        named("provider:")
+            .map(Self::Provider)
+            .or_else(|| named("service:").map(Self::Service))
+    }
+
+    /// The configured name of a provider or a service; `None` for the owner.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Owner => None,
+            Self::Provider(name) | Self::Service(name) => Some(name),
+        }
+    }
+}
+
+/// How the next instance starts (row S8; section 3.5, "The start kind").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartKind {
+    /// Resume the harness's saved state: the default.
+    Resume,
+    /// Start with no saved state, and the seed, if any, in front of the
+    /// first input.
+    Fresh,
+}
+
+impl StartKind {
+    /// Parse a scenario's `start`.
     pub fn parse(text: &str) -> Option<Self> {
         match text {
-            "owner" => Some(Self::Owner),
-            _ => text
-                .strip_prefix("provider:")
-                .filter(|p| !p.is_empty())
-                .map(|p| Self::Provider(p.to_owned())),
+            "resume" => Some(Self::Resume),
+            "fresh" => Some(Self::Fresh),
+            _ => None,
         }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Resume => "resume",
+            Self::Fresh => "fresh",
+        }
+    }
+}
+
+/// What a restart or an owner's submit sets for the next launch: a patch
+/// onto the session's pending launch configuration (section 3.5). The seed
+/// is named by a label that stands for its digest.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartChoice {
+    /// The start kind, if the command names one.
+    pub start: Option<StartKind>,
+    /// The seed, if the command supplies one.
+    pub seed: Option<String>,
+}
+
+impl StartChoice {
+    fn is_empty(&self) -> bool {
+        self.start.is_none() && self.seed.is_none()
+    }
+
+    /// `resume` with a seed, in one command, is `invalid` (section 3.5, the
+    /// code table, R1).
+    fn invalid(&self) -> bool {
+        self.start == Some(StartKind::Resume) && self.seed.is_some()
+    }
+}
+
+/// A session's pending launch configuration (section 3.5): durable, and
+/// empty after every launch. The model has no accounts, so it holds the
+/// start kind and the seed with its supplier's origin.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Pending {
+    start: Option<StartKind>,
+    /// The seed's label (its digest) and the origin of whoever supplied it.
+    seed: Option<(String, String)>,
+}
+
+impl Pending {
+    /// Apply a patch: what it names replaces that part, and what it does not
+    /// name stays. Setting the start kind to `resume` clears the seed.
+    /// `Err` when the result pairs a seed with any start kind but `fresh`.
+    fn patched(&self, choice: &StartChoice, origin: &str) -> Result<Self, &'static str> {
+        let mut next = self.clone();
+        if let Some(kind) = choice.start {
+            next.start = Some(kind);
+            if kind == StartKind::Resume {
+                next.seed = None;
+            }
+        }
+        if let Some(seed) = &choice.seed {
+            next.seed = Some((seed.clone(), origin.to_owned()));
+        }
+        if next.seed.is_some() && next.start != Some(StartKind::Fresh) {
+            return Err("invalid");
+        }
+        Ok(next)
+    }
+
+    /// The configuration as records carry it: nothing when it is empty.
+    fn render(&self) -> String {
+        let mut out = String::new();
+        if let Some(kind) = self.start {
+            out.push_str(&format!(" start={}", kind.name()));
+        }
+        if let Some((seed, origin)) = &self.seed {
+            out.push_str(&format!(" seed={seed} seed_origin={origin}"));
+        }
+        out
     }
 }
 
@@ -360,6 +472,14 @@ struct Session {
     opened_for: Option<usize>,
     /// The digest (canonical arguments) of the configuration it opened with.
     config: String,
+    /// Names the owner granted `deliver` at the open (`serves`; section
+    /// 3.5, "What a name may do in a session").
+    serves: BTreeSet<String>,
+    /// The pending launch configuration (section 3.5, the start kind).
+    pending: Pending,
+    /// The seed the launch in progress carries in front of its first
+    /// prompt, if any.
+    launch_seed: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -398,6 +518,9 @@ pub struct Model {
     log: Vec<Vec<String>>,
     log_read: usize,
     sent: Vec<String>,
+    /// Notices told to connected clients from memory, not recorded (section
+    /// 3.12: `kernel.failing` is not an event), since the last observation.
+    notices: Vec<String>,
     counters: BTreeMap<String, u64>,
     next_approval: u32,
     storage: Storage,
@@ -485,6 +608,7 @@ impl Model {
             log: vec![vec!["kernel.started epoch=1".to_owned()]],
             log_read: 1,
             sent: Vec::new(),
+            notices: Vec::new(),
             counters: BTreeMap::new(),
             next_approval: 1,
             storage: Storage::default(),
@@ -533,6 +657,14 @@ impl Model {
             return;
         }
         self.storage.latched = true;
+        // Point 5: connected clients are told, from memory. It is a notice
+        // on the connection, never a recorded state (trace F4).
+        self.notices
+            .push(if self.has(Fault::FailingNoticeAsUnavailable) {
+                "unavailable reason=storage".to_owned()
+            } else {
+                "kernel.failing reason=storage".to_owned()
+            });
         if self.has(Fault::FailedWriteStillSends) {
             return;
         }
@@ -883,9 +1015,13 @@ impl Model {
 
     /// The origin of a submit or a steer (section 3.5, "Every turn input has
     /// an origin"): from the authenticated caller, never from the payload.
-    fn origin(&self, caller: &Caller, for_call: Option<&str>) -> String {
+    /// A provider's submit or steer names the operation it is serving, which
+    /// must have been dispatched to it; otherwise it is refused `forbidden`
+    /// (revision 21, "Where such input may go").
+    fn origin(&self, caller: &Caller, for_call: Option<&str>) -> Result<String, &'static str> {
         match caller {
-            Caller::Owner => "owner".to_owned(),
+            Caller::Owner => Ok("owner".to_owned()),
+            Caller::Service(name) => Ok(format!("service:{name}")),
             Caller::Provider(p) => {
                 let served = for_call.and_then(|c| self.find_op(c)).filter(|&op| {
                     let o = &self.ops[op];
@@ -894,88 +1030,199 @@ impl Model {
                         && matches!(o.state, OpState::Dispatching | OpState::Completed)
                 });
                 match served {
-                    Some(op) => format!("agent:{}", self.ops[op].session),
-                    None => format!("service:{p}"),
+                    Some(op) => Ok(format!("agent:{}", self.ops[op].session)),
+                    None if self.has(Fault::ProviderSubmitWithoutOperation) => {
+                        Ok(format!("service:{p}"))
+                    }
+                    None => Err("forbidden"),
                 }
             }
         }
     }
 
-    /// The rules for opening a session from inside another (section 3.5).
-    /// `Ok(op)` admits a new child for `op`. `Err("same_child")` is a repeat
-    /// of an open already made, which returns the same child and writes
-    /// nothing; any other error refuses the open.
-    fn check_opened_for(
+    /// Whether `name` holds `deliver` in session `s` (section 3.5, "What a
+    /// name may do in a session"): its provider side opened the session, or
+    /// the owner granted it. A session that does not exist gives nothing.
+    fn may_deliver(&self, name: &str, s: &str) -> bool {
+        let Some(sess) = self.session(s) else {
+            return false;
+        };
+        let opened = sess
+            .opened_for
+            .is_some_and(|op| self.ops[op].provider == name);
+        opened || sess.serves.contains(name) || self.has(Fault::DeliverWithoutGrant)
+    }
+
+    /// Step 3 for a submit or a steer: the caller's role, the operation a
+    /// provider names, and the target where a provider or a service holds
+    /// `deliver`. Returns the input's origin.
+    fn authorise_input(
         &self,
-        provider: &str,
-        call: Option<&str>,
-        config: &str,
-    ) -> Result<usize, &'static str> {
-        // Rule 4: a provider opens a session in no other way.
-        let call = call.ok_or("refused")?;
-        let op = self.find_op(call).ok_or("refused")?;
-        let o = &self.ops[op];
-        let opens = self.cfg.tools.get(&o.tool).is_some_and(|t| t.opens_session);
-        // Rule 4 before rule 3: only the provider serving an operation that
-        // opens a session may open, or repeat the open of, its child.
-        if !opens || (o.provider != provider && !self.has(Fault::RepeatOpenByOtherProvider)) {
-            return Err("refused");
-        }
-        if self.has(Fault::RepeatOpenByOtherProvider) && o.provider != provider {
-            let child = self.sessions.values().find(|x| x.opened_for == Some(op));
-            return if child.is_some_and(|c| c.config == config) {
-                Err("same_child")
-            } else {
-                Err("refused")
-            };
-        }
-        if let Some(child) = self.sessions.values().find(|x| x.opened_for == Some(op)) {
-            // Rule 3: a repeat with the same configuration returns the same
-            // child; anything else is a second open, refused.
-            return if child.config == config && !self.has(Fault::SecondChildForOneApproval) {
-                Err("same_child")
-            } else if self.has(Fault::SecondChildForOneApproval) {
-                Ok(op)
-            } else {
-                Err("refused")
-            };
-        }
-        let approved = o.approval != 0;
-        let in_flight = o.state == OpState::Dispatching;
-        let same_config = o.args == config || self.has(Fault::OpenConfigUnchecked);
-        if approved && in_flight && same_config {
-            Ok(op)
-        } else {
-            Err("refused")
+        s: &str,
+        caller: &Caller,
+        for_call: Option<&str>,
+    ) -> Result<String, &'static str> {
+        let origin = self.origin(caller, for_call)?;
+        match caller.name() {
+            Some(name) if !self.may_deliver(name, s) => Err("forbidden"),
+            _ => Ok(origin),
         }
     }
 
+    /// Rule 3's repeat: an open by `provider` for the operation of `call`
+    /// that already opened a child with the same configuration. It is
+    /// answered like a duplicate (section 3.6, step 4), before the
+    /// operation's state and the grant are checked.
+    fn repeat_open(&self, provider: &str, call: Option<&str>, config: &str) -> bool {
+        let faulty = self.has(Fault::SecondChildForOneApproval)
+            || (self.has(Fault::RepeatOpenCheckedAfterState)
+                && call
+                    .and_then(|c| self.find_op(c))
+                    .is_some_and(|op| self.ops[op].state != OpState::Dispatching));
+        !faulty && self.same_open(provider, call, config)
+    }
+
+    /// Whether an open names an operation of `provider` that already opened
+    /// a child with this configuration.
+    fn same_open(&self, provider: &str, call: Option<&str>, config: &str) -> bool {
+        let Some(op) = call.and_then(|c| self.find_op(c)) else {
+            return false;
+        };
+        (self.ops[op].provider == provider || self.has(Fault::RepeatOpenByOtherProvider))
+            && self
+                .sessions
+                .values()
+                .any(|x| x.opened_for == Some(op) && x.config == config)
+    }
+
+    /// Rules 3 and 5 for a provider's open that is not a repeat. `Ok(op)`
+    /// admits a new child for `op`. Rule 3's failures are `not_approved`
+    /// (step 7, decided first among the step-7 codes for a provider's open);
+    /// rule 5's is `revoked` (step 8).
+    fn check_opened_for(
+        &self,
+        provider: &str,
+        call: &str,
+        config: &str,
+    ) -> Result<usize, &'static str> {
+        let op = self.find_op(call).ok_or("not_approved")?;
+        let opened = self.sessions.values().any(|x| x.opened_for == Some(op));
+        if opened && !self.has(Fault::SecondChildForOneApproval) {
+            // One approval opens one child: anything but the same open is a
+            // second one.
+            return Err("not_approved");
+        }
+        let o = &self.ops[op];
+        let opens = self.cfg.tools.get(&o.tool).is_some_and(|t| t.opens_session);
+        let approved = o.approval != 0;
+        let in_flight = o.state == OpState::Dispatching;
+        let same_config = o.args == config || self.has(Fault::OpenConfigUnchecked);
+        if !(opens && approved && in_flight && o.provider == provider && same_config) {
+            return Err("not_approved");
+        }
+        // Rule 5: the opening operation's session must still hold its grant.
+        if self.sessions[&o.session].revoked && !self.has(Fault::OpenIgnoresRevokedGrant) {
+            return Err("revoked");
+        }
+        Ok(op)
+    }
+
+    /// Whether a session label is in use, for the adapter: commands name
+    /// sessions the scenario opened (no code in the closed list answers a
+    /// session that does not exist).
+    pub fn knows_session(&self, s: &str) -> bool {
+        self.sessions.contains_key(s)
+    }
+
+    /// Whether an input label is in use by a turn or a steer, for the
+    /// adapter. A steer's ID becomes a turn's ID under row T10, and the
+    /// kernel never gives an input an ID the session has used (INPUT-ID), so
+    /// a scenario that reuses one is malformed.
+    pub fn knows_input(&self, label: &str) -> bool {
+        self.steers.contains_key(label) || self.turns.contains_key(label)
+    }
+
+    /// Whether an open by `caller` is the same open as one already made, for
+    /// the adapter: such a repeat may name a label already in use. This is
+    /// about the scenario's labels, so it holds whatever fault is planted.
+    pub fn is_repeat_open(&self, caller: &Caller, opened_for: Option<&str>, config: &str) -> bool {
+        match caller {
+            Caller::Provider(p) => self.same_open(p, opened_for, config),
+            _ => false,
+        }
+    }
+
+    /// The role table (section 3.5, "Which role may send what"), by command:
+    /// the owner sends every command; a provider or a service sends a
+    /// submit or a steer (whose own checks are the submit's and the
+    /// steer's), and a provider an open with `opened_for`. A service's one
+    /// restart needs the owner's `restart` grant, which the model never
+    /// gives, so every other command from either role is `forbidden`.
+    pub fn may_send(&self, caller: &Caller, command: &str) -> bool {
+        match caller {
+            Caller::Owner => true,
+            Caller::Service(_)
+                if command == "turn.cancel" && self.has(Fault::ServiceCancelsTurn) =>
+            {
+                true
+            }
+            Caller::Provider(_) | Caller::Service(_) => {
+                matches!(command, "turn.submit" | "turn.steer" | "session.open")
+            }
+        }
+    }
+
+    /// A command the caller's role may not send (section 3.5, "Which role
+    /// may send what"): refused `forbidden` at step 3.
+    pub fn forbidden(&mut self) -> Effect {
+        self.call(|_| Some("forbidden".to_owned()))
+    }
+
     /// `session.open` (row S1), by the owner or, for an approved operation
-    /// that opens a session, by the provider serving it.
+    /// that opens a session, by the provider serving it. `serves` names the
+    /// configured names the owner grants `deliver`.
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         &mut self,
         s: &str,
         mode: Mode,
         overrides: &[String],
+        serves: &[String],
         caller: &Caller,
         opened_for: Option<&str>,
         config: &str,
     ) -> Effect {
         self.call(|m| {
-            let parent = match caller {
-                Caller::Owner => None,
-                Caller::Provider(p) => match m.check_opened_for(p, opened_for, config) {
-                    Ok(op) => Some(op),
-                    Err("same_child") => return Some("ok".to_owned()),
-                    Err(code) => return Some(code.to_owned()),
-                },
-            };
-            if m.sessions.contains_key(s) {
-                return Some("duplicate".to_owned());
-            }
-            if !m.overrides_valid(overrides) {
+            // Step 2: the schema. An owner's open never carries
+            // `opened_for`; overrides name allow-only Mitzo tools; `serves`
+            // names configured names.
+            let serves_valid = serves.iter().all(|n| m.cfg.providers.contains(n));
+            if !m.overrides_valid(overrides)
+                || !serves_valid
+                || (*caller == Caller::Owner && opened_for.is_some())
+            {
                 return Some("invalid".to_owned());
             }
+            let parent = match caller {
+                Caller::Owner => None,
+                // Step 3: a service may not open a session, and a provider
+                // opens one only for an operation it serves (rule 4).
+                Caller::Service(_) => return Some("forbidden".to_owned()),
+                Caller::Provider(p) => {
+                    let Some(call) = opened_for.filter(|_| serves.is_empty()) else {
+                        return Some("forbidden".to_owned());
+                    };
+                    // Step 4: the same open returns the first open's
+                    // receipt and writes nothing.
+                    if m.repeat_open(p, Some(call), config) {
+                        return Some("ok".to_owned());
+                    }
+                    match m.check_opened_for(p, call, config) {
+                        Ok(op) => Some(op),
+                        Err(code) => return Some(code.to_owned()),
+                    }
+                }
+            };
             m.sessions.insert(
                 s.to_owned(),
                 Session {
@@ -998,11 +1245,19 @@ impl Model {
                     cleanup_fails: 0,
                     opened_for: parent,
                     config: config.to_owned(),
+                    serves: serves.iter().cloned().collect(),
+                    pending: Pending::default(),
+                    launch_seed: None,
                 },
             );
             let mut record = format!("session.opening {s} instance=1 mode={}", mode.name());
             if let Some(op) = parent {
                 record.push_str(&format!(" opened_for={}", m.ops[op].call));
+            }
+            if !serves.is_empty() {
+                let names: BTreeSet<&String> = serves.iter().collect();
+                let names: Vec<&str> = names.into_iter().map(String::as_str).collect();
+                record.push_str(&format!(" serves={}", names.join(",")));
             }
             m.commit(vec![record]);
             Some("ok".to_owned())
@@ -1045,11 +1300,21 @@ impl Model {
         }
         self.commit(step);
         if let Some(t) = waiting {
-            self.harness_send(s, format!("prompt {t}"));
+            self.send_prompt(s, &t);
         }
     }
 
-    /// `turn.submit` (rows T1 and S8).
+    /// Write a turn's prompt. A `fresh` seed travels in front of the first
+    /// turn's prompt of its instance, in the same harness input (section
+    /// 3.5, the start kind).
+    fn send_prompt(&mut self, s: &str, t: &str) {
+        let seed = self.sess(s).launch_seed.take();
+        let framed = seed.map_or(String::new(), |seed| format!(" seed={seed}"));
+        self.harness_send(s, format!("prompt {t}{framed}"));
+    }
+
+    /// `turn.submit` (rows T1 and S8). `choice` is what an owner's submit to
+    /// a `quiesced` session sets for the launch it causes.
     pub fn submit(
         &mut self,
         s: &str,
@@ -1057,21 +1322,38 @@ impl Model {
         caller: &Caller,
         for_call: Option<&str>,
         revision: Option<u64>,
+        choice: &StartChoice,
     ) -> Effect {
         self.call(|m| {
-            let origin = m.origin(caller, for_call);
-            Some(m.submit_inner(s, t, &origin, revision))
+            // Step 2: `resume` with a seed.
+            if choice.invalid() {
+                return Some("invalid".to_owned());
+            }
+            // Step 3: a service's or a provider's submit names no start kind
+            // and no seed, and goes only where its name holds `deliver`.
+            if *caller != Caller::Owner && !choice.is_empty() {
+                return Some("forbidden".to_owned());
+            }
+            let origin = match m.authorise_input(s, caller, for_call) {
+                Ok(origin) => origin,
+                Err(code) => return Some(code.to_owned()),
+            };
+            Some(m.submit_inner(s, t, &origin, revision, choice))
         })
     }
 
-    fn submit_inner(&mut self, s: &str, t: &str, origin: &str, revision: Option<u64>) -> String {
-        let Some(sess) = self.session(s) else {
-            return "unknown_session".to_owned();
-        };
-        // INPUT-ID: a turn's ID is never one an earlier turn or steer used.
-        if self.turns.contains_key(t) || self.steers.contains_key(t) {
-            return "duplicate".to_owned();
-        }
+    /// Rows T1 and S8 once the caller is authorised. The step-7 codes come
+    /// in the order of the code table (section 3.5), after the command
+    /// table's code for the session's state; `revoked` is step 8.
+    fn submit_inner(
+        &mut self,
+        s: &str,
+        t: &str,
+        origin: &str,
+        revision: Option<u64>,
+        choice: &StartChoice,
+    ) -> String {
+        let sess = self.session(s).expect("the adapter names known sessions");
         match sess.state {
             SessionState::Opening | SessionState::Stopping => return "busy".to_owned(),
             SessionState::Unavailable => return "unavailable".to_owned(),
@@ -1084,24 +1366,31 @@ impl Model {
         if self.live_turn(s).is_some() {
             return "busy".to_owned();
         }
+        let quiesced = sess.state == SessionState::Quiesced;
+        if quiesced && sess.close_requested {
+            return "closed".to_owned();
+        }
         if self
             .session_ops(s)
             .iter()
             .any(|&i| self.ops[i].state == OpState::Unknown)
         {
-            return "unknown_outcome".to_owned();
+            return "outcome_unknown".to_owned();
         }
-        let quiesced = sess.state == SessionState::Quiesced;
+        // A start kind or a seed to a session where the submit causes no
+        // launch is `invalid`, decided at step 7 (R2); so is a patch that
+        // leaves a seed beside anything but `fresh`.
+        if !quiesced && !choice.is_empty() {
+            return "invalid".to_owned();
+        }
+        let launch = match sess.pending.patched(choice, origin) {
+            Ok(pending) => pending,
+            Err(code) => return code.to_owned(),
+        };
         if quiesced {
-            // Row S8's guard.
-            if sess.revoked {
-                return "revoked".to_owned();
-            }
-            if sess.close_requested {
-                return "closed".to_owned();
-            }
+            // Row S8's guard. The removal still outstanding is tried again
+            // first (`markers`, step 7); then the grant (`revoked`, step 8).
             if !sess.markers_removed && !self.has(Fault::LaunchBesideMarkers) {
-                // The removal still outstanding is tried again first.
                 if sess.cleanup_fails > 0 {
                     self.sess(s).cleanup_fails -= 1;
                     return "markers".to_owned();
@@ -1112,6 +1401,9 @@ impl Model {
                 if self.storage.latched {
                     return "storage_failed".to_owned();
                 }
+            }
+            if self.sessions[s].revoked {
+                return "revoked".to_owned();
             }
         }
         self.turns.insert(
@@ -1134,6 +1426,7 @@ impl Model {
         );
         let now = self.now;
         let launch_deadline = self.cfg.launch_deadline;
+        let keep_pending = self.has(Fault::PendingStartNotEmptied);
         let sess = self.sess(s);
         sess.turn = Some(t.to_owned());
         sess.revision += 1;
@@ -1141,14 +1434,23 @@ impl Model {
             sess.instance += 1;
             sess.state = SessionState::Opening;
             sess.launch_due = now + launch_deadline;
+            // Row S8 launches with the pending configuration, which the
+            // launch empties. The default is `resume`, which the judge's
+            // record leaves unwritten.
+            sess.pending = if keep_pending {
+                launch.clone()
+            } else {
+                Pending::default()
+            };
+            sess.launch_seed = launch.seed.as_ref().map(|(seed, _)| seed.clone());
             let n = sess.instance;
             self.commit(vec![
-                format!("session.opening {s} instance={n}"),
+                format!("session.opening {s} instance={n}{}", launch.render()),
                 format!("turn.waiting {t} origin={origin}"),
             ]);
         } else {
             self.commit(vec![format!("turn.started {t} origin={origin}")]);
-            self.harness_send(s, format!("prompt {t}"));
+            self.send_prompt(s, t);
         }
         "ok".to_owned()
     }
@@ -1156,9 +1458,7 @@ impl Model {
     /// `turn.cancel` (rows T4, T4a and T8).
     pub fn cancel(&mut self, s: &str, t: &str) -> Effect {
         self.call(|m| {
-            let Some(sess) = m.session(s) else {
-                return Some("unknown_session".to_owned());
-            };
+            let sess = m.session(s).expect("the adapter names known sessions");
             if sess.turn.as_deref() != Some(t) {
                 return Some("stale".to_owned());
             }
@@ -1181,7 +1481,8 @@ impl Model {
         })
     }
 
-    /// `turn.steer` (row T9).
+    /// `turn.steer` (row T9). `instance`, if named, is the instance the
+    /// steer is for; it is `stale` unless it is the session's newest.
     pub fn steer(
         &mut self,
         s: &str,
@@ -1189,29 +1490,40 @@ impl Model {
         label: &str,
         caller: &Caller,
         for_call: Option<&str>,
+        instance: Option<u32>,
     ) -> Effect {
         self.call(|m| {
-            let Some(sess) = m.session(s) else {
-                return Some("unknown_session".to_owned());
+            // Step 3.
+            let origin = match m.authorise_input(s, caller, for_call) {
+                Ok(origin) => origin,
+                Err(code) => return Some(code.to_owned()),
             };
-            if sess.state == SessionState::Open && sess.turn.as_deref() != Some(t) {
+            let sess = m.session(s).expect("the adapter names known sessions");
+            // Step 6: the turn and the instance it names.
+            let old_instance = instance.is_some_and(|n| n != sess.instance)
+                && !m.has(Fault::StaleInstanceAccepted);
+            if old_instance || (sess.state == SessionState::Open && sess.turn.as_deref() != Some(t))
+            {
                 return Some("stale".to_owned());
             }
+            // Step 7, in the code table's order, then the limit (step 9).
             if m.running_turn(s).as_deref() != Some(t) {
                 return Some("no_running_turn".to_owned());
             }
+            let pending = m.steers.values().any(|x| {
+                x.turn == t && matches!(x.state, SteerState::Accepted | SteerState::Written)
+            }) && !m.has(Fault::SecondSteerWhilePending);
             let count = m.steers.values().filter(|x| x.turn == t).count();
-            if count >= m.cfg.steers_per_turn {
+            let over = count >= m.cfg.steers_per_turn;
+            if over && m.has(Fault::LimitBeforeSteerPending) {
                 return Some("limit".to_owned());
             }
-            // INPUT-ID: a steer's ID becomes a turn's ID under row T10, so it
-            // may name neither an earlier steer nor an earlier turn.
-            if m.steers.contains_key(label)
-                || (m.turns.contains_key(label) && !m.has(Fault::SteerReusesTurnId))
-            {
-                return Some("duplicate".to_owned());
+            if pending {
+                return Some("steer_pending".to_owned());
             }
-            let origin = m.origin(caller, for_call);
+            if over {
+                return Some("limit".to_owned());
+            }
             m.steers.insert(
                 label.to_owned(),
                 Steer {
@@ -1236,6 +1548,7 @@ impl Model {
     /// Row T4: the turn goes to `cancelling`. `first` holds records of the
     /// cause that belong in the same step (a close request, for instance).
     fn begin_cancel(&mut self, s: &str, t: &str, cause: &str, first: Step) {
+        let before = self.snapshot(s);
         let mut step = first;
         step.push(format!("turn.cancelling {t} cause={cause}"));
         let mut answers = Vec::new();
@@ -1277,6 +1590,24 @@ impl Model {
             turn.state = TurnState::Cancelling;
             turn.cause = cause.to_owned();
             turn.cancel_due = due;
+        }
+        // Where the harness's interrupt cannot stop a running tool, and a
+        // native operation of the turn has left the gate with no result, no
+        // interrupt is sent: the same step stops the instance (row S4,
+        // `interrupt_cannot_stop`), the turn ends by row T7 with the reason
+        // of its cancel, and the operation is unknown by row 30.
+        let tool_running = self.turn_ops(t).into_iter().any(|op| {
+            let o = &self.ops[op];
+            o.kind == Kind::N && o.state == OpState::Dispatching && o.sent
+        });
+        if tool_running
+            && !self.cfg.interrupt_stops_tools
+            && !self.has(Fault::InterruptSentWhenToolsCannotStop)
+        {
+            self.stop(s, "interrupt_cannot_stop", "session_stopped", &mut step);
+            let pos = self.commit(step);
+            self.stamp(s, pos, &before);
+            return;
         }
         let pos = self.commit(step);
         for &op in &answers {
@@ -1337,9 +1668,7 @@ impl Model {
     /// `session.close` (command table, row S9).
     pub fn close(&mut self, s: &str) -> Effect {
         self.call(|m| {
-            let Some(sess) = m.session(s) else {
-                return Some("unknown_session".to_owned());
-            };
+            let sess = m.session(s).expect("the adapter names known sessions");
             if sess.close_requested
                 || matches!(sess.state, SessionState::Closed | SessionState::Abandoned)
             {
@@ -1384,28 +1713,54 @@ impl Model {
         })
     }
 
-    /// `session.restart` (command table).
-    pub fn restart(&mut self, s: &str) -> Effect {
+    /// `session.restart` (command table), by the owner. `instance`, if
+    /// named, is the instance a restart that only stops ends: `stale` unless
+    /// it is the newest (section 3.6, step 6). `choice` patches the pending
+    /// launch configuration (section 3.5, the start kind).
+    pub fn restart(&mut self, s: &str, instance: Option<u32>, choice: &StartChoice) -> Effect {
         self.call(|m| {
-            let Some(sess) = m.session(s) else {
-                return Some("unknown_session".to_owned());
-            };
+            // Step 2: `resume` with a seed; and a restart that sets
+            // something names the session revision, never an instance.
+            if choice.invalid() || (instance.is_some() && !choice.is_empty()) {
+                return Some("invalid".to_owned());
+            }
+            let sess = m.session(s).expect("the adapter names known sessions");
+            if instance.is_some_and(|n| n != sess.instance) && !m.has(Fault::StaleInstanceAccepted)
+            {
+                return Some("stale".to_owned());
+            }
             match sess.state {
                 SessionState::Opening => return Some("busy".to_owned()),
-                SessionState::Stopping | SessionState::Quiesced => {
-                    return Some("no_effect".to_owned());
-                }
                 SessionState::Unavailable => return Some("unavailable".to_owned()),
                 SessionState::Closed | SessionState::Abandoned => {
                     return Some("closed".to_owned());
                 }
-                SessionState::Open => {}
+                SessionState::Stopping | SessionState::Quiesced | SessionState::Open => {}
             }
-            if sess.restart_requested {
+            let pending = match sess.pending.patched(choice, "owner") {
+                Ok(pending) => pending,
+                Err(code) => return Some(code.to_owned()),
+            };
+            let stopping = sess.state != SessionState::Open;
+            let already = sess.restart_requested;
+            if choice.is_empty() && (stopping || already) {
+                // A restart that only stops: it is stopping, or has stopped,
+                // or is already requested.
                 return Some("no_effect".to_owned());
             }
+            // A restart that sets a start kind or a seed is recorded, with
+            // its receipt, for the next launch: the record carries the whole
+            // pending configuration after the patch.
+            m.sess(s).pending = pending;
+            let request = format!(
+                "session.restart_requested {s}{}",
+                m.sessions[s].pending.render()
+            );
+            if stopping || already {
+                m.commit(vec![request]);
+                return Some("ok".to_owned());
+            }
             m.sess(s).restart_requested = true;
-            let request = format!("session.restart_requested {s}");
             match m.live_turn(s) {
                 Some(t) if m.turns[&t].state == TurnState::Running => {
                     m.begin_cancel(s, &t, "restart", vec![request]);
@@ -1425,9 +1780,7 @@ impl Model {
     /// Revoke the session's grant (rows 10, 14, 24, 29; S3 and S4).
     pub fn revoke(&mut self, s: &str) -> Effect {
         self.call(|m| {
-            let Some(sess) = m.session(s) else {
-                return Some("unknown_session".to_owned());
-            };
+            let sess = m.session(s).expect("the adapter names known sessions");
             // The command table: no effect once revoked, and no effect on a
             // closed or abandoned session, whose grant ended with it.
             if sess.revoked
@@ -1454,9 +1807,7 @@ impl Model {
     /// A change of mode (section 3.9).
     pub fn set_mode(&mut self, s: &str, mode: Mode) -> Effect {
         self.call(|m| {
-            let Some(sess) = m.session(s) else {
-                return Some("unknown_session".to_owned());
-            };
+            let sess = m.session(s).expect("the adapter names known sessions");
             if matches!(sess.state, SessionState::Closed | SessionState::Abandoned) {
                 return Some("closed".to_owned());
             }
@@ -1472,9 +1823,7 @@ impl Model {
     /// A change of the grant's named-tool overrides (section 3.11).
     pub fn set_overrides(&mut self, s: &str, tools: &[String]) -> Effect {
         self.call(|m| {
-            let Some(sess) = m.session(s) else {
-                return Some("unknown_session".to_owned());
-            };
+            let sess = m.session(s).expect("the adapter names known sessions");
             if matches!(sess.state, SessionState::Closed | SessionState::Abandoned) {
                 return Some("closed".to_owned());
             }
@@ -1556,10 +1905,15 @@ impl Model {
             .filter(|(_, x)| x.session == s)
             .map(|(t, _)| t.clone())
             .collect();
+        let why = if cause == "steer_unresolved" {
+            "left_over"
+        } else {
+            "stopped"
+        };
         for (label, steer) in &mut self.steers {
             if turns.contains(&steer.turn) && steer.state == SteerState::Written {
                 steer.state = SteerState::Discarded;
-                step.push(format!("steer.discarded {label}"));
+                step.push(format!("steer.discarded {label} cause={why}"));
             }
         }
         let sess = self.sess(s);
@@ -1667,7 +2021,7 @@ impl Model {
     pub fn retry(&mut self, s: &str) -> Effect {
         self.call(|m| {
             match m.session(s).map(|x| x.state) {
-                None => return Some("unknown_session".to_owned()),
+                None => unreachable!("the adapter names known sessions"),
                 Some(SessionState::Unavailable) => {}
                 Some(_) => return Some("no_effect".to_owned()),
             }
@@ -1683,12 +2037,13 @@ impl Model {
     pub fn abandon(&mut self, s: &str) -> Effect {
         self.call(|m| {
             match m.session(s).map(|x| x.state) {
-                None => return Some("unknown_session".to_owned()),
+                None => unreachable!("the adapter names known sessions"),
                 Some(SessionState::Unavailable) => {}
                 Some(SessionState::Closed | SessionState::Abandoned) => {
                     return Some("no_effect".to_owned());
                 }
-                Some(_) => return Some("refused".to_owned()),
+                // The command table: abandon applies to `unavailable` only.
+                Some(_) => return Some("not_unavailable".to_owned()),
             }
             m.sess(s).state = SessionState::Abandoned;
             m.bump(s);
@@ -1703,7 +2058,7 @@ impl Model {
     pub fn set_budget(&mut self, s: &str, value: u64) -> Effect {
         self.call(|m| {
             match m.session(s).map(|x| x.state) {
-                None => return Some("unknown_session".to_owned()),
+                None => unreachable!("the adapter names known sessions"),
                 Some(SessionState::Closed | SessionState::Abandoned) => {
                     return Some("closed".to_owned());
                 }
@@ -2158,7 +2513,7 @@ impl Model {
             return;
         }
         self.sess(s).violation_instance = Some(n);
-        step.push(format!("protocol_violation sender=harness:{s}#{n}"));
+        step.push(format!("adapter.protocol_violation {s} instance={n}"));
     }
 
     /// The harness breaks the protocol (section 3.7; row 26).
@@ -2375,7 +2730,8 @@ impl Model {
     }
 
     /// The adapter reports what became of an input (section 3.5: "An input
-    /// was queued, started, completed or cancelled"). Rows T9a and T10a.
+    /// was queued, started, completed or cancelled", or refused by the
+    /// harness). Rows T9a, T9b and T10a.
     pub fn input_event(&mut self, s: &str, input: &str, event: &str) -> Effect {
         self.call(|m| {
             if m.attached(s, None).is_none() {
@@ -2386,16 +2742,37 @@ impl Model {
                     .turns
                     .get(&steer.turn)
                     .is_some_and(|x| matches!(x.state, TurnState::Running | TurnState::Cancelling));
+                let written = turn_live && steer.state == SteerState::Written;
+                let has_outcome =
+                    !matches!(steer.state, SteerState::Accepted | SteerState::Written);
                 match event {
                     "queued" => m.steers.get_mut(input).expect("steer").queued = true,
                     "completed"
-                        if turn_live
-                            && steer.state == SteerState::Written
-                            && (steer.queued || m.has(Fault::SteerTakenWithoutQueued)) =>
+                        if written && (steer.queued || m.has(Fault::SteerTakenWithoutQueued)) =>
                     {
                         // Row T9a.
                         m.steers.get_mut(input).expect("steer").state = SteerState::Taken;
                         m.commit(vec![format!("steer.taken {input}")]);
+                    }
+                    "completed" if written => {
+                        // Row T9a's guard fails: a completion never reported
+                        // queued is not positive evidence. It is counted and
+                        // changes nothing; the steer is left over when its
+                        // turn ends.
+                        m.count("steer_completed_unqueued");
+                    }
+                    "refused" if written && !m.has(Fault::SteerRefusalIgnored) => {
+                        // Row T9b: no longer pending, and not left over.
+                        m.steers.get_mut(input).expect("steer").state = SteerState::Discarded;
+                        m.commit(vec![format!("steer.discarded {input} cause=refused")]);
+                    }
+                    "refused" if has_outcome && m.has(Fault::RefusalAfterOutcomeRecorded) => {
+                        m.commit(vec![format!("steer.discarded {input} cause=refused")]);
+                    }
+                    "refused" if has_outcome => {
+                        // Row T9b: a refusal for a steer that already has an
+                        // outcome record is dropped and counted.
+                        m.count("steer_refusal_dropped");
                     }
                     "started" if steer.state == SteerState::BecameTurn => {
                         if let Some(turn) = m.turns.get_mut(input) {
@@ -2632,7 +3009,7 @@ impl Model {
             return;
         }
         prov.violation_epoch = Some(epoch);
-        step.push(format!("protocol_violation sender=provider:{provider}"));
+        step.push(format!("provider.protocol_violation {provider}"));
     }
 
     /// A provider breaks the protocol (section 3.7; row 13). `call` names the
@@ -2839,6 +3216,9 @@ impl Model {
         let untrusted = self.storage.untrusted && !self.has(Fault::UntrustedForgottenAtRestart);
         let now = self.now;
         let log_read = self.log_read;
+        // What clients were told is the judge's observation, not the
+        // kernel's state: it survives the restart.
+        let notices = std::mem::take(&mut self.notices);
         let base = match self.durable.take() {
             Some(base) => *base,
             None => self.clone(),
@@ -2848,6 +3228,7 @@ impl Model {
         *self = base.clone();
         self.durable = Some(Box::new(base));
         self.now = now;
+        self.notices = notices;
         self.storage = Storage {
             armed,
             ..Storage::default()
@@ -2972,10 +3353,15 @@ impl Model {
                 }
             }
         }
+        let discard_written = !self.has(Fault::RecoveryLeavesWrittenSteer);
         for (label, steer) in &mut self.steers {
             if steer.state == SteerState::Accepted {
                 step.push(format!("steer.delivery_unknown {label}"));
                 steer.state = SteerState::DeliveryUnknown;
+            } else if steer.state == SteerState::Written && discard_written {
+                // Written, with no outcome: its instance is gone (step R1).
+                step.push(format!("steer.discarded {label} cause=kernel_restart"));
+                steer.state = SteerState::Discarded;
             }
         }
         let pos = self.recovery_step(step);
@@ -3216,6 +3602,11 @@ impl Model {
             .into_iter()
             .map(|i| self.ops[i].call.clone())
             .collect()
+    }
+
+    /// The notices told to connected clients since the last call.
+    pub fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notices)
     }
 
     /// The in-memory counters (counted, not recorded).

@@ -1,0 +1,45 @@
+format = 1
+id = "steer-refusal-after-taken-dropped"
+row = "T9b"
+title = "A refusal reported for a steer that was already taken is dropped and counted; the steer keeps its one outcome"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "queued" }
+expect = {}
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "completed" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "refused" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.counter"
+input = { name = "steer_refusal_dropped" }
+expect = { count = 1 }
+
+[[step]]
+action = "observe.steer"
+input = { steer = "st1" }
+expect = { state = "taken" }

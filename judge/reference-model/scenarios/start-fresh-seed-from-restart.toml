@@ -1,0 +1,81 @@
+format = 1
+id = "start-fresh-seed-from-restart"
+row = "START-kind"
+title = "An owner's restart records a fresh start and a seed for the next launch; the launch carries them, the seed goes in front of the first prompt, and the pending configuration is then empty"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# No turn: the restart stops the session at once, and records the whole
+# pending configuration as it stands after the patch.
+[[step]]
+action = "session.restart"
+input = { start = "fresh", seed = "sd1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.restart_requested s1 start=fresh seed=sd1 seed_origin=owner", "session.stopping s1 cause=restart"],
+  ["session.quiesced s1"],
+  ["session.cleanup s1"],
+] }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.opening s1 instance=2 start=fresh seed=sd1 seed_origin=owner", "turn.waiting t2 origin=owner"]] }
+
+# The seed is not a turn of its own: it travels in front of the first
+# turn's prompt, in the same harness input.
+[[step]]
+action = "launch.ready"
+expect = { sent = ["harness prompt t2 seed=sd1"] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# The launch emptied the pending configuration: the next launch resumes,
+# the default, which the record leaves unwritten.
+[[step]]
+action = "turn.submit"
+input = { turn = "t3" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.opening s1 instance=3", "turn.waiting t3 origin=owner"]] }
+
+[[step]]
+action = "launch.ready"
+expect = { sent = ["harness prompt t3"] }

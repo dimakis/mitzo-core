@@ -1,7 +1,11 @@
 format = 1
 id = "one-approval-opens-one-child"
 row = "OPEN-one-child"
-title = "A repeat of the open returns the same child; a second child for the same approval is refused"
+title = "A repeat of the open returns the same child; a second child for the same approval, or a repeat by another provider, is not_approved"
+
+[[step]]
+action = "config"
+input = { providers = ["mitzo", "other"] }
 
 [[step]]
 action = "start"
@@ -41,8 +45,8 @@ expect = { reply = "ok" }
 # Rule 4 comes first: another provider repeating the same open is refused.
 [[step]]
 action = "session.open"
-input = { session = "s2", caller = "provider:other", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
-expect = { reply = "refused" }
+input = { session = "s5", caller = "provider:other", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "not_approved" }
 
 [[step]]
 action = "observe.log"
@@ -56,7 +60,7 @@ expect = { state = "none" }
 [[step]]
 action = "session.open"
 input = { session = "s4", caller = "provider:mitzo", args = { child = "s4" }, opened_for = "c1" }
-expect = { reply = "refused" }
+expect = { reply = "not_approved" }
 
 [[step]]
 action = "observe.session"

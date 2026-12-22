@@ -9,7 +9,7 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "session.abandon"
-expect = { reply = "refused" }
+expect = { reply = "not_unavailable" }
 
 [[step]]
 action = "launch.ready"
@@ -17,7 +17,7 @@ expect = {}
 
 [[step]]
 action = "session.abandon"
-expect = { reply = "refused" }
+expect = { reply = "not_unavailable" }
 
 [[step]]
 action = "harness.exit"
@@ -25,7 +25,7 @@ expect = {}
 
 [[step]]
 action = "session.abandon"
-expect = { reply = "refused" }
+expect = { reply = "not_unavailable" }
 
 [[step]]
 action = "containment.report"
@@ -34,7 +34,7 @@ expect = {}
 
 [[step]]
 action = "session.abandon"
-expect = { reply = "refused" }
+expect = { reply = "not_unavailable" }
 
 [[step]]
 action = "observe.session"

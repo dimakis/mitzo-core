@@ -1,0 +1,80 @@
+format = 1
+id = "role-input-needs-deliver"
+row = "ROLE-send"
+title = "A service's or a provider's submit goes only where its name holds deliver, and a provider's names an operation dispatched to it; each failure is forbidden at step 3, before the session's state"
+
+[[step]]
+action = "config"
+input = { providers = ["mitzo", "other"] }
+
+# The owner grants both names deliver in s1 when opening it.
+[[step]]
+action = "start"
+input = { mode = "agent", serves = ["mitzo", "other"] }
+expect = { reply = "ok", sent = ["harness prompt t1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.opening s1 instance=1 mode=agent serves=mitzo,other"],
+  ["session.open s1 instance=1"],
+  ["turn.started t1 origin=owner"],
+] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+# A provider's submit that names no operation.
+[[step]]
+action = "turn.submit"
+input = { turn = "u1", caller = "provider:mitzo" }
+expect = { reply = "forbidden" }
+
+# One that names an operation dispatched to another provider.
+[[step]]
+action = "turn.submit"
+input = { turn = "u1", caller = "provider:other", for_call = "c1" }
+expect = { reply = "forbidden" }
+
+# Authorised: the state decides (s1 already has a turn).
+[[step]]
+action = "turn.submit"
+input = { turn = "u1", caller = "provider:mitzo", for_call = "c1" }
+expect = { reply = "busy" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "u1", caller = "service:other" }
+expect = { reply = "busy" }
+
+# s2 grants no one deliver: a service's submit there is forbidden, though
+# the session is opening and the owner would be told busy.
+[[step]]
+action = "session.open"
+input = { session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "u2", caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "u2" }
+expect = { reply = "busy" }
+
+# A session that does not exist: forbidden too, whether or not it exists.
+[[step]]
+action = "turn.submit"
+input = { session = "s9", turn = "u3", caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.opening s2 instance=1 mode=agent"]] }

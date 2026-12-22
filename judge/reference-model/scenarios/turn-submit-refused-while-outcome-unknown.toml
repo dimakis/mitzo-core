@@ -27,7 +27,7 @@ action = "observe.log"
 [[step]]
 action = "turn.submit"
 input = { turn = "t2" }
-expect = { reply = "unknown_outcome" }
+expect = { reply = "outcome_unknown" }
 
 [[step]]
 action = "observe.log"

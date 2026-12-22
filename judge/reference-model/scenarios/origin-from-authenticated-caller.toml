@@ -1,7 +1,7 @@
 format = 1
 id = "origin-from-authenticated-caller"
 row = "ORIGIN"
-title = "A provider's input carries agent:<session> for an operation it serves, service:<name> otherwise; never the payload's claim"
+title = "A provider's input carries agent:<session> for the operation it serves, a service's carries service:<name>; never the payload's claim"
 
 [[step]]
 action = "start"
@@ -47,9 +47,18 @@ action = "harness.turn_result"
 input = { session = "s2" }
 expect = {}
 
+# Revision 21: a provider's submit always names the operation it serves;
+# one that names none is forbidden. The origin service:<name> comes from the
+# service's own credential, and the session provider:mitzo opened gives the
+# name mitzo deliver as a service too.
 [[step]]
 action = "turn.submit"
 input = { session = "s2", turn = "u2", caller = "provider:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "u2", caller = "service:mitzo" }
 expect = { reply = "ok", sent = ["harness prompt u2"] }
 
 [[step]]

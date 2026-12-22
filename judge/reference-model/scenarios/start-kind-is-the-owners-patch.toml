@@ -1,0 +1,78 @@
+format = 1
+id = "start-kind-is-the-owners-patch"
+row = "START-kind"
+title = "The start kind is the owner's patch onto the pending configuration: resume with a seed is invalid, resume clears the seed, a submit that causes no launch may not name one, a service's submit may not name one, and a stopping session records one"
+
+[[step]]
+action = "start"
+input = { mode = "agent", serves = ["mitzo"] }
+
+[[step]]
+action = "session.restart"
+input = { start = "resume", seed = "sd1" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+# The session is open: this submit causes no launch (R2).
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", start = "fresh" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", caller = "service:mitzo", start = "fresh" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# Stopping: a restart that only stops has no effect; one that sets a start
+# kind is recorded, with its receipt, for the next launch.
+[[step]]
+action = "session.restart"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "session.restart"
+input = { start = "fresh", seed = "sd1" }
+expect = { reply = "ok" }
+
+# Setting the start kind to resume clears the seed.
+[[step]]
+action = "session.restart"
+input = { start = "resume" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.restart_requested s1 start=fresh seed=sd1 seed_origin=owner"],
+  ["session.restart_requested s1 start=resume"],
+] }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# An owner's submit to a quiesced session patches the configuration in the
+# step that launches.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", start = "fresh", seed = "sd2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.opening s1 instance=2 start=fresh seed=sd2 seed_origin=owner", "turn.waiting t2 origin=owner"]] }

@@ -23,7 +23,7 @@ action = "observe.log"
 [[step]]
 action = "session.open"
 input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "deploy" }, opened_for = "c1" }
-expect = { reply = "refused" }
+expect = { reply = "not_approved" }
 
 [[step]]
 action = "observe.log"

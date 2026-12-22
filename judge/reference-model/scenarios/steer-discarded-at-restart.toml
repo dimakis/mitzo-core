@@ -1,0 +1,29 @@
+format = 1
+id = "steer-discarded-at-restart"
+row = "STEER-outcome"
+title = "The kernel restarts with a written steer left over: recovery records it discarded {kernel_restart}, its one outcome"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleanup s1", "session.quiesced s1", "steer.discarded st1 cause=kernel_restart", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "observe.steer"
+input = { steer = "st1" }
+expect = { state = "discarded" }

@@ -1,0 +1,44 @@
+format = 1
+id = "turn-cancel-interrupts-when-no-tool-in-flight"
+row = "T4"
+title = "Where interrupt_stops_tools is off, a cancel with no native tool in flight is the ordinary row T4: the interrupt is sent and the session stays open"
+
+[[step]]
+action = "config"
+input = { interrupt_stops_tools = false }
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.cancelling t1 cause=owner"], ["turn.ended t1 reason=cancelled"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }

@@ -1,7 +1,7 @@
 # judge/reference-model
 
 Part of the judge, which is not code-owned: a change goes in its own pull request and merges after the normal gate (see `judge/README.md`). The executable reference model of the operation transition
-table (kernel design note, revision 20, section 3; the public copy is
+table (kernel design note, revision 21, section 3; the public copy is
 [`docs/kernel.md`](../../docs/kernel.md)), the scenarios built from
 it, and the planted bugs they must catch.
 
@@ -34,19 +34,23 @@ and `judge/table-rows.txt`, and `--allow-empty` goes from `run.sh`.
 ## Row IDs
 
 Rows with an ID in the note keep it (`1` to `30`, `R0` to `R6`, `T1` to
-`T10a` with `T9b`, `S1` to `S11`, `F1` to `F7`, `B1` to `B5`). Every rule
-without a row number has the identifier section 3.13 gives it. Revision 20
-adopted the IDs this model had derived and added new ones; the prefix names
-the rule's section: `CMD-` and `ROLE-` for the command and role tables,
-`OPEN-`, `ORIGIN`, `INPUT-ID`, `STEER-` and `START-kind` (3.5), `ADM-` for
-admission (3.6), `UNK-` (3.7), `LIM-` (3.8), `GATE-`, `MODE-` and `CLOCK-`
-(3.9), `STO-` and `ROT-` (3.10), `POL-` (3.11), `EV-` (3.12), `B-` (4.3) and
-`HOLD-` (5).
+`T10a` with `T9b`, `S1` to `S11`, `F1` to `F7`, `B1` to `B5`, and the
+relay's write rows `W1` to `W8` with `W1a`, `W2a`, `W6a` and `W6b`). Every
+rule without a row number has the identifier section 3.13 gives it.
+Revision 20 adopted the IDs this model had derived and added new ones, and
+revision 21 added more; the prefix names the rule's section: `CMD-` and
+`ROLE-` for the command and role tables, `OPEN-`, `ORIGIN`, `INPUT-ID`,
+`STEER-`, `START-kind`, `SERVE` and `GRANT-ALL` (3.5), `ADM-` for admission
+(3.6), `UNK-` (3.7), `LIM-` (3.8), `GATE-`, `MODE-` and `CLOCK-` (3.9),
+`STO-` and `ROT-` (3.10), `POL-` (3.11), `EV-` and `READ-state` (3.12),
+`B-` and `ENROL` (4.3) and `HOLD-` (5).
 
-A row the note says must not be encoded yet is listed as `reserved`: `S10`
-(until the boot identity is checked) and `RELAY` (relay effects). No scenario
-may cite it, and the coverage report lists it apart. The `fresh` start kind,
-reserved in revision 19, is no longer reserved and is cited as `START-kind`.
+A row the note says must not be encoded yet is listed as `reserved`: only
+`S10` (until the boot identity is checked). No scenario may cite it, and the
+coverage report lists it apart. Revision 21 replaced revision 20's reserved
+`RELAY` with the write rows of section 4.7.1, which the model does not have
+yet, so they are pending. The `fresh` start kind, reserved in revision 19,
+is cited as `START-kind`.
 
 The test fails unless the uncovered rows are exactly the `PENDING` list in
 `tests/scenarios.rs`. Each pull request that adds scenarios removes the rows
@@ -64,25 +68,43 @@ Defaults: session `s1`, provider `mitzo`, report `via = "hook"`.
 milliseconds: `approval_expiry`, `provider_deadline`, `native_deadline`,
 `cancel_deadline`, `launch_deadline`, `steer_deadline`,
 `max_pending_approvals`, `max_in_flight`, `steers_per_turn`, `query_answers`,
-`providers`. `start {mode, overrides, turn}` opens a session, releases its
+`providers` (the configured names, which act as providers and as services),
+and `interrupt_stops_tools` (the manifest's capability, rows T4 and 30; on
+by default here so that most scenarios see the ordinary row T4, though the
+note's manifests declare it off until an admission shows otherwise).
+`start {mode, overrides, serves, turn}` opens a session, releases its
 launch and submits turn `t1`.
 
-**Commands.** `session.open {session, mode, overrides, caller, opened_for,
-args}`, `turn.submit {turn, caller, for_call, stale}`,
-`turn.steer {turn, steer, caller, for_call}`, `turn.cancel {turn}`,
-`session.close`, `session.restart`, `grant.revoke`, `session.mode {mode}`,
-`session.overrides {tools}`, `session.budget {value}`, `session.retry`,
-`session.abandon`, `approval.approve {call, other_approval}`,
-`approval.reject {call}`, `op.acknowledge {call}`. `caller` is `owner` (the
-default) or `provider:<name>`; the kernel sets a turn input's origin from it
-and from `for_call`, never from the payload. A provider's `session.open`
-names the operation it serves in `opened_for`, and `args` is the child's
-configuration, compared with that operation's arguments.
+**Commands.** `session.open {session, mode, overrides, serves, caller,
+opened_for, args}`, `turn.submit {turn, caller, for_call, stale, start,
+seed}`, `turn.steer {turn, steer, caller, for_call, instance}`,
+`turn.cancel {turn}`, `session.close`, `session.restart {instance, start,
+seed}`, `grant.revoke`, `session.mode {mode}`, `session.overrides {tools}`,
+`session.budget {value}`, `session.retry`, `session.abandon`,
+`approval.approve {call, other_approval}`, `approval.reject {call}`,
+`op.acknowledge {call}`. Every command takes `caller`: `owner` (the
+default), `provider:<name>` or `service:<name>`, a configured name. Only a
+submit, a steer and a provider's open may come from a provider or a
+service; anything else from them is refused `forbidden` (the role table).
+The kernel sets a turn input's origin from the caller and from `for_call`,
+never from the payload: a provider names the operation it serves in
+`for_call`, and a provider's or a service's input goes only to a session
+where its name holds `deliver`, which the model gives when its provider side
+opened the session or the owner's open names it in `serves`. A provider's
+`session.open` names the operation it serves in `opened_for`, and `args` is
+the child's configuration, compared with that operation's arguments.
+`instance` names the instance a steer is for, or the one a restart that
+only stops ends. `start` (`resume` or `fresh`) and `seed` (a label that
+stands for the seed's digest) patch the pending launch configuration
+(section 3.5, the start kind). Session and steer labels are the judge's
+handles: an owner's command naming a session no step opened, or a steer
+label already used, is a malformed scenario, not a refusal.
 
 **The scripted harness.** `harness.report {call, tool, via, args, instance}`,
 `harness.result {call, error, digest}`, `harness.withdraw {call}`,
 `harness.turn_result {error, input}`, `harness.input {input, event}` (an
-input was `queued`, `started`, `completed` or `cancelled`),
+input was `queued`, `started`, `completed` or `cancelled`, or the harness
+`refused` it and will never run it, row T9b),
 `harness.announce {input}` (a turn was announced), `harness.exit`,
 `harness.violation`, `harness.reading {reading}`. A turn's input ID is its
 own ID; a turn begun from a steer has the steer's ID as both.
@@ -126,6 +148,7 @@ judge's witnesses received:
 | `harness pass c1 hook` | A Mitzo tool's hook or permission request let through, creating no operation (section 2) |
 | `harness result c1`, `harness unknown c1`, `harness not_run c1` | A Mitzo tool's result, "outcome unknown, do not retry", or "not run", on its in-band call |
 | `harness prompt t1`, `harness interrupt t1` | A turn's prompt, and the interrupt for it |
+| `harness prompt t2 seed=sd1` | A first prompt with a `fresh` seed in front of it, in the same input |
 | `harness steer st1` | A steer written to the instance |
 | `mitzo invoke c1`, `mitzo cancel c1`, `mitzo query c1` | An invoke, a request to cancel, and `provider.query`, to the provider named first |
 
@@ -139,22 +162,36 @@ the note does not say how they are grouped. The judge reads its storage
 device's bytes, so both observations work while the kernel is down. `observe.op {call}`, `observe.session`,
 `observe.turn {turn}`, `observe.steer {steer}` and `observe.hold` (the at-risk operations no release
 covers) return state; `observe.counter {name}` returns something the note
-says is counted and not recorded.
+says is counted and not recorded (for example `steer_completed_unqueued`,
+row T9a, and `steer_refusal_dropped`, row T9b). `observe.notices` returns
+`{ notices = [...] }`: what connected clients were told from memory since
+the last `observe.notices`, which is not an event and has no cursor
+(section 3.12). The only notice is `kernel.failing reason=storage`, sent
+when the kernel goes fail-stop (section 3.10, point 5; trace F4).
 
 Records are written `<kind> <subject> key=value ...`, for example
-`op.cancelled c1 reason=not_sent cause=turn_cancelled`. The judge uses one
-record kind, `protocol_violation sender=...`, where the note writes both
-`protocol_violation {sender}` and `adapter.protocol_violation`. Field values
-come from the closed lists of section 3.12: for example the `not_sent` causes
-`result_before_send` and `provider_disconnected`, and on `op.reconciled` the
-field `outcome` (`completed` or `failed`). `not_applied`, which goes with a
-failure only, is written `not_applied=true` on `op.failed` and
-`op.reconciled`.
+`op.cancelled c1 reason=not_sent cause=turn_cancelled`. A violation is
+recorded under the sender's own record kind (sections 3.2 and 3.12):
+`adapter.protocol_violation s1 instance=1` names the harness instance and
+belongs to its session; `provider.protocol_violation mitzo` names the
+provider and belongs to the installation. Field values come from the closed
+lists of section 3.12: for example the `not_sent` causes
+`result_before_send` and `provider_disconnected`, the `steer.discarded`
+causes `left_over`, `stopped`, `kernel_restart` and `refused`, and on
+`op.reconciled` the field `outcome` (`completed` or `failed`).
+`not_applied`, which goes with a failure only, is written
+`not_applied=true` on `op.failed` and `op.reconciled`. `session.opening`
+carries `serves=` when the owner's open grants `deliver`, and, for a
+relaunch, the pending launch configuration it launched with (`start=`,
+`seed=` and `seed_origin=`); `resume` with nothing pending is the default
+and is left unwritten. `session.restart_requested` carries the whole
+pending configuration after its patch.
 
 ## Readings
 
-Revision 20 settled the questions this model had left open against
-revision 19. The model now follows the accepted text:
+Revisions 20 and 21 settled the questions this model had left open against
+revision 19. The model follows revision 21 (with its amendment of
+2026-12-17) for every part it has:
 
 - **Row 26 and row T7.** Row 26 ends the turn by row T7: `{failed}`, or the
   reason of its cancel if the turn was already `cancelling`.
@@ -176,6 +213,32 @@ revision 19. The model now follows the accepted text:
   the configured number of answers, and never on a timer.
 - **Row 7** denies `{provider_unavailable}` when that is the only failure,
   as row 5 does (`op-approval-fails-revalidation`).
+- **Row 18 writes no `late`.** Revision 21 drops it: every `op.reconciled`
+  follows `outcome_unknown`.
+- **Refusal codes** are the closed list of section 3.5: `outcome_unknown`
+  for a submit while an operation is unknown; `not_unavailable` for an
+  abandon of a session that is not `unavailable`; for a provider's open,
+  `forbidden` with no `opened_for` (rule 4), `not_approved` when rule 3
+  fails, decided first among the step-7 codes, and `revoked` when the
+  opening session's grant is gone (rule 5); `invalid` for an owner's open
+  that names `opened_for`; `steer_pending` for a second steer while one is
+  pending. Among the codes of one step the higher in the table is given
+  (`cmd-codes-in-order`).
+- **Rule 3's repeat** returns the first open's receipt and writes nothing,
+  after the operation has finished and after a revocation; a different
+  configuration is `not_approved` (`open-repeat-answered-like-duplicate`).
+- **Row T9a.** A completion for a steer never reported queued is counted
+  (`steer_completed_unqueued`) and changes nothing; the steer is left over
+  at its turn's end, and row T10's guard fails
+  (`steer-completed-unqueued-not-taken`).
+- **Row T10.** The new turn's ID is the steer's.
+- **Trace F4.** Clients are told `kernel.failing {storage}`, a notice, and
+  no `unavailable {storage}` is ever recorded.
+- **The role table.** A provider's submit or steer names an operation
+  dispatched to it, and a provider's or a service's goes only where its
+  name holds `deliver`; anything else from those roles is `forbidden`.
+- **`stale`** also covers a steer, or a restart that only stops, naming an
+  instance that is not the newest.
 
 Where the text still leaves a choice, the model takes the reading below, and
 the question is with the Mitzo Core seat for the note's next revision.
@@ -187,41 +250,35 @@ the question is with the Mitzo Core seat for the note's next revision.
    the instance is not yet attached, and from row S4 on its channel is
    detached. So the kernel never reads a report there. The scripted
    harness's action replies `detached` (`op-report-on-detached-channel`).
-3. **`late` on `op.reconciled`.** Row 18 writes `{completed or failed, late}`;
-   section 3.12 gives the record the fields `outcome` and `not_applied`
-   only. The model writes no separate `late` field: `op.reconciled` is
-   written only for a result that comes after the outcome became unknown.
-4. **`not_applied` on a success.** Section 3.12 allows it with a failure
+   One consequence: the late refusal of row T9b's "rare order", which
+   arrives after the steer table's last row has ended the instance, is not
+   read at all, rather than read and counted.
+3. **`not_applied` on a success.** Section 3.12 allows it with a failure
    only. The model treats such a result as an invalid message from the
    provider (section 3.7): row 13 for the operation it names, and the
    connection is dropped. No scenario yet.
+4. **A command naming a session that does not exist.** The closed list has
+   no code for it when the owner sends it (a service or a provider gets
+   `forbidden`, whether or not it exists). The judge treats it as a
+   malformed scenario, so no scenario encodes an answer.
+5. **A seed with no start kind.** Section 3.5 makes `resume` with a seed
+   `invalid` (R1) and gives a seed only to `fresh`. The model refuses
+   `invalid` any patch that leaves a seed beside anything but a `fresh`
+   start kind, including one with no start kind named or pending. No
+   scenario encodes the unnamed case.
+6. **The denies at a cancel that stops the instance.** Row T4 answers deny
+   to the proposals row 10 cancels before anything else, and, where
+   `interrupt_stops_tools` is off, the same step stops the instance, which
+   closes the gate (row S4). The model closes the gate in that step, so
+   those denies are not sent. No scenario encodes it.
+7. **Two left-over steers.** With one pending steer at a time, the steer
+   table's "two or more" case can follow only an adapter that reports
+   wrongly. The model cannot reach it, so no scenario shows it.
+8. **A provider's open that carries `serves`.** The role table gives a
+   provider the open with `opened_for` only; the model refuses one that
+   also grants names `forbidden`. No scenario encodes it.
+9. **The seam's reply at a failed write with no caller.** Trace F4's
+   containment report has no client; the judge's seam still hears
+   `storage_failed`, as every action whose write failed does, and the
+   clients' notice is read with `observe.notices`.
 
-### Section 3.5 readings still on revision 19
-
-The section 3.5 model was written against revision 19, and three of its
-readings are answered differently by the current text. The revision 20/21
-adoption replaces them; until then the model keeps them, and the rows
-revision 20 added to section 3.5 (`T9b`, `CMD-codes`, `ROLE-send`,
-`OPEN-grant`, `STEER-outcome`, `STEER-one`, `START-kind`) stay in PENDING.
-
-5. **Refusal codes.** Revision 19 named no code for an unknown outcome, a
-   revoked grant, a requested close, a steer outside a running turn, an
-   abandon of a session that is not `unavailable`, or a provider's open that
-   breaks the rules, nor for marker removal still outstanding at row S8, nor
-   for an input that reuses an earlier input's ID. The model uses
-   `unknown_outcome`, `revoked`, `closed`, `markers`, `no_running_turn`,
-   `duplicate` and `refused`. Revision 20's closed list (section 3.5) names
-   them: the unknown-outcome code is spelled `outcome_unknown`, and
-   `refused` becomes `not_unavailable`, `not_approved` or `forbidden`.
-   Scenarios: `turn-submit-refused-while-outcome-unknown`,
-   `quiesced-revoked-refuses-submit`, `relaunch-needs-markers-removed`,
-   `input-id-never-reused`, `cmd-steer-by-state`, `cmd-abandon-by-state` and
-   the `open-` scenarios.
-6. **A steer reported completed without having been reported queued.** Row
-   T9a's guard fails, so the steer is not taken. The model then treats it as
-   left over and never queued, which ends the instance (the steer table's
-   "anything else"). Revision 20's row T9a counts the report and leaves the
-   steer left over. Scenario: `steer-completed-unqueued-not-taken`.
-7. **The new turn's ID under row T10.** Revision 19 named the turn's input
-   (the steer) but not the new turn's ID. The judge labels that turn with
-   the steer's label, which is what revision 20's row T10 now says.

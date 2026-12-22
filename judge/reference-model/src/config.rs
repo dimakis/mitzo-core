@@ -78,6 +78,12 @@ pub struct Config {
     pub steers_per_turn: usize,
     /// Query answers recorded per operation (row 28).
     pub query_answers: usize,
+    /// The manifest's `interrupt_stops_tools` capability (section 4.6; rows
+    /// T4, T7, 30 and S4): whether the harness's interrupt stops a tool that
+    /// is already running. On by default here, so that most scenarios see
+    /// the ordinary row T4; the note's manifests declare it off until an
+    /// admission shows otherwise, and a scenario sets it off to test that.
+    pub interrupt_stops_tools: bool,
 }
 
 impl Default for Config {
@@ -120,6 +126,7 @@ impl Default for Config {
             max_in_flight: 16,
             steers_per_turn: 4,
             query_answers: 3,
+            interrupt_stops_tools: true,
         }
     }
 }
@@ -140,6 +147,11 @@ impl Config {
                 "max_in_flight" => self.max_in_flight = size(key, value)?,
                 "steers_per_turn" => self.steers_per_turn = size(key, value)?,
                 "query_answers" => self.query_answers = size(key, value)?,
+                "interrupt_stops_tools" => {
+                    self.interrupt_stops_tools = value
+                        .as_bool()
+                        .ok_or("config key 'interrupt_stops_tools' needs true or false")?;
+                }
                 "providers" => {
                     let names = value
                         .as_array()

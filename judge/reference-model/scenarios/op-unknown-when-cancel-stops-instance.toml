@@ -1,0 +1,54 @@
+format = 1
+id = "op-unknown-when-cancel-stops-instance"
+row = "30"
+title = "A cancel that stops the instance because its interrupt cannot stop a running tool makes that tool outcome_unknown {session_stopped}; an invoke that had left is asked to cancel as the gate's last act"
+
+[[step]]
+action = "config"
+input = { interrupt_stops_tools = false }
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c2"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["mitzo cancel c2"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [[
+  "op.outcome_unknown c1 reason=session_stopped scope=local",
+  "session.stopping s1 cause=interrupt_cannot_stop",
+  "turn.cancelling t1 cause=owner",
+  "turn.ended t1 reason=cancelled",
+]] }
+
+# Row 14: the invoke stays dispatching until row 12 or 13 ends it.
+[[step]]
+action = "observe.op"
+input = { call = "c2" }
+expect = { state = "dispatching" }
+
+[[step]]
+action = "provider.result"
+input = { call = "c2" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.completed c2"]] }

@@ -1,7 +1,7 @@
 format = 1
 id = "provider-opens-only-for-an-approved-call"
 row = "OPEN-provider-only-for"
-title = "A provider's open naming no operation, another provider's operation or one no longer in flight is refused"
+title = "A provider's open naming no operation is forbidden; one naming another provider's operation, or one no longer in flight, is not_approved; an owner's open naming one is invalid"
 
 [[step]]
 action = "config"
@@ -24,25 +24,34 @@ expect = { reply = "ok", sent = ["mitzo invoke c1"] }
 [[step]]
 action = "observe.log"
 
+# Rule 4: a provider's open with no opened_for is refused forbidden (step 3).
 [[step]]
 action = "session.open"
 input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "review" } }
-expect = { reply = "refused" }
+expect = { reply = "forbidden" }
 
+# The owner's open never carries opened_for: one that does is invalid.
+[[step]]
+action = "session.open"
+input = { session = "s2", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "invalid" }
+
+# Rule 3: an operation not dispatched to this provider.
 [[step]]
 action = "session.open"
 input = { session = "s2", caller = "provider:other", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
-expect = { reply = "refused" }
+expect = { reply = "not_approved" }
 
 [[step]]
 action = "provider.result"
 input = { call = "c1" }
 expect = { sent = ["harness result c1"] }
 
+# Rule 3: an operation no longer in flight.
 [[step]]
 action = "session.open"
 input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
-expect = { reply = "refused" }
+expect = { reply = "not_approved" }
 
 [[step]]
 action = "observe.log"

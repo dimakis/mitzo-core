@@ -87,8 +87,6 @@ faults! {
     /// Rule 4 of opening from inside another: a provider other than the
     /// one serving the operation repeats the open of its child.
     RepeatOpenByOtherProvider,
-    /// INPUT-ID: a steer may reuse an earlier turn's ID.
-    SteerReusesTurnId,
     /// Row 27: a late native result reconciles an unknown outcome.
     NativeUnknownReconciled,
     /// Row 28: query answers are recorded without limit.
@@ -156,4 +154,49 @@ faults! {
     RecoveryReinvokes,
     /// Step R5: an open turn is left running across a restart.
     RecoveryLeavesTurnRunning,
+    /// Step R5 and "every written steer ends with exactly one outcome
+    /// record": a steer written and with no outcome is left without one
+    /// after a restart.
+    RecoveryLeavesWrittenSteer,
+    /// Row T9b: the harness's refusal of a steer is ignored, so the steer is
+    /// left over and the instance is ended.
+    SteerRefusalIgnored,
+    /// Row T9b: a refusal for a steer that already has an outcome writes a
+    /// second outcome record instead of being dropped and counted.
+    RefusalAfterOutcomeRecorded,
+    /// "One steer at a time": a second steer is admitted while the first is
+    /// still pending.
+    SecondSteerWhilePending,
+    /// The refusal codes' order (section 3.5): the steer limit, decided at
+    /// step 9, is given before `steer_pending`, decided at step 7.
+    LimitBeforeSteerPending,
+    /// Row T4 and `interrupt_stops_tools`: a cancel sends the interrupt with
+    /// a native tool in flight on a harness whose interrupt cannot stop it.
+    InterruptSentWhenToolsCannotStop,
+    /// The code table's `stale`: a steer or a restart that names an
+    /// instance other than the newest is admitted.
+    StaleInstanceAccepted,
+    /// Rule 3: a repeat of a provider's open is answered from the
+    /// operation's state rather than like a duplicate, so it is refused once
+    /// the operation has finished.
+    RepeatOpenCheckedAfterState,
+    /// Rule 5: a provider's open is admitted though the opening operation's
+    /// session no longer holds its grant.
+    OpenIgnoresRevokedGrant,
+    /// The role table: a provider's submit that names no operation it is
+    /// serving is admitted with the origin `service:<name>` (revision 20's
+    /// rule) instead of refused `forbidden`.
+    ProviderSubmitWithoutOperation,
+    /// The role table: a submit from a service is admitted to a session
+    /// where its name does not hold `deliver`.
+    DeliverWithoutGrant,
+    /// The role table: a service may cancel a turn.
+    ServiceCancelsTurn,
+    /// Trace F4: a failed write of `session.quiesced` tells clients the
+    /// session is `unavailable {storage}` (revision 19) instead of
+    /// `kernel.failing {storage}`.
+    FailingNoticeAsUnavailable,
+    /// The start kind: the pending launch configuration is not emptied by
+    /// the launch, so a later launch starts fresh again.
+    PendingStartNotEmptied,
 }

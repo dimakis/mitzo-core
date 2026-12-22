@@ -4,11 +4,12 @@
 # table but must not be encoded yet: no scenario may cite it, and the
 # coverage report lists it apart.
 #
-# Source: kernel design note, revision 20 (accepted 2026-12-11; the public
-# copy is docs/kernel.md), section 3 and the rows of sections 4.3 and 5 that
-# section 3 depends on. Rows with a number or a letter-and-number ID in the
-# note keep that ID. Every rule without a row number has the identifier that
-# section 3.13 gives it, listed under its section below.
+# Source: kernel design note, revision 21 (accepted 2026-12-14, with its
+# amendment of 2026-12-17; the public copy is docs/kernel.md), section 3,
+# the relay's write rows of section 4.7.1, and the rows of sections 4.3 and
+# 5 that section 3 depends on. Rows with a number or a letter-and-number ID
+# in the note keep that ID. Every rule without a row number has the
+# identifier that section 3.13 gives it, listed under its section below.
 
 # 3.2 Normal operation
 1
@@ -117,6 +118,11 @@ STEER-outcome
 STEER-one
 START-kind
 
+# 3.5 What a name may do in a session (read, deliver, restart), and the
+# time-boxed grant across all sessions. New in revision 21.
+SERVE
+GRANT-ALL
+
 # 3.6 Admitting a command: the ten steps, "a grant is not a login", a
 # command ID's scope, and callers' credentials
 ADM-1-authenticate
@@ -147,6 +153,7 @@ LIM-retries
 LIM-queries
 LIM-content
 LIM-native-pause
+LIM-approval-expiry
 
 # 3.9 One order per session, the send gate, and mode changes
 GATE-order
@@ -179,6 +186,7 @@ ROT-carried
 ROT-cap-history
 ROT-epoch-history
 ROT-not-carried
+ROT-command
 
 # 3.11 The version 1 policy: one ID per row of the policy table, and the
 # override rule
@@ -204,8 +212,10 @@ EV-login-expiry
 EV-needs-owner
 EV-content
 EV-command-id
+READ-state
 
-# 4.3 The budget rows, and the two histories the note names
+# 4.3 The budget rows, the two histories the note names, and the enrolment
+# interface (new in revision 21)
 B1
 B2
 B3
@@ -213,6 +223,7 @@ B4
 B5
 B-two-crashes
 B-two-asks
+ENROL
 
 # 5 The recovery hold
 HOLD-at-risk
@@ -221,5 +232,17 @@ HOLD-subagent
 HOLD-release
 HOLD-late-result
 
-# 4.7 Relay effects are reserved until the relay slice is specified.
-RELAY reserved
+# 4.7.1 The relay's write rows: operations of kind R. Revision 21 replaces
+# the reserved `RELAY` of revision 20 with these rows.
+W1
+W1a
+W2
+W2a
+W3
+W4
+W5
+W6
+W6a
+W6b
+W7
+W8

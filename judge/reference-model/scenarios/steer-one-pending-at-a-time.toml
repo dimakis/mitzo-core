@@ -1,0 +1,63 @@
+format = 1
+id = "steer-one-pending-at-a-time"
+row = "STEER-one"
+title = "A second steer while the first is pending is refused steer_pending; once the harness refuses the first, a second steer in the same turn is admitted"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "observe.log"
+
+# st1 is written and has no outcome record: it is pending.
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st2" }
+expect = { reply = "steer_pending" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.steer"
+input = { steer = "st2" }
+expect = { state = "none" }
+
+# The history the note asks for: the harness refuses the steer before its
+# turn ends (row T9b), and a second steer in the same turn is then admitted.
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "refused" }
+expect = {}
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st3" }
+expect = { reply = "ok", sent = ["harness steer st3"] }
+
+[[step]]
+action = "harness.input"
+input = { input = "st3", event = "queued" }
+expect = {}
+
+# Only st3 is left over, and it was reported queued: it becomes the next
+# turn (row T10). The refused steer is not left over.
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["steer.discarded st1 cause=refused"],
+  ["turn.steer st3 turn=t1 origin=owner"],
+  ["steer.written st3"],
+  ["steer.became_turn st3 turn=st3", "turn.ended t1 reason=completed", "turn.started st3 origin=owner input=st3"],
+] }
