@@ -4,6 +4,7 @@
 //! 21, sections 3.2, 3.7 and 3.9).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -44,6 +45,9 @@ const ACCOUNT: &str = "acct-a";
 const ACCOUNT_KIND: &str = "anthropic-api";
 const MODEL: &str = "model-a";
 const WAIT: Duration = Duration::from_secs(20);
+/// Far longer than a whole test takes. The client's calls and the daemon's
+/// stop have no limit of their own.
+const STALLED: Duration = Duration::from_secs(120);
 /// Long enough for something that should not happen to happen.
 const QUIET: Duration = Duration::from_millis(150);
 
@@ -108,12 +112,49 @@ fn config() -> Config {
 
 /// A data directory with an owner's and two providers' credentials, and the
 /// daemon that runs on it. Only `mitzo` is a configured provider.
+/// Fields are dropped in order: the daemon stops before its directory goes,
+/// and the watchdog sees both.
 struct Rig {
-    dir: tempfile::TempDir,
     owner: String,
     provider: String,
     unconfigured: String,
     run: Option<Run>,
+    dir: tempfile::TempDir,
+    watchdog: Watchdog,
+}
+
+/// Ends the process, naming the step, when a test stalls. Without it a stall
+/// says nothing about where until the whole run is killed.
+struct Watchdog {
+    step: Arc<Mutex<&'static str>>,
+    /// Dropped with the rig, which ends the wait.
+    _running: mpsc::Sender<()>,
+}
+
+impl Watchdog {
+    fn new() -> Self {
+        let test = std::thread::current().name().unwrap_or("?").to_owned();
+        let step = Arc::new(Mutex::new("the first start"));
+        let (running, ended) = mpsc::channel::<()>();
+        let at = step.clone();
+        std::thread::spawn(move || {
+            if ended.recv_timeout(STALLED) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let at = *at.lock().unwrap();
+                // Not `eprintln`, which the test runner captures and an abort
+                // then loses.
+                let _written = writeln!(std::io::stderr(), "{test} stalled after: {at}");
+                std::process::abort();
+            }
+        });
+        Self {
+            step,
+            _running: running,
+        }
+    }
+
+    fn at(&self, step: &'static str) {
+        *self.step.lock().unwrap() = step;
+    }
 }
 
 struct Run {
@@ -172,6 +213,7 @@ impl Rig {
         let store = Store::new(dir.path());
         let secret = |caller| store.add(caller).unwrap().1;
         Self {
+            watchdog: Watchdog::new(),
             owner: secret("owner"),
             provider: secret("provider:mitzo"),
             unconfigured: secret("provider:notes"),
@@ -187,7 +229,9 @@ impl Rig {
     /// The kernel goes away and starts again. A stop writes nothing, so from
     /// the log's side it is a crash.
     fn restart(&mut self) {
+        self.watchdog.at("the daemon was told to stop");
         drop(self.run.take());
+        self.watchdog.at("the daemon was started again");
         self.run = Some(start(self.dir.path()));
     }
 
@@ -199,6 +243,7 @@ impl Rig {
 
     /// The stub provider's connection.
     fn provider(&self) -> (Client, ProviderRequests) {
+        self.watchdog.at("the provider began to connect");
         let c = self.connect();
         let (_, requests) = c
             .authenticate_provider(Name::new("mitzo").unwrap(), self.provider.as_str())
@@ -211,6 +256,7 @@ impl Rig {
         &self,
         f: impl FnOnce(&mut Kernel<FileStorage>, u64) -> T + Send + 'static,
     ) -> T {
+        self.watchdog.at("a drive of the kernel began");
         let (tx, rx) = mpsc::channel();
         self.run()
             .daemon
@@ -321,6 +367,7 @@ impl Rig {
 
     /// Every operation event in the log, as `(type, data)`.
     fn op_events(&self) -> Vec<(String, Value)> {
+        self.watchdog.at("a read of the events began");
         let c = self.connect();
         c.authenticate(CallerName::Owner, self.owner.as_str())
             .unwrap();
@@ -458,16 +505,20 @@ fn a_result_that_cannot_be_recorded_is_not_answered() {
     assert!(JournalStore::create(failing, latch.clone(), 1 << 16).is_err());
     assert!(latch.is_tripped());
 
+    rig.watchdog.at("the result was sent, with the log failing");
     let r = c.provider_result(&done(op));
     assert!(matches!(r, Err(ClientError::Disconnected)), "{r:?}");
+    rig.watchdog.at("the refused provider began to close");
     drop((c, requests));
 
     rig.restart();
     assert!(!rig.events_of(op).contains(&"op.completed".to_owned()));
     let (c, requests) = rig.provider();
     assert_eq!(next(&requests), ProviderRequest::Query(op));
+    rig.watchdog.at("the result was sent again");
     c.provider_result(&done(op)).unwrap();
     assert_eq!(rig.events_of(op).last().unwrap(), "op.reconciled");
+    rig.watchdog.at("the test's end");
 }
 
 /// Row 5: with the provider down the call is denied, the turn goes on, and a
