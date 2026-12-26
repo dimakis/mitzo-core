@@ -18,9 +18,8 @@
           "description": "The session that made the call, set by the kernel and never taken from the call's arguments."
         },
         "tool": {
-          "type": "string",
-          "minLength": 1,
-          "description": "The tool, by its exact name in the launch manifest's tool table (section 3.11). It does not depend on the harness."
+          "$ref": "command.schema.json#/$defs/tool_name",
+          "description": "The tool, by the name overrides use (section 3.11). It does not depend on the harness."
         },
         "args": {
           "description": "The call's arguments, as op.proposed recorded them. The kernel does not check them against the tool's input schema; the provider does."
