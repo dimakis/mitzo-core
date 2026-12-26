@@ -1,0 +1,54 @@
+format = 1
+id = "f6-cancel-revoke-close-at-bound"
+row = "F6"
+title = "At the store's bound a cancel, a revocation and a close each succeed, and all three records are present"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+# The store really is full: a command that creates work is refused.
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.cancelling t1 cause=owner"], ["grant.revoked s1", "session.stopping s1 cause=revoked", "turn.ended t1 reason=cancelled"], ["session.close_requested s1"], ["session.quiesced s1"], ["session.cleanup s1"], ["session.closed s1"]] }

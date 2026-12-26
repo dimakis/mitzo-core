@@ -46,3 +46,21 @@ fn start_does_not_reuse_a_turn_label() {
     step(&mut adapter, "start", "session = \"s2\"\nturn = \"t2\"")
         .expect("a start with new labels");
 }
+
+#[test]
+fn storage_and_content_steps_are_checked() {
+    let mut adapter = ModelAdapter::new();
+    for (input, why) in [
+        ("leave = { widgets = 1 }", "is not records"),
+        ("leave = { records = -1 }", "non-negative"),
+        ("leave = 3", "must be a table"),
+        ("leave = {}\nshort = 1", "more than"),
+    ] {
+        refused(step(&mut adapter, "storage.fill", input), why);
+    }
+    step(&mut adapter, "session.open", "").expect("the session opens");
+    refused(
+        step(&mut adapter, "harness.content", "size = 1"),
+        "there is none",
+    );
+}

@@ -1,0 +1,111 @@
+format = 1
+id = "sto-finished-write-nothing-more"
+row = "STO-finished"
+title = "Nothing more is written about an acknowledged operation, an ended turn or a closed session; an operation still at its provider ends as usual"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 60000 }
+expect = { sent = ["harness unknown c1"] }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c2"] }
+
+[[step]]
+action = "observe.log"
+
+# Late, for an acknowledged operation: dropped and counted.
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "session.close"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+# Row 12, in a closed session: the operation pays.
+[[step]]
+action = "provider.result"
+input = { call = "c2" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.completed c2"]] }
+
+# An identical repeat writes nothing.
+[[step]]
+action = "provider.result"
+input = { call = "c2" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
