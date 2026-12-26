@@ -1,0 +1,358 @@
+//! The named services this process hosts, and how each runs.
+//!
+//! A named service (application spec, section 3.1: the tool providers of
+//! slice 15, the pull-request watch and the flow runner) is one thread of
+//! this process with its own connection to the gateway's feed. At P1 every
+//! named service follows that feed — read, subscribe, persist its cursor
+//! ([`feed`]) — and nothing else; what a named service *does* with the
+//! state it follows arrives with the slice that owns it.
+//!
+//! Each one is started and stopped on its own, and each has its own
+//! connection and its own lock, so a second named service starting or
+//! stopping touches nothing of the first and never waits for it
+//! (application spec, section 9, slice 1). A session
+//! that fails — a feed that is down, or a refusal — is retried after
+//! `retry_delay`, from the stored cursor, and the failure is visible in
+//! health and in the diagnostics; a refusal that will not fix itself (the
+//! gateway's feed does not serve this name, or the credential is wrong) is
+//! retried too, because the configuration can be fixed without restarting
+//! this process: the gateway's feed reads its rules per session.
+//!
+//! The supervisor is deliberately plain: one thread per service, a stop
+//! flag checked on every tick, and no shared mutable state beyond each
+//! service's status. A failing service cannot take down another.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use mitzo_client_events::Name;
+
+use crate::config::Config;
+use crate::feed::{self, Follower, Status};
+use crate::store::Store;
+use crate::{Diagnostic, DiagnosticSink};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How long the calls of one feed session may take, and how the supervisor
+/// paces itself.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// The bound on one call to the feed or to the store. A live
+    /// subscription is not a call: it may be quiet for longer.
+    pub call_timeout: Duration,
+    /// How often a call and a live subscription are checked for a stop.
+    pub recv_tick: Duration,
+    /// The wait between two connection attempts.
+    pub retry_delay: Duration,
+}
+
+/// The timing tests run with: fast ticks, no long waits.
+impl Timing {
+    /// A fast timing for tests.
+    pub fn test() -> Self {
+        Timing {
+            call_timeout: Duration::from_secs(2),
+            recv_tick: Duration::from_millis(10),
+            retry_delay: Duration::from_millis(10),
+        }
+    }
+}
+
+/// Why a named service could not be started, stopped or reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceError {
+    /// The configuration names no such service.
+    Unknown(Name),
+    /// Its thread could not be started.
+    Thread(Name, String),
+}
+
+impl std::fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ServiceError::Unknown(name) => write!(f, "no service named {name}"),
+            ServiceError::Thread(name, why) => write!(f, "start {name}'s thread: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ServiceError {}
+
+/// One run of a named service: its thread, and the flag that ends it. Each
+/// run has a flag of its own, so starting a service never revives a run
+/// that was told to stop.
+struct Run {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+/// One named service.
+struct Entry {
+    follower: Follower,
+    status: Arc<Mutex<Status>>,
+    /// Held while this service starts or stops, and only then: its status
+    /// is read without it.
+    run: Mutex<Option<Run>>,
+}
+
+impl Entry {
+    fn new(follower: Follower) -> Self {
+        Entry {
+            follower,
+            status: Arc::new(Mutex::new(Status::stopped())),
+            run: Mutex::new(None),
+        }
+    }
+}
+
+/// The named services, by name.
+pub struct Registry {
+    entries: BTreeMap<Name, Entry>,
+    store: Store,
+    handle: tokio::runtime::Handle,
+    diag: DiagnosticSink,
+}
+
+impl std::fmt::Debug for Registry {
+    /// The named services only: no credential and no store connection
+    /// string is shown.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registry")
+            .field("services", &self.entries.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Registry {
+    /// Builds the registry from the checked configuration and the call
+    /// timing (the configuration's own for a served process, a faster one
+    /// for tests), each named service connecting to the gateway's feed
+    /// socket. Nothing runs yet.
+    pub fn new(
+        config: &Config,
+        timing: Timing,
+        store: Store,
+        handle: tokio::runtime::Handle,
+        diag: DiagnosticSink,
+    ) -> Self {
+        let socket = config.feed_socket.clone();
+        let connect: crate::feed::Connect =
+            Arc::new(move || std::os::unix::net::UnixStream::connect(&socket));
+        Self::over_connectors(config, timing, store, handle, diag, connect)
+    }
+
+    /// The same, with every session's connection made by `connect`
+    /// instead of the socket. For tests, which hand over one end of a
+    /// pair to an in-process feed.
+    pub fn over_connectors(
+        config: &Config,
+        timing: Timing,
+        store: Store,
+        handle: tokio::runtime::Handle,
+        diag: DiagnosticSink,
+        connect: crate::feed::Connect,
+    ) -> Self {
+        let entries = config
+            .services
+            .iter()
+            .map(|(name, credential)| {
+                let follower = Follower::connected(
+                    name.clone(),
+                    credential.clone(),
+                    timing,
+                    Arc::clone(&connect),
+                );
+                (name.clone(), Entry::new(follower))
+            })
+            .collect();
+        Registry {
+            entries,
+            store,
+            handle,
+            diag,
+        }
+    }
+
+    fn entry(&self, name: &Name) -> Result<&Entry, ServiceError> {
+        self.entries
+            .get(name)
+            .ok_or_else(|| ServiceError::Unknown(name.clone()))
+    }
+
+    /// Starts every named service. One that cannot start is reported, and
+    /// the others start all the same.
+    pub fn start_all(&self) {
+        for name in self.entries.keys() {
+            if let Err(e) = self.start(name) {
+                (self.diag)(Diagnostic {
+                    stage: "service_start",
+                    code: "service_not_started",
+                    detail: e.to_string(),
+                });
+            }
+        }
+    }
+
+    /// Starts one named service. A service that is already running is left
+    /// as it is.
+    pub fn start(&self, name: &Name) -> Result<(), ServiceError> {
+        let entry = self.entry(name)?;
+        let mut run = lock(&entry.run);
+        if let Some(r) = run.take() {
+            if !r.thread.is_finished() {
+                *run = Some(r);
+                return Ok(());
+            }
+            // Its thread ended without being told to: it panicked.
+            self.join(name, r);
+        }
+        // `running` is set here, before the thread is spawned, so a start
+        // answer reports it at once; the thread clears it when it ends.
+        lock(&entry.status).running = true;
+        let stop = Arc::new(AtomicBool::new(false));
+        let follower = entry.follower.clone();
+        let store = self.store.clone();
+        let handle = self.handle.clone();
+        let stopping = Arc::clone(&stop);
+        let status = Arc::clone(&entry.status);
+        let diag = Arc::clone(&self.diag);
+        let spawned = std::thread::Builder::new()
+            .name(format!("service-{name}"))
+            .spawn(move || supervise(follower, store, handle, stopping, status, diag));
+        match spawned {
+            Ok(thread) => {
+                *run = Some(Run { stop, thread });
+                Ok(())
+            }
+            Err(e) => {
+                lock(&entry.status).running = false;
+                Err(ServiceError::Thread(name.clone(), e.to_string()))
+            }
+        }
+    }
+
+    /// Stops one named service and waits for its thread to end: at most one
+    /// tick for a call to the feed, and one `call_timeout` for a write to
+    /// the store. It blocks, so an async caller runs it on a blocking
+    /// thread. A service that is not running is a no-op.
+    pub fn stop(&self, name: &Name) -> Result<(), ServiceError> {
+        let entry = self.entry(name)?;
+        let mut run = lock(&entry.run);
+        if let Some(r) = run.take() {
+            r.stop.store(true, Ordering::Relaxed);
+            self.join(name, r);
+        }
+        Ok(())
+    }
+
+    /// Waits for a run's thread, and reports one that panicked.
+    fn join(&self, name: &Name, run: Run) {
+        if run.thread.join().is_err() {
+            (self.diag)(Diagnostic {
+                stage: "service",
+                code: "service_panicked",
+                detail: format!("{name}'s thread panicked"),
+            });
+        }
+    }
+
+    /// Stops every named service.
+    pub fn stop_all(&self) {
+        // Told first and waited for second, so they stop together.
+        for entry in self.entries.values() {
+            if let Some(r) = lock(&entry.run).as_ref() {
+                r.stop.store(true, Ordering::Relaxed);
+            }
+        }
+        for (name, entry) in &self.entries {
+            let run = lock(&entry.run).take();
+            if let Some(r) = run {
+                self.join(name, r);
+            }
+        }
+    }
+
+    /// One named service's status.
+    pub fn status(&self, name: &Name) -> Result<Status, ServiceError> {
+        Ok(lock(&self.entry(name)?.status).clone())
+    }
+
+    /// Every named service's status, by name.
+    pub fn statuses(&self) -> Vec<(Name, Status)> {
+        self.entries
+            .iter()
+            .map(|(name, e)| (name.clone(), lock(&e.status).clone()))
+            .collect()
+    }
+}
+
+impl Clone for Follower {
+    /// The thread must own its copy of the credential, and shares the
+    /// connection maker.
+    fn clone(&self) -> Self {
+        Follower {
+            name: self.name.clone(),
+            credential: self.credential.clone(),
+            timing: self.timing,
+            connect: Arc::clone(&self.connect),
+        }
+    }
+}
+
+/// Clears `running` when the service's thread ends, however it ends.
+struct Running(Arc<Mutex<Status>>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        lock(&self.0).running = false;
+    }
+}
+
+/// One named service's thread: run the feed session, and on failure report
+/// it, wait, and run it again, until the stop flag is set.
+fn supervise(
+    follower: Follower,
+    store: Store,
+    handle: tokio::runtime::Handle,
+    stop: Arc<AtomicBool>,
+    status: Arc<Mutex<Status>>,
+    diag: DiagnosticSink,
+) {
+    let _running = Running(Arc::clone(&status));
+    // The last failure already reported, so a persistent one is not
+    // repeated on every retry.
+    let mut reported: Option<String> = None;
+    while !stop.load(Ordering::Relaxed) {
+        match feed::run_session(&follower, &store, &handle, &stop, &status, &|_| {}) {
+            Ok(_) => break,
+            Err(e) => {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                // Health shows the failure as long as it stands.
+                lock(&status).last_error = Some(format!("{}: {e}", e.code()));
+                let detail = e.to_string();
+                if reported.as_deref() != Some(detail.as_str()) {
+                    diag(Diagnostic {
+                        stage: "feed",
+                        code: e.code(),
+                        detail: format!("{} {}: {e}", e.code(), follower.name),
+                    });
+                    reported = Some(detail);
+                }
+                // Wait before trying again, in ticks, so a stop is answered
+                // within one tick and not one retry delay.
+                let deadline = std::time::Instant::now() + follower.timing.retry_delay;
+                while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+                    std::thread::sleep(follower.timing.recv_tick);
+                }
+            }
+        }
+    }
+}
