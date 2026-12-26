@@ -26,7 +26,7 @@ expect = { records = ["kernel.started epoch=2", "op.outcome_unknown c1 reason=ke
 [[step]]
 action = "turn.submit"
 input = { turn = "t2" }
-expect = { reply = "unknown_outcome" }
+expect = { reply = "outcome_unknown" }
 
 [[step]]
 action = "op.acknowledge"

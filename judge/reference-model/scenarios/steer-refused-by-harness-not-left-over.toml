@@ -1,0 +1,60 @@
+format = 1
+id = "steer-refused-by-harness-not-left-over"
+row = "T9b"
+title = "A steer the harness refuses is discarded {refused} in that step, is not left over, and does not end the instance; a later refusal for it is dropped and counted"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "refused" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["steer.discarded st1 cause=refused"]] }
+
+[[step]]
+action = "observe.steer"
+input = { steer = "st1" }
+expect = { state = "discarded" }
+
+# The steer already has its outcome record: a second refusal is dropped and
+# counted, and nothing is written.
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "refused" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.counter"
+input = { name = "steer_refusal_dropped" }
+expect = { count = 1 }
+
+# The turn ends with nothing left over: the session stays open.
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.ended t1 reason=completed"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }

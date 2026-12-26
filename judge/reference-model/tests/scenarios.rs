@@ -17,14 +17,12 @@ use mitzo_judge_runner::{
 /// covers. The test fails if a row listed here is covered (remove it) or a
 /// row not listed here is uncovered (cover it, or list it with a reason).
 const PENDING: &[&str] = &[
-    // 3.5 Rows revision 20 added; the revision 20/21 adoption covers them.
-    "T9b",
-    "CMD-codes",
-    "ROLE-send",
-    "OPEN-grant",
-    "STEER-outcome",
-    "STEER-one",
-    "START-kind",
+    // 3.5 Rules revision 21 added: per-session grants (`session.serve`, the
+    // three-valued powers and their sources) and the time-boxed grant
+    // across all sessions. The model has only the `serves` list on an open,
+    // as setup for ROLE-send.
+    "SERVE",
+    "GRANT-ALL",
     // 3.6 Admission.
     "ADM-1-authenticate",
     "ADM-2-validate",
@@ -52,6 +50,8 @@ const PENDING: &[&str] = &[
     "LIM-queries",
     "LIM-content",
     "LIM-native-pause",
+    // Revision 21 with its 2026-12-17 amendment: per-tool approval expiry.
+    "LIM-approval-expiry",
     // 3.9 The send gate and mode changes.
     "GATE-order",
     "GATE-per-destination",
@@ -75,7 +75,8 @@ const PENDING: &[&str] = &[
     "ROT-cap-history",
     "ROT-epoch-history",
     "ROT-not-carried",
-    // 3.12 Events.
+    "ROT-command",
+    // 3.12 Events, and the current-state reads (revision 21).
     "EV-read",
     "EV-subscribe",
     "EV-slow-subscriber",
@@ -87,7 +88,8 @@ const PENDING: &[&str] = &[
     "EV-needs-owner",
     "EV-content",
     "EV-command-id",
-    // 4.3 Budget.
+    "READ-state",
+    // 4.3 Budget, and the enrolment interface (revision 21).
     "B1",
     "B2",
     "B3",
@@ -95,12 +97,27 @@ const PENDING: &[&str] = &[
     "B5",
     "B-two-crashes",
     "B-two-asks",
+    "ENROL",
     // 5 The recovery hold.
     "HOLD-at-risk",
     "HOLD-every-proposal",
     "HOLD-subagent",
     "HOLD-release",
     "HOLD-late-result",
+    // 4.7.1 The relay's write rows (revision 21): operations of kind R. The
+    // model has no relay yet.
+    "W1",
+    "W1a",
+    "W2",
+    "W2a",
+    "W3",
+    "W4",
+    "W5",
+    "W6",
+    "W6a",
+    "W6b",
+    "W7",
+    "W8",
 ];
 
 fn model_dir() -> PathBuf {

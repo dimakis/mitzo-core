@@ -1,0 +1,82 @@
+format = 1
+id = "role-owner-only-commands"
+row = "ROLE-send"
+title = "A service or a provider cannot cancel, close, restart, revoke, change a mode or a budget, retry, abandon, answer an approval or acknowledge, even where it may deliver"
+
+[[step]]
+action = "start"
+input = { mode = "agent", serves = ["mitzo"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1", caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "session.close"
+input = { caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "session.restart"
+input = { caller = "provider:mitzo" }
+expect = { reply = "forbidden" }
+
+# A service's one restart needs the owner's restart grant, which deliver
+# does not give.
+[[step]]
+action = "session.restart"
+input = { caller = "service:mitzo", start = "fresh", seed = "sd1" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "grant.revoke"
+input = { caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "session.budget"
+input = { value = 10, caller = "provider:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "session.abandon"
+input = { caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1", caller = "provider:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1", caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }

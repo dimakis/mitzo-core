@@ -1,7 +1,7 @@
 format = 1
 id = "f4-quiesced-write-kept"
 row = "F4"
-title = "Quiescence recorded though the flush failed stands; the next start removes the markers"
+title = "Quiescence recorded though the flush failed: clients are told kernel.failing {storage}; the record stands and the next start removes the markers"
 
 [[step]]
 action = "start"
@@ -31,6 +31,12 @@ input = { kind = "kept" }
 action = "containment.report"
 input = { result = "quiesced" }
 expect = { reply = "storage_failed" }
+
+# Point 5: connected clients are told kernel.failing {storage}, a notice on
+# the connection from memory; unavailable {storage} is never a state.
+[[step]]
+action = "observe.notices"
+expect = { notices = ["kernel.failing reason=storage"] }
 
 [[step]]
 action = "observe.records"
