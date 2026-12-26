@@ -11,7 +11,7 @@ what has not been verified.
 
 **Two documents this one cites.** "The kernel design note" is the note as
 its public copy in this repository, [`docs/kernel.md`](kernel.md), records
-it: revision 21, accepted on 2026-12-14, with its amendment of 2026-12-17.
+it: revision 22, accepted on 2026-12-26 (section 12 says what was read of it).
 The copy keeps the note's section numbers and row names. Citations are by
 section and row, such as "kernel 3.5" and "row T1". The owner decided on
 2026-12-14 that this document cites that public copy, and it lands after
@@ -44,7 +44,8 @@ where revision 20 says something different, and which parts of revision
    pre-authorises it in version 1. Opening a pull request asks the owner
    in Ask and Agent mode, and in Auto mode an agent may open one without
    asking (decision 1, as amended on 2026-12-22): that is a required
-   property of the kernel's relay slice, which is not written, and nothing
+   property of the kernel's relay slice, whose rule is written (kernel 3.11,
+   revision 22) and not built, so nothing
    enforces it today. Merging is the owner's own act, through the merge
    gate.
 8. **It needs no change to the kernel's core.** It uses sessions, turn
@@ -451,7 +452,7 @@ fail its own recovery.
 | Stop | What triggers it | Who enforces it | Can it be pre-authorised for a room? |
 |---|---|---|---|
 | **Start implementing** | An agent's delivery is about to be dispatched to an **implementer**: a member whose mode is not Ask at that moment, and which has not yet been started in this room | The room, in the dispatch check. The room is held and a `stop` entry is written. | **No**, in version 1 (section 10, decision 1). |
-| **Open a pull request** | A member's session in Ask or Agent mode opens a pull request. In Auto mode there is no stop (decision 1, as amended on 2026-12-22). | **Not enforced by anything that exists today.** It is a required property of the kernel's relay slice, which is not written: the kernel's policy table has no row for relay requests yet (kernel 3.11). When it has, the room shows that approval inline. | **No.** It follows the member's mode, which the owner sets. |
+| **Open a pull request** | A member's session in Ask or Agent mode opens a pull request. In Auto mode there is no stop (decision 1, as amended on 2026-12-22). | **Not enforced by anything that exists today.** It is a required property of the kernel's relay slice, which is not built. The kernel's policy table has the row since revision 22 (`R-pr-open`, kernel 3.11). When it is built, the room shows that approval inline. | **No.** It follows the member's mode, which the owner sets. |
 | **Merge** | — | Nobody but the owner can merge: the kernel's design refuses merge routes for agent sessions (kernel 4.7). The room shows the pull request's gate state; the merge is the owner's action in the application. | **No.** |
 
 **Starting an implementer.** A member whose mode is Agent or Auto can make
@@ -1044,7 +1045,7 @@ session, not a grant of the room's own:
   explicit `deliver` false on a member excludes it. The room relies on
   Add's grant and never on that one.
 
-`docs/kernel.md` now carries revision 21, so this section cites it by
+`docs/kernel.md` now carries revision 22, so this section cites it by
 section, like the rest of this document.
 
 The module depends only on the kernel's published client and these five
@@ -1075,7 +1076,7 @@ trusted (kernel 3.5, 9).
 | A limit under every room | **The daily cap**: off by default, set by the owner, counting requests run | Kernel 4.3; rows S1, S8, B1 |
 | A member cannot wake itself | The manifest's tool list has no scheduling or background tool. **No turn starts without the kernel admitting it**: by a submit, or by row T10 for a steer it had already admitted. Anything else stops the session. | Kernel 4.1; rows T10, T10a |
 | Cancel a turn; stop a member or the room; remove a member | `turn.cancel`; the restart command; `session.close`. Three acts with three outcomes (section 4.6). | Rows T4, T5, S4 to S9 |
-| The pull-request stop | An approval on the member's own relay operation. **Not available yet:** the policy table has no row for relay requests, and this is a requirement on the relay slice. | Kernel 3.11, 4.7 (requirements only) |
+| The pull-request stop | An approval on the member's own relay operation. **Not available yet:** the policy table has the row since revision 22 (`R-pr-open`), and the relay slice is not built. | Kernel 3.11, 4.7.2 |
 | Merge | Not available to an agent session | Kernel 4.7 |
 
 **Rooms decides at dispatch; the application delivers.** `room.post`
@@ -1211,7 +1212,7 @@ note are used as written.
 |---|---|---|
 | The kernel's tool table | The three effectful room tools are classed effectful and **not** marked "always asks" | Slice 1 (decision 3) |
 | Admission of Claude Code | **The in-band tool route is shown to work** on the pinned version, with the calling session's identifier on the invoke. It has never been observed, and it is the first row of the mediation matrix (kernel 4.6). | Slice 1. Without it there is no room. |
-| The relay slice | A policy row for creating a pull request: it asks the owner in Ask and Agent mode and is allowed without asking in Auto mode (decision 1, as amended on 2026-12-22). Relay requests have no policy row yet. **This is a dependency for the kernel's owner:** the requirement rooms stated before was "asks in every mode", and the relay policy has to follow the session's mode instead. | Slice 10 |
+| The relay slice | A policy row for creating a pull request: it asks the owner in Ask and Agent mode and is allowed without asking in Auto mode (decision 1, as amended on 2026-12-22). **Revision 22 of the kernel note has that row** (`R-pr-open`, kernel 3.11 and 4.7.2); it is not built. | Slice 10 |
 | The relay slice | The reason for a budget refusal reaches the log. As the relay is built it cannot report one, so the owner sees only a failed turn (kernel 3.12). | The room showing `daily_cap` and `session_budget` |
 | The relay slice | A separate GitHub identity for agent sessions (kernel 4.7) | Slice 10 |
 | A Codex adapter | Section 5.5, already admitted by the kernel before the slice starts | Slice 9 |
@@ -1470,15 +1471,13 @@ row gives the question, what was decided, and what was set aside.
 - **Nothing in this document has been run.**
 - **The in-band tool route** has never been observed on any version of
   Claude Code. Everything here depends on it.
-- **The relay's policy for requests with an effect is not written.**
+- **The relay's policy for requests with an effect is written and not
+  built** (kernel 3.11 and 4.7.2, revision 22).
   Section 4.3's pull-request stop is a requirement on it, not a fact.
   Since the owner amended decision 1 on 2026-12-22, that requirement
   follows the member's mode: creating a pull request asks the owner in Ask
-  and Agent mode and is allowed without asking in Auto mode. **This needs a
-  kernel relay policy row allowing pull-request creation under Auto**, a
-  dependency for the kernel's owner (section 5.4). Until that row exists,
-  the kernel's own policy governs, and where it asks in every mode, so does
-  the room.
+  and Agent mode and is allowed without asking in Auto mode. The kernel's
+  row `R-pr-open` says the same (section 5.4).
 - **Not all of the kernel design note was read.** Read, in revision 19:
   sections 1, 2, 3.1, 3.2, 3.3 (the recovery steps R0 to R6), 3.5 to 3.9,
   3.11, 3.12, the head of 4, 4.1, 4.2, the budget rows of 4.3, 4.6, 4.7, 5,
@@ -1525,9 +1524,9 @@ row gives the question, what was decided, and what was set aside.
 
 **Where revision 20 says something different.** This document was written
 against revision 19 of the kernel design note. It cites the public copy in
-`docs/kernel.md`, now revision 21 with its 2026-12-17 amendment, which
+`docs/kernel.md`, now revision 22, which
 keeps the section numbers cited here. The rows cited were read in revision
-19 and were not each checked again in revisions 20 or 21, except row 18
+19 and were not each checked again in revisions 20 to 22, except row 18
 (revision 20) and the grant to deliver (revision 21, below). In these
 places revision 20 changes or settles what this text says, and a follow-up
 to this document will fold them in:
@@ -1543,11 +1542,11 @@ to this document will fold them in:
 Interface 2 of section 5.1, which revision 20 settled, is folded in.
 
 **What revision 21 changes.** The owner accepted revision 21 of the kernel
-design note on 2026-12-14, and `docs/kernel.md` now carries it, with its
-amendment of 2026-12-17. Of revision 21, this document read only its section 3.5 on where a service's or a
+design note on 2026-12-14, with an amendment of 2026-12-17. Of revision 21, this document read only its section 3.5 on where a service's or a
 provider's input may go, and the owner's decision E1. That is folded in: a member's session holds
 `deliver` for the application's service name from Add (section 5.1), and
 an agent's mention reaches only such a session (section 5.2; slice 2).
 Revision 21's optional policy revision on a submit and a steer, which
 came from this design, was not read again for this document. The rest
-of revision 21 was not read, and nothing here cites it.
+of revision 21 was not read, and nothing here cites it. Of revision 22,
+only the class that opens a pull request (kernel 3.11 and 4.7.2) is cited.

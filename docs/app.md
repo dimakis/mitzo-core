@@ -30,10 +30,10 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 21 (pull requests 58 and 126). A
-citation here by section number is to that copy: the two revisions
-number their sections alike, and where revision 21 changed a rule the
-copy marks it "revision 21" and governs (section 13). Where this document
+`docs/kernel.md`, now of revision 22, which adds the network writes. A
+citation here by section number is to that copy: the revisions
+number their sections alike, and where revision 21 or 22 changed a rule the
+copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
 existing application: a capability audit, a survival map of its server, and
@@ -2178,8 +2178,8 @@ says where this document follows it.
      by the owner on 2026-12-11: a public document cites the note as text,
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
-     58, `docs/kernel.md`), and since pull request 126 it is the copy
-     of revision 21, which this document cites by section.
+     58, `docs/kernel.md`), and it is now the copy
+     of revision 22, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2219,8 +2219,9 @@ says where this document follows it.
   each step takes is not measured.
 - **Revision 21 of the kernel design note has landed, and so has its
   public copy.** It merged in the owner's private workspace at commit
-  9c485aec, was amended on 2026-12-17, and supersedes revision 20;
-  `docs/kernel.md` is its reviewed copy (pull request 126). The decision
+  9c485aec, was amended on 2026-12-17, and supersedes revision 20.
+  Revision 22, accepted on 2026-12-26, adds the network writes, and
+  `docs/kernel.md` is now its reviewed copy. The decision
   on the knowledge store's upkeep (section 12.2) is one of its options.
   This document was written against revision 20. Its citations by
   section number still find the same sections, and where revision 21
@@ -2228,7 +2229,7 @@ says where this document follows it.
   a service's sessions are now named by the owner's recorded grants
   (kernel section 3.5), not by configuration, and approval expiry is set
   per tool (kernel section 3.8). A pass over this document against
-  revision 21 has not been made.
+  revisions 21 and 22 has not been made.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.
