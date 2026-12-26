@@ -21,7 +21,7 @@
     "image",
     "autocompact"
   ],
-  "requests": 30,
+  "requests": 32,
   "routes": [
     "POST /v1/messages?beta=true"
   ],
