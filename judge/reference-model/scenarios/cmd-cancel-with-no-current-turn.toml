@@ -1,0 +1,43 @@
+format = 1
+id = "cmd-cancel-with-no-current-turn"
+row = "CMD-cancel"
+title = "A cancel that names any turn while the session has no current turn has no effect; it is stale only when another turn is current"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "observe.log"
+
+# t2 is current, so a cancel of t1 is stale.
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# t2 has ended and nothing is current: the older turn's cancel is no_effect.
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

@@ -15,7 +15,7 @@ use toml::{Table, Value};
 
 use crate::config::Config;
 use crate::fault::Fault;
-use crate::model::{Effect, Mode, Model, Via};
+use crate::model::{Caller, Effect, Mode, Model, StartChoice, StartKind, Via, WriteFault};
 
 /// Drives the reference model, optionally with planted faults.
 #[derive(Debug)]
@@ -136,6 +136,55 @@ fn args(step: &Step) -> Result<String, AdapterError> {
     }
 }
 
+fn caller(step: &Step) -> Result<Caller, AdapterError> {
+    Caller::parse(text(step, "caller", Some("owner"))?)
+        .ok_or_else(|| bad(step, "caller is owner, provider:<name> or service:<name>"))
+}
+
+/// What a restart or a submit sets for the next launch: `start` and `seed`.
+fn start_choice(step: &Step) -> Result<StartChoice, AdapterError> {
+    let start = opt_text(step, "start")?
+        .map(|kind| StartKind::parse(kind).ok_or_else(|| bad(step, "start is resume or fresh")))
+        .transpose()?;
+    let seed = opt_text(step, "seed")?.map(str::to_owned);
+    Ok(StartChoice { start, seed })
+}
+
+/// Commands only the owner may send (section 3.5, "Which role may send
+/// what"); from any other role they are refused `forbidden` at step 3.
+const OWNER_ONLY: &[&str] = &[
+    "turn.cancel",
+    "session.close",
+    "session.restart",
+    "grant.revoke",
+    "session.mode",
+    "session.overrides",
+    "session.budget",
+    "session.retry",
+    "session.abandon",
+    "approval.approve",
+    "approval.reject",
+    "op.acknowledge",
+];
+
+/// Commands that name a session. From the owner they must name one the
+/// scenario opened: no code in the closed list answers a session that does
+/// not exist, so naming one is a malformed scenario. A provider or a service
+/// is refused `forbidden` there instead, whether or not it exists.
+const NAMES_SESSION: &[&str] = &[
+    "turn.submit",
+    "turn.steer",
+    "turn.cancel",
+    "session.close",
+    "session.restart",
+    "grant.revoke",
+    "session.mode",
+    "session.overrides",
+    "session.budget",
+    "session.retry",
+    "session.abandon",
+];
+
 fn strings(items: Vec<String>) -> Value {
     Value::Array(items.into_iter().map(Value::String).collect())
 }
@@ -182,7 +231,31 @@ impl Adapter for ModelAdapter {
     fn step(&mut self, step: &Step) -> Result<Observation, AdapterError> {
         let s = text(step, "session", Some("s1"))?.to_owned();
         let provider = text(step, "provider", Some("mitzo"))?.to_owned();
-        let e = match step.action.as_str() {
+        let action = step.action.as_str();
+        // A caller authenticates as a configured name (section 3.6, step 1);
+        // the scenario cannot name any other.
+        let who = caller(step)?;
+        if who
+            .name()
+            .is_some_and(|n| !self.config.providers.iter().any(|p| p == n))
+        {
+            return Err(bad(step, "the caller is not a configured name"));
+        }
+        if OWNER_ONLY.contains(&action) || NAMES_SESSION.contains(&action) {
+            if !self.model().may_send(&who, action) {
+                return Ok(effect(self.model().forbidden()));
+            }
+            if who == Caller::Owner
+                && NAMES_SESSION.contains(&action)
+                && !self.model().knows_session(&s)
+            {
+                return Err(bad(
+                    step,
+                    &format!("names session '{s}', which was never opened"),
+                ));
+            }
+        }
+        let e = match action {
             "config" => {
                 if !self.configurable {
                     return Err(bad(step, "config must come before every other step"));
@@ -197,37 +270,113 @@ impl Adapter for ModelAdapter {
                 let mode = Mode::parse(text(step, "mode", Some("agent"))?)
                     .ok_or_else(|| bad(step, "mode is ask, agent or auto"))?;
                 let overrides = list(step, "overrides")?;
-                self.model().open(&s, mode, &overrides)
+                let serves = list(step, "serves")?;
+                let caller = caller(step)?;
+                let opened_for = opt_text(step, "opened_for")?.map(str::to_owned);
+                let config = args(step)?;
+                let m = self.model();
+                // Session labels are the judge's handles for the sessions
+                // the kernel creates; a label already in use names another
+                // session, except in rule 3's repeat, which opens nothing.
+                if m.knows_session(&s) && !m.is_repeat_open(&caller, opened_for.as_deref(), &config)
+                {
+                    return Err(bad(step, &format!("session label '{s}' is already in use")));
+                }
+                m.open(
+                    &s,
+                    mode,
+                    &overrides,
+                    &serves,
+                    &caller,
+                    opened_for.as_deref(),
+                    &config,
+                )
             }
             "start" => {
                 // Open, launch and submit: the common preamble, as one step.
                 let mode = Mode::parse(text(step, "mode", Some("agent"))?)
                     .ok_or_else(|| bad(step, "mode is ask, agent or auto"))?;
                 let overrides = list(step, "overrides")?;
+                let serves = list(step, "serves")?;
                 let turn = text(step, "turn", Some("t1"))?.to_owned();
                 let m = self.model();
-                m.open(&s, mode, &overrides);
+                if m.knows_session(&s) {
+                    return Err(bad(step, &format!("session label '{s}' is already in use")));
+                }
+                if m.knows_input(&turn) {
+                    return Err(bad(
+                        step,
+                        &format!("input label '{turn}' is already in use"),
+                    ));
+                }
+                // The preamble needs the session: a refused open is a
+                // malformed scenario (`session.open` is for testing one).
+                let opened = m.open(&s, mode, &overrides, &serves, &Caller::Owner, None, "");
+                if opened.reply.as_deref() != Some("ok") {
+                    let reply = opened.reply.as_deref().unwrap_or("no reply");
+                    return Err(bad(step, &format!("the open was not admitted: {reply}")));
+                }
                 m.launch(&s, true);
-                m.submit(&s, &turn, "owner", None)
+                m.submit(
+                    &s,
+                    &turn,
+                    &Caller::Owner,
+                    None,
+                    None,
+                    &StartChoice::default(),
+                )
             }
             "turn.submit" => {
                 let turn = text(step, "turn", None)?.to_owned();
-                let origin = text(step, "origin", Some("owner"))?.to_owned();
+                let caller = caller(step)?;
+                let for_call = opt_text(step, "for_call")?.map(str::to_owned);
                 let stale = flag(step, "stale", false)?;
+                let choice = start_choice(step)?;
                 let m = self.model();
+                if m.knows_input(&turn) {
+                    return Err(bad(
+                        step,
+                        &format!("input label '{turn}' is already in use"),
+                    ));
+                }
                 let revision = if stale {
                     m.session_revision(&s).map(|r| r.saturating_sub(1))
                 } else {
                     None
                 };
-                m.submit(&s, &turn, &origin, revision)
+                m.submit(&s, &turn, &caller, for_call.as_deref(), revision, &choice)
+            }
+            "turn.steer" => {
+                let turn = text(step, "turn", None)?.to_owned();
+                let label = text(step, "steer", None)?.to_owned();
+                let caller = caller(step)?;
+                let for_call = opt_text(step, "for_call")?.map(str::to_owned);
+                let instance = opt_number(step, "instance")?;
+                let m = self.model();
+                if m.knows_input(&label) {
+                    return Err(bad(
+                        step,
+                        &format!("input label '{label}' is already in use"),
+                    ));
+                }
+                m.steer(&s, &turn, &label, &caller, for_call.as_deref(), instance)
+            }
+            "session.retry" => self.model().retry(&s),
+            "session.abandon" => self.model().abandon(&s),
+            "session.budget" => {
+                let value = number(step, "value")?;
+                self.model().set_budget(&s, value)
             }
             "turn.cancel" => {
                 let turn = text(step, "turn", None)?.to_owned();
                 self.model().cancel(&s, &turn)
             }
             "session.close" => self.model().close(&s),
-            "session.restart" => self.model().restart(&s),
+            "session.restart" => {
+                let instance = opt_number(step, "instance")?;
+                let choice = start_choice(step)?;
+                self.model().restart(&s, instance, &choice)
+            }
             "grant.revoke" => self.model().revoke(&s),
             "session.mode" => {
                 let mode = Mode::parse(text(step, "mode", None)?)
@@ -261,9 +410,31 @@ impl Adapter for ModelAdapter {
                     _ => return Err(bad(step, "result is quiesced or unavailable")),
                 };
                 let reason = text(step, "reason", Some("scan_failed"))?.to_owned();
-                self.model().containment(&s, quiesced, &reason)
+                let cleanup_fails = match step.input.get("cleanup_fails") {
+                    None => 0,
+                    Some(_) => number(step, "cleanup_fails")?,
+                };
+                self.model()
+                    .containment(&s, quiesced, &reason, cleanup_fails)
             }
             "relay.fail" => self.model().relay_fail(&s),
+            "storage.fail_write" => {
+                let kind = WriteFault::parse(text(step, "kind", None)?)
+                    .ok_or_else(|| bad(step, "kind is absent, torn, kept or ack_lost"))?;
+                let pass = match step.input.get("after") {
+                    None => 0,
+                    Some(_) => u32::try_from(number(step, "after")?)
+                        .map_err(|_| bad(step, "'after' is too large"))?,
+                };
+                self.model().arm_write_fault(pass, kind)
+            }
+            "kernel.restart" => {
+                let unavailable = list(step, "unavailable")?;
+                let self_test = flag(step, "self_test", true)?;
+                let corrupt = flag(step, "corrupt", false)?;
+                self.model()
+                    .kernel_restart(&unavailable, self_test, corrupt)
+            }
             "clock.advance" => {
                 let ms = number(step, "ms")?;
                 self.model().advance(ms)
@@ -301,7 +472,26 @@ impl Adapter for ModelAdapter {
             }
             "harness.turn_result" => {
                 let error = flag(step, "error", false)?;
-                self.model().turn_result(&s, error)
+                let input = opt_text(step, "input")?.map(str::to_owned);
+                self.model().turn_result(&s, error, input.as_deref())
+            }
+            "harness.input" => {
+                let input = text(step, "input", None)?.to_owned();
+                let event = text(step, "event", None)?.to_owned();
+                if !matches!(
+                    event.as_str(),
+                    "queued" | "started" | "completed" | "cancelled" | "refused"
+                ) {
+                    return Err(bad(
+                        step,
+                        "event is queued, started, completed, cancelled or refused",
+                    ));
+                }
+                self.model().input_event(&s, &input, &event)
+            }
+            "harness.announce" => {
+                let input = text(step, "input", None)?.to_owned();
+                self.model().announce(&s, &input)
             }
             "harness.exit" => self.model().harness_exit(&s),
             "harness.violation" => self.model().harness_violation(&s),
@@ -342,6 +532,12 @@ impl Adapter for ModelAdapter {
                 let steps = steps.into_iter().map(strings).collect();
                 return Ok(one("steps", Value::Array(steps)));
             }
+            "observe.records" => {
+                let mut records: Vec<String> =
+                    self.model().take_log().into_iter().flatten().collect();
+                records.sort();
+                return Ok(one("records", strings(records)));
+            }
             "observe.op" => {
                 let call = text(step, "call", None)?;
                 let state = self.model().op_state(call).map_or("none", |s| s.name());
@@ -368,6 +564,17 @@ impl Adapter for ModelAdapter {
                 return Ok(Value::Table(table));
             }
             "observe.hold" => return Ok(one("shown", strings(self.model().hold(&s)))),
+            "observe.steer" => {
+                let label = text(step, "steer", None)?.to_owned();
+                let state = self
+                    .model()
+                    .steer_state(&label)
+                    .map_or("none", |x| x.name());
+                return Ok(one("state", Value::String(state.to_owned())));
+            }
+            "observe.notices" => {
+                return Ok(one("notices", strings(self.model().take_notices())));
+            }
             "observe.counter" => {
                 let name = text(step, "name", None)?.to_owned();
                 let count = i64::try_from(self.model().counter(&name)).unwrap_or(i64::MAX);

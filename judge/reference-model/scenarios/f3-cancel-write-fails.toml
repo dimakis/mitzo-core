@@ -1,0 +1,32 @@
+format = 1
+id = "f3-cancel-write-fails"
+row = "F3"
+title = "A cancel whose record fails is told storage_failed and no interrupt is sent; the turn ends kernel_restart"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "absent" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "observe.records"
+expect = { records = [] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleanup s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }

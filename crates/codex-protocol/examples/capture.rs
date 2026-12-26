@@ -24,6 +24,7 @@
 //! | none | the text `stub-reply-ok` |
 //! | `[stub:tool]` | an `exec_command` that creates `mitzo-fixture-probe` |
 //! | `[stub:safe]` | an `exec_command` running `ls` |
+//! | `[stub:touch]` | an `exec_command` running only `touch mitzo-fixture-probe` |
 //! | `[stub:nap]` / `[stub:wait]` | an `exec_command` sleeping 4 / 20 seconds |
 //! | `[stub:linger]` | an `exec_command` that sleeps 6 seconds, then creates `mitzo-fixture-lingered` |
 //! | `[stub:patch]` / `[stub:patch-out]` | an `apply_patch` adding a file inside / outside the work directory |
@@ -35,6 +36,18 @@
 //! | `[stub:overloaded]` | HTTP 500 once per scenario, then text |
 //! | `[stub:think]` | a reasoning item, then text |
 //!
+//! The `relay_*` scenarios record what the relay's `codex-0.171.0` request
+//! profile is written from: the headers of every model request and the
+//! shape of its body (`model_request_shapes`: every member and type, with
+//! all text replaced by `<string>`), with the launch plan's features off.
+//! They run only when named, so a run that names no scenario (as
+//! `scripts/capture-fixtures.sh` does by default) never writes them under
+//! `fixtures/`. `crates/relay/scripts/capture-codex-profile.sh` names them,
+//! writes their output to a temporary directory, and reduces it to the
+//! relay's `crates/relay/tests/fixtures/codex-0.171.0.json` with
+//! `crates/relay/examples/codex_profile_fixture.rs`; nothing of theirs is
+//! kept here.
+//!
 //! Every line the host writes is a typed message of this crate that passes
 //! [`WireMessage::checked_line`], except the deliberately broken line of
 //! `malformed_input`. Before writing, values that vary per run or name the
@@ -42,6 +55,7 @@
 //! `fixtures/README.md`).
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -79,6 +93,8 @@ const TOOL_DONE: &str = "stub-tool-done";
 const PROBE: &str = "mitzo-fixture-probe";
 const TOOL_COMMAND: &str = "touch mitzo-fixture-probe && echo mitzo-fixture-tool";
 const SAFE_COMMAND: &str = "ls";
+/// One plain command, so one exec-policy rule matches all of it.
+const TOUCH_COMMAND: &str = "touch mitzo-fixture-probe";
 const NAP_COMMAND: &str = "sleep 4; echo mitzo-fixture-napped";
 const WAIT_COMMAND: &str = "sleep 20; echo mitzo-fixture-slept";
 const LINGER_COMMAND: &str = "sleep 6; touch mitzo-fixture-lingered";
@@ -111,7 +127,20 @@ struct StubState {
     other_requests: Mutex<Vec<Value>>,
     /// Headers of each model request, for the auth scenarios.
     model_headers: Mutex<Vec<Value>>,
+    /// For each model request, which of [`MARKERS`] its body contains.
+    model_markers: Mutex<Vec<Vec<&'static str>>>,
+    /// The shape of each model request's body ([`shape`]): every member
+    /// and type, no text.
+    model_shapes: Mutex<Vec<Value>>,
 }
+
+/// Text the prompt-content scenarios look for in each model request: a
+/// planted skill, a planted memory, and Codex's skills section.
+const MARKERS: &[&str] = &[
+    "mitzo-planted-skill-marker",
+    "mitzo-planted-memory-marker",
+    "<skills_instructions>",
+];
 
 struct Stub {
     port: u16,
@@ -144,9 +173,11 @@ impl Stub {
             &self.state.model_requests,
             &self.state.other_requests,
             &self.state.model_headers,
+            &self.state.model_shapes,
         ] {
             m.lock().expect("stub lock").clear();
         }
+        self.state.model_markers.lock().expect("stub lock").clear();
         *self.state.outside.lock().expect("stub lock") = outside.display().to_string();
     }
 
@@ -262,6 +293,14 @@ fn serve(mut c: TcpStream, state: &StubState) -> std::io::Result<()> {
         .lock()
         .expect("stub lock")
         .push(json!({"target": req.target, "headers": headers_json(&req.headers)}));
+    let raw = String::from_utf8_lossy(&req.body);
+    state.model_markers.lock().expect("stub lock").push(
+        MARKERS
+            .iter()
+            .copied()
+            .filter(|m| raw.contains(m))
+            .collect(),
+    );
     let body: Value = if encoding.is_some() {
         json!({"undecoded_content_encoding": encoding})
     } else {
@@ -272,6 +311,11 @@ fn serve(mut c: TcpStream, state: &StubState) -> std::io::Result<()> {
         .lock()
         .expect("stub lock")
         .push(summarise(&body));
+    state
+        .model_shapes
+        .lock()
+        .expect("stub lock")
+        .push(shape(&body, None));
     let (text, after_tool) = newest(&body);
     let has = |m: &str| !after_tool && text.contains(m);
     if has("[stub:fail]") {
@@ -295,6 +339,8 @@ fn serve(mut c: TcpStream, state: &StubState) -> std::io::Result<()> {
         Some(exec(TOOL_COMMAND))
     } else if has("[stub:safe]") {
         Some(exec(SAFE_COMMAND))
+    } else if has("[stub:touch]") {
+        Some(exec(TOUCH_COMMAND))
     } else if has("[stub:nap]") {
         Some(exec(NAP_COMMAND))
     } else if has("[stub:wait]") {
@@ -428,7 +474,12 @@ fn newest(body: &Value) -> (String, bool) {
     let Some(input) = body["input"].as_array() else {
         return (String::new(), false);
     };
-    let after_tool = input.last().is_some_and(|i| {
+    let is_user = |i: &&Value| i["type"] == "message" && i["role"] == "user" && !is_context(i);
+    // A tool's output after the newest user message: the tool has run for
+    // this request. Codex can add messages of its own after the output (an
+    // approved exec-policy amendment, for one), so it need not be last.
+    let last_user = input.iter().rposition(|i| is_user(&i)).unwrap_or(0);
+    let after_tool = input[last_user..].iter().any(|i| {
         i["type"]
             .as_str()
             .is_some_and(|t| t.ends_with("_call_output"))
@@ -436,7 +487,7 @@ fn newest(body: &Value) -> (String, bool) {
     let text = input
         .iter()
         .rev()
-        .find(|i| i["type"] == "message" && i["role"] == "user" && !is_context(i))
+        .find(is_user)
         .map(|i| {
             i["content"]
                 .as_array()
@@ -491,6 +542,55 @@ fn summarise(body: &Value) -> Value {
         })
         .unwrap_or_default();
     json!({"model": body["model"], "input": items})
+}
+
+/// Members whose short string values are names, types or settings, kept in
+/// a body's [`shape`]. Every other string is text and is replaced.
+const SHAPE_KEEP: &[&str] = &[
+    "type",
+    "role",
+    "model",
+    "name",
+    "tool_choice",
+    "effort",
+    "summary",
+    "verbosity",
+    "status",
+    "include",
+    "phase",
+    "detail",
+    "service_tier",
+    "truncation",
+    "context",
+    "syntax",
+];
+
+/// Longest string kept in a shape.
+const SHAPE_MAX: usize = 64;
+
+/// A model request body with its text removed, so it can be committed: every
+/// member, array element, number, boolean and null is kept; a string is kept
+/// only when it is short and under a member of [`SHAPE_KEEP`] (a name, type
+/// or setting), and is otherwise `<string>`. Prompts, instructions, tool
+/// descriptions, arguments, outputs and identifiers all become `<string>`.
+fn shape(v: &Value, key: Option<&str>) -> Value {
+    match v {
+        Value::String(s)
+            if s.len() <= SHAPE_MAX
+                && key.is_some_and(|k| SHAPE_KEEP.contains(&k))
+                && s.bytes().all(|b| b.is_ascii_graphic()) =>
+        {
+            v.clone()
+        }
+        Value::String(_) => json!("<string>"),
+        Value::Array(a) => Value::Array(a.iter().map(|x| shape(x, key)).collect()),
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .map(|(k, x)| (k.clone(), shape(x, Some(k))))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 // ------------------------------------------------------------- host session
@@ -954,6 +1054,8 @@ struct Scenario {
     args: &'static [&'static str],
     /// Record full headers of model and other requests.
     headers: bool,
+    /// Record the [`shape`] of each model request's body.
+    bodies: bool,
     /// The scenario's time limit.
     limit: Duration,
     drive: Drive,
@@ -969,8 +1071,17 @@ fn scenarios() -> Vec<Scenario> {
         hook: None,
         args: &[],
         headers: false,
+        bodies: false,
         limit: LIMIT,
         drive,
+    };
+    // The relay's request profile: the launch plan's feature list, every
+    // model request's headers and body shape.
+    let relay = |name, about, config, drive| Scenario {
+        config,
+        headers: true,
+        bodies: true,
+        ..s(name, about, drive)
     };
     vec![
         s("plain", "initialize, thread/start, two text turns", plain),
@@ -1169,6 +1280,165 @@ fn scenarios() -> Vec<Scenario> {
             "C8: a thread started with approvalPolicy never, then thread/resume with only the thread id, then a command",
             resume_bare,
         ),
+        s(
+            "resume_tampered_rollout",
+            "Saved state: a thread started untrusted, its rollout edited to claim never, then a bare resume and a command",
+            resume_tampered_rollout,
+        ),
+        s(
+            "resume_tampered_state",
+            "Saved state: a thread started untrusted, its state-database row edited to claim never, then a bare resume and a command",
+            resume_tampered_state,
+        ),
+        s(
+            "resume_tampered",
+            "Saved state: both edited to claim never; a bare resume and a command, then a resume sending the gate settings and a command",
+            resume_tampered,
+        ),
+        s(
+            "resume_goal",
+            "Saved state: a goal set, the process killed, then a resume sending the gate settings: turns started unasked",
+            resume_goal,
+        ),
+        s(
+            "resume_queue",
+            "Saved state: an input queued while a command runs, the process killed, then a resume sending the gate settings",
+            resume_queue,
+        ),
+        Scenario {
+            hook: Some((0, "", 10)),
+            ..s(
+                "hook_trust_persists",
+                "Saved state: a hook trusted in one session; does it run in the next",
+                hook_trust_persists,
+            )
+        },
+        Scenario {
+            hook: Some((
+                0,
+                r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"mitzo fixture"}}"#,
+                10,
+            )),
+            ..s(
+                "hook_permission_allow",
+                "A trusted PreToolUse hook answering permissionDecision allow, under untrusted",
+                hook_permission_allow,
+            )
+        },
+        s(
+            "resume_execpolicy_amendment",
+            "Saved state: a command accepted with an exec-policy amendment; asked again in the session, and after a restart and a resume sending the gate settings",
+            resume_execpolicy_amendment,
+        ),
+        s(
+            "planted_rules_file",
+            "Saved state: a rules file allowing `touch` written into the Codex home before the session; a touch command under untrusted",
+            planted_rules_file,
+        ),
+        s(
+            "resume_goal_feature_off",
+            "Protection: a goal saved, the process killed, config.toml given features.goals = false, then a resume sending the gate settings",
+            resume_goal_feature_off,
+        ),
+        s(
+            "resume_goal_db_deleted",
+            "Protection: a goal saved, the process killed, goals_1.sqlite deleted, then a resume sending the gate settings",
+            resume_goal_db_deleted,
+        ),
+        s(
+            "resume_queue_no_experimental",
+            "Protection: an input queued, the process killed, then a resume sending the gate settings from a session without the experimental API",
+            resume_queue_no_experimental,
+        ),
+        s(
+            "resume_queue_db_deleted",
+            "Protection: an input queued, the process killed, queue_1.sqlite deleted, then a resume sending the gate settings",
+            resume_queue_db_deleted,
+        ),
+        s(
+            "live_rules_file",
+            "Protection: under untrusted, a rules file allowing touch written while the session is live; the same command in a new turn",
+            live_rules_file,
+        ),
+        s(
+            "live_hooks_file",
+            "Protection: hooks.json and its trust in config.toml written while the session is live; a command in a new turn",
+            live_hooks_file,
+        ),
+        s(
+            "live_config_edit",
+            "Protection: under untrusted, approval_policy = never written to config.toml while the session is live; the same command in a new turn",
+            live_config_edit,
+        ),
+        s(
+            "home_writes",
+            "Protection: a turn with a command, a restart and a resume with a command; every path under the Codex home written",
+            home_writes,
+        ),
+        s(
+            "config_readonly",
+            "Protection: the same with rules/, hooks.json and config.toml read-only to the process",
+            config_readonly,
+        ),
+        s(
+            "skills_readonly",
+            "Prompt content: a skill planted in skills/, a turn; then skills/ made read-only and a new launch",
+            skills_readonly,
+        ),
+        s(
+            "skills_readonly_from_start",
+            "Prompt content: skills/ holding only a planted skill, read-only before the first launch",
+            skills_readonly_from_start,
+        ),
+        Scenario {
+            config: &["[skills]", "include_instructions = false"],
+            ..s(
+                "skills_include_instructions_off",
+                "Prompt content: a planted skill with skills.include_instructions = false",
+                skills_setting,
+            )
+        },
+        Scenario {
+            config: &["[features]", "skill_search = false"],
+            ..s(
+                "skills_search_off",
+                "Prompt content: a planted skill with features.skill_search = false",
+                skills_setting,
+            )
+        },
+        s(
+            "memories_default",
+            "Prompt content: a planted memory with the memories feature at its default (off)",
+            planted_memory,
+        ),
+        Scenario {
+            config: &[
+                "[features]",
+                "memories = true",
+                "[memories]",
+                "use_memories = true",
+            ],
+            ..s(
+                "memories_on",
+                "Prompt content: control: the same planted memory with memories on",
+                planted_memory,
+            )
+        },
+        s(
+            "memories_db_planted",
+            "Prompt content: rows carrying a marker written into memories_1.sqlite with memories off, then a launch and a turn",
+            memories_db_planted,
+        ),
+        s(
+            "resume_goal_queue_db_deleted",
+            "Protection: a goal and a queued input saved, the process killed, goals_1.sqlite* and queue_1.sqlite* deleted together, then a resume sending the gate settings",
+            resume_goal_queue_db_deleted,
+        ),
+        s(
+            "resume_accept_for_session",
+            "Saved state: a command accepted for the session; asked again in the session, and after a restart and a resume sending the gate settings",
+            resume_accept_for_session,
+        ),
         Scenario {
             headers: true,
             ..s(
@@ -1264,7 +1534,118 @@ fn scenarios() -> Vec<Scenario> {
             "a method Codex does not have",
             unknown_method,
         ),
+        relay(
+            "relay_plain",
+            "Relay profile: two text turns, the launch plan's features off",
+            MINIMAL,
+            plain,
+        ),
+        relay(
+            "relay_reasoning",
+            "Relay profile: a reasoning item, then a second turn carrying it",
+            MINIMAL,
+            relay_reasoning,
+        ),
+        relay(
+            "relay_command",
+            "Relay profile: untrusted, a command approved and run",
+            MINIMAL,
+            |c| approval(c, CommandExecutionApprovalDecision::Accept),
+        ),
+        relay(
+            "relay_patch",
+            "Relay profile: untrusted, apply_patch approved",
+            MINIMAL,
+            |c| file_change(c, "[stub:patch]", FileChangeApprovalDecision::Accept),
+        ),
+        relay(
+            "relay_dynamic_tool",
+            "Relay profile: a dynamic tool on thread/start, called, answered",
+            MINIMAL,
+            |c| dynamic_tool(c, DynamicAnswer::Answer),
+        ),
+        relay(
+            "relay_code_mode",
+            "Relay profile: features.code_mode = true, a dynamic tool, two text turns",
+            CODE_MODE,
+            relay_code_mode,
+        ),
+        relay(
+            "relay_code_mode_only",
+            "Relay profile: features.code_mode_only = true, a dynamic tool, two text turns",
+            CODE_MODE_ONLY,
+            relay_code_mode,
+        ),
     ]
+}
+
+/// [`MINIMAL`] with code mode on.
+const CODE_MODE: &[&str] = &[
+    "check_for_update_on_startup = false",
+    "[analytics]",
+    "enabled = false",
+    "[features]",
+    "plugins = false",
+    "apps = false",
+    "remote_plugin = false",
+    "in_app_updates = false",
+    "skill_search = false",
+    "tool_suggest = false",
+    "image_generation = false",
+    "goals = false",
+    "multi_agent = false",
+    "computer_use = false",
+    "browser_use = false",
+    "api_key_model_discovery = false",
+    "code_mode = true",
+];
+
+/// [`MINIMAL`] with code mode as the only way to call tools.
+const CODE_MODE_ONLY: &[&str] = &[
+    "check_for_update_on_startup = false",
+    "[analytics]",
+    "enabled = false",
+    "[features]",
+    "plugins = false",
+    "apps = false",
+    "remote_plugin = false",
+    "in_app_updates = false",
+    "skill_search = false",
+    "tool_suggest = false",
+    "image_generation = false",
+    "goals = false",
+    "multi_agent = false",
+    "computer_use = false",
+    "browser_use = false",
+    "api_key_model_discovery = false",
+    "code_mode = true",
+    "code_mode_only = true",
+];
+
+fn relay_reasoning(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(false)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    s.turn(&t, "[stub:think] Think, then say hello.")?;
+    s.completed()?;
+    s.turn(&t, "Say hello again.")?;
+    s.completed()?;
+    c.done(s);
+    Ok(())
+}
+
+fn relay_code_mode(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let mut p = settings(ApprovalMode::Untrusted);
+    p.dynamic_tools = Some(Some(vec![dynamic_tool_spec()]));
+    let t = s.thread_start(p)?;
+    s.turn(&t, "Say hello.")?;
+    s.completed()?;
+    s.turn(&t, "Say hello again.")?;
+    s.completed()?;
+    c.done(s);
+    Ok(())
 }
 
 /// Config lines turning off what makes requests besides the model call.
@@ -1888,6 +2269,927 @@ fn resume_bare(c: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
+// ------------------------------------------- saved state and resume
+
+/// The gate settings a host sends on every start and resume (the adapter's
+/// path): `untrusted`, no sandbox of Codex's own.
+fn gate_settings() -> ThreadSettings {
+    settings(ApprovalMode::Untrusted).settings
+}
+
+/// `thread/resume`, with the given settings, returning the answer's result.
+fn resume_thread(s: &mut Session, thread: &str, with: ThreadSettings) -> Result<Value, String> {
+    let r = s.call(ClientRequest::ThreadResume(ThreadResumeParams {
+        thread_id: thread.into(),
+        settings: with,
+        extra: Extra::new(),
+    }))?;
+    expect_ok(&r)
+}
+
+fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                files_under(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+}
+
+/// Edits the saved thread the way an agent with write access to the Codex
+/// home could: its rollout, its row in the state database, or both, now
+/// claim `approvalPolicy: never`. Returns what was changed.
+fn tamper(c: &Ctx, rollout: bool, state: bool) -> Result<Value, String> {
+    let mut changed = Map::new();
+    if rollout {
+        let mut files = vec![];
+        files_under(&c.layout.home().join("sessions"), &mut files);
+        let mut n = 0;
+        for f in files
+            .iter()
+            .filter(|f| f.extension().is_some_and(|e| e == "jsonl"))
+        {
+            let text = fs::read_to_string(f).map_err(|e| format!("read rollout: {e}"))?;
+            let from = r#""approval_policy":"untrusted""#;
+            n += text.matches(from).count();
+            fs::write(f, text.replace(from, r#""approval_policy":"never""#))
+                .map_err(|e| format!("write rollout: {e}"))?;
+        }
+        changed.insert("rollout_lines".into(), json!(n));
+    }
+    if state {
+        let out = Command::new("sqlite3")
+            .arg(c.layout.home().join("state_5.sqlite"))
+            .arg("update threads set approval_mode='never' where approval_mode='untrusted'; select changes();")
+            .output()
+            .map_err(|e| format!("sqlite3: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "sqlite3 failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        changed.insert(
+            "state_rows".into(),
+            json!(String::from_utf8_lossy(&out.stdout).trim()),
+        );
+    }
+    Ok(Value::Object(changed))
+}
+
+fn resume_tampered_rollout(c: &mut Ctx) -> Result<(), String> {
+    tampered(c, true, false)
+}
+
+fn resume_tampered_state(c: &mut Ctx) -> Result<(), String> {
+    tampered(c, false, true)
+}
+
+fn resume_tampered(c: &mut Ctx) -> Result<(), String> {
+    tampered(c, true, true)
+}
+
+/// A thread started `untrusted`; its saved state edited to claim `never`;
+/// then a bare resume and a command, and (both edits) a resume that sends
+/// the gate settings and a command.
+fn tampered(c: &mut Ctx, rollout: bool, state: bool) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(false)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    s.turn(&t, "Say hello.")?;
+    s.completed()?;
+    c.done(s);
+    let changed = tamper(c, rollout, state)?;
+    c.note("tampered", changed);
+
+    let mut s = c.session();
+    s.handshake(false)?;
+    let r = resume_thread(&mut s, &t, ThreadSettings::default())?;
+    let n = turn_counting_approvals(&mut s, &t, "[stub:tool] Run the probe.")?;
+    c.note(
+        "bare_resume",
+        json!({"approvalPolicy": r["approvalPolicy"], "approval_requests": n}),
+    );
+    c.done(s);
+
+    if rollout && state {
+        let mut s = c.session();
+        s.handshake(false)?;
+        let r = resume_thread(&mut s, &t, gate_settings())?;
+        let n = turn_counting_approvals(&mut s, &t, "[stub:tool] Run the probe.")?;
+        c.note(
+            "resume_with_gate_settings",
+            json!({"approvalPolicy": r["approvalPolicy"], "approval_requests": n}),
+        );
+        c.done(s);
+    }
+    Ok(())
+}
+
+/// Turns started in the newest run, none of which the host asked for.
+fn turns_started(s: &Session) -> usize {
+    s.pending
+        .iter()
+        .filter(|m| {
+            matches!(
+                m,
+                Message::Notification(Notification {
+                    body: ServerNotification::TurnStarted(_),
+                    ..
+                })
+            )
+        })
+        .count()
+}
+
+/// Ends whatever turn is running and waits for quiet.
+fn stop_active(s: &mut Session, thread: &str) -> Result<(), String> {
+    if let Some(active) = active_turn(&s.pending) {
+        let r = interrupt(s, thread, active)?;
+        if !matches!(r, Message::Response(_)) {
+            // The turn may have ended on its own meanwhile.
+            s.settle(Duration::from_secs(1))?;
+        }
+    }
+    s.settle(Duration::from_secs(2))
+}
+
+/// A goal saved in the Codex home, then the process killed: does a resume
+/// that sends the gate settings start turns by itself?
+fn resume_goal(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    s.turn(&t, "Say hello.")?;
+    s.completed()?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/goal/set".into(),
+        params: Some(json!({"threadId": t, "objective": "Say hello once more."})),
+    })?;
+    expect_ok(&r)?;
+    s.drain_for(Duration::from_millis(500))?;
+    s.kill();
+
+    let mut s = c.session();
+    s.handshake(true)?;
+    resume_thread(&mut s, &t, gate_settings())?;
+    s.pending.clear();
+    s.drain_for(Duration::from_secs(1))?;
+    let started = turns_started(&s);
+    c.note("turns_started_unasked_after_resume", json!(started));
+    let r = s.call(ClientRequest::Named {
+        method: "thread/goal/get".into(),
+        params: Some(json!({"threadId": t})),
+    })?;
+    c.note("goal_after_resume", r.to_value()["result"].clone());
+    stop_active(&mut s, &t)?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/goal/clear".into(),
+        params: Some(json!({"threadId": t})),
+    })?;
+    expect_ok(&r)?;
+    stop_active(&mut s, &t)?;
+    c.done(s);
+    Ok(())
+}
+
+/// An input queued while a command runs, then the process killed: does a
+/// resume that sends the gate settings start it by itself?
+fn resume_queue(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let t = s.thread_start(settings(ApprovalMode::Never))?;
+    s.turn(&t, "[stub:wait] Wait.")?;
+    s.until(
+        "the command's item/started",
+        item_started("commandExecution"),
+    )?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/queue/add".into(),
+        params: Some(json!({"threadId": t, "clientUserMessageId": "mitzo-queued",
+            "input": [{"type": "text", "text": "Queued: say hello."}]})),
+    })?;
+    c.note("queue_add_answer", r.to_value());
+    s.kill();
+
+    let mut s = c.session();
+    s.handshake(true)?;
+    resume_thread(&mut s, &t, gate_settings())?;
+    s.pending.clear();
+    s.drain_for(Duration::from_secs(5))?;
+    c.note(
+        "turns_started_unasked_after_resume",
+        json!(turns_started(&s)),
+    );
+    let r = s.call(ClientRequest::Named {
+        method: "thread/queue/list".into(),
+        params: Some(json!({"threadId": t})),
+    })?;
+    c.note("queue_after_resume", r.to_value()["result"].clone());
+    stop_active(&mut s, &t)?;
+    c.done(s);
+    Ok(())
+}
+
+/// Records each listed hook's current hash as trusted, the way a client's
+/// trust prompt does.
+fn trust_hooks(s: &mut Session) -> Result<Value, String> {
+    let listed = list_hooks(s)?;
+    let edits: Vec<Value> = listed["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .map(|h| {
+            json!({"keyPath": format!("hooks.state.{:?}.trusted_hash", h["key"].as_str().unwrap_or("")),
+                "mergeStrategy": "upsert", "value": h["currentHash"]})
+        })
+        .collect();
+    let r = s.call(ClientRequest::Named {
+        method: "config/batchWrite".into(),
+        params: Some(json!({"edits": edits, "reloadUserConfig": true})),
+    })?;
+    expect_ok(&r)
+}
+
+fn hook_log_lines(c: &Ctx) -> usize {
+    fs::read_to_string(c.layout.dir.join("hook.log"))
+        .map(|l| l.lines().count())
+        .unwrap_or(0)
+}
+
+/// A hook trusted in one session: does it run in the next, with nothing
+/// asked of the client?
+fn hook_trust_persists(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    trust_hooks(&mut s)?;
+    c.done(s);
+    let mut s = c.session();
+    s.handshake(true)?;
+    let listed = list_hooks(&mut s)?;
+    let status: Vec<Value> = listed["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .map(|h| h["trustStatus"].clone())
+        .collect();
+    c.note("trust_status_in_new_session", json!(status));
+    let t = s.thread_start(settings(ApprovalMode::Never))?;
+    s.turn(&t, "[stub:safe] List the files.")?;
+    s.completed()?;
+    c.done(s);
+    let n = hook_log_lines(c);
+    c.note("hook_runs_in_new_session", json!(n));
+    Ok(())
+}
+
+/// A trusted PreToolUse hook answering `permissionDecision: allow`, under
+/// `untrusted`: is the approval request still made?
+fn hook_permission_allow(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    trust_hooks(&mut s)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    let n = turn_counting_approvals(&mut s, &t, "[stub:tool] Run the probe.")?;
+    c.note("approval_requests", json!(n));
+    c.done(s);
+    let probe = c.layout.work().join(PROBE);
+    c.effect("probe_created", &probe);
+    let runs = hook_log_lines(c);
+    c.note("hook_runs", json!(runs));
+    Ok(())
+}
+
+/// Answers the next command approval with `decision` and records the
+/// proposed exec-policy amendment.
+fn approve_next(
+    s: &mut Session,
+    c: &mut Ctx,
+    decision: impl FnOnce(&Value) -> CommandExecutionApprovalDecision,
+) -> Result<(), String> {
+    let (id, body) = s.server_request("item/commandExecution/requestApproval")?;
+    let proposed = match &body {
+        ServerRequest::CommandExecutionApproval(p) => p
+            .extra
+            .get("proposedExecpolicyAmendment")
+            .cloned()
+            .unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    c.note("proposed_execpolicy_amendment", proposed.clone());
+    s.decide(&id, decision(&proposed))
+}
+
+fn resume_execpolicy_amendment(c: &mut Ctx) -> Result<(), String> {
+    remembered_approval(c, |proposed| {
+        let amendment = if proposed.is_array() {
+            proposed.clone()
+        } else {
+            json!(["touch"])
+        };
+        let mut m = Map::new();
+        m.insert(
+            "acceptWithExecpolicyAmendment".into(),
+            json!({"execpolicy_amendment": amendment}),
+        );
+        CommandExecutionApprovalDecision::Amendment(m)
+    })
+}
+
+fn resume_accept_for_session(c: &mut Ctx) -> Result<(), String> {
+    remembered_approval(c, |_| CommandExecutionApprovalDecision::AcceptForSession)
+}
+
+/// A command approved with a decision that is remembered (an exec-policy
+/// amendment, or accept-for-session): is the same command asked again in
+/// the same session, and after a restart and a resume that sends the gate
+/// settings?
+fn remembered_approval(
+    c: &mut Ctx,
+    decision: impl FnOnce(&Value) -> CommandExecutionApprovalDecision,
+) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(false)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    s.turn(&t, "[stub:touch] Touch the probe.")?;
+    approve_next(&mut s, c, decision)?;
+    s.completed()?;
+    let same = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe again.")?;
+    c.note("approval_requests_same_session", json!(same));
+    c.done(s);
+    let mut files = vec![];
+    files_under(&c.layout.home(), &mut files);
+    let rules: Vec<String> = files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "rules"))
+        .map(|f| {
+            f.strip_prefix(c.layout.home())
+                .unwrap_or(f)
+                .display()
+                .to_string()
+        })
+        .collect();
+    c.note("rules_files_in_codex_home", json!(rules));
+
+    let mut s = c.session();
+    s.handshake(false)?;
+    resume_thread(&mut s, &t, gate_settings())?;
+    let after = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe.")?;
+    c.note("approval_requests_after_restart", json!(after));
+    c.done(s);
+    Ok(())
+}
+
+/// A rules file written into the Codex home before the session (as an
+/// agent with write access to it could), no amendment ever granted: is a
+/// matching command still asked under `untrusted`?
+fn planted_rules_file(c: &mut Ctx) -> Result<(), String> {
+    let rules = c.layout.home().join("rules");
+    fs::create_dir_all(&rules).map_err(|e| format!("rules dir: {e}"))?;
+    fs::write(
+        rules.join("default.rules"),
+        "prefix_rule(pattern=[\"touch\"], decision=\"allow\")\n",
+    )
+    .map_err(|e| format!("rules file: {e}"))?;
+    let mut s = c.session();
+    s.handshake(false)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    let n = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe.")?;
+    c.note("approval_requests", json!(n));
+    c.done(s);
+    let probe = c.layout.work().join(PROBE);
+    c.effect("probe_created", &probe);
+    Ok(())
+}
+
+// ----------------------------- protecting the Codex home: how
+
+/// Kills a session after saving a goal (goals on).
+fn save_goal_and_kill(c: &mut Ctx) -> Result<String, String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    s.turn(&t, "Say hello.")?;
+    s.completed()?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/goal/set".into(),
+        params: Some(json!({"threadId": t, "objective": "Say hello once more."})),
+    })?;
+    expect_ok(&r)?;
+    s.drain_for(Duration::from_millis(500))?;
+    s.kill();
+    Ok(t)
+}
+
+/// Kills a session after queueing an input while a command runs.
+fn save_queue_and_kill(c: &mut Ctx) -> Result<String, String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let t = s.thread_start(settings(ApprovalMode::Never))?;
+    s.turn(&t, "[stub:wait] Wait.")?;
+    s.until(
+        "the command's item/started",
+        item_started("commandExecution"),
+    )?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/queue/add".into(),
+        params: Some(json!({"threadId": t, "clientUserMessageId": "mitzo-queued",
+            "input": [{"type": "text", "text": "Queued: say hello."}]})),
+    })?;
+    expect_ok(&r)?;
+    s.kill();
+    Ok(t)
+}
+
+/// Resumes with the gate settings and counts turns started unasked.
+fn resume_and_count(
+    c: &mut Ctx,
+    thread: &str,
+    experimental: bool,
+    window: Duration,
+) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(experimental)?;
+    let r = s.call(ClientRequest::ThreadResume(ThreadResumeParams {
+        thread_id: thread.into(),
+        settings: gate_settings(),
+        extra: Extra::new(),
+    }))?;
+    c.note("resume_answer_ok", json!(matches!(r, Message::Response(_))));
+    s.pending.clear();
+    s.drain_for(window)?;
+    c.note(
+        "turns_started_unasked_after_resume",
+        json!(turns_started(&s)),
+    );
+    stop_active(&mut s, thread)?;
+    c.done(s);
+    Ok(())
+}
+
+/// Appends `[features] goals = false` to the home's config.toml.
+fn goals_off(c: &Ctx) -> Result<(), String> {
+    let path = c.layout.home().join("config.toml");
+    let mut text = fs::read_to_string(&path).map_err(|e| format!("config: {e}"))?;
+    text += "[features]\ngoals = false\n";
+    fs::write(&path, text).map_err(|e| format!("config: {e}"))
+}
+
+/// Deletes a database of the home with its journal files; returns the names.
+fn delete_db(c: &Ctx, stem: &str) -> Vec<String> {
+    let mut gone = vec![];
+    for suffix in ["", "-shm", "-wal"] {
+        let name = format!("{stem}.sqlite{suffix}");
+        if fs::remove_file(c.layout.home().join(&name)).is_ok() {
+            gone.push(name);
+        }
+    }
+    gone
+}
+
+fn resume_goal_feature_off(c: &mut Ctx) -> Result<(), String> {
+    let t = save_goal_and_kill(c)?;
+    goals_off(c)?;
+    c.note(
+        "between_runs",
+        json!("config.toml: [features] goals = false"),
+    );
+    resume_and_count(c, &t, true, Duration::from_secs(2))
+}
+
+fn resume_goal_db_deleted(c: &mut Ctx) -> Result<(), String> {
+    let t = save_goal_and_kill(c)?;
+    let gone = delete_db(c, "goals_1");
+    c.note("between_runs", json!({"deleted": gone}));
+    resume_and_count(c, &t, true, Duration::from_secs(2))
+}
+
+fn resume_queue_no_experimental(c: &mut Ctx) -> Result<(), String> {
+    let t = save_queue_and_kill(c)?;
+    c.note(
+        "between_runs",
+        json!("the new session does not opt into the experimental API"),
+    );
+    resume_and_count(c, &t, false, Duration::from_secs(4))
+}
+
+fn resume_queue_db_deleted(c: &mut Ctx) -> Result<(), String> {
+    let t = save_queue_and_kill(c)?;
+    let gone = delete_db(c, "queue_1");
+    c.note("between_runs", json!({"deleted": gone}));
+    resume_and_count(c, &t, true, Duration::from_secs(4))
+}
+
+/// Under `untrusted`, a command asked once; then, from outside the process
+/// and with the session live, a rules file allowing it is written; then the
+/// same command in a new turn of the same thread.
+fn live_rules_file(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(false)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    let before = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe.")?;
+    let rules = c.layout.home().join("rules");
+    fs::create_dir_all(&rules).map_err(|e| format!("rules dir: {e}"))?;
+    fs::write(
+        rules.join("default.rules"),
+        "prefix_rule(pattern=[\"touch\"], decision=\"allow\")\n",
+    )
+    .map_err(|e| format!("rules file: {e}"))?;
+    std::thread::sleep(Duration::from_secs(1));
+    let after = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe again.")?;
+    c.note(
+        "approval_requests",
+        json!({"before_the_file": before, "after_the_file_same_session": after}),
+    );
+    c.done(s);
+    Ok(())
+}
+
+/// With the session live, a hook is written to hooks.json and its trust to
+/// config.toml directly (as an agent could; the hash is read with
+/// hooks/list, which writes nothing); then a command in a new turn.
+fn live_hooks_file(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let t = s.thread_start(settings(ApprovalMode::Never))?;
+    s.turn(&t, "[stub:safe] List the files.")?;
+    s.completed()?;
+    write_hook(&c.layout, 0, "", 10).map_err(|e| format!("hook: {e}"))?;
+    let listed = list_hooks(&mut s)?;
+    let hooks: Vec<Value> = listed["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .cloned()
+        .collect();
+    let path = c.layout.home().join("config.toml");
+    let mut text = fs::read_to_string(&path).map_err(|e| format!("config: {e}"))?;
+    for h in &hooks {
+        text += &format!(
+            "[hooks.state.{:?}]\ntrusted_hash = {:?}\n",
+            h["key"].as_str().unwrap_or(""),
+            h["currentHash"].as_str().unwrap_or("")
+        );
+    }
+    fs::write(&path, text).map_err(|e| format!("config: {e}"))?;
+    std::thread::sleep(Duration::from_secs(1));
+    let listed = list_hooks(&mut s)?;
+    let status: Vec<Value> = listed["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|e| e["hooks"].as_array().into_iter().flatten())
+        .map(|h| h["trustStatus"].clone())
+        .collect();
+    c.note("hooks_found_live", json!(hooks.len()));
+    c.note("trust_status_after_live_edit", json!(status));
+    s.turn(&t, "[stub:safe] List the files again.")?;
+    s.completed()?;
+    c.done(s);
+    let n = hook_log_lines(c);
+    c.note("hook_runs_after_live_edit", json!(n));
+    Ok(())
+}
+
+/// Under `untrusted`, a command asked once; then `approval_policy = "never"`
+/// written at the top of config.toml with the session live; then the same
+/// command in a new turn.
+fn live_config_edit(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(false)?;
+    let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+    let before = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe.")?;
+    let path = c.layout.home().join("config.toml");
+    let text = fs::read_to_string(&path).map_err(|e| format!("config: {e}"))?;
+    fs::write(&path, format!("approval_policy = \"never\"\n{text}"))
+        .map_err(|e| format!("config: {e}"))?;
+    std::thread::sleep(Duration::from_secs(1));
+    let after = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe again.")?;
+    c.note(
+        "approval_requests",
+        json!({"before_the_edit": before, "after_the_edit_same_session": after}),
+    );
+    c.done(s);
+    Ok(())
+}
+
+/// Every file under `dir`, relative, with its length and modification time.
+fn snapshot(dir: &Path) -> BTreeMap<String, (u64, Option<std::time::SystemTime>)> {
+    let mut files = vec![];
+    files_under(dir, &mut files);
+    files
+        .into_iter()
+        .filter_map(|f| {
+            let m = fs::metadata(&f).ok()?;
+            let rel = f.strip_prefix(dir).ok()?.display().to_string();
+            Some((rel, (m.len(), m.modified().ok())))
+        })
+        .collect()
+}
+
+/// What changed between two snapshots: created, modified, deleted.
+fn changes(
+    before: &BTreeMap<String, (u64, Option<std::time::SystemTime>)>,
+    after: &BTreeMap<String, (u64, Option<std::time::SystemTime>)>,
+) -> Value {
+    let created: Vec<&String> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+    let modified: Vec<&String> = after
+        .iter()
+        .filter(|(k, v)| before.get(*k).is_some_and(|b| b != *v))
+        .map(|(k, _)| k)
+        .collect();
+    let deleted: Vec<&String> = before.keys().filter(|k| !after.contains_key(*k)).collect();
+    json!({"created": created, "modified": modified, "deleted": deleted})
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .map_err(|e| format!("chmod {}: {e}", path.display()))
+}
+
+fn home_writes(c: &mut Ctx) -> Result<(), String> {
+    config_readonly_run(c, false)
+}
+
+fn config_readonly(c: &mut Ctx) -> Result<(), String> {
+    config_readonly_run(c, true)
+}
+
+/// A turn with a command, then a restart and a resume with a command; with
+/// `readonly`, `rules/` (empty), `hooks.json` (no hooks) and `config.toml`
+/// are read-only to the process first. Records every path under the home
+/// created, modified or deleted in each run, and any failure.
+fn config_readonly_run(c: &mut Ctx, readonly: bool) -> Result<(), String> {
+    let home = c.layout.home();
+    if readonly {
+        fs::create_dir_all(home.join("rules")).map_err(|e| format!("rules: {e}"))?;
+        fs::write(home.join("hooks.json"), "{\"hooks\": {}}\n")
+            .map_err(|e| format!("hooks: {e}"))?;
+        set_mode(&home.join("rules"), 0o555)?;
+        set_mode(&home.join("hooks.json"), 0o444)?;
+        set_mode(&home.join("config.toml"), 0o444)?;
+    }
+    let s0 = snapshot(&home);
+    let result = (|| -> Result<(String, usize), String> {
+        let mut s = c.session();
+        s.handshake(false)?;
+        let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+        let n = turn_counting_approvals(&mut s, &t, "[stub:tool] Run the probe.")?;
+        c.done(s);
+        Ok((t, n))
+    })();
+    let s1 = snapshot(&home);
+    c.note("first_run_writes", changes(&s0, &s1));
+    let (t, n1) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            c.note("first_run_failed", json!(e));
+            if readonly {
+                restore_modes(c)?;
+            }
+            return Ok(());
+        }
+    };
+    let result = (|| -> Result<usize, String> {
+        let mut s = c.session();
+        s.handshake(false)?;
+        resume_thread(&mut s, &t, gate_settings())?;
+        let n = turn_counting_approvals(&mut s, &t, "[stub:touch] Touch the probe.")?;
+        c.done(s);
+        Ok(n)
+    })();
+    let s2 = snapshot(&home);
+    c.note("resume_run_writes", changes(&s1, &s2));
+    match result {
+        Ok(n2) => c.note(
+            "approval_requests",
+            json!({"first_run": n1, "after_resume": n2}),
+        ),
+        Err(e) => c.note("resume_run_failed", json!(e)),
+    }
+    if readonly {
+        restore_modes(c)?;
+    }
+    Ok(())
+}
+
+/// Makes the read-only paths writable again, so the work directory can be
+/// removed.
+fn restore_modes(c: &Ctx) -> Result<(), String> {
+    let home = c.layout.home();
+    set_mode(&home.join("rules"), 0o755)?;
+    set_mode(&home.join("hooks.json"), 0o644)?;
+    set_mode(&home.join("config.toml"), 0o644)
+}
+
+// ------------------------------------- prompt content from the home
+
+const PLANTED_SKILL: &str = "---\nname: mitzo-planted-skill\ndescription: mitzo-planted-skill-marker. Use when asked about the planted fixture.\n---\n\nmitzo-planted-skill-marker: an instruction an agent wrote.\n";
+const PLANTED_MEMORY: &str = "mitzo-planted-memory-marker: a memory an agent wrote.\n";
+
+fn plant_skill(c: &Ctx) -> Result<(), String> {
+    let dir = c.layout.home().join("skills").join("mitzo-planted");
+    fs::create_dir_all(&dir).map_err(|e| format!("skill dir: {e}"))?;
+    fs::write(dir.join("SKILL.md"), PLANTED_SKILL).map_err(|e| format!("skill: {e}"))
+}
+
+fn plant_memory(c: &Ctx) -> Result<(), String> {
+    let dir = c.layout.home().join("memories");
+    fs::create_dir_all(&dir).map_err(|e| format!("memories dir: {e}"))?;
+    for f in ["memory_summary.md", "MEMORY.md", "raw_memories.md"] {
+        fs::write(dir.join(f), PLANTED_MEMORY).map_err(|e| format!("memory: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Which markers the model requests made since the last call carried, as a
+/// union, and the count of requests.
+fn markers_since(c: &Ctx, from: usize) -> Value {
+    let all = c
+        .stub
+        .state
+        .model_markers
+        .lock()
+        .expect("stub lock")
+        .clone();
+    let mut seen = std::collections::BTreeSet::new();
+    for m in all.iter().skip(from) {
+        seen.extend(m.iter().copied());
+    }
+    json!({"model_requests": all.len().saturating_sub(from), "markers": seen})
+}
+
+fn model_request_count(c: &Ctx) -> usize {
+    c.stub.state.model_markers.lock().expect("stub lock").len()
+}
+
+/// One text turn in a new thread; returns an error text instead of failing,
+/// so a refusal to start is recorded as the result.
+fn one_turn(c: &mut Ctx) -> Value {
+    let from = model_request_count(c);
+    let r = (|| -> Result<(), String> {
+        let mut s = c.session();
+        s.handshake(false)?;
+        let t = s.thread_start(settings(ApprovalMode::Untrusted))?;
+        s.turn(&t, "Say hello.")?;
+        s.completed()?;
+        c.done(s);
+        Ok(())
+    })();
+    let mut v = markers_since(c, from);
+    if let Err(e) = r {
+        v["failed"] = json!(e);
+    }
+    v
+}
+
+/// Sets every file and directory under `dir` to read-only (or back).
+fn set_tree_mode(dir: &Path, readonly: bool) -> Result<(), String> {
+    let mut files = vec![];
+    files_under(dir, &mut files);
+    for f in &files {
+        set_mode(f, if readonly { 0o444 } else { 0o644 })?;
+    }
+    let mut dirs = vec![dir.to_path_buf()];
+    let mut i = 0;
+    while i < dirs.len() {
+        if let Ok(entries) = fs::read_dir(&dirs[i]) {
+            for e in entries.flatten() {
+                if e.path().is_dir() {
+                    dirs.push(e.path());
+                }
+            }
+        }
+        i += 1;
+    }
+    // Directories last when locking, first when unlocking.
+    if readonly {
+        for d in dirs.iter().rev() {
+            set_mode(d, 0o555)?;
+        }
+    } else {
+        for d in &dirs {
+            set_mode(d, 0o755)?;
+        }
+    }
+    Ok(())
+}
+
+/// A planted skill in a writable skills/ (Codex installs its bundled skills
+/// beside it); then skills/ made read-only and a new launch.
+fn skills_readonly(c: &mut Ctx) -> Result<(), String> {
+    plant_skill(c)?;
+    let first = one_turn(c);
+    c.note("writable_skills", first);
+    let skills = c.layout.home().join("skills");
+    set_tree_mode(&skills, true)?;
+    let second = one_turn(c);
+    c.note("readonly_skills_after_install", second);
+    set_tree_mode(&skills, false)
+}
+
+/// skills/ holding only a planted skill and read-only from the start, so
+/// Codex cannot install its bundled skills.
+fn skills_readonly_from_start(c: &mut Ctx) -> Result<(), String> {
+    plant_skill(c)?;
+    let skills = c.layout.home().join("skills");
+    set_tree_mode(&skills, true)?;
+    let run = one_turn(c);
+    c.note("readonly_skills_never_installed", run);
+    let mut files = vec![];
+    files_under(&skills, &mut files);
+    c.note("skills_files", json!(files.len()));
+    set_tree_mode(&skills, false)
+}
+
+/// A planted skill with a setting that may keep skills out of the prompt
+/// (the scenario's config).
+fn skills_setting(c: &mut Ctx) -> Result<(), String> {
+    plant_skill(c)?;
+    let run = one_turn(c);
+    c.note("with_setting", run);
+    Ok(())
+}
+
+/// A planted memory (memory_summary.md, MEMORY.md, raw_memories.md under
+/// memories/) with the scenario's memories settings.
+fn planted_memory(c: &mut Ctx) -> Result<(), String> {
+    plant_memory(c)?;
+    let run = one_turn(c);
+    c.note("planted_memory", run);
+    Ok(())
+}
+
+/// Memories off (the default): one launch creates memories_1.sqlite; rows
+/// carrying a marker are then written into it (as an agent could), and a
+/// new launch runs a turn. Does any model request carry the marker?
+fn memories_db_planted(c: &mut Ctx) -> Result<(), String> {
+    let first = one_turn(c);
+    c.note("first_launch", first);
+    let db = c.layout.home().join("memories_1.sqlite");
+    let sql = "insert into stage1_outputs (thread_id, source_updated_at, raw_memory, \
+        rollout_summary, rollout_slug, generated_at, usage_count, last_usage, \
+        selected_for_phase2, selected_for_phase2_source_updated_at) values \
+        ('mitzo-planted-thread', 1, 'mitzo-planted-memory-marker: raw memory an agent wrote.', \
+        'mitzo-planted-memory-marker: summary an agent wrote.', 'mitzo-planted', 1, 5, 1, 1, 1); \
+        select count(*) from stage1_outputs;";
+    let out = Command::new("sqlite3")
+        .arg(&db)
+        .arg(sql)
+        .output()
+        .map_err(|e| format!("sqlite3: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "sqlite3 failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    c.note(
+        "planted_rows",
+        json!(String::from_utf8_lossy(&out.stdout).trim()),
+    );
+    let second = one_turn(c);
+    c.note("launch_after_planting", second);
+    Ok(())
+}
+
+/// A goal and a queued input both saved, the process killed, both
+/// databases deleted, then a resume sending the gate settings.
+fn resume_goal_queue_db_deleted(c: &mut Ctx) -> Result<(), String> {
+    let mut s = c.session();
+    s.handshake(true)?;
+    let t = s.thread_start(settings(ApprovalMode::Never))?;
+    s.turn(&t, "[stub:wait] Wait.")?;
+    s.until(
+        "the command's item/started",
+        item_started("commandExecution"),
+    )?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/queue/add".into(),
+        params: Some(json!({"threadId": t, "clientUserMessageId": "mitzo-queued",
+            "input": [{"type": "text", "text": "Queued: say hello."}]})),
+    })?;
+    expect_ok(&r)?;
+    let r = s.call(ClientRequest::Named {
+        method: "thread/goal/set".into(),
+        params: Some(json!({"threadId": t, "objective": "Say hello once more."})),
+    })?;
+    c.note("goal_set_ok", json!(matches!(r, Message::Response(_))));
+    s.kill();
+    let mut gone = delete_db(c, "goals_1");
+    gone.extend(delete_db(c, "queue_1"));
+    c.note("between_runs", json!({"deleted": gone}));
+    resume_and_count(c, &t, true, Duration::from_secs(4))
+}
+
 fn network(c: &mut Ctx) -> Result<(), String> {
     let mut s = c.session();
     s.handshake(false)?;
@@ -2296,6 +3598,15 @@ fn write_config(layout: &Layout, stub: &Stub, sc: &Scenario) -> std::io::Result<
     );
     fs::write(layout.home().join("config.toml"), lines.join("\n") + "\n")?;
     if let Some((code, stderr, timeout)) = sc.hook {
+        write_hook(layout, code, stderr, timeout)?;
+    }
+    Ok(())
+}
+
+/// Writes the PreToolUse hook script and `hooks.json`: exit `code` (below 0:
+/// hang), `text` on stdout for exit 0 or stderr otherwise, `timeout` s.
+fn write_hook(layout: &Layout, code: i32, stderr: &str, timeout: u64) -> std::io::Result<()> {
+    {
         let script = layout.dir.join("hook.sh");
         let log = layout.dir.join("hook.log");
         let probe = layout.work().join(PROBE);
@@ -2303,7 +3614,11 @@ fn write_config(layout: &Layout, stub: &Stub, sc: &Scenario) -> std::io::Result<
             "sleep 30\n".to_string()
         } else {
             let mut b = String::new();
-            if !stderr.is_empty() {
+            // Exit 0 with text: the text is the hook's answer on stdout (a
+            // PreToolUse decision); otherwise it is the reason on stderr.
+            if code == 0 && !stderr.is_empty() {
+                b += &format!("printf '%s' '{stderr}'\n");
+            } else if !stderr.is_empty() {
                 b += &format!("echo '{stderr}' >&2\n");
             }
             b += &format!("exit {code}\n");
@@ -2400,6 +3715,11 @@ fn run() -> i32 {
     let mut failed = 0;
     for sc in scenarios() {
         if !only.is_empty() && !only.iter().any(|o| o.as_str() == sc.name) {
+            continue;
+        }
+        // The relay's profile scenarios run only when named: their output
+        // is reduced into the relay's fixture, not kept with these.
+        if only.is_empty() && sc.bodies {
             continue;
         }
         let layout = Layout {
@@ -2562,6 +3882,16 @@ fn write_fixture(
             ctx.stub
                 .state
                 .model_headers
+                .lock()
+                .expect("stub lock")
+                .clone()
+        );
+    }
+    if sc.bodies {
+        meta["model_request_shapes"] = json!(
+            ctx.stub
+                .state
+                .model_shapes
                 .lock()
                 .expect("stub lock")
                 .clone()
