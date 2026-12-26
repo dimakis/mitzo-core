@@ -1,0 +1,15 @@
+{
+  "about": "A stub of what the admitted manifest tells a flow validator: for each route, whether its model accepts images, and for each Mitzo tool, whether it opens a session. The definition fixtures are judged against this stub. It is a test input, not the manifest's format: the real manifest is the kernel's (docs/kernel.md). Whether a route can be used at all is decided at a run's start (route_unavailable), not by the validator.",
+  "routes": [
+    {"harness": "claude-code", "account": "personal-claude", "model": "claude-opus-5-5", "images": true},
+    {"harness": "claude-code", "account": "open-models", "model": "glm-5.3", "images": false},
+    {"harness": "claude-code", "account": "acct-a", "model": "model-text", "images": false},
+    {"harness": "claude-code", "account": "acct-a", "model": "model-vision", "images": true},
+    {"harness": "codex", "account": "acct-b", "model": "model-text", "images": false}
+  ],
+  "tools": [
+    {"name": "flow_report", "opens_session": false},
+    {"name": "memory_search", "opens_session": false},
+    {"name": "session_open", "opens_session": true}
+  ]
+}
