@@ -1,0 +1,43 @@
+format = 1
+id = "steer-names-old-instance"
+row = "T9"
+title = "A steer naming an instance that is not the session's newest is stale, even for the running turn"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+expect = { sent = ["harness prompt t2"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t2", steer = "st1", instance = 1 }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t2", steer = "st2", instance = 2 }
+expect = { reply = "ok", sent = ["harness steer st2"] }
