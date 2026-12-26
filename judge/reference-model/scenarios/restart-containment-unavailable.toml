@@ -1,0 +1,25 @@
+format = 1
+id = "restart-containment-unavailable"
+row = "R1"
+title = "A launch that containment cannot show quiesced after a restart makes its session unavailable"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+input = { unavailable = ["s1"] }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.unavailable s1 reason=scan_failed", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "unavailable" }

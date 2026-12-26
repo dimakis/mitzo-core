@@ -35,7 +35,7 @@ expect = {}
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["session.stopping s1 cause=steer_unresolved", "steer.discarded st1", "turn.ended t1 reason=cancelled"]] }
+expect = { steps = [["session.stopping s1 cause=steer_unresolved", "steer.discarded st1 cause=left_over", "turn.ended t1 reason=cancelled"]] }
 
 [[step]]
 action = "observe.steer"
