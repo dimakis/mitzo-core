@@ -226,6 +226,10 @@ fn serve_effects(
         return Ok(no_effects());
     };
     let prepared = session::prepare(&section, dir, kernel.provider_deadline_ms)?;
+    eprintln!(
+        "mitzo-kerneld: {}",
+        session::manifest_line(&prepared.manifest)
+    );
     kernel
         .manifests
         .insert(session::HARNESS.to_owned(), prepared.manifest.clone());
