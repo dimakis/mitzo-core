@@ -30,8 +30,8 @@ identifier form against these files (#70). The transport crate
 caller authentication, of read refusals and of the provider methods, each
 refused one with its reason. They were validated against these schemas with a
 draft 2020-12 validator when they were written, and the transport crate's
-tests decode every one, except `provider.json`: the provider methods are not
-implemented yet, and the change that implements them decodes it.
+tests decode every one, those of `provider.json` from the change that
+implements the provider methods.
 
 ## An event
 
@@ -383,8 +383,9 @@ commands, as section 3.5's role table allows, and it reads nothing.
   answered `{}`.
 - **`not_applied`** says the provider never applied the operation, and holds a
   durable record, written before it answered, that makes it refuse the invoke
-  if it ever arrives (rows 12 and 18). It is only for a failure. A provider
-  that merely finds no trace of the operation answers `not_found`, and the
+  if it ever arrives (rows 12 and 18). It is only for a failure: with `ok`
+  true the message is malformed, and a violation (below). A provider that
+  merely finds no trace of the operation answers `not_found`, and the
   outcome stays unknown.
 - **Size.** `content` over the kernel's result bound is cut: the record keeps
   the first part, the full length, a digest of all of it and `truncated`, and

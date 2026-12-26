@@ -655,6 +655,38 @@ fn row_13_an_invalid_provider_message_is_unknown_violation_once_and_dropped() {
     assert_eq!(violations, 1, "once for a provider in an epoch");
 }
 
+/// Rows 12, 13 and 18: `not_applied` goes with a failure only. A success that
+/// carries it is an invalid message, for the operation it names and no other.
+#[test]
+fn row_13_a_success_said_to_be_not_applied_is_an_invalid_message() {
+    let (mut rig, s, _) = ready();
+    rig.inband(s, "k1", "post");
+    rig.inband(s, "k2", "post");
+    let (a, b) = (rig.op(s, "k1"), rig.op(s, "k2"));
+    let contradiction = |op| ProviderMsg::Result {
+        op,
+        ok: true,
+        content: "done".into(),
+        not_applied: true,
+    };
+    rig.provider_msg(contradiction(a)).unwrap();
+    let unknown = OpState::OutcomeUnknown {
+        reason: UnknownReason::ProviderProtocol,
+    };
+    assert_eq!(rig.op_state(a), unknown);
+    assert_eq!(rig.op_state(b), OpState::Dispatching);
+    assert!(
+        rig.kinds()
+            .contains(&"provider.protocol_violation".to_owned())
+    );
+    assert_eq!(rig.transport.dropped(), vec![(provider(), common::CONN)]);
+    // Row 18: it does not reconcile an unknown outcome either.
+    rig.connect();
+    rig.provider_msg(contradiction(a)).unwrap();
+    assert_eq!(rig.op_state(a), unknown);
+    assert!(!rig.kinds().contains(&"op.reconciled".to_owned()));
+}
+
 #[test]
 fn row_14_a_cancel_follows_the_invoke_and_the_operation_stays_dispatching() {
     let (mut rig, s, t) = ready();
