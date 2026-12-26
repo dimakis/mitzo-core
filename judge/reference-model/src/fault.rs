@@ -299,7 +299,7 @@ faults! {
     /// acknowledged.
     RotationStrandsUnknown,
     /// ROT-allowed: the log is rotated while a closed session's markers are
-    /// not recorded removed (revision 20).
+    /// not recorded removed. Revision 21 (R40) added the condition.
     RotationForgetsOwedMarkers,
     /// Section 3.10: a rotation is refused when the store is at its bound.
     RotationNeedsFreeSpace,
@@ -323,7 +323,7 @@ faults! {
     /// ROT-carried: what one rotation carried, the next does not.
     CarriedOnlyOnce,
     /// ROT-carried: the next session ID is not carried, so a new session gets
-    /// an old one's (revision 20).
+    /// an old one's. Revision 21 (R41) added it to the list.
     SessionIdNotCarried,
     /// ROT-epoch-history: the epoch in force is not carried.
     EpochNotCarried,

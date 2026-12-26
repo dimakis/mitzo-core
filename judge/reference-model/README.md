@@ -146,7 +146,12 @@ starts at a midnight in the installation's time zone),
 one. `storage.fail_write {kind, after}` makes the write after `after` more
 successful ones fail, leaving `absent`, `torn`, `kept` (written, the flush
 failed) or `ack_lost` (written and flushed, the acknowledgement lost) on the
-judge's storage device. `storage.fill {leave, short}` sets the store's
+judge's storage device. A rotation is several writes to a disk and one
+commit, the rename, so here the fault applies to the rename and not to the
+temporary file: after `absent` or `torn` it is not on the device (a temporary
+file may be, and is thrown away) and the old generation is in force; after
+`kept` or `ack_lost` it is, and the new generation is in force.
+`storage.fill {leave, short}` sets the store's
 bound so that its free space, neither written nor set aside, is exactly
 `leave` less `short` units. `leave` is a table of `records`, `receipts`,
 `results` (each at the result bound) and `contents` (each a whole turn's
@@ -401,7 +406,9 @@ the question is with the Mitzo Core seat for the note's next revision.
     when the new generation cannot be written. The model reads it as a
     durable write like any other: the caller is told `storage_failed`, the
     kernel goes fail-stop, and the next start finds whichever generation is
-    in force (`rot-crash-before-the-rename`, `rot-lost-answer-then-retry`).
+    in force. Which one that is depends on the rename alone, as
+    `storage.fail_write` says above (`rot-crash-before-the-rename`,
+    `rot-lost-answer-then-retry`).
 20. **The bound after a rotation.** The bound is the length of the log file
     and generations are files side by side, but the note also says that a
     rotation is never needed to get out of a full store. It does not say
