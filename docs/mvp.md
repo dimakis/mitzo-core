@@ -30,7 +30,9 @@ Section 7 lists what this document did not verify.
 
 A line is done when its test passes on the owner's installation, not when
 its pull request merges. Only lines 2.9 and 2.10 have passed it, in the
-owner's live shadow run of 2026-12-22.
+owner's live shadow run of 2026-12-22. That run has an installation of its
+own; the daily installation still needs its own enrolment (section 5,
+step 10).
 
 **Protected paths.** On 2026-12-22 the owner narrowed code-owner protection
 to the containment boundary: `contract/`, `schemas/`, `crates/admission/`,
@@ -75,9 +77,9 @@ network but the model relay, and it is marked a prototype.
 | 2.5 | One full run passes suites 1, 2 and 4 to 8 for that harness under the profile, with 2.3 and 2.4 in it. Run 49342628694 passed 48 of 48 for suites 4 to 6 on #48's branch, before #49 and #54. Suite 2's Claude Code profile test is marked ignored in CI (`crates/relay/tests/claude_code_capture.rs`), so its content is not covered | Partly | in flight: MVP 1 gaps builder A, to run and record it against the deployed manifest's digest |
 | 2.6 | The manifest is marked a prototype, and a session under it has no proxy port and no network profile | The mark merged (#111). The relay's network front merged (#47), but `mitzo-kerneld` starts no network port ("this build starts no network port", `crates/kerneld/src/session.rs`), which holds today by absence, not by a check | |
 | 2.7 | The approval expiry is no longer than the hold suite 4 showed to work, for both a native tool and a Mitzo tool (kernel note, section 4.6), and the daemon enforces that cap | The cap merged (#111) and per-tool expiry merged (#125): `approval_expiry_ms` defaults to an hour and `approval_expiry_by_tool` sets each tool, both capped at the admitted hold, which is suite 4's 150 seconds today. The one-hour hold run is step 3a in open #122, which the owner approved on 2026-12-22 (it lands after #29; #141 has merged) | The landing worker; **owner's step**: the one-hour run (section 5, step 2). A pull request then raises the admitted hold to the run's result |
-| 2.8 | The manifest's tools include the shell and file edits, so a chat can run tests and make local commits in its working copy | merged (#110 configures read, write, edit and shell). Depends on 3.3b | |
-| 2.9 | The model relay forwards a real Claude Code session to Anthropic's API | done: tested in CI against a stub (#113, merged), and in the owner's live shadow run on 2026-12-22 a real Claude Code 2.1.322 turn went through the relay to the API. The step that returns the reply to the chat failed there (`no_reply`); its fix is in flight | |
-| 2.10 | The owner's personal Claude account is enrolled (`app-install.sh enrol personal`, kind `anthropic-oauth`) | done: enrolment merged (#82, #113), and the owner enrolled `personal-claude` in his live shadow run on 2026-12-22. There is no refresh: an expired credential must be enrolled again | |
+| 2.8 | The manifest's tools include the shell and file edits, so a chat can run tests and make local commits in its working copy | merged (#110 configures read, write, edit and shell). It depended on 3.3b, which has merged (#147) | |
+| 2.9 | The model relay forwards a real Claude Code session to Anthropic's API | done: tested in CI against a stub (#113, merged), and in the owner's live shadow run on 2026-12-22 a real Claude Code 2.1.322 turn went through the relay to the API and completed. What failed there is the maintenance job's own step after the turn (`no_reply`), not the relay or a chat; section 2.7 says who has it | |
+| 2.10 | The owner's personal Claude account is enrolled (`app-install.sh enrol personal`, kind `anthropic-oauth`) | done: enrolment merged (#82, #113), and the owner enrolled `personal-claude` for his live shadow run on 2026-12-22. The daily installation keeps its own accounts, so it must be enrolled there too (section 5, step 10). There is no refresh: an expired credential must be enrolled again | |
 
 ### 2.3 Chats on one account
 
@@ -137,6 +139,15 @@ first cut (6.1a) and chats following their repository's instructions
 (3.3c, decision 12); today's app's seat has the work-item route (5.2,
 decision 10); the slice 12b worker has the rest of slice 12 (3.9, open
 #169). Lines 5.3 and 6.1b left MVP 1 by decision 1.
+
+One failure sits beside this list. In the live shadow run of 2026-12-22 the
+model's turn completed, but the memory-maintenance client found no reply
+file in its exchange directory and failed the step with `no_reply`
+(`apps/maintenance/src/step.rs`). A chat's reply does not take that path:
+the client draws it from the session's events (line 3.1). So no line of the
+exit list waits for the fix; the maintenance job's move to the kernel does.
+Its status is **none**: the seat has proposed a worker, and no pull request
+exists. After the fix, the owner reruns that one step of the shadow run.
 
 Of the chat-screen slices, slice 11 (the list and names) meets its
 acceptance on `main`. Its test that a worker is nested under the chat that
@@ -269,11 +280,12 @@ can pass for real. A slice can land now only when its Build column says
 numbers of section 9 are kept where a slice is already there.
 
 **Protected paths.** A slice that changes the containment boundary
-(`contract/`, `schemas/`, `crates/admission/`, the containment suite rows,
-`.github/`) goes in its own pull request and waits for the owner's merge,
-as `AGENTS.md` requires. In MVP 2 those are N8, the flows design's slices 1a
-and 1b (`schemas/`), and MVP 1's three compaction slices (line 2.4). `judge/` changes
-(N6a) still go in a pull request of their own, and merge after the normal
+(`contract/`, `schemas/`, `crates/admission/`, the containment suite rows
+and the files they rely on, `judge/waivers/`, `judge/JUDGING_REVISION`,
+`.github/`; `.github/CODEOWNERS` has the exact list) goes in its own pull
+request and waits for the owner's merge, as `AGENTS.md` requires. In MVP 2
+those are N8, the flows design's slices 1a and 1b (`schemas/`), and MVP 1's
+three compaction slices (line 2.4). `judge/` changes (N6a) still go in a pull request of their own, and merge after the normal
 gate (#141, merged), except a change to `judge/waivers/` or
 `judge/JUDGING_REVISION`, which stays the owner's merge.
 
@@ -453,7 +465,8 @@ expect. Send the seat the outputs listed at the end.
    `S install`, PostgreSQL 17, then `S dry-run`, where `S` is
    `scripts/shadow-run/shadow-run.sh`. No credential, no model. Expect the
    `ok` lines that document shows, and the dry root moved to the Trash on
-   success. Part 2 waits for his go.
+   success. Done on 2026-12-22: part 1 passed, and part 2, the live run,
+   completed its turn and failed at `no_reply` (section 2.7).
 4. **The macOS smoke** (#96): `scripts/smoke.sh` from the same Terminal.
    Expect a real contained session opened, a daemon restart survived, the
    session closed and no process left.
@@ -502,8 +515,9 @@ expect. Send the seat the outputs listed at the end.
 10. **Optional, if there is time:** enrol his personal Claude account
     (`S stop`, `S enrol personal`, `S start`; `anthropic-oauth` is the
     default kind, and the value is pasted, never shown),
-    open one chat on Haiku and send one message (lines 2.9 and 2.10, done
-    in his live shadow run on 2026-12-22).
+    open one chat on Haiku and send one message. The shadow run of
+    2026-12-22 proved lines 2.9 and 2.10 in its own installation; this
+    repeats them in the daily one, from a chat.
 
 **Send the seat:** the hold run's report (step 9), the dry run's last
 lines (step 3), the smoke's output (step 4), `S status` (step 5), whether
@@ -519,9 +533,13 @@ milestones only by the owner's decision.
 
 ## 7. Not verified
 
-- **Nothing here was run.** Statuses are read from `main`'s tree, pull
-  request descriptions and the seat's workers and merge-queue ledgers on
-  2026-12-22.
+- **This document ran nothing.** Statuses are read from `main`'s tree, pull
+  request descriptions and the seat's ledgers, on 2026-12-22 and again on
+  2026-12-26 for what had merged since. The owner's shadow run of
+  2026-12-22 (lines 2.9 and 2.10, and `no_reply`) is cited from the seat's
+  incidents ledger. The cause of `no_reply` is not known: the request file
+  does not name the reply path, but the turn's own text does
+  (`instruction` in `apps/maintenance/src/exchange.rs`).
 - **Run 49342628694** is cited from #76's description, not re-read.
 - **Merged pull requests** were read from their descriptions and, for the
   lines that changed in this refresh, from `main`'s code.
