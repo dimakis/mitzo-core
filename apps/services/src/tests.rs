@@ -363,9 +363,15 @@ mod rig {
         /// A feed that grants `alpha` session `7` and `beta` session `8`,
         /// already holding one event each.
         pub fn new() -> Self {
+            let rig = Self::empty();
+            rig.source.append(turn_ended("7", 1)).expect("append");
+            rig.source.append(turn_ended("8", 2)).expect("append");
+            rig
+        }
+
+        /// The same feed over a log that holds nothing yet.
+        pub fn empty() -> Self {
             let source = Arc::new(FakeSource::new(1, 1_000));
-            source.append(turn_ended("7", 1)).expect("append");
-            source.append(turn_ended("8", 2)).expect("append");
             let rules = ReadRules {
                 opened_by_self: false,
                 services: BTreeMap::from([
@@ -918,13 +924,50 @@ fn a_rotated_history_is_reported_and_the_cursor_kept() {
         assert_eq!(stored(), before, "the cursor has not moved");
     }
 
-    // A service that never read the beginning is in the same place.
-    rows.rows.lock().expect("lock").clear();
-    let (alpha, registry) = over(&rows);
+    // A service that never read the beginning is in the same place, whether
+    // it has no cursor or stopped while the log was still empty. The feed
+    // answers both from the first event it has left.
+    for row in [None, Some("start".to_owned())] {
+        {
+            let mut rows = rows.rows.lock().expect("lock");
+            rows.clear();
+            rows.extend(row.clone().map(|c| ("alpha".to_owned(), c)));
+        }
+        let (alpha, registry) = over(&rows);
+        registry.start(&alpha).expect("starts");
+        wait_until("the lost beginning is reported", || {
+            rotated(&registry, &alpha)
+        });
+        std::thread::sleep(Timing::test().retry_delay * 5);
+        assert!(rotated(&registry, &alpha), "it stands");
+        registry.stop(&alpha).expect("stops");
+        assert_eq!(stored(), row, "the cursor has not moved");
+    }
+}
+
+/// An empty log has lost nothing: a service follows it from the start, and
+/// its first event arrives live.
+#[test]
+fn an_empty_log_is_followed_from_the_start() {
+    let rig = rig::Rig::empty();
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let (alpha, registry) = alpha_over(
+        Timing::test(),
+        Store::memory(),
+        rt.handle(),
+        rig::connector(&rig, Arc::new(AtomicUsize::new(0))),
+    );
     registry.start(&alpha).expect("starts");
-    wait_until("the rotation is reported", || rotated(&registry, &alpha));
-    registry.stop(&alpha).expect("stops");
-    assert_eq!(stored(), None);
+    let status = || registry.status(&alpha).expect("status");
+    wait_until("alpha is caught up", || {
+        status().cursor == Some(Cursor::Start)
+    });
+    rig.alpha_event(1);
+    wait_until("the first event arrives", || {
+        status().cursor == Some(rig.source().head())
+    });
+    assert_eq!(status().last_error, None);
+    registry.stop_all();
 }
 
 /// A service that takes its live events more slowly than they come is cut

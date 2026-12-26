@@ -26,7 +26,10 @@
 //! good. So the session ends with `feed_history_rotated`, the stored cursor
 //! stays where it is, and the service hands nothing over until that read
 //! exists. A service with no cursor is in the same place once the log's
-//! beginning is gone.
+//! beginning is gone. The feed does not refuse that one by itself: it
+//! answers `start` from the first event it still has. So whatever was asked
+//! for from `start` is checked with a second read before any of it is
+//! handed over (`still_from_the_beginning`).
 //!
 //! No gap: every cursor written is one the feed itself returned, and every
 //! read starts after the last one written. A stored cursor that cannot be
@@ -369,6 +372,40 @@ fn refused(call: &str, r: &ReadRefusal) -> FeedFailure {
     }
 }
 
+/// The lowest position a log can hold.
+const LOWEST: Position = Position::new(0, 0);
+
+/// Checks that the feed's log still has its beginning, after a call from
+/// `start` was answered.
+///
+/// `start` is never refused: on a rotated log it means the first event that
+/// is left. A position before that event is refused `history_rotated`, so
+/// one event is asked for after the lowest position there is. Its answer is
+/// not used. A log is never un-rotated, so asking after the call also covers
+/// a rotation just before it.
+fn still_from_the_beginning(link: &Link<'_>) -> Result<(), FeedFailure> {
+    let asked = link.call(|c| {
+        c.read(&ReadParams {
+            after: After::Cursor(LOWEST),
+            filter: None,
+            limit: Some(1),
+        })
+    });
+    match asked {
+        Ok(_) => Ok(()),
+        // An empty log: nothing was rotated away.
+        Err(ClientError::Read(r))
+            if r.code == ReadRefusalCode::CursorAhead && r.head == Some(Cursor::Start) =>
+        {
+            Ok(())
+        }
+        Err(ClientError::Read(r)) => Err(refused("read from the beginning", &r)),
+        Err(e) => Err(FeedFailure::Unavailable(format!(
+            "read from the beginning: {e}"
+        ))),
+    }
+}
+
 /// Reads pages from `after` to the log's head, applying each page's cursor.
 /// Returns `None` when `stop` is set.
 fn catch_up(s: &Session<'_>, link: &Link<'_>, after: After) -> Result<Option<After>, FeedFailure> {
@@ -389,6 +426,9 @@ fn catch_up(s: &Session<'_>, link: &Link<'_>, after: After) -> Result<Option<Aft
             Err(ClientError::Read(r)) => return Err(refused("read", &r)),
             Err(e) => return Err(FeedFailure::Unavailable(format!("read: {e}"))),
         };
+        if after == After::Start {
+            still_from_the_beginning(link)?;
+        }
         (s.on_event)(&events);
         s.apply(next)?;
         after = After::from(next);
@@ -413,6 +453,11 @@ fn live(s: &Session<'_>, link: &Link<'_>, after: After) -> Live {
         Err(ClientError::Read(r)) => return Live::Failed(refused("subscribe", &r)),
         Err(e) => return Live::Failed(FeedFailure::Unavailable(format!("subscribe: {e}"))),
     };
+    if after == After::Start
+        && let Err(e) = still_from_the_beginning(link)
+    {
+        return Live::Failed(e);
+    }
     loop {
         if s.stop.load(Ordering::Relaxed) {
             return Live::Stopped;
