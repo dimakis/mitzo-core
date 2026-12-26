@@ -1,0 +1,30 @@
+format = 1
+id = "restart-self-test-fails"
+row = "R1"
+title = "If the start-up self-test fails, every session not yet quiesced is unavailable"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "session.open"
+input = { session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+input = { self_test = false }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.unavailable s1 reason=self_test", "session.unavailable s2 reason=self_test", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s2" }
+expect = { state = "unavailable" }
