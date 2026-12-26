@@ -202,8 +202,10 @@
 //! - `sdk` (the Agent SDK's stream-json control protocol): one more beta;
 //! - `subagent` (a turn that starts a subagent): the
 //!   `x-claude-code-agent-id` header;
-//! - a Sonnet main model with a tool call, and reading a local PNG (an
-//!   inline `base64` image) needed nothing more.
+//! - `compact` (compacting with an Opus or Sonnet main model): one more
+//!   beta, which Haiku's compaction does not send;
+//! - an Opus or Sonnet main model with a tool call, and reading a local PNG
+//!   (an inline `base64` image) needed nothing more.
 //!
 //! Claude Code sent only user-defined tools and no URL or file source. The
 //! same test then ran every scenario through the relay with the profile and
@@ -211,8 +213,8 @@
 //! `tests/fixtures/claude-code-2.1.322.json`, and `tests/claude_code_profile.rs`
 //! checks on every test run that the profile admits all of it and adds
 //! nothing else. Not covered: Claude Code's own web tools (server tools,
-//! refused unless enabled) and automatic compaction, which a stub reporting a
-//! nearly full context did not provoke.
+//! refused unless enabled). Automatic compaction needs a launch setting that
+//! the capture does not use; the admission suites' `5.compaction` covers it.
 //!
 //! A profile names the provider it was recorded from, and a relay for
 //! another provider refuses it. [`policy::CODEX_0_171_0`], for

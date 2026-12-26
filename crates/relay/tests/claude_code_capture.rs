@@ -32,10 +32,15 @@
 //! - `sdk`: the stream-json control protocol the Agent SDK uses, with a tool
 //!   call approved through `can_use_tool`, under both logins;
 //! - `subagent`: a turn that starts a subagent;
-//! - `model`: a non-Haiku main model with a `Bash` call, to show side calls;
+//! - `model`: each non-Haiku main model with a `Bash` call, to show side
+//!   calls;
+//! - `compact`: `/compact` in that session, because what a compaction sends
+//!   depends on the model;
 //! - `image`: reading a local PNG, which returns an inline image block;
 //! - `autocompact`: a turn that reports a nearly full context, then a resumed
-//!   turn, to provoke automatic compaction.
+//!   turn. It does not compact, because that needs
+//!   `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; the admission suites' `5.compaction`
+//!   sets it.
 
 mod common;
 
@@ -52,7 +57,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const MODEL: &str = "claude-haiku-5-5";
-const BIG_MODEL: &str = "claude-sonnet-5-5";
+/// The other main models. The first is the installer's default.
+const BIG_MODELS: [&str; 2] = ["claude-opus-5-5", "claude-sonnet-5-5"];
 
 /// A 1x1 PNG.
 const PNG: &[u8] = &[
@@ -310,15 +316,24 @@ fn scenarios(
             ],
         )]
     });
-    record("model".into(), "model", &mut || {
-        vec![env.print(
-            BIG_MODEL,
-            &[
-                "--allowedTools=Bash",
-                &format!("{TOOL_MARKER}: run the probe command."),
-            ],
-        )]
-    });
+    for model in BIG_MODELS {
+        let mut sid = String::new();
+        record(format!("{model}/tool"), "model", &mut || {
+            let r = env.print(
+                model,
+                &[
+                    "--allowedTools=Bash",
+                    &format!("{TOOL_MARKER}: run the probe command."),
+                ],
+            );
+            sid = session_id(&r);
+            vec![r]
+        });
+        // Without a session to resume, this fails the test by its exit code.
+        record(format!("{model}/compact"), "compact", &mut || {
+            vec![env.print(model, &["--resume", &sid, "/compact"])]
+        });
+    }
     let png = env.dir.join("work").join("probe.png");
     std::fs::create_dir_all(png.parent().unwrap()).unwrap();
     std::fs::write(&png, PNG).unwrap();
@@ -532,7 +547,14 @@ fn capture_and_prove_the_claude_code_profile() {
     };
     let all = analyse(&seen);
     let base = of(&|s| s.group == "base");
-    let groups = ["sdk", "subagent", "model", "image", "autocompact"];
+    let groups = [
+        "sdk",
+        "subagent",
+        "model",
+        "compact",
+        "image",
+        "autocompact",
+    ];
     let report = serde_json::json!({
         "runs": runs_json(&captured),
         "all": shape_json(&all),
