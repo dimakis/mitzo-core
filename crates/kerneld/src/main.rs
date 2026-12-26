@@ -10,7 +10,8 @@
 //!
 //! `serve` reads `DIR/kerneld.json` (`{"owner": "...", "capacity": BYTES}`,
 //! and optionally `"services": ["name", ...]`, the configured service names
-//! the owner may grant in a session), starts the kernel on `DIR/journal`, and
+//! the owner may grant in a session, and `"providers": ["name", ...]`, the
+//! providers that may connect), starts the kernel on `DIR/journal`, and
 //! listens on `DIR/kernel.sock`.
 //! launchd restarts it; a restart is a kernel restart (section 3.3).
 //!
@@ -89,6 +90,11 @@ struct FileConfig {
     /// the owner's, recorded in the log.
     #[serde(default)]
     services: Vec<String>,
+    /// Section 3.2: the configured provider names. Only a name here may
+    /// authenticate as `provider:<name>` and carry the operations of the
+    /// Mitzo tools that name it. A credential for any other is refused.
+    #[serde(default)]
+    providers: Vec<String>,
     /// Section 3.8, row 9: how long an approval lasts, in milliseconds,
     /// unless its tool has a value below. The kernel caps it, for each
     /// session, at the hold its manifest's admission showed to work
@@ -116,32 +122,43 @@ fn default_approval_expiry_ms() -> u64 {
     3_600_000
 }
 
-/// The configured service names, each checked as the client wire names it
-/// (`service:<name>`). Each maps to no sessions: revision 21's configuration
-/// grants nothing itself (section 3.5).
-fn service_names(names: &[String]) -> Result<BTreeMap<ProviderName, BTreeSet<SessionId>>, String> {
-    let mut out = BTreeMap::new();
+/// The names listed under `field`, each checked as the client wire names it
+/// (`service:<name>`, `provider:<name>`) and listed once.
+fn configured_names(field: &str, names: &[String]) -> Result<BTreeSet<ProviderName>, String> {
+    let mut out = BTreeSet::new();
     for n in names {
-        Name::new(n).map_err(|e| format!("kerneld.json services: {n:?}: {e}"))?;
-        if out
-            .insert(ProviderName::new(n.clone()), BTreeSet::new())
-            .is_some()
-        {
-            return Err(format!("kerneld.json services: {n:?} is named twice"));
+        Name::new(n).map_err(|e| format!("kerneld.json {field}: {n:?}: {e}"))?;
+        if !out.insert(ProviderName::new(n.clone())) {
+            return Err(format!("kerneld.json {field}: {n:?} is named twice"));
         }
     }
     Ok(out)
+}
+
+/// The configured service names. Each maps to no sessions: revision 21's
+/// configuration grants nothing itself (section 3.5).
+fn service_names(names: &[String]) -> Result<BTreeMap<ProviderName, BTreeSet<SessionId>>, String> {
+    Ok(configured_names("services", names)?
+        .into_iter()
+        .map(|n| (n, BTreeSet::new()))
+        .collect())
 }
 
 fn kernel_config(
     f: &FileConfig,
     accounts: BTreeSet<String>,
     services: BTreeMap<ProviderName, BTreeSet<SessionId>>,
+    providers: BTreeSet<ProviderName>,
 ) -> Config {
     Config {
         owner: OwnerId::new(f.owner.clone()),
         capacity: f.capacity,
-        reserve: ReserveConfig::default(),
+        // Section 3.10: room for each provider's violation record. One at
+        // least, so that a store with no providers is charged as it was.
+        reserve: ReserveConfig {
+            providers: (providers.len() as u64).max(1),
+            ..ReserveConfig::default()
+        },
         // Admitted with the launcher, in `serve` (step I4).
         manifests: Default::default(),
         // R6: the start refreshes the kernel's view of every enrolled label.
@@ -153,7 +170,7 @@ fn kernel_config(
         // last. One day; a longer expiry is refused `limit`.
         max_grant_all_ms: 86_400_000,
         launch_deadline_ms: 60_000,
-        providers: Default::default(),
+        providers,
         provider_deadline_ms: 60_000,
         native_deadline_ms: 600_000,
         cancel_deadline_ms: 30_000,
@@ -204,7 +221,8 @@ fn load_config(dir: &Path) -> Result<(Config, Option<LauncherSection>), String> 
         serde_json::from_slice(&text).map_err(|e| format!("kerneld.json: {e}"))?;
     let accounts = AccountStore::new(dir).labels().map_err(|e| e.to_string())?;
     let services = service_names(&file.services)?;
-    let kernel = kernel_config(&file, accounts, services);
+    let providers = configured_names("providers", &file.providers)?;
+    let kernel = kernel_config(&file, accounts, services, providers);
     Ok((kernel, file.launcher))
 }
 
@@ -499,6 +517,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn providers_is_an_optional_list_of_names_checked_as_services_is() {
+        let read = |json: &str| {
+            let f = file(json);
+            configured_names("providers", &f.providers)
+        };
+        assert!(
+            read(r#"{"owner":"o","capacity":1}"#).unwrap().is_empty(),
+            "none may connect unless it is named"
+        );
+        // One name may be both a service and a provider.
+        let got = read(
+            r#"{"owner":"o","capacity":1,"services":["mitzo"],"providers":["mitzo","notes"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            BTreeSet::from([ProviderName::new("mitzo"), ProviderName::new("notes")])
+        );
+        // Section 3.10: the reserve holds a violation record for each.
+        let config = |providers| {
+            let f = file(r#"{"owner":"o","capacity":1}"#);
+            kernel_config(&f, BTreeSet::new(), BTreeMap::new(), providers)
+        };
+        assert_eq!(config(got.clone()).reserve.providers, 2);
+        assert_eq!(config(got.clone()).providers, got);
+        assert_eq!(
+            config(BTreeSet::new()).reserve,
+            ReserveConfig::default(),
+            "unchanged where none is configured"
+        );
+        for bad in [r#"["mitzo","mitzo"]"#, r#"[""]"#, r#"["provider:mitzo"]"#] {
+            let why = read(&format!(
+                r#"{{"owner":"o","capacity":1,"providers":{bad}}}"#
+            ))
+            .unwrap_err();
+            assert!(why.starts_with("kerneld.json providers: "), "{why}");
+        }
+    }
+
     fn file(json: &str) -> FileConfig {
         serde_json::from_str(json).unwrap()
     }
@@ -511,6 +569,7 @@ mod tests {
             &file(r#"{"owner":"o","capacity":1}"#),
             BTreeSet::new(),
             BTreeMap::new(),
+            BTreeSet::new(),
         );
         assert_eq!(c.approval_expiry_ms, 3_600_000);
         assert!(c.approval_expiry_by_tool.is_empty());
@@ -525,6 +584,7 @@ mod tests {
             ),
             BTreeSet::new(),
             BTreeMap::new(),
+            BTreeSet::new(),
         );
         assert_eq!(c.approval_expiry_ms, 120_000);
         assert_eq!(
