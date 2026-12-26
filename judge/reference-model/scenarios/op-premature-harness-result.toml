@@ -27,7 +27,7 @@ expect = {}
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["op.cancelled c1 reason=not_sent cause=result_before_send", "protocol_violation sender=harness:s1#1", "session.stopping s1 cause=protocol_violation", "turn.ended t1 reason=failed"]] }
+expect = { steps = [["adapter.protocol_violation s1 instance=1", "op.cancelled c1 reason=not_sent cause=result_before_send", "session.stopping s1 cause=protocol_violation", "turn.ended t1 reason=failed"]] }
 
 [[step]]
 action = "harness.reading"
