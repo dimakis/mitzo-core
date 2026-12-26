@@ -3815,6 +3815,8 @@ impl Model {
         self.log_read = log_read.min(self.log.len());
         self.receipts_read = receipts_read.min(self.receipts.len());
         self.receipt = None;
+        // What survived may be from inside an earlier recovery pass.
+        self.starting = false;
         if corrupt || untrusted {
             // Step R0: any record other than a torn tail that cannot be read
             // means the log cannot be trusted; the kernel admits nothing.
@@ -3839,7 +3841,6 @@ impl Model {
             };
         }
         self.ledger.pay(Owner::Start, start);
-        self.starting = true;
         for prov in self.providers.values_mut() {
             prov.connected = false;
             prov.stalled = false;
@@ -3865,6 +3866,9 @@ impl Model {
                 sent: Vec::new(),
             };
         }
+        // The epoch is written, so the recovery pass begins: what it records
+        // about a session is paid for by this start.
+        self.starting = true;
         // R1: containment, for every launch not recorded quiesced, and the
         // markers of launches recorded quiesced and not yet removed.
         let names: Vec<String> = self.sessions.keys().cloned().collect();
