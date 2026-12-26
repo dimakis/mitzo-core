@@ -86,7 +86,7 @@ pub fn local_database(text: &str) -> Result<tokio_postgres::Config, String> {
 /// The PostgreSQL store over one connection configuration.
 #[derive(Clone)]
 pub struct PgStore {
-    config: tokio_postgres::Config,
+    config: Arc<tokio_postgres::Config>,
     diag: DiagnosticSink,
 }
 
@@ -109,7 +109,10 @@ pub enum Store {
 impl Store {
     /// A PostgreSQL store over `config` (see [`local_database`]).
     pub fn postgres(config: tokio_postgres::Config, diag: DiagnosticSink) -> Self {
-        Store::Postgres(PgStore { config, diag })
+        Store::Postgres(PgStore {
+            config: Arc::new(config),
+            diag,
+        })
     }
 
     /// An empty in-memory store, for tests.
