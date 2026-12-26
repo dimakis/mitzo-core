@@ -1106,7 +1106,8 @@ async fn health_is_unavailable_while_the_store_is() {
         &tokio::runtime::Handle::current(),
     ));
     let dir = tempfile::tempdir().expect("tempdir");
-    let nowhere = format!("host={} user=nobody", dir.path().display());
+    let nowhere = format!("host={} user=mitzo_services", dir.path().display());
+    let nowhere = crate::store::local_database(&nowhere).expect("a local database");
     let app = crate::http::router(registry, Store::postgres(nowhere, Arc::new(|_| {})));
     let res = app
         .oneshot(
