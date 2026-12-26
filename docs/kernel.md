@@ -59,6 +59,10 @@ when a later revision of the note is accepted and a new copy is reviewed.
 - **One cross-reference corrected.** In section 3.12, `history_rotated`'s
   resume position is "the cursor bullet above"; the source says "below",
   but the cursor bullet comes earlier in the same list. No rule changes.
+- **One open item is closed with this copy.** Section 15.4 says the MVP
+  plan's wording is still to be matched to decision V20. `docs/mvp.md` was
+  matched in the pull request that made this copy; the item is kept as the
+  source has it.
 - **Experiments 1 to 5** are cited by number. Their reports are not public.
 - **Evidence labels** in square brackets are kept as written: `[run]` seen
   in a run, `[src]` read in source, `[doc]` read in documentation, `[NV]`
@@ -5956,8 +5960,7 @@ reviewer looks at it:
 - The MVP plan's wording (mitzo-core `docs/mvp.md`: decision 4 and the
   rows for N2, N8 and N10) still says that every write asks in a network
   prototype and that install scripts are off. It is to be matched to
-  decision V20 with the public copy of this note, not here. *(Done with
-  this copy, in the same pull request.)*
+  decision V20 with the public copy of this note, not here.
 - Whether the relay or the custodian could check the ruleset of
   `GRANT-ruleset` at each launch, with the App's read permission, instead
   of once at setup.

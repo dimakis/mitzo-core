@@ -17,8 +17,9 @@ section and row, such as "kernel 3.5" and "row T1". The owner decided on
 2026-12-14 that this document cites that public copy, and it lands after
 the copy does. Where this document says what the kernel does, the copy
 governs. This document was written against revision 19; section 12 lists
-where revision 20 says something different, and which parts of revision
-21 were read (only the grant to deliver: sections 5.1, 5.2, 9 and 12).
+where revision 20 says something different, and which parts of revisions
+21 and 22 were read (of 21, only the grant to deliver: sections 5.1, 5.2, 9
+and 12; of 22, only the class that opens a pull request).
 "The application's design" is
 [`docs/app.md`](app.md), in this repository.
 
@@ -1466,7 +1467,7 @@ row gives the question, what was decided, and what was set aside.
     damage is the implementer's grant, and that is set when the member
     is added.
 
-## 12. Not verified, and what revisions 20 and 21 of the kernel design note change
+## 12. Not verified, and what revisions 20 to 22 of the kernel design note change
 
 - **Nothing in this document has been run.**
 - **The in-band tool route** has never been observed on any version of
