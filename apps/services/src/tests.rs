@@ -15,14 +15,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mitzo_client_events::event::{Event, TurnEndReason, TurnEnded};
 use mitzo_client_events::fake::FakeSource;
 use mitzo_client_events::{
-    Cursor, Hub, HubConfig, Name, Position, ReadRules, ServiceGrant, SessionId as EvSessionId,
+    Cursor, Digest, EventSource, Hub, HubConfig, LoggedEvent, Name, Position, ReadRules,
+    ServiceGrant, SessionId as EvSessionId,
 };
 use mitzo_client_transport::wire::{
     CallerName, CommandParams, CommandRefusal, CommandRefusalCode, CommandResult, ReadRefusal,
@@ -49,7 +50,7 @@ fn wait_until(what: &str, pred: impl Fn() -> bool) {
 fn test_config(socket: &Path, services: &[(&str, &str)]) -> Config {
     Config {
         listen: "127.0.0.1:8444".parse().expect("address"),
-        database: String::new(),
+        database: tokio_postgres::Config::new(),
         feed_socket: socket.to_path_buf(),
         services: services
             .iter()
@@ -201,6 +202,78 @@ fn a_credential_readable_by_others_is_refused() {
     assert!(err.contains("empty"), "{err}");
 }
 
+/// Only a regular file of a sane size, named by its own absolute path, is
+/// read as a credential. A pipe is refused at once and not waited for.
+#[test]
+fn a_credential_that_is_not_a_plain_file_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let real = secret_file(dir.path(), "real", "secret");
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).expect("link");
+    let pipe = dir.path().join("pipe");
+    let made = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(&pipe)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success());
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).expect("folder");
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    let large = secret_file(dir.path(), "large", &"x".repeat(4097));
+    for (path, why) in [
+        (PathBuf::from("real"), "absolute"),
+        (link, "symbolic link"),
+        (pipe, "not a regular file"),
+        (folder, "not a regular file"),
+        (large, "more than 4096"),
+    ] {
+        let text = config_json(Path::new("/tmp/feed.sock"), &[("alpha", path.clone())]);
+        let err = load_config(dir.path(), &text).expect_err("refused");
+        assert!(err.contains(why), "{}: {err}", path.display());
+    }
+}
+
+/// The database is this machine's, and the role is the services' own. What
+/// is refused is refused before anything connects, and without showing the
+/// connection string.
+#[test]
+fn a_database_elsewhere_or_as_another_role_is_refused() {
+    use crate::store::local_database;
+    for good in [
+        "host=/run/postgresql dbname=mitzo user=mitzo_services",
+        "host=127.0.0.1 port=5432 dbname=mitzo user=mitzo_services",
+        "hostaddr=127.0.0.1 dbname=mitzo user=mitzo_services",
+        "postgresql://mitzo_services@127.0.0.1:5432/mitzo",
+    ] {
+        local_database(good).unwrap_or_else(|e| panic!("{good}: {e}"));
+    }
+    for (bad, why) in [
+        ("host=/run/postgresql user=postgres password=pw", "user="),
+        ("host=/run/postgresql password=pw", "user="),
+        ("host=192.0.2.1 user=mitzo_services password=pw", "loopback"),
+        (
+            "host=db.example user=mitzo_services password=pw",
+            "loopback",
+        ),
+        ("host=localhost user=mitzo_services password=pw", "loopback"),
+        (
+            "host=127.0.0.1,192.0.2.1 user=mitzo_services password=pw",
+            "loopback",
+        ),
+        (
+            "host=127.0.0.1 hostaddr=192.0.2.1 user=mitzo_services password=pw",
+            "loopback",
+        ),
+        ("user=mitzo_services password=pw", "loopback"),
+        ("password=pw nonsense", "connection string"),
+    ] {
+        let err = local_database(bad).expect_err(bad);
+        assert!(err.contains(why), "{bad}: {err}");
+        assert!(!err.contains("pw"), "{err}");
+    }
+}
+
 /// Every migration marks each table it creates with its kind — owned,
 /// derived or cache — so the store's shape stays explainable (application
 /// spec, section 3.5).
@@ -337,6 +410,18 @@ mod rig {
             for step in [turn_ended("7", 3), turn_ended("8", 4)] {
                 self.source.commit(&self.hub, step).expect("commit");
             }
+        }
+
+        /// Ends one more turn of `alpha`'s session, and publishes it.
+        pub fn alpha_event(&self, turn: u64) {
+            self.source
+                .commit(&self.hub, turn_ended("7", turn))
+                .expect("commit");
+        }
+
+        /// The feed's source.
+        pub fn source(&self) -> &FakeSource {
+            &self.source
         }
 
         /// A clone of the transport server, for making connections to it.
@@ -789,6 +874,142 @@ fn an_unreadable_stored_cursor_is_reported_and_kept() {
     registry.stop_all();
 }
 
+/// A log rotated past a service's cursor took changes with it that no
+/// later event repeats. The service says so, keeps its cursor, and does so
+/// again after a restart; it never reads on as if nothing was missing.
+#[test]
+fn a_rotated_history_is_reported_and_the_cursor_kept() {
+    let rig = rig::Rig::new();
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let rows = Arc::new(crate::store::MemoryStore::default());
+    let stored = || rows.rows.lock().expect("lock").get("alpha").cloned();
+    let over = |rows: &Arc<crate::store::MemoryStore>| {
+        alpha_over(
+            Timing::test(),
+            Store::Memory(Arc::clone(rows)),
+            rt.handle(),
+            rig::connector(&rig, Arc::new(AtomicUsize::new(0))),
+        )
+    };
+    let rotated = |registry: &Registry, name: &Name| {
+        let status = registry.status(name).expect("status");
+        status
+            .last_error
+            .is_some_and(|e| e.starts_with("feed_history_rotated"))
+    };
+    let (alpha, registry) = over(&rows);
+    registry.start(&alpha).expect("starts");
+    wait_until("alpha is caught up", || stored().is_some());
+    registry.stop(&alpha).expect("stops");
+    let before = stored();
+
+    // Alpha's session changes only in the part that is rotated away.
+    rig.append_more();
+    let digest = Digest::new(format!("sha256:{}", "a".repeat(64))).expect("digest");
+    rig.source().rotate(digest);
+    for _ in 0..2 {
+        // A new registry each time, as after a crash.
+        let (alpha, registry) = over(&rows);
+        registry.start(&alpha).expect("starts");
+        wait_until("the rotation is reported", || rotated(&registry, &alpha));
+        std::thread::sleep(Timing::test().retry_delay * 5);
+        assert!(rotated(&registry, &alpha), "it stands");
+        registry.stop(&alpha).expect("stops");
+        assert_eq!(stored(), before, "the cursor has not moved");
+    }
+
+    // A service that never read the beginning is in the same place.
+    rows.rows.lock().expect("lock").clear();
+    let (alpha, registry) = over(&rows);
+    registry.start(&alpha).expect("starts");
+    wait_until("the rotation is reported", || rotated(&registry, &alpha));
+    registry.stop(&alpha).expect("stops");
+    assert_eq!(stored(), None);
+}
+
+/// A service that takes its live events more slowly than they come is cut
+/// off at its queue's bound, says so, and reads everything it missed from
+/// its stored cursor.
+#[test]
+fn a_service_that_falls_behind_is_cut_off_and_catches_up() {
+    let rig = rig::Rig::new();
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let alpha = Name::new("alpha").expect("name");
+    let timing = Timing {
+        live_queue: 1,
+        ..Timing::test()
+    };
+    let follower = crate::feed::Follower::connected(
+        alpha,
+        rig::ALPHA_SECRET.into(),
+        timing,
+        rig::connector(&rig, Arc::new(AtomicUsize::new(0))),
+    );
+    let store = Store::memory();
+    let status = Mutex::new(crate::feed::Status::stopped());
+    let stop = AtomicBool::new(false);
+    let (stall, stalled) = (AtomicBool::new(false), AtomicBool::new(false));
+    let seen = Mutex::new(BTreeSet::new());
+    let on_event = |events: &[LoggedEvent]| {
+        let mut seen = seen.lock().expect("lock");
+        seen.extend(events.iter().map(|e| e.position));
+        drop(seen);
+        while stall.load(Ordering::SeqCst) {
+            stalled.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let run =
+        || crate::feed::run_session(&follower, &store, rt.handle(), &stop, &status, &on_event);
+    let cursor = || status.lock().expect("lock").cursor;
+
+    // A failed wait must not leave the session running: the scope joins it.
+    struct Release<'a>(&'a AtomicBool, &'a AtomicBool);
+    impl Drop for Release<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+            self.1.store(false, Ordering::SeqCst);
+        }
+    }
+
+    std::thread::scope(|scope| {
+        let _release = Release(&stop, &stall);
+        let session = scope.spawn(run);
+        wait_until("alpha is caught up", || cursor().is_some());
+        stall.store(true, Ordering::SeqCst);
+        rig.alpha_event(3);
+        wait_until("alpha is held", || stalled.load(Ordering::SeqCst));
+        for turn in 4..54 {
+            rig.alpha_event(turn);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stall.store(false, Ordering::SeqCst);
+        let ended = session.join().expect("no panic");
+        assert_eq!(ended, Err(crate::feed::FeedFailure::Behind));
+    });
+
+    // The next session starts from the stored cursor, as the supervisor's
+    // does, and reads the rest.
+    stop.store(false, Ordering::SeqCst);
+    let head = rig.source().head();
+    std::thread::scope(|scope| {
+        let _release = Release(&stop, &stall);
+        let session = scope.spawn(run);
+        wait_until("alpha has caught up again", || cursor() == Some(head));
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(session.join().expect("no panic"), Ok(head));
+    });
+    let session = EvSessionId::new("7").expect("id");
+    let all: BTreeSet<Position> = rig
+        .source()
+        .all()
+        .into_iter()
+        .filter(|e| e.session.as_ref() == Some(&session))
+        .map(|e| e.position)
+        .collect();
+    assert_eq!(*seen.lock().expect("lock"), all, "every event was seen");
+}
+
 /// A named service that stops and starts again is running, and an unknown
 /// one is named in the error.
 #[test]
@@ -927,6 +1148,14 @@ mod pg_tests {
             .expect("MITZO_SERVICES_TEST_DATABASE names the test database")
     }
 
+    /// The store the process has: as its own role, over the same server,
+    /// by a literal address as the configuration requires.
+    fn own_store() -> Store {
+        let url = as_role("mitzo_services").replace("host=localhost", "host=127.0.0.1");
+        let config = crate::store::local_database(&url).expect("a local database");
+        Store::postgres(config, Arc::new(|_| {}))
+    }
+
     /// The same connection string, as `role`. Trust authentication serves
     /// any role; CI's string names `user=postgres`, which is swapped.
     fn as_role(role: &str) -> String {
@@ -998,7 +1227,7 @@ mod pg_tests {
         teardown(&admin).await;
         provision(&admin).await;
         // The store migrates as its own role, exactly as the process does.
-        let store = Store::postgres(as_role("mitzo_services"), Arc::new(|_| {}));
+        let store = own_store();
         store.migrate().await.expect("migrates");
         store
             .migrate()
@@ -1040,6 +1269,74 @@ mod pg_tests {
         assert!(row.get::<_, bool>(0), "the refused migration wrote nothing");
     }
 
+    /// A role that has gained a right beyond its own schema is refused
+    /// before anything is read or migrated, and works again without it.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set MITZO_SERVICES_TEST_DATABASE"]
+    async fn a_role_with_more_than_its_schema_is_refused() {
+        let _one = serial().lock().await;
+        let admin = connect(&url()).await;
+        teardown(&admin).await;
+        provision(&admin).await;
+        let store = own_store();
+        for (gain, lose) in [
+            (
+                "ALTER ROLE mitzo_services SUPERUSER",
+                "ALTER ROLE mitzo_services NOSUPERUSER",
+            ),
+            (
+                "ALTER ROLE mitzo_services CREATEROLE",
+                "ALTER ROLE mitzo_services NOCREATEROLE",
+            ),
+            (
+                "GRANT mitzo_gateway TO mitzo_services",
+                "REVOKE mitzo_gateway FROM mitzo_services",
+            ),
+        ] {
+            admin.batch_execute(gain).await.expect(gain);
+            let err = store.migrate().await.expect_err(gain);
+            assert!(err.contains("must have no right"), "{gain}: {err}");
+            assert!(!store.healthy().await, "{gain}");
+            admin.batch_execute(lose).await.expect(lose);
+        }
+        let row = admin
+            .query_one(
+                "SELECT to_regclass('services.applied_migrations') IS NULL",
+                &[],
+            )
+            .await
+            .expect("looks for the table");
+        assert!(row.get::<_, bool>(0), "nothing was migrated");
+        store.migrate().await.expect("migrates without them");
+    }
+
+    /// A migration lock held elsewhere does not hold the start for ever.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set MITZO_SERVICES_TEST_DATABASE"]
+    async fn a_held_migration_lock_is_reported_in_time() {
+        let _one = serial().lock().await;
+        let admin = connect(&url()).await;
+        teardown(&admin).await;
+        provision(&admin).await;
+        admin
+            .batch_execute("SELECT pg_advisory_lock(hashtext('mitzo-services'))")
+            .await
+            .expect("holds the lock");
+        let store = own_store();
+        let asked = Instant::now();
+        let err = store
+            .migrate_within(Duration::from_millis(500))
+            .await
+            .expect_err("the lock is held");
+        assert!(err.contains("migration lock"), "{err}");
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        admin
+            .batch_execute("SELECT pg_advisory_unlock(hashtext('mitzo-services'))")
+            .await
+            .expect("lets it go");
+        store.migrate().await.expect("migrates once it is free");
+    }
+
     #[tokio::test]
     #[ignore = "needs PostgreSQL: set MITZO_SERVICES_TEST_DATABASE"]
     async fn the_roles_split_the_two_stores() {
@@ -1057,7 +1354,7 @@ mod pg_tests {
             )
             .await
             .expect("the gateway's table");
-        let store = Store::postgres(as_role("mitzo_services"), Arc::new(|_| {}));
+        let store = own_store();
         store.migrate().await.expect("migrates as its own role");
 
         // The services' role: full rights on its own schema, none at all on
