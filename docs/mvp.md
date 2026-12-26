@@ -29,10 +29,9 @@ Section 7 lists what this document did not verify.
 | **owner's step** | Only the owner can do it: a setting, an approval, a run on his Mac. Section 5 puts every one of them in one sitting |
 
 A line is done when its test passes on the owner's installation, not when
-its pull request merges. Only lines 2.9 and 2.10 have passed it, in the
-owner's live shadow run of 2026-12-22. That run has an installation of its
-own; the daily installation still needs its own enrolment (section 5,
-step 10).
+its pull request merges. Nothing below has passed that test yet. Lines 2.9
+and 2.10 were shown on 2026-12-22 on the shadow run's installation, which is
+separate from the daily one.
 
 **Protected paths.** On 2026-12-22 the owner narrowed code-owner protection
 to the containment boundary: `contract/`, `schemas/`, `crates/admission/`,
@@ -78,8 +77,8 @@ network but the model relay, and it is marked a prototype.
 | 2.6 | The manifest is marked a prototype, and a session under it has no proxy port and no network profile | The mark merged (#111). The relay's network front merged (#47), but `mitzo-kerneld` starts no network port ("this build starts no network port", `crates/kerneld/src/session.rs`), which holds today by absence, not by a check | |
 | 2.7 | The approval expiry is no longer than the hold suite 4 showed to work, for both a native tool and a Mitzo tool (kernel note, section 4.6), and the daemon enforces that cap | The cap merged (#111) and per-tool expiry merged (#125): `approval_expiry_ms` defaults to an hour and `approval_expiry_by_tool` sets each tool, both capped at the admitted hold, which is suite 4's 150 seconds today. The one-hour hold run is step 3a in open #122, which the owner approved on 2026-12-22 (it lands after #29; #141 has merged) | The landing worker; **owner's step**: the one-hour run (section 5, step 2). A pull request then raises the admitted hold to the run's result |
 | 2.8 | The manifest's tools include the shell and file edits, so a chat can run tests and make local commits in its working copy | merged (#110 configures read, write, edit and shell). It depended on 3.3b, which has merged (#147) | |
-| 2.9 | The model relay forwards a real Claude Code session to Anthropic's API | done: tested in CI against a stub (#113, merged), and in the owner's live shadow run on 2026-12-22 a real Claude Code 2.1.322 turn went through the relay to the API and completed. What failed there is the maintenance job's own step after the turn (`no_reply`), not the relay or a chat; section 2.7 says who has it | |
-| 2.10 | The owner's personal Claude account is enrolled (`app-install.sh enrol personal`, kind `anthropic-oauth`) | done: enrolment merged (#82, #113), and the owner enrolled `personal-claude` for his live shadow run on 2026-12-22. The daily installation keeps its own accounts, so it must be enrolled there too (section 5, step 10). There is no refresh: an expired credential must be enrolled again | |
+| 2.9 | The model relay forwards a real Claude Code session to Anthropic's API | Partly: tested in CI against a stub (#113, merged), and on 2026-12-22 a real Claude Code 2.1.322 turn went through the relay to the API and completed on the shadow installation. Not yet run on the daily installation. The shadow run's later failure (`no_reply`) is the maintenance job's own step after the turn, not the relay or a chat; section 2.7 says who has it | **owner's step**: one message from a chat on the daily installation (section 5, step 10) |
+| 2.10 | The owner's personal Claude account is enrolled (`app-install.sh enrol personal`, kind `anthropic-oauth`) | Not done: enrolment merged (#82, #113) and was shown on the shadow installation, where the owner enrolled `personal-claude` on 2026-12-22. The daily installation keeps its own accounts and is not enrolled. There is no refresh: an expired credential must be enrolled again | **owner's step**: `app-install.sh enrol personal` (section 5, step 10) |
 
 ### 2.3 Chats on one account
 
@@ -146,8 +145,9 @@ file in its exchange directory and failed the step with `no_reply`
 (`apps/maintenance/src/step.rs`). A chat's reply does not take that path:
 the client draws it from the session's events (line 3.1). So no line of the
 exit list waits for the fix; the maintenance job's move to the kernel does.
-Its status is **none**: the seat has proposed a worker, and no pull request
-exists. After the fix, the owner reruns that one step of the shadow run.
+The cause is unknown (section 7). A worker is assigned and has not started,
+and no pull request exists. After the fix, the owner reruns that one step of
+the shadow run.
 
 Of the chat-screen slices, slice 11 (the list and names) meets its
 acceptance on `main`. Its test that a worker is nested under the chat that
@@ -512,12 +512,13 @@ expect. Send the seat the outputs listed at the end.
       with the seat, then archive the test item.
 9. **Read the hold run's report** from step 2, at
    `~/mitzo-suite4-hold-3600.txt`.
-10. **Optional, if there is time:** enrol his personal Claude account
+10. **If there is time in this sitting** (MVP 1's exit needs it, then or
+    later): enrol his personal Claude account
     (`S stop`, `S enrol personal`, `S start`; `anthropic-oauth` is the
     default kind, and the value is pasted, never shown),
-    open one chat on Haiku and send one message. The shadow run of
-    2026-12-22 proved lines 2.9 and 2.10 in its own installation; this
-    repeats them in the daily one, from a chat.
+    open one chat on Haiku and send one message. This is the test of lines
+    2.9 and 2.10 on the daily installation; the shadow run of 2026-12-22
+    showed both on its own.
 
 **Send the seat:** the hold run's report (step 9), the dry run's last
 lines (step 3), the smoke's output (step 4), `S status` (step 5), whether
