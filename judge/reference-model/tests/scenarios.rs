@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use mitzo_judge_model::{Fault, ModelAdapter};
+use mitzo_judge_model::{Fault, ModelAdapter, Sizes};
 use mitzo_judge_runner::{
     Coverage, PlantedBug, RowIds, Scenario, Verdict, check_planted, load_dir, run_suite,
 };
@@ -32,7 +32,6 @@ const PENDING: &[&str] = &[
     "ADM-6-stale",
     "ADM-7-state",
     "ADM-8-authority",
-    "ADM-9-capacity",
     "ADM-10-admit",
     "ADM-grant-not-login",
     "ADM-scope",
@@ -62,14 +61,7 @@ const PENDING: &[&str] = &[
     "MODE-change",
     "CLOCK-first",
     "GATE-query",
-    // 3.10 Storage.
-    "STO-bounded-records",
-    "STO-reserve",
-    "STO-release",
-    "STO-finished",
-    "STO-receipt",
-    "F6",
-    "F7",
+    // 3.10 Rotation.
     "ROT-allowed",
     "ROT-carried",
     "ROT-cap-history",
@@ -142,6 +134,24 @@ fn every_scenario_passes_on_the_reference_model() {
         "\n{}",
         report.render()
     );
+}
+
+/// A scenario states free space as so many records, receipts, results and
+/// contents, so its answers hold whatever a record's and a receipt's maximum
+/// sizes are. A kernel's are its own.
+#[test]
+fn no_scenario_depends_on_the_record_sizes() {
+    let scenarios = scenarios();
+    for (record, receipt) in [(1, 1), (3, 40), (4_096, 512)] {
+        let mut adapter = ModelAdapter::with_sizes(Sizes { record, receipt });
+        let report = run_suite(&scenarios, &mut adapter);
+        assert_eq!(
+            report.verdict(),
+            Verdict::Conformant,
+            "\n{}",
+            report.render()
+        );
+    }
 }
 
 #[test]

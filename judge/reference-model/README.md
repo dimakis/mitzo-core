@@ -10,6 +10,7 @@ it, and the planted bugs they must catch.
 | `src/model.rs` | The model: a pure state machine with no I/O, no threads and no clock of its own |
 | `src/adapter.rs` | `ModelAdapter`, which drives the model through the runner's `Adapter` trait |
 | `src/config.rs` | The manifest's tool table and the limits of section 3.8, with defaults |
+| `src/reserve.rs` | The storage reserve (section 3.10): what each admitted thing may still write, and the space it holds |
 | `src/fault.rs` | Planted bugs: one deliberate defect each, named after the row it breaks |
 | `table-rows.txt` | Every row of the table, and a derived ID for each rule that has none |
 | `scenarios/` | Language-neutral scenarios, one row cited by each |
@@ -69,7 +70,9 @@ Defaults: session `s1`, provider `mitzo`, report `via = "hook"`.
 milliseconds: `approval_expiry`, `provider_deadline`, `native_deadline`,
 `cancel_deadline`, `launch_deadline`, `steer_deadline`,
 `max_pending_approvals`, `max_in_flight`, `steers_per_turn`, `query_answers`,
-`providers` (the configured names, which act as providers and as services),
+`containment_retries`, `result_bound` and `content_limit` (in units of
+content), `relay_profiles` (how many profiles a session's relay serves),
+`paid_starts` (the further kernel starts kept paid for), `providers` (the configured names, which act as providers and as services),
 and `interrupt_stops_tools` (the manifest's capability, rows T4 and 30; on
 by default here so that most scenarios see the ordinary row T4, though the
 note's manifests declare it off until an admission shows otherwise).
@@ -102,7 +105,10 @@ handles: an owner's command naming a session no step opened, or a steer
 label already used, is a malformed scenario, not a refusal.
 
 **The scripted harness.** `harness.report {call, tool, via, args, instance}`,
-`harness.result {call, error, digest}`, `harness.withdraw {call}`,
+`harness.result {call, error, digest, size}` (`size` is the result's full
+length in units, 0 by default, and `digest` is the full content's),
+`harness.content {size}` (output streamed during the turn),
+`harness.withdraw {call}`,
 `harness.turn_result {error, input}`, `harness.input {input, event}` (an
 input was `queued`, `started`, `completed` or `cancelled`, or the harness
 `refused` it and will never run it, row T9b),
@@ -111,7 +117,7 @@ input was `queued`, `started`, `completed` or `cancelled`, or the harness
 own ID; a turn begun from a steer has the steer's ID as both.
 
 **A scripted provider.** `provider.result {call, ok, not_applied, digest,
-provider}` (`not_applied`: the provider holds a durable no-apply record,
+size, provider}` (`not_applied`: the provider holds a durable no-apply record,
 rows 12 and 18),
 `provider.violation {call}`, `provider.disconnect`, `provider.connect`,
 `provider.reading {reading}`, `provider.query_answer {call, answer}`.
@@ -123,12 +129,21 @@ rows 12 and 18),
 one. `storage.fail_write {kind, after}` makes the write after `after` more
 successful ones fail, leaving `absent`, `torn`, `kept` (written, the flush
 failed) or `ack_lost` (written and flushed, the acknowledgement lost) on the
-judge's storage device. `kernel.restart {unavailable, self_test, corrupt}`
+judge's storage device. `storage.fill {leave, short}` sets the store's
+bound so that its free space, neither written nor set aside, is exactly
+`leave` less `short` units. `leave` is a table of `records`, `receipts`,
+`results` (each at the result bound) and `contents` (each a whole turn's
+content at its limit), every one at its maximum size; `{}` is a store at its
+bound. Until a scenario fills the store it has room for everything.
+`kernel.restart {unavailable, self_test, corrupt, raise}`
 restarts the kernel from what is on that device: `unavailable` lists the
 sessions whose containment cannot be shown quiesced, `self_test = false`
 fails the start-up self-test, and `corrupt = true` makes a record other
 than the tail unreadable. That record stays on the device, so every later
-`kernel.restart` also finds the log untrusted (step R0). While a kernel is fail-stop every action replies
+`kernel.restart` also finds the log untrusted (step R0). `raise` is the
+space added to the bound before the log is read. A start that cannot pay for
+its own recovery pass replies `store_full`, writes nothing, and every later
+action replies the same until a start with a higher bound. While a kernel is fail-stop every action replies
 `kernel_down`, and the call whose write failed replies `storage_failed`.
 
 **What a step returns.** A command or message returns a table with `reply`
@@ -148,6 +163,7 @@ judge's witnesses received:
 | `harness deny c1 hook <reason>` | A deny, with the row's reason |
 | `harness pass c1 hook` | A Mitzo tool's hook or permission request let through, creating no operation (section 2) |
 | `harness result c1`, `harness unknown c1`, `harness not_run c1` | A Mitzo tool's result, "outcome unknown, do not retry", or "not run", on its in-band call |
+| `harness result c1 truncated` | The result cut to the result bound, with the truncation notice |
 | `harness prompt t1`, `harness interrupt t1` | A turn's prompt, and the interrupt for it |
 | `harness prompt t2 seed=sd1` | A first prompt with a `fresh` seed in front of it, in the same input |
 | `harness steer st1` | A steer written to the instance |
@@ -160,7 +176,11 @@ step's records are sorted. `observe.records` returns the same records as
 one sorted list, for checks that should not depend on how records are
 grouped into steps; recovery's steps R0 to R6 are checked this way, since
 the note does not say how they are grouped. The judge reads its storage
-device's bytes, so both observations work while the kernel is down. `observe.op {call}`, `observe.session`,
+device's bytes, so both observations work while the kernel is down.
+Both leave out receipts, which `observe.receipts` returns as
+`{ receipts = [...] }`: for each receipt written since the last call, the
+command and the other records of the receipt's durable step, sorted, for
+example `turn.cancel with turn.cancelling t1 cause=owner`. `observe.op {call}`, `observe.session`,
 `observe.turn {turn}`, `observe.steer {steer}` and `observe.hold` (the at-risk operations no release
 covers) return state; `observe.counter {name}` returns something the note
 says is counted and not recorded (for example `steer_completed_unqueued`,
@@ -186,7 +206,20 @@ carries `serves=` when the owner's open grants `deliver`, and, for a
 relaunch, the pending launch configuration it launched with (`start=`,
 `seed=` and `seed_origin=`); `resume` with nothing pending is the default
 and is left unwritten. `session.restart_requested` carries the whole
-pending configuration after its patch.
+pending configuration after its patch. A result over the bound is recorded
+with `truncated=true length=<full length> digest=<digest>`, and a turn's
+content as `turn.content t1 size=<units recorded>`.
+
+**What a scenario may rely on about space.** Only what the note fixes: the
+reserve's formula, and that a record takes no more than its maximum size. A
+kernel's records are smaller than their maximum, so it has a little more
+free space after a write than the model, which counts each at its maximum.
+So a scenario tests an exact boundary only straight after a `storage.fill`,
+and otherwise leaves a margin. `no_scenario_depends_on_the_record_sizes`
+runs every scenario under other maximum sizes. The model also checks itself:
+a scenario fails if the model writes a record that nothing had paid for,
+writes about something that gave its reservation back, or goes over the
+store's bound.
 
 ## Readings
 
@@ -290,4 +323,43 @@ the question is with the Mitzo Core seat for the note's next revision.
    containment report has no client; the judge's seam still hears
    `storage_failed`, as every action whose write failed does, and the
    clients' notice is read with `observe.notices`.
+10. **The proposal's own record.** The reserve's row for an operation lists
+    its decision and what follows, not `op.proposed`. Every record belongs
+    to exactly one row, and this one can belong to no other, so the model
+    counts it there (`sto-reserve-operation`).
+11. **What a steer pays for.** The reserve's table has a steer pay for the
+    start and end of the turn it may become, and row T10 for "the rest".
+    Section 14.2's R45, adopted later, has the steer pay for its own three
+    records and row T10 for the turn in full. The model follows R45. No
+    scenario depends on the difference.
+12. **A session's end.** The table counts a close request and a close, "or"
+    an abandonment and the removal of the markers: two records. A session
+    whose close was requested while it was `unavailable`, and which the
+    owner then abandons, writes three. The model sets three aside, or the
+    abandonment could not be paid for at the bound. No scenario depends on
+    the difference.
+13. **A start's recovery pass.** The note gives no number for "the records
+    of one recovery pass". The model counts, for each session, step R1's
+    outcome and the removal of its markers: what steps R2 to R5a write
+    belongs to an operation, a turn, a steer or the session. A start uses
+    space paid for in advance if there is any, and otherwise free space; then
+    further starts are paid for again while there is room. No scenario
+    depends on the number.
+14. **When an ended turn's space is free for row T10.** The old turn's end
+    and the new turn's start are one step. The model counts what the old
+    turn gives back as free for the new one. The scenarios for row T10 hold
+    either way.
+15. **A record's maximum size.** Section 3.8 names one record size and one
+    result size; section 3.10 adds a receipt's. The model gives every other
+    record one maximum size, and counts content by its size alone, with no
+    framing.
+16. **A result that reconciles.** Section 3.10 bounds a result; the table
+    pays for a reconciliation as a record. The note does not say whether
+    `op.reconciled` holds the late result. No scenario gives one a size.
+17. **What the model does not size yet.** Prompts, seeds and a steer's
+    content (R16) have no size, so nothing here covers them; they belong to
+    `LIM-content`. The daily cap's command, an all-sessions grant and a
+    budget count have their own rows in the reserve's table and come with
+    `B1` to `B5` and `GRANT-ALL`. An abandoned session's last record waits
+    for row S10.
 

@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::config::{Class, Config, Kind};
 use crate::fault::Fault;
+use crate::reserve::{Allowance, Ledger, Owner, Size, Space};
 
 /// Which report of a tool call (section 2, "Proposal").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -446,6 +447,8 @@ struct Turn {
     /// For a turn begun by row T10: when its start must have been reported
     /// (row T10a). Cleared when the adapter reports the steer started.
     start_due: Option<u64>,
+    /// Content recorded, in units (section 3.10).
+    content: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -466,6 +469,8 @@ struct Session {
     release_pos: Option<usize>,
     launch_due: u64,
     markers_removed: bool,
+    /// Containment retries the owner has made (row S7).
+    retries: u64,
     /// How many more marker removals the backend will fail (a seam).
     cleanup_fails: u64,
     /// The operation this session was opened for, if a provider opened it.
@@ -517,6 +522,20 @@ pub struct Model {
     providers: BTreeMap<String, Provider>,
     log: Vec<Vec<String>>,
     log_read: usize,
+    /// Each admitted command's receipt, with the records of the durable step
+    /// that holds it (section 3.6, step 10). They are records of the log,
+    /// kept apart from it so that a scenario about something else need not
+    /// name them.
+    receipts: Vec<String>,
+    receipts_read: usize,
+    /// The receipt the next durable step carries: the command, and the slot
+    /// that pays for it.
+    receipt: Option<(&'static str, Owner, &'static str)>,
+    /// The store's space (section 3.10).
+    ledger: Ledger,
+    /// Recovery is running: what it writes about a session is paid for by
+    /// this start's recovery pass.
+    starting: bool,
     sent: Vec<String>,
     /// Notices told to connected clients from memory, not recorded (section
     /// 3.12: `kernel.failing` is not an event), since the last observation.
@@ -574,6 +593,9 @@ struct Storage {
     capture_pending: bool,
     /// A record other than the tail cannot be read: the log is not trusted.
     untrusted: bool,
+    /// This start could not pay for its own recovery pass (section 3.10,
+    /// "When even that is used up"): the kernel admits nothing.
+    full: bool,
 }
 
 /// Records written in one durable step.
@@ -595,6 +617,21 @@ impl Model {
                 )
             })
             .collect();
+        let mut ledger = Ledger::default();
+        if !faults.contains(&Fault::StartsNotPaidFor) {
+            ledger.paid_starts = cfg.paid_starts;
+        }
+        ledger.pay(Owner::Start, Allowance::start(&cfg, 0));
+        ledger.charge(
+            "kernel.started epoch=1",
+            &[(Owner::Start, "epoch")],
+            Size::Record,
+            1,
+            &cfg,
+        );
+        if let Some(start) = ledger.account(&Owner::Start) {
+            start.retain_only("provider violations");
+        }
         Self {
             cfg,
             faults,
@@ -607,6 +644,11 @@ impl Model {
             providers,
             log: vec![vec!["kernel.started epoch=1".to_owned()]],
             log_read: 1,
+            receipts: Vec::new(),
+            receipts_read: 0,
+            receipt: None,
+            ledger,
+            starting: false,
             sent: Vec::new(),
             notices: Vec::new(),
             counters: BTreeMap::new(),
@@ -625,6 +667,7 @@ impl Model {
     /// Append one durable step. Returns its position in the log. After the
     /// fail-stop latch nothing is written.
     fn commit(&mut self, step: Step) -> usize {
+        let receipt = self.receipt.take();
         if step.is_empty() || self.storage.latched {
             return self.log.len().saturating_sub(1);
         }
@@ -633,24 +676,296 @@ impl Model {
                 self.storage.armed = Some((pass - 1, fault));
             } else {
                 self.storage.armed = None;
-                self.fail_write(fault, step);
+                self.fail_write(fault, step, receipt);
                 return self.log.len().saturating_sub(1);
             }
         }
-        self.log.push(step);
+        self.write(step, receipt);
         self.log.len() - 1
+    }
+
+    /// A step reaches the disk: each record is charged to what paid for it,
+    /// and a command's receipt is one more record of the step.
+    fn write(&mut self, step: Step, receipt: Option<(&'static str, Owner, &'static str)>) {
+        for record in &step {
+            let (payers, size, count) = self.payers(record);
+            self.ledger.charge(record, &payers, size, count, &self.cfg);
+        }
+        if let Some((command, owner, slot)) = receipt {
+            self.ledger
+                .charge(command, &[(owner, slot)], Size::Receipt, 1, &self.cfg);
+            let mut with = step.clone();
+            with.sort();
+            self.receipts.push(if self.has(Fault::ReceiptInOwnStep) {
+                format!("{command} with nothing")
+            } else {
+                format!("{command} with {}", with.join(", "))
+            });
+        }
+        self.log.push(step);
+    }
+
+    // ----- the storage reserve (section 3.10) ----------------------------
+
+    /// What pays for a record: the thing the reserve's table lists it under,
+    /// and the slot. Where the table lets two things pay (a session's
+    /// outcome by its launch or by a retry), the first with room pays.
+    fn payers(&self, record: &str) -> (Vec<(Owner, &'static str)>, Size, u64) {
+        let mut words = record.split(' ');
+        let kind = words.next().unwrap_or_default();
+        let name = words.next().unwrap_or_default().to_owned();
+        let field = |key: &str| {
+            record
+                .split(' ')
+                .find_map(|word| word.strip_prefix(key))
+                .unwrap_or_default()
+        };
+        let op = |call: &str| Owner::Op(self.find_op(call).unwrap_or(usize::MAX));
+        let instance = self.session(&name).map_or(0, |x| x.instance);
+        let launch = Owner::Launch(name.clone(), instance);
+        let session = Owner::Session(name.clone());
+        let one = |owner, slot| (vec![(owner, slot)], Size::Record, 1);
+        let result = |owner| (vec![(owner, "result")], Size::Result, 1);
+        match kind {
+            "op.proposed" => one(op(&name), "proposal"),
+            "op.awaiting_approval" => one(op(&name), "decision"),
+            // A denial is the decision, or the answer to an approval that
+            // was raised (rows 7 to 9; step R2).
+            "op.denied" => (
+                vec![(op(&name), "decision"), (op(&name), "approval answer")],
+                Size::Record,
+                1,
+            ),
+            "op.dispatching" => one(op(&name), "dispatch"),
+            "op.cancelled" => one(op(&name), "cancellation"),
+            "op.completed" | "op.failed" | "op.interrupted" => result(op(&name)),
+            "op.outcome_unknown" => one(op(&name), "unknown outcome"),
+            "op.query_answer" => one(op(&name), "query answers"),
+            "op.reconciled" => one(op(&name), "reconciliation"),
+            "op.unknown_acknowledged" => one(op(&name), "acknowledgement"),
+            "session.recovery_released" => one(op(field("through=")), "hold release"),
+            "turn.waiting" => one(Owner::Turn(name), "waiting"),
+            "turn.started" => one(Owner::Turn(name), "start"),
+            "turn.cancelling" => one(Owner::Turn(name), "cancelling"),
+            "turn.ended" => one(Owner::Turn(name), "end"),
+            "turn.content" => {
+                let size = field("size=").parse().unwrap_or(0);
+                (vec![(Owner::Turn(name), "content")], Size::Content, size)
+            }
+            "turn.steer" => one(Owner::Steer(name), "accepted"),
+            "steer.written" | "steer.not_delivered" | "steer.delivery_unknown" => {
+                one(Owner::Steer(name), "delivery")
+            }
+            "steer.taken" | "steer.became_turn" | "steer.discarded" => {
+                one(Owner::Steer(name), "outcome")
+            }
+            "session.opening" => one(launch, "opening"),
+            "session.open" => one(launch, "open"),
+            "session.stopping" if field("cause=") == "retry" => one(session, "retries"),
+            "session.stopping" => one(launch, "stopping"),
+            "session.quiesced" | "session.unavailable" => {
+                let again = if self.starting {
+                    (Owner::Start, "pass outcomes")
+                } else {
+                    (session, "retries")
+                };
+                (vec![(launch, "outcome"), again], Size::Record, 1)
+            }
+            "session.cleanup" => (
+                vec![(launch, "marker removal"), (Owner::Start, "pass removals")],
+                Size::Record,
+                1,
+            ),
+            "adapter.protocol_violation" => one(launch, "violation"),
+            "session.close_requested" => one(session, "close request"),
+            "session.closed" | "session.abandoned" => one(session, "close or abandonment"),
+            "grant.revoked" => one(session, "revocation"),
+            "provider.protocol_violation" => one(Owner::Start, "provider violations"),
+            "kernel.started" => one(Owner::Start, "epoch"),
+            // A policy change, a restart or a budget change.
+            _ => one(Owner::Command, "command"),
+        }
+    }
+
+    /// Whether `owner` can write no more, so that what it has left is given
+    /// back (section 3.10). An abandoned session keeps one record, which
+    /// [`Self::settle`] sees to.
+    fn finished(&self, owner: &Owner) -> bool {
+        match owner {
+            Owner::Op(op) => self.ops.get(*op).is_none_or(|o| match o.state {
+                OpState::Proposed | OpState::Awaiting | OpState::Dispatching => false,
+                OpState::Unknown => self.has(Fault::UnknownReleasesReserve),
+                _ => !self.has(Fault::OperationKeepsReserve),
+            }),
+            Owner::Turn(t) => self
+                .turns
+                .get(t)
+                .is_none_or(|x| x.state == TurnState::Ended && !self.has(Fault::TurnKeepsReserve)),
+            Owner::Steer(label) => self
+                .steers
+                .get(label)
+                .is_none_or(|x| !matches!(x.state, SteerState::Accepted | SteerState::Written)),
+            Owner::Launch(s, n) => self.session(s).is_none_or(|x| {
+                let removed = x.markers_removed
+                    && matches!(x.state, SessionState::Quiesced | SessionState::Closed);
+                (*n < x.instance || removed || x.state == SessionState::Abandoned)
+                    && !self.has(Fault::SessionKeepsReserve)
+            }),
+            Owner::Session(s) => self.session(s).is_none_or(|x| {
+                x.state == SessionState::Closed && !self.has(Fault::SessionKeepsReserve)
+            }),
+            Owner::Command => true,
+            Owner::Start => false,
+        }
+    }
+
+    /// Give back every reservation whose owner can write no more.
+    fn release(&mut self) {
+        let mut ledger = std::mem::take(&mut self.ledger);
+        ledger.release(|owner| self.finished(owner));
+        if !self.has(Fault::SessionKeepsReserve) {
+            for (s, sess) in &self.sessions {
+                if sess.state == SessionState::Abandoned
+                    && let Some(account) = ledger.account(&Owner::Session(s.clone()))
+                {
+                    account.retain_only("abandoned markers");
+                }
+            }
+        }
+        self.ledger = ledger;
+        if !self.fits(0) {
+            self.ledger.over_bound();
+        }
+    }
+
+    /// Sessions a start's recovery pass is owed for.
+    fn live_sessions(&self) -> u64 {
+        self.sessions
+            .values()
+            .filter(|x| match x.state {
+                SessionState::Closed => false,
+                SessionState::Abandoned => self.has(Fault::AbandonedCountsInStarts),
+                _ => true,
+            })
+            .count() as u64
+    }
+
+    /// Whether `need` units more can be written or set aside: the storage
+    /// reserve holds.
+    fn fits(&self, need: u64) -> bool {
+        let Some(bound) = self.ledger.bound else {
+            return true;
+        };
+        let start = Allowance::start(&self.cfg, self.live_sessions()).units(&self.cfg);
+        let standing = self.ledger.paid_starts * start;
+        let taken = self
+            .ledger
+            .taken(|owner| self.finished(owner), standing, &self.cfg);
+        taken + need <= bound
+    }
+
+    /// The formula, with the faults that get it wrong.
+    fn allowance(&self, right: Allowance) -> Allowance {
+        if self.has(Fault::ReceiptsNotCounted) {
+            right.without_receipts()
+        } else {
+            right
+        }
+    }
+
+    fn operation_allowance(&self) -> Allowance {
+        let full = self.allowance(Allowance::operation(&self.cfg));
+        if self.has(Fault::ReserveForgetsQueryAnswers) {
+            full.without("query answers")
+        } else {
+            full
+        }
+    }
+
+    fn turn_allowance(&self, waits: bool) -> Allowance {
+        let waits = waits || self.has(Fault::TurnAlwaysPaysWaiting);
+        let full = self.allowance(Allowance::turn(&self.cfg, waits));
+        if self.has(Fault::TurnContentUnpaid) {
+            full.without("content")
+        } else {
+            full
+        }
+    }
+
+    fn launch_allowance(&self) -> Allowance {
+        if self.has(Fault::LaunchUnpaid) {
+            Allowance::default()
+        } else {
+            Allowance::launch(&self.cfg)
+        }
+    }
+
+    /// The command about to be written is admitted: its receipt goes in the
+    /// next durable step, paid for by `owner`'s `slot`.
+    fn admit(&mut self, command: &'static str, owner: Owner, slot: &'static str) {
+        self.receipt = Some((command, owner, slot));
+    }
+
+    /// Admit a command that pays for its own record and receipt from free
+    /// space (section 3.6, step 9), or refuse it `capacity`.
+    fn admit_paid(&mut self, command: &'static str) -> Result<(), String> {
+        let allowance = self.allowance(Allowance::command());
+        if !self.fits(allowance.units(&self.cfg)) && !self.has(Fault::CommandUsesReserve) {
+            return Err(self.full(command));
+        }
+        self.ledger.pay(Owner::Command, allowance);
+        self.admit(command, Owner::Command, "command receipt");
+        Ok(())
+    }
+
+    /// The refusal `capacity`. Nothing is written and no receipt is stored.
+    fn full(&mut self, command: &'static str) -> String {
+        if self.has(Fault::RefusalStoresReceipt) {
+            self.receipts.push(format!("{command} with nothing"));
+        }
+        "capacity".to_owned()
+    }
+
+    /// A command that creates no work, whose records were paid for by what
+    /// it acts on, is never refused `capacity`; a planted bug refuses it.
+    fn control_refused(&self) -> bool {
+        self.has(Fault::ControlNeedsFreeSpace) && !self.fits(Allowance::command().units(&self.cfg))
+    }
+
+    /// The judge's seam: set the bound so that the free space, neither
+    /// written nor set aside, is `leave` less `short` units.
+    pub fn fill(&mut self, leave: Space, short: u64) -> Effect {
+        let start = Allowance::start(&self.cfg, self.live_sessions()).units(&self.cfg);
+        let standing = self.ledger.paid_starts * start;
+        let taken = self
+            .ledger
+            .taken(|owner| self.finished(owner), standing, &self.cfg);
+        self.ledger.bound = Some(taken + leave.units(&self.cfg).saturating_sub(short));
+        self.settle();
+        Effect::default()
+    }
+
+    /// Records written that nothing had paid for, and whether the store ever
+    /// went over its bound: both empty for the correct model.
+    pub fn unpaid(&self) -> &[String] {
+        self.ledger.unpaid()
     }
 
     /// Section 3.10, "A durable write that fails", at the time: set the
     /// latch, close every gate (what was queued is dropped and the failed
     /// row's own action is never queued), and end every session's processes,
     /// recording nothing.
-    fn fail_write(&mut self, fault: WriteFault, step: Step) {
+    fn fail_write(
+        &mut self,
+        fault: WriteFault,
+        step: Step,
+        receipt: Option<(&'static str, Owner, &'static str)>,
+    ) {
         if fault == WriteFault::Torn {
             self.count("torn_tail");
         }
         if fault.reached_disk() {
-            self.log.push(step);
+            self.write(step, receipt);
             self.storage.capture_pending = !self.has(Fault::RecoveryFollowsReply);
         }
         if self.has(Fault::NoFailStopLatch) {
@@ -683,6 +998,7 @@ impl Model {
             return;
         }
         self.storage.capture_pending = false;
+        self.release();
         let mut snapshot = self.clone();
         snapshot.durable = None;
         snapshot.sent.clear();
@@ -701,6 +1017,12 @@ impl Model {
         if self.storage.untrusted {
             return Effect {
                 reply: Some("log_untrusted".to_owned()),
+                sent: Vec::new(),
+            };
+        }
+        if self.storage.full {
+            return Effect {
+                reply: Some("store_full".to_owned()),
                 sent: Vec::new(),
             };
         }
@@ -1227,6 +1549,9 @@ impl Model {
                     let Some(call) = opened_for.filter(|_| serves.is_empty()) else {
                         return Some("forbidden".to_owned());
                     };
+                    if m.has(Fault::CapacityBeforeDuplicate) && !m.fits(1) {
+                        return Some("capacity".to_owned());
+                    }
                     // Step 4: the same open returns the first open's
                     // receipt and writes nothing.
                     if m.repeat_open(p, Some(call), config) {
@@ -1238,6 +1563,20 @@ impl Model {
                     }
                 }
             };
+            // Step 9: the session, its first launch, and its share of the
+            // further starts that are kept paid for.
+            let session = m.allowance(Allowance::session(&m.cfg));
+            let launch = m.launch_allowance();
+            let live = m.live_sessions();
+            let share = Allowance::start(&m.cfg, live + 1).units(&m.cfg)
+                - Allowance::start(&m.cfg, live).units(&m.cfg);
+            let need = session.units(&m.cfg) + launch.units(&m.cfg) + m.ledger.paid_starts * share;
+            if !m.fits(need) {
+                return Some(m.full("session.open"));
+            }
+            m.ledger.pay(Owner::Session(s.to_owned()), session);
+            m.ledger.pay(Owner::Launch(s.to_owned(), 1), launch);
+            m.admit("session.open", Owner::Session(s.to_owned()), "open receipt");
             m.sessions.insert(
                 s.to_owned(),
                 Session {
@@ -1257,6 +1596,7 @@ impl Model {
                     release_pos: None,
                     launch_due: m.now + m.cfg.launch_deadline,
                     markers_removed: false,
+                    retries: 0,
                     cleanup_fails: 0,
                     opened_for: parent,
                     config: config.to_owned(),
@@ -1384,6 +1724,9 @@ impl Model {
         revision: Option<u64>,
         choice: &StartChoice,
     ) -> String {
+        if self.has(Fault::CapacityBeforeState) && !self.fits(1) {
+            return "capacity".to_owned();
+        }
         let sess = self.session(s).expect("the adapter names known sessions");
         match sess.state {
             SessionState::Opening | SessionState::Stopping => return "busy".to_owned(),
@@ -1441,6 +1784,19 @@ impl Model {
                 return "revoked".to_owned();
             }
         }
+        // Step 9: the turn, and the launch it waits for.
+        let turn = self.turn_allowance(quiesced);
+        let reopen = quiesced.then(|| self.launch_allowance());
+        let need = turn.units(&self.cfg) + reopen.as_ref().map_or(0, |x| x.units(&self.cfg));
+        if !self.fits(need) {
+            return self.full("turn.submit");
+        }
+        self.ledger.pay(Owner::Turn(t.to_owned()), turn);
+        if let Some(reopen) = reopen {
+            let next = self.sessions[s].instance + 1;
+            self.ledger.pay(Owner::Launch(s.to_owned(), next), reopen);
+        }
+        self.admit("turn.submit", Owner::Turn(t.to_owned()), "submit receipt");
         self.turns.insert(
             t.to_owned(),
             Turn {
@@ -1457,6 +1813,7 @@ impl Model {
                 end_pos: 0,
                 input: t.to_owned(),
                 start_due: None,
+                content: 0,
             },
         );
         let now = self.now;
@@ -1499,6 +1856,12 @@ impl Model {
             if m.live_turn(s).is_none() {
                 // No current turn: `no_effect`, whatever turn is named.
                 return Some("no_effect".to_owned());
+            }
+            if m.turns[t].state != TurnState::Cancelling {
+                if m.control_refused() {
+                    return Some("capacity".to_owned());
+                }
+                m.admit("turn.cancel", Owner::Turn(t.to_owned()), "cancel receipt");
             }
             match m.turns[t].state {
                 TurnState::Running => {
@@ -1561,6 +1924,16 @@ impl Model {
             if over {
                 return Some("limit".to_owned());
             }
+            let allowance = m.allowance(Allowance::steer());
+            if !m.fits(allowance.units(&m.cfg)) && !m.has(Fault::SteerUnpaid) {
+                return Some(m.full("turn.steer"));
+            }
+            m.ledger.pay(Owner::Steer(label.to_owned()), allowance);
+            m.admit(
+                "turn.steer",
+                Owner::Steer(label.to_owned()),
+                "steer receipt",
+            );
             m.steers.insert(
                 label.to_owned(),
                 Steer {
@@ -1579,6 +1952,59 @@ impl Model {
                 ActionKind::Steer(label.to_owned()),
             );
             Some("ok".to_owned())
+        })
+    }
+
+    /// How a cancelled turn ends (rows T5 to T7): `limit` when its content
+    /// limit was the cause, and otherwise `cancelled`.
+    fn cancel_reason(&self, t: &str) -> &'static str {
+        if self.turns[t].cause == "content_limit" && !self.has(Fault::LimitEndsCancelled) {
+            "limit"
+        } else {
+            "cancelled"
+        }
+    }
+
+    /// Whether the session has a turn content can belong to, for the
+    /// adapter.
+    pub fn has_turn(&self, s: &str) -> bool {
+        self.live_turn(s).is_some()
+    }
+
+    /// Content the instance streams during a turn (section 3.10): recorded
+    /// up to the turn's content limit. A running turn that reaches it is
+    /// cancelled (row T4); past it, while `cancelling`, the output is
+    /// dropped and counted (section 14.2, R12).
+    pub fn content(&mut self, s: &str, size: u64) -> Effect {
+        self.call(|m| {
+            if m.attached(s, None).is_none() {
+                return Some("detached".to_owned());
+            }
+            let t = m.live_turn(s).expect("the adapter checks for a turn");
+            let limit = m.cfg.content_limit;
+            let unbounded = m.has(Fault::ContentUnbounded);
+            let turn = m.turns.get_mut(&t).expect("turn");
+            let kept = if unbounded {
+                size
+            } else {
+                size.min(limit - turn.content)
+            };
+            turn.content += kept;
+            let reached = !unbounded && turn.content >= limit;
+            let running = turn.state == TurnState::Running;
+            if kept < size {
+                m.count("content_dropped");
+            }
+            let mut step = Vec::new();
+            if kept > 0 {
+                step.push(format!("turn.content {t} size={kept}"));
+            }
+            if running && reached {
+                m.begin_cancel(s, &t, "content_limit", step);
+            } else {
+                m.commit(step);
+            }
+            None
         })
     }
 
@@ -1712,6 +2138,14 @@ impl Model {
                 return Some("no_effect".to_owned());
             }
             let state = sess.state;
+            if m.control_refused() {
+                return Some("capacity".to_owned());
+            }
+            m.admit(
+                "session.close",
+                Owner::Session(s.to_owned()),
+                "close receipt",
+            );
             m.sess(s).close_requested = true;
             let request = format!("session.close_requested {s}");
             match state {
@@ -1793,6 +2227,9 @@ impl Model {
             // A restart that sets a start kind or a seed is recorded, with
             // its receipt, for the next launch: the record carries the whole
             // pending configuration after the patch.
+            if let Err(code) = m.admit_paid("session.restart") {
+                return Some(code);
+            }
             m.sess(s).pending = pending;
             let request = format!(
                 "session.restart_requested {s}{}",
@@ -1832,6 +2269,14 @@ impl Model {
                 return Some("no_effect".to_owned());
             }
             let state = sess.state;
+            if m.control_refused() {
+                return Some("capacity".to_owned());
+            }
+            m.admit(
+                "grant.revoke",
+                Owner::Session(s.to_owned()),
+                "revocation receipt",
+            );
             m.sess(s).revoked = true;
             let record = format!("grant.revoked {s}");
             let stops = matches!(state, SessionState::Opening | SessionState::Open)
@@ -1856,6 +2301,9 @@ impl Model {
             if sess.mode == mode {
                 return Some("no_effect".to_owned());
             }
+            if let Err(code) = m.admit_paid("session.mode") {
+                return Some(code);
+            }
             m.sess(s).mode = mode;
             m.commit(vec![format!("session.mode {s} mode={}", mode.name())]);
             Some("ok".to_owned())
@@ -1876,6 +2324,9 @@ impl Model {
             if !m.overrides_valid(tools) {
                 return Some("invalid".to_owned());
             }
+            if let Err(code) = m.admit_paid("session.overrides") {
+                return Some(code);
+            }
             let list = tools.join(",");
             m.sess(s).overrides = wanted;
             m.commit(vec![format!("session.overrides {s} tools={list}")]);
@@ -1893,13 +2344,7 @@ impl Model {
         if let Some(t) = self.live_turn(s) {
             let turn = &self.turns[&t];
             let reason = match turn.state {
-                TurnState::Cancelling => {
-                    if turn.cause == "limit" {
-                        "limit"
-                    } else {
-                        "cancelled"
-                    }
-                }
+                TurnState::Cancelling => self.cancel_reason(&t),
                 _ if matches!(cause, "revoked" | "close") => "cancelled",
                 _ => "failed",
             };
@@ -2067,6 +2512,21 @@ impl Model {
                 Some(SessionState::Unavailable) => {}
                 Some(_) => return Some("no_effect".to_owned()),
             }
+            // Row S7: a retry past the session's limit is refused `limit`,
+            // and never `capacity`: the session paid for each.
+            let used = m.sessions[s].retries;
+            if used >= m.cfg.containment_retries && !m.has(Fault::RetriesUnbounded) {
+                return Some("limit".to_owned());
+            }
+            if m.control_refused() {
+                return Some("capacity".to_owned());
+            }
+            m.admit(
+                "session.retry",
+                Owner::Session(s.to_owned()),
+                "retry receipts",
+            );
+            m.sess(s).retries += 1;
             m.sess(s).state = SessionState::Stopping;
             m.bump(s);
             m.commit(vec![format!("session.stopping {s} cause=retry")]);
@@ -2087,6 +2547,14 @@ impl Model {
                 // The command table: abandon applies to `unavailable` only.
                 Some(_) => return Some("not_unavailable".to_owned()),
             }
+            if m.control_refused() {
+                return Some("capacity".to_owned());
+            }
+            m.admit(
+                "session.abandon",
+                Owner::Session(s.to_owned()),
+                "abandonment receipt",
+            );
             m.sess(s).state = SessionState::Abandoned;
             m.bump(s);
             m.commit(vec![format!(
@@ -2105,6 +2573,9 @@ impl Model {
                     return Some("closed".to_owned());
                 }
                 Some(_) => {}
+            }
+            if let Err(code) = m.admit_paid("session.budget") {
+                return Some(code);
             }
             m.commit(vec![format!(
                 "budget.session {s} value={value} unit=requests"
@@ -2247,6 +2718,17 @@ impl Model {
         // the proposal would wait for one (rows 3 and 3a; section 3.8).
         let asks = matches!(self.decision(op), Decision::Ask | Decision::Hold)
             || self.has(Fault::PendingLimitIgnoresPolicy);
+        let allowance = self.operation_allowance();
+        let extra = u64::from(self.has(Fault::OperationOvercharged));
+        // Row 1a's `capacity`: the operation's whole allowance (section
+        // 3.10), or no operation.
+        let no_room = !self.fits(allowance.units(&self.cfg) + extra)
+            && !self.has(Fault::ProposalIgnoresCapacity);
+        if no_room && self.has(Fault::CapacityBeforeLimit) {
+            self.ops.pop();
+            self.deny_report(s, call, via, "capacity");
+            return;
+        }
         if in_flight >= self.cfg.max_in_flight
             || (asks && pending >= self.cfg.max_pending_approvals)
         {
@@ -2255,6 +2737,13 @@ impl Model {
             self.deny_report(s, call, via, "limit");
             return;
         }
+        if no_room {
+            self.ops.pop();
+            self.count("refused_capacity");
+            self.deny_report(s, call, via, "capacity");
+            return;
+        }
+        self.ledger.pay(Owner::Op(op), allowance);
         let pos = self.commit(vec![format!("op.proposed {call} tool={tool}")]);
         self.ops[op].pos = pos;
         // A crash here leaves the operation `proposed` (step R2).
@@ -2440,6 +2929,7 @@ impl Model {
         call: &str,
         error: bool,
         digest: &str,
+        size: u64,
     ) -> Effect {
         self.call(|m| {
             let op = m.find_op(call).filter(|&i| m.ops[i].session == s);
@@ -2454,6 +2944,10 @@ impl Model {
                 } else {
                     "late_result"
                 });
+                if m.has(Fault::AcknowledgedReconciled) && m.ops[op].state == OpState::Acknowledged
+                {
+                    m.commit(vec![format!("op.reconciled {call} outcome=completed")]);
+                }
                 return None;
             }
             if m.attached(s, instance).is_none() {
@@ -2475,12 +2969,23 @@ impl Model {
                 m.count("harness_result_for_mitzo_tool");
                 return None;
             }
-            m.native_result(op, error, digest);
+            m.native_result(op, error, digest, size);
             None
         })
     }
 
-    fn native_result(&mut self, op: usize, error: bool, digest: &str) {
+    /// A result's record fields (section 3.10, bounded records): one over
+    /// the result bound is stored cut to it, with its full length, the
+    /// digest of the full content and `truncated`.
+    fn bounded(&self, size: u64, digest: &str) -> String {
+        if size > self.cfg.result_bound && !self.has(Fault::ResultNotCut) {
+            format!(" truncated=true length={size} digest={digest}")
+        } else {
+            String::new()
+        }
+    }
+
+    fn native_result(&mut self, op: usize, error: bool, digest: &str, size: u64) {
         let s = self.ops[op].session.clone();
         let call = self.ops[op].call.clone();
         match self.ops[op].state {
@@ -2512,7 +3017,8 @@ impl Model {
                 } else {
                     (OpState::Completed, "op.completed")
                 };
-                let pos = self.commit(vec![format!("{record} {call}")]);
+                let cut = self.bounded(size, digest);
+                let pos = self.commit(vec![format!("{record} {call}{cut}")]);
                 self.set_state(op, state, pos);
                 self.ops[op].result = Some((error, digest.to_owned()));
             }
@@ -2662,11 +3168,7 @@ impl Model {
         }
         let cancelling = self.turns[t].state == TurnState::Cancelling;
         let reason = if cancelling {
-            if self.turns[t].cause == "limit" {
-                "limit"
-            } else {
-                "cancelled"
-            }
+            self.cancel_reason(t)
         } else if error {
             "failed"
         } else {
@@ -2729,9 +3231,17 @@ impl Model {
                 .session_ops(s)
                 .iter()
                 .any(|&i| self.ops[i].state == OpState::Unknown);
-            if positive && normal_end && t1_guards {
+            // Row T10: the new turn is paid in full (section 14.2, R45), or
+            // the instance is ended. What the old turn did not use is given
+            // back by this same step, whose own records are still to come.
+            let allowance = self.allowance(Allowance::steer_turn(&self.cfg));
+            let writing = (1 + refused.len() as u64) * self.cfg.sizes.record;
+            let paid =
+                self.fits(allowance.units(&self.cfg) + writing) || self.has(Fault::SteerTurnUnpaid);
+            if positive && normal_end && t1_guards && paid {
                 // Row T10, in the same durable step as the old turn's end.
                 let label = leftover[0].clone();
+                self.ledger.pay(Owner::Turn(label.clone()), allowance);
                 let origin = self.steers[&label].origin.clone();
                 step.push(format!(
                     "turn.started {label} origin={origin} input={label}"
@@ -2752,6 +3262,7 @@ impl Model {
                         end_pos: 0,
                         input: label.clone(),
                         start_due,
+                        content: 0,
                     },
                 );
                 self.sess(s).turn = Some(label);
@@ -2866,6 +3377,15 @@ impl Model {
             if !applies {
                 return Some("stale".to_owned());
             }
+            if m.control_refused() {
+                return Some("capacity".to_owned());
+            }
+            let command = if approve {
+                "approval.approve"
+            } else {
+                "approval.reject"
+            };
+            m.admit(command, Owner::Op(op), "approval receipt");
             if !approve {
                 let pos = m.commit(vec![format!("op.denied {call} reason=approver")]);
                 m.set_state(op, OpState::Denied, pos);
@@ -2910,6 +3430,10 @@ impl Model {
             if m.ops[op].state != OpState::Unknown {
                 return Some("no_effect".to_owned());
             }
+            if m.control_refused() {
+                return Some("capacity".to_owned());
+            }
+            m.admit("op.acknowledge", Owner::Op(op), "acknowledgement receipt");
             let pos = m.commit(vec![format!("op.unknown_acknowledged {call}")]);
             m.set_state(op, OpState::Acknowledged, pos);
             Some("ok".to_owned())
@@ -2928,6 +3452,7 @@ impl Model {
         ok: bool,
         not_applied: bool,
         digest: &str,
+        size: u64,
     ) -> Effect {
         self.call(|m| {
             // A result that names no operation of this provider: one that
@@ -2972,7 +3497,13 @@ impl Model {
                     } else {
                         OpState::Failed
                     };
-                    let pos = m.commit(vec![format!("op.{} {call}{tag}", state.name())]);
+                    let cut = m.bounded(size, digest);
+                    let notice = if cut.is_empty() || m.has(Fault::TruncationNotTold) {
+                        ""
+                    } else {
+                        " truncated"
+                    };
+                    let pos = m.commit(vec![format!("op.{} {call}{tag}{cut}", state.name())]);
                     m.set_state(op, state, pos);
                     m.ops[op].result = Some((!ok, digest.to_owned()));
                     let s = m.ops[op].session.clone();
@@ -2985,7 +3516,7 @@ impl Model {
                         m.enqueue(
                             &s,
                             Dest::Harness,
-                            format!("harness result {call}"),
+                            format!("harness result {call}{notice}"),
                             Some(op),
                             ActionKind::Result,
                         );
@@ -3245,12 +3776,14 @@ impl Model {
     /// steps R0 to R6, before admitting anything. `unavailable` names the
     /// sessions whose containment the judge reports cannot be shown
     /// quiesced; `self_test` is the start-up self-test's result; `corrupt`
-    /// makes a record other than the tail unreadable.
+    /// makes a record other than the tail unreadable; `raise` is added to
+    /// the store's bound before the log is read (section 3.10).
     pub fn kernel_restart(
         &mut self,
         unavailable: &[String],
         self_test: bool,
         corrupt: bool,
+        raise: Space,
     ) -> Effect {
         let armed = self.storage.armed;
         // An unreadable record stays on the device, so a log found
@@ -3258,13 +3791,15 @@ impl Model {
         let untrusted = self.storage.untrusted && !self.has(Fault::UntrustedForgottenAtRestart);
         let now = self.now;
         let log_read = self.log_read;
+        let receipts_read = self.receipts_read;
         // What clients were told is the judge's observation, not the
         // kernel's state: it survives the restart.
         let notices = std::mem::take(&mut self.notices);
-        let base = match self.durable.take() {
+        let mut base = match self.durable.take() {
             Some(base) => *base,
             None => self.clone(),
         };
+        base.ledger.bound = base.ledger.bound.map(|b| b + raise.units(&self.cfg));
         // What survived stays the durable state until this start writes
         // something, so a start that fails recovers from the same base.
         *self = base.clone();
@@ -3278,6 +3813,10 @@ impl Model {
         self.counters.clear();
         self.sent.clear();
         self.log_read = log_read.min(self.log.len());
+        self.receipts_read = receipts_read.min(self.receipts.len());
+        self.receipt = None;
+        // What survived may be from inside an earlier recovery pass.
+        self.starting = false;
         if corrupt || untrusted {
             // Step R0: any record other than a torn tail that cannot be read
             // means the log cannot be trusted; the kernel admits nothing.
@@ -3287,6 +3826,21 @@ impl Model {
                 sent: Vec::new(),
             };
         }
+        // This start's own records: from the starts paid for in advance, or
+        // else from free space. With neither, the kernel ends every
+        // session's processes, records nothing and admits nothing.
+        self.ledger.release(|owner| *owner == Owner::Start);
+        let start = Allowance::start(&self.cfg, self.live_sessions());
+        if self.ledger.paid_starts > 0 {
+            self.ledger.paid_starts -= 1;
+        } else if !self.fits(start.units(&self.cfg)) && !self.has(Fault::UnpaidStartGoesOn) {
+            self.storage.full = true;
+            return Effect {
+                reply: Some("store_full".to_owned()),
+                sent: Vec::new(),
+            };
+        }
+        self.ledger.pay(Owner::Start, start);
         for prov in self.providers.values_mut() {
             prov.connected = false;
             prov.stalled = false;
@@ -3312,6 +3866,9 @@ impl Model {
                 sent: Vec::new(),
             };
         }
+        // The epoch is written, so the recovery pass begins: what it records
+        // about a session is paid for by this start.
+        self.starting = true;
         // R1: containment, for every launch not recorded quiesced, and the
         // markers of launches recorded quiesced and not yet removed.
         let names: Vec<String> = self.sessions.keys().cloned().collect();
@@ -3338,7 +3895,12 @@ impl Model {
                         shown_quiesced.push(s.clone());
                     }
                 }
-                SessionState::Quiesced if !self.sessions[s].markers_removed => {
+                // A launch recorded quiesced whose markers are not recorded
+                // removed, whether or not its session has closed since.
+                SessionState::Closed if self.has(Fault::ClosedMarkersForgotten) => {}
+                SessionState::Quiesced | SessionState::Closed
+                    if !self.sessions[s].markers_removed =>
+                {
                     step.push(format!("session.cleanup {s}"));
                     self.sess(s).markers_removed = true;
                 }
@@ -3426,6 +3988,32 @@ impl Model {
             }
         }
         self.recovery_step(step);
+        // The start's records the judge does not render: the self-test's
+        // result, and the resumed budget counts.
+        let live = self.live_sessions();
+        for (slot, count) in [("self-test", 1), ("day count", 1), ("session counts", live)] {
+            self.ledger.charge(
+                slot,
+                &[(Owner::Start, slot)],
+                Size::Record,
+                count,
+                &self.cfg,
+            );
+        }
+        // The pass is over: only this epoch's provider violations are still
+        // owed. Further starts are paid for again while there is room.
+        self.starting = false;
+        if let Some(start) = self.ledger.account(&Owner::Start) {
+            start.retain_only("provider violations");
+        }
+        let next = Allowance::start(&self.cfg, self.live_sessions()).units(&self.cfg);
+        while self.ledger.paid_starts < self.cfg.paid_starts
+            && self.fits(next)
+            && !self.has(Fault::StartsNotPaidFor)
+        {
+            self.ledger.paid_starts += 1;
+        }
+        self.settle();
         Effect {
             reply: Some("ok".to_owned()),
             sent: Vec::new(),
@@ -3565,11 +4153,7 @@ impl Model {
             Timer::Cancel(t) => {
                 // Rows T6 and 16a.
                 let s = self.turns[&t].session.clone();
-                let reason = if self.turns[&t].cause == "limit" {
-                    "limit"
-                } else {
-                    "cancelled"
-                };
+                let reason = self.cancel_reason(&t);
                 self.step_with(&s, |m, step| {
                     step.push(format!("turn.ended {t} reason={reason}"));
                     let turn = m.turns.get_mut(&t).expect("turn");
@@ -3605,6 +4189,14 @@ impl Model {
             })
             .collect();
         self.log_read = self.log.len();
+        out
+    }
+
+    /// The receipts written since the last call, each with the records of
+    /// its durable step.
+    pub fn take_receipts(&mut self) -> Vec<String> {
+        let out = self.receipts[self.receipts_read..].to_vec();
+        self.receipts_read = self.receipts.len();
         out
     }
 

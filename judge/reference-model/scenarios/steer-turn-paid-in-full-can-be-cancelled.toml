@@ -1,0 +1,54 @@
+format = 1
+id = "steer-turn-paid-in-full-can-be-cancelled"
+row = "T10"
+title = "A steer's turn that can be paid for begins, and can then be cancelled at the bound like any other"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "queued" }
+expect = {}
+
+[[step]]
+action = "harness.content"
+input = { size = 900 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 11, receipts = 1, contents = 1 } }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["steer.became_turn st1 turn=st1", "turn.ended t1 reason=completed", "turn.started st1 origin=owner input=st1"]] }
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "started" }
+expect = {}
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "st1" }
+expect = { reply = "ok", sent = ["harness interrupt st1"] }
