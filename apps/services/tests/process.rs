@@ -43,6 +43,20 @@ fn ended_within(child: &mut Child, limit: Duration) -> std::process::ExitStatus 
     }
 }
 
+/// What `child`, which must refuse to start, says about it.
+fn refusal(child: &mut Child) -> String {
+    let status = ended_within(child, Duration::from_secs(3));
+    assert!(!status.success(), "{status}");
+    let mut said = String::new();
+    child
+        .stderr
+        .take()
+        .expect("piped")
+        .read_to_string(&mut said)
+        .expect("reads");
+    said
+}
+
 #[cfg(target_os = "linux")]
 fn terminate(child: &Child) {
     let sent = Command::new("kill")
@@ -107,15 +121,30 @@ fn a_marked_start_that_holds_a_credential_is_refused() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("starts");
-    let status = ended_within(&mut child, Duration::from_secs(3));
-    assert!(!status.success());
-    let mut said = String::new();
-    child
-        .stderr
-        .take()
-        .expect("piped")
-        .read_to_string(&mut said)
-        .expect("reads");
-    assert!(said.contains("GH_TOKEN"), "{said}");
+    let said = refusal(&mut child);
+    assert!(said.contains("variables GH_TOKEN"), "{said}");
     assert!(!said.contains(SENTINEL), "{said}");
+}
+
+/// Nor does it excuse an open file, when the environment is clean.
+#[test]
+fn a_marked_start_that_holds_a_descriptor_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let silent = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let held = dir.path().join("held-credential");
+    std::fs::write(&held, SENTINEL).expect("write");
+    // `env -i` last: a shell adds variables of its own.
+    let script = r#"exec 9<"$1"; shift; exec env -i MITZO_SERVICES_CLEAN_START=1 "$@""#;
+    let mut child = Command::new("sh")
+        .args(["-c", script, "sh"])
+        .arg(&held)
+        .args([PROGRAM, "serve", "--config"])
+        .arg(config(dir.path(), &silent))
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("starts");
+    let said = refusal(&mut child);
+    assert!(!said.contains("variables"), "{said}");
+    let (_, numbers) = said.split_once("descriptors ").expect("names descriptors");
+    assert!(numbers.trim().split(", ").any(|n| n == "9"), "{said}");
 }

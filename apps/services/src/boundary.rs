@@ -12,13 +12,13 @@
 //!
 //! [`MARK`] tells the second run from the first. A process started with the
 //! mark already set gets no second run, so one that also holds a variable
-//! that is not allowed refuses to start.
+//! that is not allowed, or any other descriptor, refuses to start.
 //!
 //! This guards against a mistake, not a hostile program (application spec,
 //! section 3.4): the process runs as the owner's operating-system account,
 //! and can still open a file or a keychain entry that account can open.
 
-#![allow(unsafe_code)] // One `fcntl` for each inherited descriptor.
+#![allow(unsafe_code)] // `fcntl` on each inherited descriptor.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -54,10 +54,11 @@ pub fn enter() -> Result<(), String> {
     let (kept, dropped): (Vec<_>, Vec<_>) = std::env::vars_os()
         .filter(|(name, _)| name != OsStr::new(MARK))
         .partition(|(name, _)| is_one_of(name, ALLOWED));
+    let inherited = inherited().map_err(|e| format!("list the inherited descriptors: {e}"))?;
     if std::env::var_os(MARK).is_some() {
-        return refuse(&dropped);
+        return refuse(&dropped, &inherited);
     }
-    close_on_exec().map_err(|e| format!("close the inherited descriptors: {e}"))?;
+    close_on_exec(&inherited).map_err(|e| format!("close the inherited descriptors: {e}"))?;
     let program = std::env::current_exe().map_err(|e| format!("find this program: {e}"))?;
     let failed = Command::new(program)
         .args(std::env::args_os().skip(1))
@@ -68,23 +69,31 @@ pub fn enter() -> Result<(), String> {
     Err(format!("start with a clean environment: {failed}"))
 }
 
-/// Refuses a marked process that holds anything else. Only the names are
-/// shown.
-fn refuse(dropped: &[(OsString, OsString)]) -> Result<(), String> {
-    if dropped.is_empty() {
+/// Refuses a marked process that holds anything else: a variable that is not
+/// allowed, or a descriptor besides the standard streams. Only the names and
+/// numbers are shown.
+fn refuse(dropped: &[(OsString, OsString)], inherited: &[libc::c_int]) -> Result<(), String> {
+    let mut held = Vec::new();
+    if !dropped.is_empty() {
+        let names: Vec<_> = dropped.iter().map(|(n, _)| n.to_string_lossy()).collect();
+        held.push(format!("variables {}", names.join(", ")));
+    }
+    if !inherited.is_empty() {
+        let numbers: Vec<_> = inherited.iter().map(ToString::to_string).collect();
+        held.push(format!("descriptors {}", numbers.join(", ")));
+    }
+    if held.is_empty() {
         return Ok(());
     }
-    let names: Vec<_> = dropped.iter().map(|(n, _)| n.to_string_lossy()).collect();
     Err(format!(
-        "refusing to start: {MARK} is set, and so are variables this process must not inherit: {}",
-        names.join(", ")
+        "refusing to start: {MARK} is set, but this process holds what it must not inherit: {}",
+        held.join("; ")
     ))
 }
 
-/// Marks every descriptor but the standard streams to be closed when the
-/// program runs again.
-fn close_on_exec() -> io::Result<()> {
-    let mut open: Vec<libc::c_int> = Vec::new();
+/// Every open descriptor but the standard streams.
+fn inherited() -> io::Result<Vec<libc::c_int>> {
+    let mut listed: Vec<libc::c_int> = Vec::new();
     for entry in std::fs::read_dir("/dev/fd")? {
         let name = entry?.file_name();
         let fd: libc::c_int = name.to_str().and_then(|n| n.parse().ok()).ok_or_else(|| {
@@ -92,19 +101,33 @@ fn close_on_exec() -> io::Result<()> {
             io::Error::new(io::ErrorKind::InvalidData, what)
         })?;
         if fd > libc::STDERR_FILENO {
-            open.push(fd);
+            listed.push(fd);
         }
     }
+    let mut open = Vec::new();
+    for fd in listed {
+        // SAFETY: `F_GETFD` takes no pointer and changes nothing.
+        if unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1 {
+            open.push(fd);
+            continue;
+        }
+        let e = io::Error::last_os_error();
+        // The listing's own descriptor is closed by now.
+        if e.raw_os_error() != Some(libc::EBADF) {
+            return Err(e);
+        }
+    }
+    Ok(open)
+}
+
+/// Marks `open` to be closed when the program runs again.
+fn close_on_exec(open: &[libc::c_int]) -> io::Result<()> {
     for fd in open {
         // SAFETY: `F_SETFD` takes no pointer and changes one flag of `fd`.
         // It closes nothing now, so no owner of `fd` in this process is
         // affected.
-        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
-            let e = io::Error::last_os_error();
-            // The listing's own descriptor is closed by now.
-            if e.raw_os_error() != Some(libc::EBADF) {
-                return Err(e);
-            }
+        if unsafe { libc::fcntl(*fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+            return Err(io::Error::last_os_error());
         }
     }
     Ok(())
