@@ -12,4 +12,6 @@ adapter exists (see `../README.md`).
 Scenario IDs start with the area they test: `op-` for section 3.2, `pol-`
 for section 3.11, and for section 3.5 `turn-`, `steer-`, `session-`,
 `launch-`, `cmd-` (the command table), `open-` (opening a session from inside
-another) and `origin-`.
+another) and `origin-`. Recovery (section 3.3) is `restart-`; the
+failed-write traces of section 3.10 are `f1-` to `f5-`, with
+`failed-write-` and `torn-step-` for the rules they rest on.
