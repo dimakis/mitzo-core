@@ -1,0 +1,459 @@
+//! A provider's connection end to end: the server and the client library
+//! over a socket pair, with a fake provider side in place of the kernel.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use mitzo_client_events::fake::FakeSource;
+use mitzo_client_events::{Hub, HubConfig, Name, ReadRules};
+use mitzo_client_transport::ids::{OpId, SessionId};
+use mitzo_client_transport::provider::{
+    Invoke, NotApplied, ProviderLink, ProviderMessage, ProviderQueryAnswer, ProviderRequest,
+    ProviderResult, ProviderService, QueryAnswer,
+};
+use mitzo_client_transport::state::{StateRequest, StateResult};
+use mitzo_client_transport::wire::{
+    CallerName, CommandParams, CommandRefusal, CommandRefusalCode, CommandResult, ReadRefusal,
+    ReadRefusalCode,
+};
+use mitzo_client_transport::{
+    Authenticated, Client, ClientError, CredentialKey, Diagnostic, ProviderInbound, Server,
+    ServerConfig, Service,
+};
+use serde_json::{Value, json};
+
+const SECRET: &str = "a-secret";
+const WAIT: Duration = Duration::from_secs(5);
+
+/// The service: any caller with the secret, and what its provider side was
+/// told, in order.
+#[derive(Default)]
+struct Fake {
+    revoked: AtomicBool,
+    heard: Mutex<Vec<String>>,
+    links: Mutex<Vec<ProviderLink>>,
+    /// Sent on the link while the service hears of the connection.
+    at_connect: Mutex<Vec<ProviderRequest>>,
+    /// Finish with nothing, as a kernel that stopped.
+    stopped: AtomicBool,
+    /// Close the link over the next message, as a kernel does for a breach.
+    breach: AtomicBool,
+}
+
+impl Fake {
+    fn hear(&self, what: String) -> Result<(), NotApplied> {
+        self.heard.lock().unwrap().push(what);
+        if self.stopped.load(Ordering::SeqCst) {
+            Err(NotApplied)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn heard(&self) -> Vec<String> {
+        self.heard.lock().unwrap().clone()
+    }
+
+    fn link(&self) -> ProviderLink {
+        self.links.lock().unwrap().last().expect("a link").clone()
+    }
+}
+
+impl Service for Fake {
+    fn authenticate(&self, _caller: &CallerName, credential: &str) -> Option<Authenticated> {
+        (credential == SECRET && !self.revoked.load(Ordering::SeqCst)).then(|| Authenticated {
+            credential: CredentialKey(1),
+            owner: "o".parse().unwrap(),
+            generation: 1,
+        })
+    }
+
+    fn command(
+        &self,
+        _caller: &CallerName,
+        _params: CommandParams,
+    ) -> Result<CommandResult, CommandRefusal> {
+        Err(CommandRefusal::new(CommandRefusalCode::Unavailable))
+    }
+
+    fn state(
+        &self,
+        _caller: &CallerName,
+        _request: StateRequest,
+    ) -> Result<StateResult, ReadRefusal> {
+        Err(ReadRefusal::bare(ReadRefusalCode::Forbidden))
+    }
+
+    fn providers(&self) -> Option<&dyn ProviderService> {
+        Some(self)
+    }
+}
+
+impl ProviderService for Fake {
+    fn connected(&self, name: &Name, link: ProviderLink) -> Result<(), NotApplied> {
+        for r in self.at_connect.lock().unwrap().drain(..) {
+            assert!(link.try_send(r));
+        }
+        self.links.lock().unwrap().push(link);
+        self.hear(format!("connected {name}"))
+    }
+
+    fn message(&self, name: &Name, connection: u64, m: ProviderMessage) -> Result<(), NotApplied> {
+        assert_eq!(name, &gate());
+        assert_eq!(connection, self.link().connection());
+        if self.breach.swap(false, Ordering::SeqCst) {
+            self.link().close().unwrap();
+        }
+        self.hear(match m {
+            ProviderMessage::Result(r) => format!("result {} {}", r.op, r.content),
+            ProviderMessage::QueryAnswer(a) => format!("answer {} {:?}", a.op, a.answer),
+            ProviderMessage::Invalid { op: Some(op), .. } => format!("invalid {op}"),
+            ProviderMessage::Invalid { op: None, detail } => format!("invalid: {detail}"),
+        })
+    }
+
+    fn ready(&self, name: &Name, _connection: u64) {
+        let _told = self.hear(format!("ready {name}"));
+    }
+
+    fn lost(&self, name: &Name, _connection: u64) {
+        let _told = self.hear(format!("lost {name}"));
+    }
+}
+
+struct Rig {
+    server: Server,
+    service: Arc<Fake>,
+    diags: Arc<Mutex<Vec<Diagnostic>>>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let service = Arc::new(Fake::default());
+        let diags = Arc::new(Mutex::new(Vec::new()));
+        let d = diags.clone();
+        let server = Server::new(
+            service.clone(),
+            Hub::new(
+                Arc::new(FakeSource::new(1, 1_000)),
+                ReadRules::default(),
+                HubConfig::default(),
+            ),
+            ServerConfig {
+                max_line: 4096,
+                poll: Duration::from_millis(20),
+                ..ServerConfig::default()
+            },
+            Arc::new(move |x| d.lock().unwrap().push(x)),
+        );
+        Self {
+            server,
+            service,
+            diags,
+        }
+    }
+
+    fn stream(&self) -> UnixStream {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        self.server.attach(theirs).unwrap();
+        ours
+    }
+
+    fn client(&self) -> Client {
+        Client::from_stream(self.stream()).unwrap()
+    }
+
+    fn reported(&self, code: &str) -> bool {
+        self.diags.lock().unwrap().iter().any(|d| d.code == code)
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.server.shutdown(Duration::from_millis(200));
+    }
+}
+
+/// A raw connection, for what the client library never sends or shows.
+struct Raw {
+    stream: UnixStream,
+    reader: BufReader<UnixStream>,
+}
+
+impl Raw {
+    /// A connection authenticated as `caller`.
+    fn connect(rig: &Rig, caller: &str) -> Self {
+        let stream = rig.stream();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        let reader = BufReader::new(stream.try_clone().unwrap());
+        let mut raw = Self { stream, reader };
+        let v = raw.call(
+            1,
+            "caller.authenticate",
+            json!({"caller": caller, "credential": SECRET}),
+        );
+        assert_eq!(v["result"]["caller"], json!(caller), "{v}");
+        raw
+    }
+
+    fn send(&mut self, line: &str) {
+        self.stream.write_all(line.as_bytes()).unwrap();
+        self.stream.write_all(b"\n").unwrap();
+    }
+
+    fn recv(&mut self) -> Value {
+        let mut l = String::new();
+        self.reader.read_line(&mut l).unwrap();
+        serde_json::from_str(&l).unwrap()
+    }
+
+    fn call(&mut self, id: u64, method: &str, params: Value) -> Value {
+        self.send(
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string(),
+        );
+        self.recv()
+    }
+
+    /// The connection closed with nothing more written.
+    fn closed_unanswered(&mut self) {
+        let mut l = String::new();
+        match self.reader.read_line(&mut l) {
+            Ok(n) => assert_eq!(n, 0, "answered: {l}"),
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset, "{e}"),
+        }
+    }
+}
+
+fn gate() -> Name {
+    Name::new("gate").unwrap()
+}
+
+fn op(n: u64) -> OpId {
+    OpId { generation: 1, n }
+}
+
+fn invoke(n: u64, text: String) -> ProviderRequest {
+    ProviderRequest::Invoke(Invoke {
+        op: op(n),
+        session: SessionId(7),
+        tool: "note".into(),
+        args: json!({"text": text}),
+        deadline: 9,
+    })
+}
+
+fn done(n: u64) -> ProviderResult {
+    ProviderResult {
+        op: op(n),
+        ok: true,
+        content: "done".into(),
+        not_applied: false,
+    }
+}
+
+fn wait_for(what: &str, cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !cond() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The service knows of the connection before the provider does, and what it
+/// sends at once is still written after the provider's answer.
+#[test]
+fn a_provider_is_connected_before_it_is_answered() {
+    let rig = Rig::new();
+    *rig.service.at_connect.lock().unwrap() = vec![ProviderRequest::Query(op(1))];
+    let mut raw = Raw::connect(&rig, "provider:gate");
+    assert_eq!(rig.service.heard(), ["connected gate"]);
+    let v = raw.recv();
+    assert_eq!(v["method"], json!("provider.query"), "{v}");
+    assert_eq!(v["params"], json!({"op": "g1.1"}));
+}
+
+#[test]
+fn a_provider_takes_requests_and_answers_them() {
+    let rig = Rig::new();
+    let c = rig.client();
+    let (ok, requests) = c.authenticate_provider(gate(), SECRET).unwrap();
+    assert_eq!(ok.caller, CallerName::Provider(gate()));
+    for r in [invoke(1, "x".into()), ProviderRequest::Cancel(op(1))] {
+        assert!(rig.service.link().try_send(r.clone()));
+        assert_eq!(
+            requests.recv_timeout(WAIT),
+            Some(ProviderInbound::Request(r))
+        );
+    }
+    c.provider_result(&done(1)).unwrap();
+    c.provider_query_answer(&ProviderQueryAnswer {
+        op: op(2),
+        answer: QueryAnswer::StillRunning,
+    })
+    .unwrap();
+    rig.server.kernel_failing();
+    assert_eq!(
+        requests.recv_timeout(WAIT),
+        Some(ProviderInbound::KernelFailing)
+    );
+    c.close();
+    assert_eq!(
+        requests.recv_timeout(WAIT),
+        Some(ProviderInbound::Disconnected)
+    );
+    wait_for("the loss", || {
+        rig.service.heard().last().unwrap() == "lost gate"
+    });
+    // `ready` may be heard for a cancel that waited; it is not what is
+    // tested here.
+    let mut heard = rig.service.heard();
+    heard.retain(|h| h != "ready gate");
+    assert_eq!(
+        heard,
+        [
+            "connected gate",
+            "result g1.1 done",
+            "answer g1.2 StillRunning",
+            "lost gate"
+        ]
+    );
+}
+
+/// Section 3.7: the service hears of a violation, with its operation if it
+/// names one, and the connection closes with no answer.
+#[test]
+fn a_providers_violation_closes_its_connection_unanswered() {
+    let long = "x".repeat(5000);
+    let line = |method: &str, params: Value| {
+        json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params}).to_string()
+    };
+    for (line, heard) in [
+        ("{not json".to_owned(), "invalid: a line that is not JSON"),
+        (long, "invalid: a line over the bound"),
+        (
+            line("provider.result", json!({"op": "g1.4", "ok": "yes"})),
+            "invalid g1.4",
+        ),
+        (
+            line("provider.finish", json!({"op": "g1.4"})),
+            "invalid g1.4",
+        ),
+    ] {
+        let rig = Rig::new();
+        let mut raw = Raw::connect(&rig, "provider:gate");
+        raw.send(&line);
+        raw.closed_unanswered();
+        wait_for(heard, || rig.service.heard().len() == 3);
+        assert_eq!(rig.service.heard(), ["connected gate", heard, "lost gate"]);
+    }
+}
+
+/// A provider also sends commands and reads. A bad one keeps its own refusal
+/// and is not a violation of the provider protocol.
+#[test]
+fn a_providers_malformed_command_is_refused_and_the_connection_stays() {
+    let rig = Rig::new();
+    let mut raw = Raw::connect(&rig, "provider:gate");
+    let v = raw.call(2, "command", json!({"id": "c-1"}));
+    assert_eq!(v["error"]["data"]["code"], json!("invalid"), "{v}");
+    let v = raw.call(3, "provider.result", json!(done(1)));
+    assert_eq!(v["result"], json!({}), "{v}");
+    assert_eq!(rig.service.heard(), ["connected gate", "result g1.1 done"]);
+}
+
+#[test]
+fn only_a_provider_sends_provider_messages() {
+    let rig = Rig::new();
+    for caller in ["owner", "service:gate"] {
+        let mut raw = Raw::connect(&rig, caller);
+        for (m, p) in [
+            ("provider.result", json!(done(1))),
+            (
+                "provider.query_answer",
+                json!({"op": "g1.1", "answer": "not_found"}),
+            ),
+        ] {
+            let v = raw.call(2, m, p);
+            assert_eq!(
+                v["error"]["data"]["code"],
+                json!("forbidden"),
+                "{caller} {m}"
+            );
+        }
+    }
+    assert!(rig.service.heard().is_empty());
+}
+
+/// `{}` says the record is durable. A message the kernel did not finish
+/// with, or closed the connection over, gets no answer.
+#[test]
+fn a_result_the_kernel_did_not_take_is_not_answered() {
+    for stopped in [true, false] {
+        let rig = Rig::new();
+        let c = rig.client();
+        let (_, requests) = c.authenticate_provider(gate(), SECRET).unwrap();
+        rig.service.stopped.store(stopped, Ordering::SeqCst);
+        rig.service.breach.store(!stopped, Ordering::SeqCst);
+        let r = c.provider_result(&done(1));
+        assert!(matches!(r, Err(ClientError::Disconnected)), "{r:?}");
+        assert_eq!(
+            requests.recv_timeout(WAIT),
+            Some(ProviderInbound::Disconnected)
+        );
+        wait_for("the loss", || rig.service.heard().len() == 3);
+        assert_eq!(
+            rig.service.heard(),
+            ["connected gate", "result g1.1 done", "lost gate"]
+        );
+        assert_eq!(rig.reported("message_not_applied"), stopped);
+    }
+}
+
+/// A connection the kernel did not take is never told it is authenticated,
+/// and the service is not told it lost what it never had.
+#[test]
+fn a_provider_the_kernel_did_not_take_is_not_authenticated() {
+    let rig = Rig::new();
+    rig.service.stopped.store(true, Ordering::SeqCst);
+    let c = rig.client();
+    let r = c.authenticate_provider(gate(), SECRET);
+    assert!(matches!(r, Err(ClientError::Disconnected)), "{r:?}");
+    wait_for("the close", || rig.server.connection_count() == 0);
+    assert_eq!(rig.service.heard(), ["connected gate"]);
+    assert!(rig.reported("connection_not_applied"));
+}
+
+#[test]
+fn removing_a_providers_credential_loses_its_connection_once() {
+    let rig = Rig::new();
+    let c = rig.client();
+    c.authenticate_provider(gate(), SECRET).unwrap();
+    rig.service.revoked.store(true, Ordering::SeqCst);
+    rig.server.revoke_credential(CredentialKey(1));
+    assert!(c.provider_result(&done(1)).is_err());
+    wait_for("the close", || rig.server.connection_count() == 0);
+    wait_for("the loss", || rig.service.heard().len() == 2);
+    assert_eq!(rig.service.heard(), ["connected gate", "lost gate"]);
+    assert!(!rig.service.link().try_send(invoke(1, "x".into())));
+}
+
+/// A provider that stopped reading holds up its own link and nothing else:
+/// the service is never blocked, and is told once there is room.
+#[test]
+fn a_provider_that_stops_reading_never_blocks_the_service() {
+    let rig = Rig::new();
+    let mut raw = Raw::connect(&rig, "provider:gate");
+    let link = rig.service.link();
+    // More than a socket holds, so writing it waits for the reader.
+    assert!(link.try_send(invoke(1, "x".repeat(4 << 20))));
+    assert!(!link.try_send(invoke(2, "x".into())));
+    assert_eq!(rig.service.heard(), ["connected gate"]);
+    assert_eq!(raw.recv()["params"]["op"], json!("g1.1"));
+    wait_for("room", || rig.service.heard().len() == 2);
+    assert_eq!(rig.service.heard(), ["connected gate", "ready gate"]);
+    assert!(link.try_send(invoke(2, "x".into())));
+    assert_eq!(raw.recv()["params"]["op"], json!("g1.2"));
+}

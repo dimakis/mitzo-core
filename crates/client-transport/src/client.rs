@@ -21,13 +21,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use mitzo_client_events::{Cursor, LoggedEvent};
+use mitzo_client_events::{Cursor, LoggedEvent, Name};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::frame::{self, Line};
 use crate::ids::GeneralId;
+use crate::provider::{ProviderAck, ProviderQueryAnswer, ProviderRequest, ProviderResult};
 use crate::rpc::{self, Incoming, REFUSED};
 use crate::wire::{
     AuthenticateParams, AuthenticateResult, CallerName, CallerRefusal, CommandParams,
@@ -107,6 +108,36 @@ impl ClientSubscription {
     }
 }
 
+/// What a provider's channel carries.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProviderInbound {
+    /// The kernel's request.
+    Request(ProviderRequest),
+    /// The kernel told `kernel.failing`: it is exiting. Keep every result it
+    /// has not answered, and send it after the kernel restarts.
+    KernelFailing,
+    /// The connection closed. Connect again: the kernel then asks about each
+    /// operation it has no result for.
+    Disconnected,
+}
+
+/// The kernel's requests to a provider, in the order they were sent.
+#[derive(Debug)]
+pub struct ProviderRequests {
+    rx: Receiver<ProviderInbound>,
+}
+
+impl ProviderRequests {
+    /// The next message, waiting up to `timeout`. `None` on timeout.
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<ProviderInbound> {
+        match self.rx.recv_timeout(timeout) {
+            Ok(m) => Some(m),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(ProviderInbound::Disconnected),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Kind {
     Authenticate,
@@ -127,6 +158,8 @@ struct State {
     /// until its result names the subscription.
     waiting: HashMap<u64, Sender<SubscriptionMessage>>,
     subs: HashMap<GeneralId, Sender<SubscriptionMessage>>,
+    /// Where a provider's requests go, on a connection that asked to be one.
+    provider: Option<Sender<ProviderInbound>>,
     closed: bool,
     /// Why the connection closed, if the kernel did not close it cleanly.
     cause: Option<String>,
@@ -250,6 +283,38 @@ impl Client {
         self.call(Kind::Authenticate, method::AUTHENTICATE, &p)
     }
 
+    /// `caller.authenticate` as `provider:<name>`, with the channel the
+    /// kernel's requests arrive on. A provider authenticates with this, not
+    /// with [`authenticate`](Self::authenticate): a request that arrives with
+    /// no channel for it closes the connection.
+    pub fn authenticate_provider(
+        &self,
+        name: Name,
+        credential: impl Into<String>,
+    ) -> Result<(AuthenticateResult, ProviderRequests), ClientError> {
+        let (tx, rx) = mpsc::channel();
+        // In place before the kernel can send anything.
+        lock(&self.shared.state).provider = Some(tx);
+        let ok = self.authenticate(CallerName::Provider(name), credential)?;
+        Ok((ok, ProviderRequests { rx }))
+    }
+
+    /// `provider.result`. `Ok`: the kernel has finished with it, and the
+    /// provider may forget its copy. After [`ClientError::Disconnected`] or
+    /// [`ClientError::Io`] it must keep the result and send the same one
+    /// again on a new connection. A connection the kernel closed because the
+    /// message broke the protocol ends the same way.
+    pub fn provider_result(&self, result: &ProviderResult) -> Result<(), ClientError> {
+        let ProviderAck {} = self.call(Kind::Command, method::PROVIDER_RESULT, result)?;
+        Ok(())
+    }
+
+    /// `provider.query_answer`, for an operation with no result to give.
+    pub fn provider_query_answer(&self, answer: &ProviderQueryAnswer) -> Result<(), ClientError> {
+        let ProviderAck {} = self.call(Kind::Command, method::PROVIDER_QUERY_ANSWER, answer)?;
+        Ok(())
+    }
+
     /// `command`. A [`ClientError::Disconnected`] leaves the outcome
     /// unknown: send the same params again on a new connection.
     pub fn command(&self, params: &CommandParams) -> Result<CommandResult, ClientError> {
@@ -358,6 +423,8 @@ fn read_loop(shared: &Shared, stream: UnixStream) {
         // A caller that stopped waiting has nothing to be told.
         let _unheard = p.reply.send(Err(ClientError::Disconnected));
     }
+    // Its receiver then reads `Disconnected`.
+    st.provider = None;
     let subs: Vec<_> = st.subs.drain().map(|(_, tx)| tx).collect();
     let waiting: Vec<_> = st.waiting.drain().map(|(_, tx)| tx).collect();
     for tx in subs.into_iter().chain(waiting) {
@@ -461,11 +528,25 @@ fn notify(shared: &Shared, m: &str, params: Value) -> Result<(), String> {
             let _: KernelFailing =
                 serde_json::from_value(params).map_err(|e| format!("kernel.failing: {e}"))?;
             shared.failing.store(true, Ordering::SeqCst);
-            for tx in lock(&shared.state).subs.values() {
+            let st = lock(&shared.state);
+            for tx in st.subs.values() {
                 let _unheard = tx.send(SubscriptionMessage::KernelFailing);
             }
+            if let Some(tx) = &st.provider {
+                let _unheard = tx.send(ProviderInbound::KernelFailing);
+            }
         }
-        other => return Err(format!("unknown notification {other:?}")),
+        other => {
+            let st = lock(&shared.state);
+            let request = st
+                .provider
+                .as_ref()
+                .and_then(|tx| Some((tx, ProviderRequest::decode(other, params)?)));
+            let Some((tx, request)) = request else {
+                return Err(format!("unknown notification {other:?}"));
+            };
+            let _unheard = tx.send(ProviderInbound::Request(request?));
+        }
     }
     Ok(())
 }
