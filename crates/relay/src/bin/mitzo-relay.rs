@@ -1,8 +1,8 @@
 //! `mitzo-relay`: run one session's relay as a child of the kernel.
 //!
 //! ```text
-//! mitzo-relay --name NAME [--provider anthropic-messages|openai-chat] [--base-url URL]
-//!     --model ID [--model ID ...] [--profile NAME]
+//! mitzo-relay --name NAME [--provider anthropic-messages|openai-chat|openai-responses]
+//!     [--base-url URL] --model ID [--model ID ...] [--profile NAME]
 //!     [--answer-timeout SECONDS] [--access-log PATH]
 //! ```
 //!
@@ -10,8 +10,10 @@
 //! credential form. The base URL (default the provider's public address) is
 //! `https://host[:port][/prefix]`, with no user information, query or
 //! fragment; the kernel passes it from the account's custodian, never from
-//! the session. An `openai-chat` relay takes exactly one `--model` and no
-//! profile.
+//! the session. An `openai-chat` or `openai-responses` relay takes exactly
+//! one `--model`. A profile names the provider it was recorded from
+//! (`claude-code-2.1.322` for `anthropic-messages`, `codex-0.171.0` for
+//! `openai-responses`); any other pairing is refused.
 //!
 //! The relay keeps no budget: it asks its host before every forward, over
 //! its standard input and output (`mitzo_relay::control::wire`).
@@ -73,7 +75,7 @@ struct Args {
     access_log: Option<String>,
 }
 
-const USAGE: &str = "mitzo-relay --name NAME [--provider anthropic-messages|openai-chat] [--base-url URL] \
+const USAGE: &str = "mitzo-relay --name NAME [--provider anthropic-messages|openai-chat|openai-responses] [--base-url URL] \
 --model ID [--model ID ...] [--profile NAME] [--answer-timeout SECONDS] [--access-log PATH]";
 
 fn usage(code: &str) -> ExitCode {
@@ -86,7 +88,7 @@ fn parse_args() -> Result<Args, &'static str> {
     let (mut name, mut answer_timeout, mut access_log) = (None, None, None);
     let (mut provider, mut base_url) = (None, None);
     let mut policy = RequestPolicy::new(&[]);
-    let mut profile_set = false;
+    let mut profile = None;
     while let Some(a) = it.next() {
         let mut value = || it.next().ok_or("usage_value_missing");
         match a.as_str() {
@@ -105,12 +107,11 @@ fn parse_args() -> Result<Args, &'static str> {
             "--model" => policy.models.push(value()?),
             "--profile" => {
                 // One profile per session: a session runs one harness version.
-                if profile_set {
+                if profile.is_some() {
                     return Err("usage_profile_repeated");
                 }
-                profile_set = true;
-                let w = mitzo_relay::policy::profile(&value()?).ok_or("usage_profile_unknown")?;
-                policy = policy.clone().apply(w);
+                profile =
+                    Some(mitzo_relay::policy::profile(&value()?).ok_or("usage_profile_unknown")?);
             }
             "--provider" => {
                 if provider.is_some() {
@@ -137,14 +138,15 @@ fn parse_args() -> Result<Args, &'static str> {
     if policy.models.is_empty() {
         return Err("usage_model_missing");
     }
-    if provider == Provider::OpenAiChat {
-        // The compiled profiles record what a harness sends to Anthropic.
-        if profile_set {
+    if let Some(p) = profile {
+        // A profile records what one harness sends to one provider.
+        if p.provider != provider {
             return Err("usage_profile_provider_mismatch");
         }
-        if policy.models.len() != 1 {
-            return Err("usage_model_not_one");
-        }
+        policy = policy.apply(p);
+    }
+    if provider.one_model() && policy.models.len() != 1 {
+        return Err("usage_model_not_one");
     }
     Ok(Args {
         name: name.ok_or("usage_name_missing")?,

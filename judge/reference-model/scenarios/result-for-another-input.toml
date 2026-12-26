@@ -1,0 +1,20 @@
+format = 1
+id = "result-for-another-input"
+row = "T10a"
+title = "A result naming an input other than the running turn's ends the instance"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.turn_result"
+input = { input = "x9" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["protocol_violation sender=harness:s1#1", "session.stopping s1 cause=protocol_violation", "turn.ended t1 reason=failed"]] }

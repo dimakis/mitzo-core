@@ -1,0 +1,70 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "readonly_skills_after_install": {
+      "markers": [
+        "<skills_instructions>",
+        "mitzo-planted-skill-marker"
+      ],
+      "model_requests": 1
+    },
+    "writable_skills": {
+      "markers": [
+        "<skills_instructions>",
+        "mitzo-planted-skill-marker"
+      ],
+      "model_requests": 1
+    }
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 4,
+      "stdout": 16
+    },
+    {
+      "exit_code": 0,
+      "stdin": 4,
+      "stdout": 16
+    }
+  ],
+  "scenario": "Prompt content: a skill planted in skills/, a turn; then skills/ made read-only and a new launch",
+  "stderr": [
+    [],
+    []
+  ]
+}
