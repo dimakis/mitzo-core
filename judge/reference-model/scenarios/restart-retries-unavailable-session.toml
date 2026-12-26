@@ -1,0 +1,45 @@
+format = 1
+id = "restart-retries-unavailable-session"
+row = "R1"
+title = "An unavailable session's launch is contained again at the next start"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleanup s1", "session.quiesced s1"] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "quiesced" }
