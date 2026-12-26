@@ -14,6 +14,7 @@ it, and the planted bugs they must catch.
 | `table-rows.txt` | Every row of the table, and a derived ID for each rule that has none |
 | `scenarios/` | Language-neutral scenarios, one row cited by each |
 | `tests/scenarios.rs` | Runs every scenario against the model, every planted bug, and the coverage report |
+| `tests/malformed.rs` | A malformed step is an adapter error, never a panic |
 
 It is a member of the `judge/runner` workspace, so CI's judge runner step
 formats, lints and tests it. The candidate never builds or links it.

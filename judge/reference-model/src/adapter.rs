@@ -303,7 +303,19 @@ impl Adapter for ModelAdapter {
                 if m.knows_session(&s) {
                     return Err(bad(step, &format!("session label '{s}' is already in use")));
                 }
-                m.open(&s, mode, &overrides, &serves, &Caller::Owner, None, "");
+                if m.knows_input(&turn) {
+                    return Err(bad(
+                        step,
+                        &format!("input label '{turn}' is already in use"),
+                    ));
+                }
+                // The preamble needs the session: a refused open is a
+                // malformed scenario (`session.open` is for testing one).
+                let opened = m.open(&s, mode, &overrides, &serves, &Caller::Owner, None, "");
+                if opened.reply.as_deref() != Some("ok") {
+                    let reply = opened.reply.as_deref().unwrap_or("no reply");
+                    return Err(bad(step, &format!("the open was not admitted: {reply}")));
+                }
                 m.launch(&s, true);
                 m.submit(
                     &s,
