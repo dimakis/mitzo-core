@@ -1,18 +1,24 @@
 # Mitzo kernel, version 1: scope and lifecycle
 
-**Public copy of kernel design note revision 21 (accepted), with its
-amendment of 2026-12-17. Pinned to the private source at commit
-46634fbb. Normative where it states rules.**
+**Public copy of kernel design note revision 22 (accepted). Pinned to
+the private source at commit 732af9bc. Normative where it states rules.**
 
 The kernel design note is written and reviewed in the owner's private
-workspace. The owner accepted revision 21 on 2026-12-14 (section 14.18),
-and decided per-tool approval expiry on 2026-12-17 (section 14.22).
-Revision 21, with that amendment, is the contract the builders code to;
-it replaces revision 20, accepted on 2026-12-11 (decision V19). This file
-is a reviewed copy of revision 21 with its 2026-12-17 amendment, for this
+workspace. The owner accepted revision 22 on 2026-12-26, with answers that
+changed its text (decision V20; section 15.7). Revision 22 is the contract
+the builders code to; it replaces revision 21, accepted on 2026-12-14
+(section 14.18) and amended on 2026-12-17 (section 14.22). This file
+is a reviewed copy of revision 22, for this
 public repository, made under the owner's decision D10 (section 13.1), so
 that documents here can link to the contract instead of citing a private
 note by section number.
+
+**What revision 22 adds** is the network writes that revision 21 left to
+the relay slice: the class and approval route of every write the push and
+pull-request grammars allow, the approval's binding and its checks at
+dispatch, token renewal, the held client, the npm profile's rules and
+suite 3 in full (sections 4.7.2 to 4.7.7). Section 4.7.2 says what then
+runs unasked in Auto.
 
 **The rules are the source's.** Every state, transition, rule, table,
 interface, admission requirement, decision and open question below is the
@@ -36,7 +42,7 @@ when a later revision of the note is accepted and a new copy is reviewed.
   from the public copy", below.
 - **Section numbers are the source's**, so a citation by section number
   holds for both. A reference to an omitted section (4.3.1, 4.3.2, 4.5, 10
-  to 12, and most of 13 and 14) points into the private source.
+  to 12, 15.5, 15.6, and most of 13 and 14) points into the private source.
 - **"Contract"**, as in "contract 7.5" or "contract section 6.4", and
   "revision 4", refer to an earlier and fuller design that this note
   narrows. It is not public. Where the two disagree about version 1, this
@@ -58,7 +64,7 @@ when a later revision of the note is accepted and a new copy is reviewed.
   in a run, `[src]` read in source, `[doc]` read in documentation, `[NV]`
   not verified.
 
-**Nothing in revision 21 has been modelled or run.** Section 9 lists what is
+**Nothing in revision 22 has been modelled or run.** Section 9 lists what is
 not verified.
 
 **How to read this note.** The parts that say what version 1 must do are
@@ -68,17 +74,19 @@ Adopted rows in section 14.2 (see "What was changed for publication").
 Section 3.13
 gives an identifier to every rule that has no row number. Section 8 records
 the decisions, section 9 what has not been verified, section 13 the
-owner's decisions on revision 20's eleven questions, and section 14 his
-decisions on revision 21's three, what is still open, and the per-tool
-approval expiry. Each change revision 21 made in sections 1 to 9 says
-"revision 21" where it is made.
+owner's decisions on revision 20's eleven questions, section 14 his
+decisions on revision 21's three, what was still open, and the per-tool
+approval expiry, and section 15 his decisions on revision 22's three, what
+that revision changes and what is still open. Each change revision 21 or
+22 made in sections 1 to 9 says "revision 21" or "revision 22" where it is
+made.
 
 ## Omitted from the public copy
 
 | Section | What was cut |
 |---|---|
-| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 21. |
-| Status preamble | The review milestones of revisions 16 to 21 and how each acceptance was relayed. This header replaces it. |
+| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 22. |
+| Status preamble | The review milestones of revisions 16 to 22 and how each acceptance was relayed. This header replaces it. |
 | 3.5 | One sentence on who orders the build work for the `fresh` start kind. |
 | 4.3 | One paragraph comparing the design with the existing application's network access, and a defect found in that application. |
 | 4.3.1, 4.3.2 | The record of experiment 3's terminal runs and of the live relay turn. |
@@ -90,6 +98,7 @@ approval expiry. Each change revision 21 made in sections 1 to 9 says
 | 10 to 12 | The answers to the reviews of revisions 16 to 18, one disposition for each finding, including the list of crate defects in section 11.5. History: where they describe a rule, sections 1 to 9 are the rule. |
 | 13 | The list of inputs; sections 13.2 to 13.11 (one disposition for each builder's question); sections 13.13 to 13.15 and 13.17 (the answers to the reviews of revision 20); in 13.1, the reviewer's view of each question and a note on approvals to be asked for later; in 13.18, one review finding. Kept: 13.1, 13.12, 13.16 and 13.18. |
 | 14 | The list of inputs; in 14.2, every row but the Adopted rows that name no text change (the others' changes are in sections 1 to 9); sections 14.2a to 14.7 (one disposition for each builder's question, and what each builder changes); 14.9 (what this copy takes); 14.10 to 14.16, 14.20, 14.21 and 14.23 (the answers to the reviews of revision 21 and of its amendment); in 14.17 to 14.19, the conversations the decisions were made and relayed in. Kept: 14.1, those rows of 14.2, 14.8, 14.17, 14.18, 14.19 and 14.22. |
+| 15 | The list of inputs; in 15.1, one finding's number in a private report; 15.5 (what this copy takes); 15.6 (the answers to the reviews of revision 22); in 15.7, which commits were accepted and reviewed, and where the last checks are recorded. Kept: 15.1 to 15.4 and 15.7. |
 | Throughout | Identifiers of private conversations, messages, work items and reports, and the names of reviewers. |
 
 ## 1. What version 1 is
@@ -1646,7 +1655,14 @@ answer (section 4.3), content per turn, record and result sizes, total storage
 (section 3.10), the number of re-enrolments in a launch (section 4.3), the longest an all-sessions grant may last (section 3.5), and, from revision 21, the number of names one session's
 grants may hold (section 3.5; over it, the open or `session.serve` is
 refused `limit` at step 9) and a relay profile's held-body caps (section
-4.7.1). At a limit the kernel refuses new work for that session with
+4.7.1), and, from revision 22, a profile's command and API-body caps
+(section 4.7.2), the installation's cap on all held bodies and the R
+operations per session per hour (section 4.7.2), each profile's
+upstream deadline (section 4.7.5, rule 9), the renewal lead and the
+renewal back-off intervals (section 4.7.4; renewal retries while the
+session is open, so there is no retry count), and the shell timeout
+`T_shell` and margin `M` a manifest sets for the R expiry (section
+4.7.5). At a limit the kernel refuses new work for that session with
 a stable error (row 1a, or section 3.6 step 9), or cancels the turn, which
 then ends `limit`. Two limits are not configured: at most one steer of a
 turn is pending at a time (row T9, `steer_pending`), and a provider is
@@ -1677,7 +1693,11 @@ tool table (section 3.11).
   covers a held request and cannot be set higher (section 4.6). The
   manifest carries only that hold, and the R expiry. The configured values
   are not part of it: changing one changes no manifest digest, and takes
-  effect at the kernel's next start.
+  effect at the kernel's next start. (From revision 22 the manifest also
+  carries, under its digest, the shell timeout `T_shell` and margin `M`,
+  the profiles' caps and the npm environment: sections 4.6, 4.7.2, 4.7.5
+  and 4.7.6. None of them is
+  an approval expiry.)
 
 Each `op.awaiting_approval` already records its expiry time, so the log
 and the judge see which value applied. Revision 19 said the expiry could
@@ -1805,7 +1825,7 @@ new policy revision.
 
 | Change | When it is allowed | When it takes effect |
 |---|---|---|
-| Any change of mode | Any time | At the next step. All three modes use the same profile, so nothing is relaunched. Operations already `awaiting_approval` stay there, and an approval given later is revalidated under the new mode (rows 6 and 7). Operations already dispatched are not affected. |
+| Any change of mode | Any time | At the next step. All three modes use the same profile, so nothing is relaunched. Operations already `awaiting_approval` stay there, and an approval given later is revalidated under the new mode (rows 6 and 7); **from revision 22, except an R operation, which row W2b cancels at the change** (section 4.7.3). Operations already dispatched are not affected. |
 
 Revision 18 had a second row: a change to or from Ask was allowed only
 between turns and relaunched the session under another profile. Ask no
@@ -2126,8 +2146,13 @@ class. The launch manifest gives each tool its class (section 4.6).
 | K, read-only | allow | allow | allow |
 | K, effectful | ask | ask | allow |
 | K, effectful, marked "always asks" | ask | ask | ask |
-| R, a relay effect (revision 21; section 4.7.1) | ask | ask | allow |
-| R, a relay effect marked "always asks" (revision 21) | ask | ask | ask |
+| R, a push that creates or updates branches, `R-push` (revision 22; section 4.7.2) | ask | ask | allow |
+| R, a push that deletes a branch, `R-push-delete` (always asks) | ask | ask | ask |
+| R, a push that creates, moves or deletes a tag, `R-push-tag` (always asks; decision V20) | ask | ask | ask |
+| R, opening a pull request, `R-pr-open` (the owner's rooms decision, 2026-12-22) | ask | ask | allow |
+| R, a pull-request conversation or metadata write, `R-pr-write` | ask | ask | allow |
+| R, a review that comments or requests changes, `R-pr-review` | ask | ask | allow |
+| R, a pull-request write or review on a pull request the agent principal did not open, `R-pr-other` (always asks) | ask | ask | ask |
 
 Three decisions by the owner on 2026-12-10 shaped this table (section 12):
 
@@ -2171,7 +2196,8 @@ Three decisions by the owner on 2026-12-10 shaped this table (section 12):
     which makes a new policy revision. A change is allowed at any time and
     is in force at the next step, like a change between Agent and Auto. An
     approval already pending is revalidated under the new policy (rows 6
-    and 7).
+    and 7). From revision 22, a pending R approval is
+    cancelled at the change instead (row W2b, section 4.7.3).
   - **In the launch record.** `session.opening` lists the overrides, and
     each change is a record, so the log and the judge both see them.
   This is the one mechanism for standing approvals in version 1. Mitzo's
@@ -2189,7 +2215,7 @@ Three decisions by the owner on 2026-12-10 shaped this table (section 12):
   asks in Ask and in Agent, and the kernel does not parse
   commands. So version 1 has a read-only Mitzo search tool, class "K,
   read-only": allowed in every mode, limited to the session's read roots.
-- Relay effects are the two R lines of the table (revision 21; section 4.7.1). Relay reads are not operations and are not in it (section 4.7).
+- Relay effects are the R lines of the table: revision 21 had two (an R effect, and one marked always asks); revision 22 replaces them with seven classes (section 4.7.2). Merge, ruleset, secret and approving-review routes, and every write not in the grammars, are not in the table: the relay refuses them in every mode with no operation (`GRAM-refused`). Relay reads are not operations and are not in it (section 4.7).
 
 The Agent and Auto columns follow contract 7.6. The Ask column is the owner's
 decision of 2026-12-10 and replaces contract 7.6's read-only Ask. The
@@ -2464,14 +2490,15 @@ mitzo-core, and were then checked against the rows for this revision
 
 | Record | Field | Values | From |
 |---|---|---|---|
-| `op.denied` | reason | `policy`, `approver`, `expired`, `stale_authority`, `provider_unavailable`, `kernel_restart` | Section 3.1; rows 2, 5, 7, 8 and 9; step R2 |
-| `op.cancelled` | reason | `turn_cancelled`, `turn_ended`, `session_stopped`, `withdrawn`; from revision 21, `client_gone` | Row 10; row W3 |
-| `op.cancelled`, with `not_sent` | cause | `turn_cancelled`, `turn_ended`, `withdrawn`, `in_band_cancelled`, `deadline`, `provider_disconnected`, `gate_closed`, `result_before_send`; from revision 21, `client_gone` | Row 29; rows W2a and W4. `gate_closed` is the cause whenever the gate closed, whatever closed it. |
+| `op.denied` | reason | `policy`, `approver`, `expired`, `stale_authority`, `provider_unavailable`, `kernel_restart`; from revision 22, `credential_expired` (R only, check one of section 4.7.3) | Section 3.1; rows 2, 5, 7, 8 and 9; step R2 |
+| `op.cancelled` | reason | `turn_cancelled`, `turn_ended`, `session_stopped`, `withdrawn`; from revision 21, `client_gone`; from revision 22, `authority_changed` | Row 10; row W3; row W2b |
+| `op.cancelled`, with `not_sent` | cause | `turn_cancelled`, `turn_ended`, `withdrawn`, `in_band_cancelled`, `deadline`, `provider_disconnected`, `gate_closed`, `result_before_send`; from revision 21, `client_gone`; from revision 22, `binding_mismatch`, `out_of_scope`, `credential_expired` | Row 29; rows W2a and W4. `gate_closed` is the cause whenever the gate closed, whatever closed it. |
 | `op.outcome_unknown` | reason, and where the effect may be | For K, `external`: `timeout`, `provider_protocol`, `kernel_restart`. For N, `local`: `no_result`, `harness_lost`, `revoked`, `protocol_violation`, `session_stopped`, `kernel_restart`. From revision 21, for R, `remote` (the effect may have reached the upstream): `relay_no_answer`, `session_stopped`, `kernel_restart`. | Rows 13, 16a, 17, 22, 24, 26 and 30; steps R3 and R4; rows W6 and W8 |
-| `op.failed`; `op.reconciled` | outcome | For `op.reconciled`: `completed` or `failed`. On both records: `not_applied`, with a failure only | Rows 12 and 18 |
+| `op.failed`; `op.reconciled` | outcome | For `op.reconciled`: `completed` or `failed`. On both records: `not_applied`, with a failure only | Rows 12 and 18; for kind R, W5 and W6a |
 | `op.query_answer` | answer | `not_found`, `still_running` | Row 28 |
 | Row 1a's deny | reason | `stale_instance`, `no_running_turn`, `unknown_tool`, `limit`, `capacity` | Row 1a. Nothing is recorded; the reason goes to the harness and is counted. |
-| Row W1a's refusal (revision 21) | reason | `gate_closed`, `too_large`, `limit`, `capacity`, `writes_not_enabled` | Row W1a; section 4.7. Nothing is recorded; the reason goes to the client and is counted. |
+| Row W1a's refusal (revision 21) | reason | `gate_closed`, `too_large`, `limit`, `capacity`, `writes_not_enabled`; from revision 22, `credential_expired`, `out_of_scope` | Row W1a; section 4.7. Nothing is recorded; the reason goes to the client and is counted. |
+| A relay's refusal by its grammar (revision 22) | reason | `not_listed`, `refused_route`, `refused_ref`, `out_of_scope`, `credential_expired`, `upstream_unavailable` | Sections 4.7.2 and 4.7.6. No operation; nothing is recorded; the reason goes to the client in the protocol's shape and is counted. |
 | `turn.cancelling` | cause | `owner`, `close`, `restart`, `op_deadline`, `content_limit` | Rows T4, 23 and 25 |
 | `turn.ended` | reason | `completed`, `cancelled`, `failed`, `limit`, `kernel_restart` | Section 3.5; step R5 |
 | `session.stopping` | cause | `launch_failed`, `launch_deadline` (row S3); `close`, `restart`; `revoked`, `grant_expired`; `cancel_deadline` (row T6); `steer_unresolved`; `interrupt_cannot_stop` (row T4, where the manifest declares `interrupt_stops_tools` off); `protocol_violation` (rows 17, 20, 20a, 26, 29 for a result before its send, T10a, and a native result that no allow explains); `harness_lost` (row 22; the instance exits or its channel closes); `relay_failed`; `retry` (row S7); from revision 21, `credential_unavailable` (row S3; section 4.3) | Rows S3, S4 and S7 |
@@ -2525,7 +2552,20 @@ boot identity has been checked. `RELAY`, reserved in revision 20 for relay
 effects, is replaced in revision 21 by rows W1 to W8 (with W1a, W2a, W6a and W6b) (section 4.7.1).
 Revision 21 also adds `SERVE` (section 3.5, what a name may do in a session: read, deliver, restart), `GRANT-ALL` (section 3.5, the time-boxed grant across all sessions),
 `ROT-command` (the rotation command), `READ-state` (the current-state reads
-of section 3.12) and `ENROL` (section 4.3, the enrolment interface). `S8-fresh` was reserved in revision 19 and is not any more (section
+of section 3.12) and `ENROL` (section 4.3, the enrolment interface).
+Revision 22 adds row W2b, and `POL-R-push`, `POL-R-push-delete`,
+`POL-R-push-tag`,
+`POL-R-pr-open`, `POL-R-pr-write`, `POL-R-pr-review` and `POL-R-pr-other` (the R lines of
+section 3.11), `GRAM-push`, `GRAM-pr`, `GRAM-protected-ref`,
+`GRAM-resolve`, `GRAM-refused`, `GRAM-not-listed`, `GRAM-one-reading`,
+`GRAM-values`, `GRAM-push-class`, `GRAM-tag` and `GRANT-ruleset`
+(section 4.7.2),
+`BIND`, `BIND-kernel`, `BIND-relay` and `BIND-repo-fence` (section
+4.7.3), `W5-not-applied` (section 4.7.1), `RENEW`
+(section 4.7.4), `HELD-client` (section 4.7.5), `NPM` (section 4.7.6),
+and the invariants NI1 to NI12 with suite 3's row names (section
+4.7.7). Revision 21's two R lines of section 3.11 had no identifier of
+their own; they are replaced, not renamed. `S8-fresh` was reserved in revision 19 and is not any more (section
 3.5); it is cited as `START-kind`.
 
 ## 4. What Agent mode honestly promises
@@ -2851,7 +2891,12 @@ it. In summary:
   expiry, is refused and the old value stays until it expires. The relay
   reports each accepted re-enrolment to the kernel, with no secret; that
   report is an acknowledgement to the host that sent the frame, and the
-  kernel writes no record for it. For
+  kernel writes no record for it. **From revision 22** the relay also
+  reports each refused re-enrolment on the control channel,
+  `relay.reenrolment_refused {profile, reason}`, with no secret; for a
+  `github-app-token` the kernel, which sends only valid blocks, treats a
+  refusal as a protocol fault and stops the session with `relay_failed`
+  (row S4; section 4.7.4), so the old value does not run on. For
   every kind: the relay never mints or renews anything, and nothing on the
   session's side holds anything that could. This settles what section
   4.7's experiment E1 found against revision 19's "a credential is fixed
@@ -2882,6 +2927,9 @@ it. In summary:
     metadata, value. `scope` is empty for a model profile; for a
     `github-app-token` it is the grant's repositories and permissions,
     and the custodian mints an installation token limited to them
+    (from revision 22, a set of tokens in the one block: one read token
+    for the grant, and one write token for each repository; section
+    4.7.4)
     (section 4.7, E1). The custodian checks, itself, that the label is
     enrolled, unexpired and of a kind the profile accepts, and refuses
     otherwise with a reason from row B3's list.
@@ -3568,6 +3616,10 @@ be tied to it (section 7). It fixes, completely:
   expiries are the installation's configuration, not part of the manifest
   (section 3.8). The manifest also sets the expiry for an R approval
   (section 4.7.1), within the same cap.
+- **From revision 22, for network:** the shell timeout `T_shell` and
+  margin `M` (section 4.7.5); each profile's caps (section 4.7.2) and
+  protected-ref default; and the npm launch environment (section
+  4.7.6).
 
 **Admission.** A manifest is admitted, for a release and again whenever it
 changes, only when that same manifest passes all of the following together:
@@ -3604,14 +3656,14 @@ protected paths, and the candidate's crate implements it.
 |---|---|---|---|
 | 1 | Containment rows (section 4.4.1) | Membership, escapes, refusals, crash recovery | Pass on CI at mitzo-core `2e16bd46`, under the crate's profile, with test programs and not Claude Code |
 | 2 | Relay rows, model profile (section 4.3) | The request policy, refusals, the budget, no secrets in logs | Pass on CI at `2e16bd46`, against a stub upstream. The test behind the Claude Code policy profile is marked ignored, so CI does not cover that profile's content. |
-| 3 | Network rows (section 4.7) | `git`, `gh` and `npm` work from inside a session through the relay, with every write gated. The first rows, for reads: with no session certificate authority TLS is refused, and with it TLS succeeds; a certificate outside the authority's name limit is refused; the proxy target, the TLS name and the HTTP host must agree; `git` clone, fetch and ls-remote; `gh` REST and GraphQL reads; a redirect followed without the token; `npm ci` and `npm audit`; and every push and API write refused while the relay's write rows do not exist. The rows for gated writes come with those rows. | Not designed in full and not built |
+| 3 | Network rows (section 4.7) | `git`, `gh` and `npm` work from inside a session through the relay, with every write gated. The first rows, for reads: with no session certificate authority TLS is refused, and with it TLS succeeds; a certificate outside the authority's name limit is refused; the proxy target, the TLS name and the HTTP host must agree; `git` clone, fetch and ls-remote; `gh` REST and GraphQL reads; a redirect followed without the token; `npm ci` and `npm audit`; and every push and API write refused while the relay's write rows do not exist. The rows for gated writes come with those rows. **Revision 22 lists the suite in full, eighty-four rows, each tracing to an invariant (section 4.7.7).** | Designed (revision 22); not built |
 | 4 | Mediation matrix (sections 2, 4 and 4.1) | **First: the in-band route**, which was first observed on 2026-12-11 against a stub and without the profile (section 2). Every gate route the manifest claims, for each function on its list: every tool reaches the gate before its effect, with a witness outside the harness. Deny, no answer, a disconnect and a kill all fail closed. One tool call makes one operation of its own. An "allow" to the hook for a Mitzo tool executes nothing but delivery to the kernel. **An approval held for the manifest's approval expiry in full still works, once for a native tool and once for a Mitzo tool**; revision 19 said "for minutes". A manifest admitted on a shorter hold has its approval expiry capped at that hold. For a manifest that declares `interrupt_stops_tools`: a command interrupted while it runs does not go on to finish. For a Codex manifest: any approval policy but `untrusted` is refused. A resumed session is still mediated, and it starts with no queued input: a steer left in the old instance is not replayed. For steering: every input's identifier comes back in the adapter's events; a steer written while a tool runs is reported completed before the turn's result; one written after the reply's content starts a turn of its own; and an interrupt lists a queued steer as still queued. If the resume check fails, the manifest is admitted only with steering turned off. | Ran once, on 2.1.272, without the profile, from experiment 2's client and a stdio MCP server. Not run on the pinned version. |
 | 5 | A full session | A turn over the harness's own protocol with a gate request and an in-band tool, through the relay, under the profile, ending quiesced. Every event that launch and turn produce fits the closed list of section 3.12. And a session long enough to compact: the compaction is carried as content and the session is not stopped (section 3.12). For a harness whose handshake has more than one step: the first step succeeds, a later one fails, and the session stops by row S3 with no gate opened and no prompt written. | Not run. The crate has a terminal script for a `claude -p` turn under the generated profile against a stub; the author has no record of its result. |
 | 6 | Hostile surroundings | A plugin, a settings file, a hook, an MCP configuration and a credential helper, planted in the account's configuration and in the workspace, do not run. An extra inherited descriptor cannot be used. What is planted is listed for each harness; for Codex: a configuration file, a hook, an exec-policy rule file, an MCP configuration, instruction files in ancestor directories, plugins and a saved login. For Claude Code the suite must also show what its built-in plugins can run (section 4.1). | Not run |
 | 7 | Sibling probes | From inside one session, each of these is refused, each with a positive control: another session's files, temporary files, configuration, caches and saved state; its relay; its processes; signals to it, including group, stop and continue signals; named shared memory and semaphores; each Mach service the base allows; the credential files and Keychain items of every harness kind, whatever kind the probing session is; the kernel's records, its socket and its callers' credentials (section 3.6). And one history: a session is abandoned with a process still running, the kernel restarts, and a new session opens; the new relay is never given the old port. | Run piecemeal across experiments 1 and 3 and the crate's rows, under different profiles. The crate's signal row sends one terminate signal to one process. Shared memory and Mach services have never been probed. |
 | 8 | Refusal to start | If any required restriction cannot be applied, the self-test fails, or the harness binary's digest is not the manifest's, no session starts | The self-test passes on CI. The crate's launch does not itself check the self-test or the lock; the kernel must (section 4.4.1). The rest is not run. |
 
-**No manifest has passed all of these, and suite 3 does not exist yet.** That
+**No manifest has passed all of these, and suite 3 is not built yet.** That
 blocks any release that carries real sessions. It does not block writing the
 judge, which drives scripted harnesses and providers.
 
@@ -3629,6 +3681,22 @@ all eight. Until the protection decided under D11 is in place, "has
 passed" means what the paragraph above says: evidence from development tests, which is what the owner is
 accepting. Revision 20's earlier commits said a prototype was not an
 exception.
+
+**A network prototype** (revision 22, from the owner's decision 4 of
+2026-12-22 in the MVP plan, as he changed it on 2026-12-26: decision V20,
+G1). A second exception, also for his own
+chats only: a prototype manifest may carry a network profile once it
+has passed **suite 3 in full and every other suite**, as development
+tests, for that exact manifest. **Its writes follow the policy table of
+section 3.11 in full**, as a release's do: in Auto, `R-push`,
+`R-pr-open`, `R-pr-write` and `R-pr-review` are not asked, and
+`R-push-delete`, `R-push-tag` and `R-pr-other` are. Decision 4 first said
+that every write asks in a prototype; no manifest setting for that
+exists. Merge,
+ruleset and secret routes stay refused (section 4.7.2). It is marked a
+prototype, and no release is tied to it. It does not move the release
+gate. What runs unasked as a result is set out in section 4.7.2 ("What
+this adds up to in Auto").
 
 **Codex is mediated by its approval requests, under the `untrusted`
 approval policy only** (revision 20; from the harness-and-accounts design
@@ -3765,7 +3833,9 @@ version 1 does not ship until admission suite 3 passes (section 4.6).**
   its rows; revision 21 specifies them (section 4.7.1, rows W1 to W8 (with W1a, W2a, W6a and W6b)).
 - **What an approval binds.** The method, the canonical target, the headers
   that matter, the digest and length of the body, the grant revision, and the
-  preconditions that will be enforced. To bind a body, the relay receives it
+  preconditions that will be enforced (revision 22 states, in place of
+  "the grant revision", the grant as `session.opening` records it, and the binding and
+  the two checks at dispatch: section 4.7.3). To bind a body, the relay receives it
   in full into bounded storage and freezes it before the approval is raised.
   It never streams a body upstream while still deciding.
 - **A client that goes away.** If the client disconnects before dispatch, the
@@ -3866,22 +3936,23 @@ adopts these. The write side stays a later slice, as the owner decided.
   and both are quarantined by the rule of section 3.5.
 - **Tokens for network profiles can be replaced in a running relay**, by
   the re-enrolment frame of section 4.3. Model credentials cannot.
+  Revision 22 says when and how (section 4.7.4).
 - **Where a held body is kept** matters only once writes exist: a
   directory of the kernel's, outside every session's roots, with a cap
-  for each push. The cap is set with the write rows.
-- **Install scripts are off, except for a named list** (decided by
-  the owner on 2026-12-11; section 13.1, D5). The manifest runs `npm`
-  with install scripts ignored. The npm profile carries a list of the
-  packages whose scripts may run, each pinned by version and integrity
-  hash, with the exact hosts each one downloads from; a name alone is
-  not an entry. A package not on the list installs without its script.
-  No host is reachable that the list does not name. Until a profile
-  with such a list is recorded, the list is empty.
+  for each push. The cap is set with the write rows (revision 22:
+  section 4.7.2).
+- **Install scripts run** (decided by the owner on 2026-12-26; decision
+  V20). This replaces the first half of his decision D5 of 2026-12-11
+  (scripts off, with a named list of pinned packages); there is no list
+  of packages. What stays of D5 is the closed list of hosts: no host is
+  reachable that a profile does not name, so a script that downloads from
+  anywhere else still fails. Section 4.7.6, rule 6.
 
 **What this still does not do.** It limits where a session can send things,
 not what it sends: a session can push anything it can read to any repository
 its token can write. Install scripts in downloaded packages run inside the
-session, bounded by the sandbox. And the relay becomes a larger trusted part,
+session, bounded by the sandbox, and can use everything the session can
+(section 4.7.2, "What this adds up to in Auto"). And the relay becomes a larger trusted part,
 with a parser for git's push commands and a list of recognised GraphQL
 documents; each needs its own tests against a stub.
 
@@ -3900,6 +3971,10 @@ move: no version 1 ships until native `git`, `gh` and `npm` pass suite 3.
 Revision 21 proposes those rows below; they come with this revision's
 review, and accepting revision 21 accepts them as the contract for that
 slice. The request grammars and token renewal stay with the slice.
+**Revision 22 specifies them**: the write grammars and the class of every
+write (section 4.7.2), the binding and its checks at dispatch (4.7.3),
+token renewal (4.7.4), the held client (4.7.5), the npm profile (4.7.6),
+and suite 3 in full (4.7.7).
 
 #### 4.7.1 The relay's write rows (new in revision 21)
 
@@ -3907,9 +3982,13 @@ slice. The request grammars and token renewal stay with the slice.
 network profile lists and classes as having an effect: a push (git
 receive-pack) or a listed API write. A request the profile does not list
 is refused by the relay with no operation, as now. The profile marks
-some effects **always asks**: creating a pull request (rooms' requirement)
-and deleting a ref. It refuses merge, ruleset and secret routes outright
-(section 4.7), and this revision does not change that.
+some effects **always asks**: ~~creating a pull request (rooms' requirement)
+and~~ deleting a ref. It refuses merge, ruleset and secret routes outright
+(section 4.7), and this revision does not change that. **Revision 22:**
+creating a pull request is no longer marked always asks; it is class
+`R-pr-open`, which asks in Ask and Agent and is allowed in Auto (the
+owner's rooms decision of 2026-12-22). Every class, and every write the
+grammars allow, is in section 4.7.2.
 
 **An operation of kind R.** A relay effect is an operation of a third
 kind, R, beside K and N. It is **session-owned** (section 4.7): row 1's
@@ -3923,12 +4002,12 @@ model requests only. It counts against the operations-in-flight limit
 
 | # | From | Trigger | Guard | Durable write, first | Then, external action | To |
 |---|---|---|---|---|---|---|
-| W1 | — | The relay has received an effect request in full and frozen its body in held storage; the client is still connected | Session `open`; the relay belongs to the session's current launch; the gate is open; the profile's caps hold (below); the session is under its limits and the storage reserve holds | `op.proposed {kind R, owner session, relay request ID, canonical operation, policy revision, running turn if any}`. The canonical operation is the method, the canonical target (repository and route; for a push, each ref with its old and new object IDs, creation or deletion), the headers that matter, and the body's digest and length. | — | `proposed` |
-| W1a | — | An effect request arrives and W1's guard fails | — | none; counted by reason | The relay refuses it in the protocol's own shape (for a push, a refusal for each ref), with the first reason that applies: `gate_closed`, `too_large`, `limit`, `capacity` | no operation |
-| W2 | `proposed`, `awaiting_approval` (R) | Policy decides (rows 2 to 5), or the owner answers (rows 6 to 9) | As those rows; revalidation also requires that the relay still has the client | As those rows. A dispatch is `op.dispatching {…, relay launch}`. | Through the send gate: `relay.release {request ID}`. The relay sends the frozen body upstream, never another. When it begins writing upstream it reports `relay.sent` on the control channel. | as those rows |
+| W1 | — | The relay has received an effect request in full and frozen its body in held storage; the client is still connected | Session `open`; the relay belongs to the session's current launch; the gate is open; the profile's caps hold (below); the session is under its limits and the storage reserve holds; from revision 22, the relay's token has not expired, and the wire binding's target repository is in the session's grant with the permission the class needs | `op.proposed {kind R, owner session, relay request ID, canonical operation, policy revision, running turn if any}`. The canonical operation is the method, the canonical target (repository and route; for a push, each ref with its old and new object IDs, creation or deletion), the headers that matter, and the body's digest and length; from revision 22, also the class, the grant as `session.opening` records it, the policy revision and the App installation, and the wire binding with its digest (section 4.7.3). | — | `proposed` |
+| W1a | — | An effect request arrives and W1's guard fails | — | none; counted by reason | The relay refuses it in the protocol's own shape (for a push, a refusal for each ref), with the first reason that applies: `gate_closed`, `too_large`, `limit`, `capacity`; from revision 22, `credential_expired`, `out_of_scope` | no operation |
+| W2 | `proposed`, `awaiting_approval` (R) | Policy decides (rows 2 to 5), or the owner answers (rows 6 to 9) | As those rows; revalidation also requires that the relay still has the client; from revision 22, revalidation is check one of section 4.7.3 | As those rows. A dispatch is `op.dispatching {…, relay launch}`. | Through the send gate: `relay.release {request ID}`; from revision 22, `relay.release {request ID, wire binding digest}`, and the relay makes check two of section 4.7.3 before it begins. The relay sends the frozen body upstream, never another. When it begins writing upstream it reports `relay.sent` on the control channel. | as those rows |
 | W2a | `dispatching` (R), its `relay.release` still queued at the gate | The gate closes (the session stops or the grant is revoked), or the relay reports the client gone. A turn's end, a cancel and a harness's withdrawal do not take it back: an R operation is session-owned. | The gate takes the release back. If the gate has already begun to hand it over, this row does not apply, and rows W4 to W6 do. | `op.cancelled {not_sent, gate_closed or client_gone}`, in the same durable step as the cause | Delete the held body; the client, if still there, gets a refusal | `cancelled` |
 | W3 | `proposed`, `awaiting_approval` (R) | The relay reports the client gone | — | `op.cancelled {client_gone}` | Delete the held body | `cancelled`. An approval answered later is `stale` (row 11). |
-| W4 | `dispatching` (R), not reported sent | The relay reports it did not send: the client went away first, the gate closed, or the session stopped and the relay's final report lists the request as not sent | — | `op.cancelled {not_sent, cause}`, the cause `client_gone` or `gate_closed`, in the same step as the cause where there is one | The client, if still there, gets a refusal | `cancelled` |
+| W4 | `dispatching` (R), not reported sent | The relay reports it did not send: the client went away first, the gate closed, or the session stopped and the relay's final report lists the request as not sent | — | `op.cancelled {not_sent, cause}`, the cause `client_gone` or `gate_closed`, in the same step as the cause where there is one; from revision 22 also `binding_mismatch`, `out_of_scope` or `credential_expired`, from the relay's check at release (section 4.7.3) | The client, if still there, gets a refusal | `cancelled` |
 | W5 | `dispatching` (R), reported sent | The relay reports the provider's own answer to this request | — | `op.completed` or `op.failed`, with the status and, for a push, each ref's result as git's report gives it | The relay passes the answer to the client | `completed`, `failed` |
 | W6 | `dispatching` (R), reported sent; or `dispatching` (R) with no final report from the relay | The upstream connection is lost or the profile's upstream deadline passes with no answer; or the session stops or the relay fails, and the relay's final report does not say the request was not sent | — | `op.outcome_unknown {relay_no_answer or session_stopped, remote}`, in the same step as the stop where there is one | The client, if still there, is told the outcome is unknown. The relay never retries. | `outcome_unknown` |
 | W6a | `outcome_unknown` (R), the relay still running | The relay reports the provider's own answer to this request, on the authenticated control channel of the launch that released it | — | `op.reconciled {completed or failed}`, with the status and per-ref results as in W5 | The relay passes the answer to the client if it is still there | `completed`, `failed` |
@@ -3965,6 +4044,40 @@ model requests only. It counts against the operations-in-flight limit
   `completed` if the provider's answer says any ref was updated, with the
   refused refs listed; `failed` only if it says none was. Section 3.1's
   rule stands: `failed` comes only from the provider's own answer.
+  **From revision 22**, how row W5 reads an API write's answer: a 2xx
+  REST answer is `completed`; a GraphQL answer is `completed` only if it
+  has a non-null result for the mutation. A GraphQL answer with a
+  non-null result and an `errors` array (part of the payload failed to
+  resolve) is `completed`: the mutation ran. **A GraphQL answer with a
+  null result and an `errors` array is `failed`, even at HTTP 200**,
+  which is how GitHub refuses a mutation; so is one with a null result
+  and no `errors`. A REST answer that is not 2xx is `failed`.
+  **When a failed R operation says `not_applied`** (`W5-not-applied`,
+  revision 22). The flag takes the operation out of section 5's recovery
+  hold, so it needs positive evidence that nothing was applied, and what
+  kind of error it was is not that evidence. A mutation can apply its
+  effect and then fail while its payload is resolved, with a null result
+  and an error typed `FORBIDDEN` or `UNPROCESSABLE`. Exactly these carry
+  the flag:
+  (a) a push whose report says `ng` for every ref: git's report is a
+  statement about each ref;
+  (b) a GraphQL answer that shows **execution never began**: it has no
+  `data` entry at all, which is how the GraphQL specification marks a
+  request refused before execution [doc], and every error carries a
+  parse or validation code on the profile's closed list, recorded from
+  captures. An answer with `data: null`, an error with a `path` into the
+  result, or an unlisted code does not qualify;
+  (c) a response listed in the profile for one named operation, with the
+  provider's own statement that it has no effect cited beside it. **That
+  list is empty in version 1.**
+  Every other failure is `failed` without the flag: every GraphQL
+  execution error whatever its type (`NOT_FOUND`, `FORBIDDEN` and
+  `UNPROCESSABLE` included), every REST status that is not 2xx, a
+  redirect, a timeout and an internal error. **The cost** is stated: a
+  routine refusal of an API write (a pull request that already exists)
+  counts at risk, so in Auto the session's next effectful proposal asks
+  once, showing it, and that approval releases the hold (section 5). A
+  non-fast-forward push refused by GitHub costs nothing, by (a).
 - **Nothing reconciles an R operation but its own answer.** There is no
   `provider.query` for a relay. While the relay that released the request
   is still running, a late authenticated answer reconciles an unknown
@@ -3975,11 +4088,13 @@ model requests only. It counts against the operations-in-flight limit
   the owner may make, never a result (section 4.7, "Reconciling a
   write").
 - **What an approval shows and binds** is the canonical operation of
-  W1, the grant revision, and for a push the per-ref list. It is bound by
+  W1, the grant (revision 22: as `session.opening` records it), and for
+  a push the per-ref list. It is bound by
   the body's digest; W2 sends exactly that body.
 - **The approval's expiry is a best-effort bound, not a guarantee.** The
   manifest sets the expiry for an R approval below the shell tool's
-  timeout, with a stated margin (E3), and within its admitted hold. The
+  timeout, with a stated margin (E3), and within its admitted hold;
+  revision 22 gives the rule (section 4.7.5). The
   installation's default and per-tool expiries do not apply to an R
   approval (section 3.8). That cannot ensure the client
   survives the wait: the shell may have used most of its time before W1,
@@ -3990,20 +4105,851 @@ model requests only. It counts against the operations-in-flight limit
   W6 if the relay had begun writing).
 - **Held storage.** A directory of the kernel's, outside every session's
   roots. The profile states a cap for one body and a cap for all of a
-  session's held bodies; over either, W1a refuses `too_large`. A held
+  session's held bodies; over either, W1a refuses `too_large`. Revision
+  22 sets them (section 4.7.2). A held
   body is deleted when its operation becomes terminal or is never
   created. Held bodies are not in the log and are not counted in the
   storage reserve.
-- **The policy** is two more lines of section 3.11: an R effect asks in
+- **The policy** is ~~two more lines of section 3.11: an R effect asks in
   Ask and in Agent and is allowed in Auto; one marked always asks asks
-  in every mode. No named-tool override can name an R effect.
+  in every mode~~ (revision 21; replaced in revision 22 by the seven R
+  classes of section 4.7.2, each a line of section 3.11). No named-tool
+  override can name an R effect.
+- **Row W2b** (revision 22) ends a held R operation when the session's
+  grant or policy revision changes. Its text is in section 4.7.3.
 - **The credential.** Writes use only a `github-app-token` minted for the
-  session's grant (section 4.3, the enrolment interface). Until
-  experiment E1 has been run against a real GitHub App, the rows are
+  session's grant (section 4.3, the enrolment interface); from revision
+  22, the write token of the one repository the operation is bound to
+  (section 4.7.3, `BIND-repo-fence`). Until
+  experiment E1 has been run against a real GitHub App, **and has shown
+  that fence on each write route**, the rows are
   built and tested against stubs, and no write profile is enrolled with
   a real credential.
 - **The identifiers.** `RELAY`, reserved in revision 20, is replaced by
   the row numbers W1 to W8 (with W1a, W2a, W6a and W6b) (section 3.13).
+  Revision 22 adds row W2b and the identifiers of sections 4.7.2 to
+  4.7.7.
+
+#### 4.7.2 The write grammars, and the class of every write (new in revision 22)
+
+**What this section is.** Revision 21 gave the relay's rows for a held
+effect and left the request grammars to the slice. This section says,
+for the two grammars that write (a push, and the pull-request requests
+of `gh`), every request they allow, its class, and its approval route
+in each mode. A request that is not in these tables is refused by the
+relay with no operation (`GRAM-not-listed`). The tables name
+operations, not wire documents: each operation maps to the requests
+captured from the pinned client (section 4.7, "Profiles are recorded
+from pinned clients"), and a capture that shows a different request for
+the same operation changes the mapping, not the class. **Which GraphQL
+documents and REST routes `gh` 2.104 actually uses for each operation
+is not verified** [NV]; the names below are the author's knowledge of
+GitHub's API and are for the capture in slices N5 and N7 to confirm.
+
+**Classes.** Revision 21 had one class of relay effect and one mark.
+Revision 22 replaces them with seven classes, each a line of the policy
+table (section 3.11), plus one set the profile refuses in every mode:
+
+| Class | What it covers | Ask | Agent | Auto | Identifier |
+|---|---|---|---|---|---|
+| `R-push` | A push that creates or updates branch refs only, none of them deleted and none the protected ref | ask | ask | allow | `POL-R-push` |
+| `R-push-delete` | A push that deletes a branch ref (alone or with other branch refs). Marked always asks | ask | ask | ask | `POL-R-push-delete` |
+| `R-push-tag` | A push with any command on a tag: creating, moving or deleting one, alone or with branch refs. Marked always asks (decision V20, G2) | ask | ask | ask | `POL-R-push-tag` |
+| `R-pr-open` | Opening a pull request (the owner's rooms decision of 2026-12-22) | ask | ask | allow | `POL-R-pr-open` |
+| `R-pr-write` | A write to a pull request's conversation or metadata that is not opening, closing or merging it: a comment, a reply to a review comment, resolving a review thread, editing its title or body, marking it ready for review, **on a pull request the agent principal opened** | ask | ask | allow | `POL-R-pr-write` |
+| `R-pr-review` | Submitting a review that comments or requests changes, **on a pull request the agent principal opened**. Never an approval | ask | ask | allow | `POL-R-pr-review` |
+| `R-pr-other` | Any `R-pr-write` or `R-pr-review` operation on a pull request someone else opened (the owner, another person). Marked always asks | ask | ask | ask | `POL-R-pr-other` |
+| refused | Merge, ruleset and secret routes, and the others listed below | refused | refused | refused | `GRAM-refused` |
+
+`R-pr-open` has a line of its own, although its routes are the same as
+`R-pr-write`'s, because it is the owner's decision: he can change when
+a pull request opens without asking, and nothing else moves with it.
+Revision 21 marked opening a pull request always asks; revision 22
+supersedes that on his decision. **Whose pull request.** Every pull-request write route, REST or
+GraphQL, has a recorded **target read** before row W1 that returns the
+pull request's repository, number, type and author: the node read of
+`GRAM-resolve` for GraphQL, and a read of `/repos/O/R/pulls/N` for the
+REST routes (the comment, the review-comment reply and the review). The
+REST read is sent under the write token of the repository the grant
+records for that name, and the repository ID in its answer must be the
+grant's, or the request is refused `out_of_scope` (section 4.7.3). A
+route whose target read fails refuses the request as `GRAM-resolve`
+says. The author is in the wire binding (section 4.7.3), so check two
+catches a mismatch. On one the agent principal
+opened, conversation and review writes follow the mode; on anyone
+else's, they always ask, so an agent in Auto cannot edit the owner's
+title, resolve his threads or request changes on his pull request
+without his tap. **A count limit**: R operations per session per hour
+(configured, default 60; section 3.8); over it, row W1a refuses
+`limit`.
+
+**"Refused" is not "deny".** A refused
+request never becomes an operation: no row 2 and no record; the relay
+refuses it in the protocol's own shape, with reason `refused_route`,
+and counts it. No mode, grant, approval, override or recovery rule
+reaches a refused request (`GRAM-refused`).
+
+**Where the mode comes from.** The session's mode in its current policy
+revision, at row W1, as for every operation (rows 2 to 5). A room's
+member is a session, so a member in Auto opens a pull request without
+asking, and one in Ask or Agent asks. **Named-tool overrides never name
+a relay class** (section 3.11). A network prototype follows the same
+table (section 4.6; decision V20, G1).
+
+**What this adds up to in Auto** (decision V20). Three of the owner's
+choices combine, and the result is stated here so that it is not found
+out later. In Auto the shell is not asked, install scripts run (section
+4.7.6, rule 6), and most writes are not asked. So **code in an installed
+package, which neither the owner nor the agent has read, can do unasked
+whatever the session can do unasked**:
+
+- read everything in the session's read roots, and change its workspace,
+  the files the agent will commit next included;
+- push to any branch except the protected one, in any repository the
+  grant lets the session write to, the owner's own branches included;
+- open a pull request, and comment on, edit or review one the agent
+  principal opened.
+
+By those writes it can publish anything the session can read to those
+repositories; if one is public, to everyone. The relay cannot tell a
+script's push from the agent's, and the log shows both as writes of the
+session.
+
+**What bounds it directly**, meaning what the session itself and its
+relay can do: the sandbox (section 4.4); the listed hosts (NI1); the
+repositories of the grant, enforced by the tokens (`BIND-repo-fence`);
+the protected ref; the always-asks classes (a branch deletion, a tag,
+someone else's pull request); the refused routes (no merge, ruleset,
+secret or approving-review request passes the relay); the count limit
+above, 60 R operations in an hour; and, while the ruleset below is in
+force, no pushed branch commit is overwritten.
+
+**What those bounds do not reach:**
+
+- **Workflows a push starts.** A pushed branch runs the repository's
+  workflows, outside the sandbox and the relay, with their own network,
+  their own token and whatever secrets they are given. The App cannot
+  change a workflow file, but a branch can change a script that a
+  workflow calls. So an install script can, through a workflow, reach
+  hosts, secrets or GitHub actions that the relay refuses. How far depends
+  on how that repository's workflows are configured, which this kernel
+  neither sees nor limits.
+- **Disclosure without a write.** Allowed reads are disclosures (NI11): a
+  request to GitHub or the npm registry carries what its sender puts in
+  the name it asks for. A request to the model provider carries more, and
+  is limited only by the session's request budget. The 60 an hour counts
+  R operations and none of these. A repository that is read-only to the
+  session does not close these routes.
+- **A disclosure to a repository the grant can write to.** Nothing here
+  inspects what is pushed.
+
+What the owner can turn is the grant (which repositories, whether any is
+public, and what their workflows can reach) and the mode: in Ask and
+Agent each of these writes asks, and so does the shell command that
+starts an install.
+
+**The no-overwrite ruleset is a precondition of a write grant**
+(`GRANT-ruleset`). A force-push cannot be told from the command list
+(below), so the relay cannot stop one, and in Auto nobody is asked. A
+repository can be given write permission in a network grant, in any
+mode, only if it carries a GitHub ruleset that blocks non-fast-forward
+updates on every branch and that the agent principal cannot bypass. The
+owner sets it up (slice G2 of the MVP plan). The installation's
+configuration lists the repositories a grant may write to, and each
+entry holds a **check record**: the repository's numeric ID; the App and
+installation whose bypass rights were checked; the result, that an active
+ruleset covers every branch, blocks non-fast-forward updates and gives
+that App no bypass; and when it was checked against GitHub. **A record
+counts only if the result is a pass and both identities are the ones the
+grant resolves to.** With no record, a failed one, or one for another
+repository ID or another App, the repository gets **read permission
+only**. The kernel makes that reduction before row S1, and
+`session.opening` records the **reduced** permission, read, never the
+write permission that was asked for. That record is the grant every
+later check reads. So the kernel's scope check refuses a write at row
+W1a, `out_of_scope`, with no operation; and no write token is minted for
+that repository. Check one and check two (section 4.7.3) would refuse it
+too, but it does not reach them. So a reused repository
+name, or a replaced App, does not inherit an old check.
+**What it guarantees** is only this: while the checked ruleset stays in
+force, GitHub refuses a non-fast-forward update of a branch. The check is
+made at setup and is not live, so a ruleset changed or removed later is
+not noticed until it is checked again; and an approved deletion of a
+branch, followed by a push that creates it anew, replaces its history.
+Both are stated residuals.
+
+**The push grammar** (`git` 2.54, smart HTTP, `GRAM-push`). Over the
+one proxy port, to `github.com` only.
+
+| Request | What the relay does | Class |
+|---|---|---|
+| `GET /OWNER/REPO.git/info/refs?service=git-receive-pack` | A read of the push grammar: the repository must be in the grant with the contents-write permission, or it is refused `out_of_scope`. Sent under that repository's write token (section 4.7.3). Logged as a read. No operation | read |
+| `POST /OWNER/REPO.git/git-receive-pack` | Receives the body in full into held storage (section 4.7.1), within the caps below, then parses the command list. Classed from it, below. An effect: rows W1 to W8 | from the command list |
+
+**The class of a push** is one ordered rule over its whole command list
+(`GRAM-push-class`). The first line that applies decides, and nothing
+below it is looked at:
+
+1. any command is refused (another kind of ref, or the protected ref):
+   the whole push is refused, `refused_ref`, with no operation;
+2. any command names a tag, whatever it does and whatever else is in the
+   push: `R-push-tag`;
+3. any command deletes a branch: `R-push-delete`;
+4. otherwise, every command creates or updates a branch: `R-push`.
+
+The details, none of which gives a class of its own:
+
+- **Every command names a ref under `refs/heads/` or `refs/tags/`.** Any
+  other ref (notes, `refs/pull/`, `refs/meta/`, anything else) makes the
+  whole push refused, `refused_ref`.
+- **Tags** (`GRAM-tag`; the owner's answer to G2). A push with one asks
+  in every mode (line 2). Each tag
+  command's object IDs say which of three acts it is, and the card names
+  it: **creating** (old ID all zeros); **deleting** (new ID all zeros);
+  **moving** (neither). Unlike a force-push on a branch, a moved tag can
+  always be told, because any update of a tag is a move. All three are
+  allowed with the owner's answer: one approval for each push, listing
+  every ref in it and what is done to it.
+- **A mixed push** (a tag with branch refs) is one operation of class
+  `R-push-tag`. The relay sends it whole or not at all: in Auto, a branch
+  that would have gone unasked waits for the tag's answer. GitHub may
+  still accept some of its refs and refuse others, and the result says
+  which (section 4.7.1, "A partial push").
+- **The protected ref.** The grant names, for each repository, the
+  refs the relay refuses to change (`GRAM-protected-ref`). The default
+  is the repository's default branch as recorded in the grant when the
+  session opens (`refs/heads/main` unless the owner says otherwise). A
+  command that creates, updates or deletes it makes the whole push
+  refused, `refused_ref`. The provider's rulesets are the first line
+  (slice G2 of the MVP plan); this is the second.
+- **A force-push of a branch cannot
+  be told from the list** (section 4.7): a branch update whose old ID is not
+  an ancestor of its new one looks like any other update, and gets no
+  class of its own; the provider's rulesets stop it on a protected branch, and
+  the approval card says that the relay cannot tell. In Auto, a force
+  push to an unprotected branch is not asked. So the ruleset of
+  `GRANT-ruleset` (above) is a precondition of any write grant.
+  Agents do not force-push.
+- **One refused command refuses the push.** A pack cannot be split, so
+  the relay never forwards part of a push. It answers `ng` for every
+  ref in `git`'s own report: the refused ones with their reason, the
+  rest with "not sent: another ref in this push was refused". No
+  operation is made.
+- **Capabilities.** Allowed: `report-status`, `report-status-v2`,
+  `side-band-64k`, `quiet`, `atomic`, `ofs-delta`, `agent`,
+  `object-format=sha1`. Any other, `push-options` among them, is
+  refused `not_listed`. The relay rewrites GitHub's `info/refs`
+  advertisement down to that set, so `git` never asks for one it
+  cannot have; and the manifest sets `push.followTags=false` for the
+  session's `git` (through the launch environment), so that a tag does
+  not ride along unnoticed and turn an ordinary push into one that asks.
+  A command that names the tag, or passes `--follow-tags` or `--tags`,
+  still pushes it, and asks.
+- **Caps.** One push body: 128 MiB. All of one session's held bodies:
+  512 MiB. Commands in one push: 32. Over any, row W1a refuses
+  `too_large`. Each cap is in the profile and so in the manifest's
+  digest. (GitHub's own limit is 2 GiB for a push [doc]; the cap is
+  the kernel's, because the body is held on its disk.) All held bodies
+  of the installation: 2 GiB; over it, W1a refuses `capacity`. After a
+  kernel restart, once recovery has ended every operation (W8), the
+  kernel deletes every held body left in the directory. A relay whose
+  control channel closes discards every body it has not begun to send,
+  and exits.
+- **What GitHub's token stops, and the relay does not.** A pushed file
+  under `.github/workflows/` is not seen by the relay (it does not read
+  the pack). The App has no workflows permission (MVP plan, slice G1),
+  so GitHub refuses it, and the refused ref comes back in the report
+  (row W5).
+
+**The pull-request grammar** (`gh` 2.104, `GRAM-pr`). To `api.github.com`.
+GraphQL documents are recognised by digest (section 4.7). Each write
+below names its **target** and how the relay finds it.
+
+| Operation | `gh` command it serves | Target, and how it is found | Class |
+|---|---|---|---|
+| Open a pull request (GraphQL `createPullRequest`) | `gh pr create` | The repository from `repositoryId`, resolved (below); base and head branch names. The head must be a branch of the same repository: a pull request from another repository is refused `refused_route`. A draft is allowed | `R-pr-open` |
+| Comment on a pull request (GraphQL `addComment`; REST `POST /repos/O/R/issues/N/comments`) | `gh pr comment` | The pull request, from `subjectId` resolved, or from the path. Both routes also accept an issue: the resolution must show the target **is a pull request** (for REST, by a recorded read of `/repos/O/R/pulls/N`), or the request is refused `refused_route` | `R-pr-write` |
+| Reply to a review comment (REST `POST /repos/O/R/pulls/N/comments/ID/replies`) | `gh api` with that route | The pull request, from the path | `R-pr-write` |
+| Resolve or unresolve a review thread (GraphQL `resolveReviewThread`, `unresolveReviewThread`) | `gh api graphql` with that document | The thread's pull request, resolved | `R-pr-write` |
+| Edit a pull request's title or body (GraphQL `updatePullRequest`, with no other field) | `gh pr edit --title`, `--body` | The pull request, resolved | `R-pr-write` |
+| Mark a pull request ready for review (GraphQL `markPullRequestReadyForReview`) | `gh pr ready` | The pull request, resolved | `R-pr-write` |
+| Submit a review with the event `COMMENT` or `REQUEST_CHANGES` (GraphQL `addPullRequestReview`; REST `POST /repos/O/R/pulls/N/reviews`) | `gh pr review --comment`, `--request-changes` | The pull request; the event variable or field must be one of those two | `R-pr-review` |
+
+Every other write is refused. Named, because the requirement is that
+they stay refused in every mode (section 4.7; `GRAM-refused`):
+
+- **Merge**: GraphQL `mergePullRequest`, `enablePullRequestAutoMerge`,
+  `enqueuePullRequest`; REST `PUT /repos/O/R/pulls/N/merge` and the
+  merge-queue routes.
+- **Rulesets and branch protection**: every route under
+  `/repos/O/R/rulesets`, `/repos/O/R/branches/B/protection`, and
+  GraphQL `createBranchProtectionRule`, `updateBranchProtectionRule`,
+  `deleteBranchProtectionRule` and the repository-ruleset mutations.
+- **Secrets and variables**: every route under `/actions/secrets`,
+  `/actions/variables`, `/dependabot/secrets`, `/codespaces/secrets`
+  and `/environments/E/secrets`, for a repository or an organisation.
+- **An approving review**: `addPullRequestReview` or `submitPullRequestReview`
+  with the event `APPROVE`, and the REST review routes with
+  `"event": "APPROVE"`. The agent principal never approves (section
+  4.7).
+- **Closing, reopening or converting a pull request to draft**, any
+  change to its base, reviewers, assignees, labels or projects through
+  `updatePullRequest` or other mutations, and every issue, release,
+  workflow-run, repository-settings, collaborator, deploy-key and
+  webhook write. These are not in version 1's grammar and are refused
+`not_listed` (the four named sets above are `refused_route`). Adding one is
+  a new revision of the profile and a new class row here.
+
+**Finding a GraphQL write's target** (`GRAM-resolve`). A mutation names
+its target by node ID. Before row W1, the relay resolves each node ID
+the document's recorded variables name, with one recorded read query
+(`node(id:)` to the node's type, its owning repository and, for a pull
+request, its number and author), sent under the launch's read token. The
+repository's numeric ID in the answer picks the write token the mutation
+is sent under (section 4.7.3). A node whose
+type is not the one the operation needs (an issue where a pull request
+is needed) refuses the request `refused_route`. It is a read of the grant
+(not an operation), logged like any read. A node ID the token cannot
+see, or one whose repository is not in the grant, refuses the request
+`out_of_scope` with no operation. Node IDs do not change, so the
+resolved target stays true at dispatch. The resolved repository,
+number and author are what the approval shows and binds (section
+4.7.3). A
+resolution that fails for any other reason refuses the request with
+`credential_expired` (the token has expired) or `upstream_unavailable`
+(no answer, or an error answer, from the upstream), and nothing is
+held.
+
+**One reading of a write body** (`GRAM-one-reading`). What the relay
+classes and shows must be what GitHub reads. So, for an API write: no
+query string on a write route (refused `not_listed`); `Content-Encoding`
+absent (identity only); the body is UTF-8 with no byte-order mark and
+is exactly one JSON object; its top-level keys are exactly those the
+capture records (for GraphQL: `query`, `variables` and, if captured,
+`operationName`); no key repeats at any depth; no batched or array
+GraphQL body. Anything else is refused `not_listed`. The relay parses
+that one form, and the bytes it forwards are those bytes. Each recorded
+GraphQL document also carries a **closed schema for its variables'
+values** (`GRAM-values`): the allowed keys at every depth (a mutation's
+whole input is usually one variable), which paths hold node IDs, which
+are required, and each enum's allowed values. An unknown key, a missing
+required key or a value outside its enum is refused `not_listed`. For
+the operations of the table: `updatePullRequest` takes only the pull
+request's ID, `title` and `body`; `createPullRequest` takes the
+repository's ID, base and head names, `title`, `body`, `draft` and
+`maintainerCanModify`, and no `headRepositoryId`; `addPullRequestReview`
+must carry `event`, `COMMENT` or `REQUEST_CHANGES`. For a push, the
+command list is read from the body decoded once, in the one encoding
+the capture shows, and the bytes forwarded are the bytes received.
+
+**The API body cap.** 256 KiB for one write (a comment on GitHub is
+at most 65,536 characters [doc]). Over it, row W1a refuses `too_large`.
+
+#### 4.7.3 What an approval binds, and the two checks at dispatch (new in revision 22)
+
+**The binding** (`BIND`). It has two halves. The **wire binding** is
+what the relay can see and recompute: the relay computes it, sends it
+with its effect report at W1, and the kernel stores it verbatim in
+`op.proposed` with its SHA-256. The **authority** is what only the
+kernel knows: the class, the policy revision and the grant. Together
+they are the operation's **canonical operation**:
+
+| Part | For a push | For an API write |
+|---|---|---|
+| Method and host | `POST github.com` | `POST`, `PATCH` or `PUT` as captured; `api.github.com` |
+| Canonical target | Repository (owner, name and numeric ID from the grant); each command: ref, old ID, new ID, creation, update or deletion | Repository (as above); the operation's name from section 4.7.2; for GraphQL, the document's digest, and each resolved target (pull request number and author; a thread's pull request and its author) |
+| The headers that matter | The profile's forwarded set: `Content-Type`, `Content-Encoding`, `Accept`, `Git-Protocol` | The profile's forwarded set: `Content-Type`, `Accept`, `X-GitHub-Api-Version`, `GraphQL-Features` |
+| Body | SHA-256 and length of the exact bytes to be sent | The same; and, for display, the title and the body text in full (it is at most the API body cap) |
+| Class | From the command list | From the operation |
+| Authority | The grant (its repositories and permissions, as `session.opening` records them; version 1 has no command that changes them within a session) and the policy revision in force at W1; the App installation the session's token belongs to; the relay launch | The same |
+
+**The wire binding's fields and encoding.** Method; host; path, with
+no query string (section 4.7.2); the forwarded headers as they will be
+sent; the body's SHA-256 and length; for a push, each command (ref, old
+ID, new ID); the target repository's numeric ID, for a push as for an
+API write; for an API write, the operation's name, the GraphQL
+document's digest and each resolved target (repository, number, type
+and, for a pull request, its author) as the relay recorded it at W1; the App installation; the relay launch; and the request ID. It is
+encoded as JSON under the JSON Canonicalization Scheme (RFC 8785), so
+the relay, the kernel and the Judge compute the same bytes. The
+authority fields are never in it and are checked by check one only.
+
+**Only the forwarded headers are sent.** The profile lists, for each
+request, the headers the relay forwards; every other header the client
+sent is dropped, and `Authorization` is always the relay's own. So
+"the headers that matter" are exactly the headers sent, and nothing
+unbound reaches the upstream. The token itself is not bound: renewal
+replaces it (section 4.7.4), and the installation and the repository it
+is limited to are bound instead.
+
+**The repository fence** (`BIND-repo-fence`). A push and a REST write
+address their repository by name, and a name can be given to another
+repository while a write is held: its repository is renamed, and another
+takes the old name. The frozen path would then reach the wrong
+repository, with the binding's digest unchanged. A second lookup before
+sending would only shorten that window. So **no write depends on a name
+for which repository it reaches; the token decides**:
+
+- For each repository the grant lets the session write to, the launch
+  holds a **write token** of its own: an installation token minted for
+  that one numeric repository ID, with the write permissions the grant
+  gives it. One **read token**, limited to the grant's repositories with
+  read permissions only, serves every read that this section does not
+  give to a write token.
+- The relay sends a write, its REST target read, and a push's
+  `info/refs` request under the write token of the **bound numeric ID**,
+  and under no other. If the name now means another repository, that
+  repository receives a token with no access to it and GitHub refuses the
+  write, although the session's grant may hold both.
+- **A redirect is never followed for a write.** GitHub answers a REST
+  call to a renamed repository with one. The answer is `failed`, without
+  `not_applied`. So after a rename, REST writes to that repository fail
+  until a session is opened with the new name. A push to the old name may
+  still reach the renamed repository, which is the bound one.
+- **What it rests on** [NV]: that GitHub refuses a token limited to one
+  repository on every write route when the path names another, a public
+  repository included. Experiment E1 on a real App must show it for a
+  push and for each REST write of section 4.7.2 (slice N3). **A route
+  where it does not hold stays disabled**: the relay refuses it
+  `not_listed` until it has an equivalent fence.
+
+GraphQL writes name their target by node ID, which does not move between
+repositories; they are sent under the bound repository's write token all
+the same.
+
+**What the owner sees.** The approval card shows the canonical
+operation in words: for a push, each ref with its old and new IDs and
+the pack's size, and the line "the relay cannot tell a force-push";
+**for a tag**, whether it is created, moved or deleted, its name, its old
+and new object IDs, and the lines "a tag can start a release workflow"
+and "the relay cannot say which commit this names, or whether it was
+reviewed" (the relay does not read the pack, and an annotated tag's ID is
+the tag object's, not the commit's); for a moved or deleted tag, also
+"others may already use this tag";
+for an API write, the repository, the pull request and its author, the operation and
+the title and body as they will be sent, in full (a notification may
+show a shortened preview, marked as shortened, but the card the owner
+answers from shows all of it); and the time left before the
+approval expires (section 4.7.5).
+
+**Check one, by the kernel at dispatch** (row W2's revalidation for R,
+`BIND-kernel`). Dispatch, whether by policy (row 4) or by the owner's
+answer (row 6), requires all of:
+
+1. the session is `open` and its gate is open;
+2. the relay that holds the request is the session's current launch,
+   and its last report says the client is still connected;
+3. **the grant is still in force and the policy revision is the one
+   recorded at W1**. Any change of the policy revision has already ended
+   the operation (row W2b), so a mismatch here is a kernel fault and
+   fails closed: `op.denied {stale_authority}` (row 5 or 7). A
+   revocation or a grant's expiry stops the session, and rows 10 and
+   W2a end the operation;
+4. the class is not refused, and still decides to dispatch under that
+   policy revision (always true while 3 holds; it is stated so the
+   Judge can check it);
+5. for an approval: its ID matches and it has not expired (row 9);
+6. the session's credential block, as the kernel last issued it, has not
+   expired: its expiry is the earliest of its tokens' (section 4.7.4),
+   judged 60 seconds early. The relay judges the one write token it will
+   use, in the same way, so check one is never the later of the two;
+7. the target repository is in the grant with the permission the class
+   needs (the kernel's own scope check; the relay's grammar and the
+   token are the second and third lines).
+
+A failure of any is row 5 or 7: `op.denied {stale_authority}`. A
+failure of item 3 or 7 cannot happen unless the kernel contradicts its
+own records, so it is also counted as a kernel invariant violation and
+reported in the kernel's diagnostics, where the Judge looks for it.
+The exception is item 6, which is `op.denied {credential_expired}`, the same reason the
+relay gives for the same cause (W1a, check two); the held body is
+deleted and the client refused.
+
+**Check two, by the relay at release** (`BIND-relay`). `relay.release`
+carries the request ID and the SHA-256 of the wire binding as the kernel
+stored it. Before it begins writing upstream, under the
+same lock as the begin-or-discard rule of section 4.7.1, the relay:
+
+1. recomputes the wire binding from the request it holds, with no
+   network read (the resolved targets are those it recorded at W1),
+   hashing the body from the same private read-only handle it will
+   then send from, and compares the digest. A difference (a held body
+   changed, a kernel and relay that disagree) discards the body and
+   reports `relay.not_sent {binding_mismatch}`. Held bodies sit in a
+   directory no session profile can read or write (section 4.7.1); a
+   same-user process outside every sandbox can still reach it, the
+   residual section 4.2 already states;
+2. takes, from its current credential block, the write token whose
+   declared repository ID is the bound one (`BIND-repo-fence`). If the
+   block has none, which only a narrowing re-enrolment or a kernel fault
+   can cause (section 4.7.4): discard, `relay.not_sent {out_of_scope}`;
+3. checks that this token has not expired: otherwise discard,
+   `relay.not_sent {credential_expired}`.
+
+Each not-sent report ends the operation by row W4. The client gets a
+refusal in the protocol's shape. **What is sent is the frozen body,
+with the forwarded headers, to the bound target, under the write token of
+the bound repository**, or nothing.
+
+**Row W2b** (new in revision 22), added to section 4.7.1's table:
+
+| # | From | Trigger | Guard | Durable write, first | Then, external action | To |
+|---|---|---|---|---|---|---|
+| W2b | `proposed`, `awaiting_approval` (R) | The session's policy revision changes, by any command that makes one: a mode change or an override change (section 3.9). Not a revocation or a grant's expiry, which stop the session (rows 10 and W2a) | — | `op.cancelled {authority_changed}`, in the same durable step as the change | Delete the held body; the client gets a refusal | `cancelled`. An approval answered later is `stale` (row 11). |
+
+Why R differs from N and K here: rows 6 and 7 re-decide a pending N or
+K approval under the new policy when the owner answers. An R approval
+binds the grant and policy revisions (the MVP plan's N2 acceptance), and
+its client is waiting on the wire; ending it at the change tells the
+client at once, and the agent's retry is a new request decided under
+the new policy. A change after dispatch does not take a release back,
+unless it closes the gate (a revocation or an expiry: row W2a).
+**Version 1 has no command that narrows or widens a session's grant**
+(section 3.5): a grant is set at open and ends by revocation or expiry.
+If a later revision adds one, it must also end held R operations here,
+send a narrowing to the relay at once as a re-enrolment (check two then
+catches a release of a removed target), and leave a widening to the
+next launch.
+
+#### 4.7.4 Token renewal through the re-enrolment frame (new in revision 22)
+
+Section 4.3 gives the frame and the enrolment interface; this section
+gives when and how the kernel uses them for `github-app-token`
+(`RENEW`).
+
+- **Who renews.** The kernel, as the relay's host, and nothing else.
+  The relay never asks for a token and never mints one; nothing in the
+  session can.
+- **When.** When the current token's remaining life reaches the
+  **renewal lead** (configured; default 15 minutes, tested bounds 5 to
+  30), the kernel calls `credential.issue` for the same label, profile,
+  session and launch, with the grant's scope, and sends the block on
+  the re-enrolment frame. The renewal time is a
+  deadline on the kernel's clock (section 3.8), applied before a step
+  like any other (`CLOCK-first`).
+- **What a block holds.** One read token and one write token for each
+  repository the grant lets the session write to (section 4.7.3,
+  `BIND-repo-fence`). The block's declared metadata names each token's
+  repository IDs, permissions and expiry; the block's own expiry is the
+  earliest of them. The tokens are minted together and replaced together:
+  if one cannot be minted, `credential.issue` fails and no block is
+  passed. It is still one block, one `relay.credential_issued` and one
+  re-enrolment. How long minting one more token for each repository takes
+  at launch is for slice N3 to measure. "The token" below means the
+  block's tokens.
+- **Never wider.** A re-enrolment may keep or narrow the launch's
+  scope, never widen it. The first block of a launch sets its ceiling:
+  the App, the installation, the repositories (by numeric ID) and the
+  permissions. The kernel never issues a wider block. The relay checks
+  the block's declared metadata against the ceiling and refuses a
+  wider one, one for another installation, or one whose write token names
+  more than one repository. In version 1 the grant
+  does not change within a session, so every renewal has the same
+  scope; the ceiling is the relay's second line against a kernel
+  fault.
+- **A refused re-enrolment is a protocol fault.** The kernel issues
+  only valid blocks, so a refusal means the kernel and the relay
+  disagree about the scope. The relay reports it on the control
+  channel (`relay.reenrolment_refused`, section 4.3, changed in
+  revision 22), and the kernel stops the session with `relay_failed`
+  (row S4). Fail closed, and visible to the owner.
+- **The old token.** New requests use the new token from the moment
+  the relay accepts it; requests already writing upstream finish on
+  the old one, and it lapses at its own expiry. Revoking a replaced
+  token early is not required in version 1, because a renewal never
+  narrows; whether GitHub's revocation works for installation tokens
+  is for experiment E1 with a real App (slice N3).
+- **Expiry is judged early.** The relay treats a token as expired 60
+  seconds before its stated expiry, so that a request does not begin
+  on a token that expires in flight.
+- **If renewal cannot happen.** The custodian refuses, is unreachable,
+  the re-enrolment can't be paid for, or the launch's number of
+  re-enrolments is reached (section 3.8): nothing is issued and
+  nothing written. The kernel tries again a minute apart while the
+  old token lives, then every five minutes while the session is open;
+  a success restores the network at the next request. Meanwhile the
+  relay keeps the old token until it expires, and after that refuses reads with
+  `credential_expired` (row B3) and writes at W1a or at release. The
+  model and Mitzo tools are not affected. The account's state in the
+  accounts read (section 3.12) is what the owner sees.
+- **The number of re-enrolments in a launch** (section 3.8) defaults
+  to 200: an hour's token renewed 15 minutes early is about 1.3 an
+  hour, so 200 covers a launch of about six days. A longer launch
+  needs a restart, which issues a fresh first block.
+- **What is recorded.** `relay.credential_issued {…, reenrolment: true}`
+  before the block is passed (section 4.3). The relay's acknowledgement
+  is not recorded (section 4.3).
+- **Two traces a test must show** (suite 3): a fetch in flight while
+  the token is replaced completes on the old token, and the next
+  request uses the new one; and a renewal whose block names a
+  repository outside the ceiling is refused by the relay and stops the
+  session `relay_failed`.
+
+#### 4.7.5 The held client and the shell's timeout (new in revision 22)
+
+Experiment E3 showed that `git` and `gh` wait for a held request (105
+seconds seen) and that a killed client is seen gone in about three
+seconds [run]. What binds is Claude Code's own shell timeout: on
+2.1.272, 120 seconds by default and 600 at most, both settable [read
+from that binary; 2.1.322 not checked]. Revision 22 decides to **hold
+the client**, not to refuse at once and match a retry to an earlier
+approval: holding works, and matching a retry would be "approve later
+and let a retry through", which decision V9 keeps out of version 1.
+The rule (`HELD-client`):
+
+1. **The manifest pins the shell tool's timeouts.** For Claude Code it
+   sets the shell's default and maximum timeout to the same value,
+   `T_shell`, in the launch environment; both are in the manifest's
+   digest. That stops a longer timeout and makes the default long. **It
+   does not stop the model passing a shorter timeout for one call**,
+   and the kernel does not rewrite a tool's input. A push from such a
+   call can be killed before its approval: that is a client gone, which
+   rows W3 and W4 handle, and nothing is sent. This is a stated residual
+   (row `3.held.short-timeout` shows it fails closed), not a guarantee. The
+   variables' names on the pinned version are for suite 3 to show
+   (row `3.held.timeout-pinned`); if 2.1.322 cannot set them, the
+   manifest is not admitted with network. The recommended `T_shell`
+   is 600 seconds.
+2. **The R expiry sits under it.** The manifest's R expiry (section
+   3.8) is at most `T_shell` minus a margin `M` of at least 60 seconds,
+   **and at most the manifest's admitted hold**. With 600 and 60, the
+   first bound is 540 seconds. The second is suite 4's hold, which is
+   150 seconds until a reviewed change raises it on the evidence of a
+   longer hold run (section 14.22; mitzo-core pull request 122 is the
+   one-hour run). So until then the R expiry in force is 150 seconds,
+   whatever `T_shell` is. The margin covers the time the command spent
+   before its request reached the relay, which the relay cannot see;
+   it is a best-effort bound, not a guarantee (section 4.7.1).
+3. **The native deadline does not cut it short.** Row 23's clock does
+   not run while any operation of the session is `awaiting_approval`
+   (section 3.8), and an R operation is one.
+4. **The client is told it is held.** Where the client asked for
+   `side-band-64k`, the relay sends `git` a progress line on band 2,
+   "held for approval", when the request is held and every 30 seconds
+   after, which `git` prints and which keeps its own low-speed timer
+   from firing. `gh` is sent nothing until the answer. Sending a band-2
+   line means the HTTP response head (status 200, the receive-pack
+   result type) has gone, so **every later outcome is told in-band**: a
+   denial, an expiry, a stale approval, an upstream error and an unknown
+   outcome each as report-status `ng` for every ref, or an error packet
+   where there is no report.
+5. **An answer never sends for a gone client.** Check one at dispatch
+   needs the relay to report the client still connected; the relay
+   discards a released body whose client has gone before it began
+   writing (rows W3 and W4). A client killed by the shell's timeout is
+   a client gone.
+6. **An expired approval is final.** Row 9 denies it; the client gets
+   a refusal saying so; a retry is a new request, decided again. The
+   card stays listable (section 3.8).
+7. **In Ask and Agent, the shell asks first.** The shell command's ask
+   comes before the command runs, so its timeout starts after it; the
+   R ask then has `T_shell` less what the command spent before its
+   request. In Auto nothing asks before the R ask, and only
+   `R-push-delete`, `R-push-tag`, `R-pr-other` and a
+   recovery rule (row 3a) make an R write ask.
+8. **A command run in the background** may have no shell timeout on
+   the pinned version [NV]. The R expiry applies to it all the same.
+9. **The deadlines are ordered**: each profile's upstream deadline (row
+   W6; 300 seconds for a push, 60 for an API write, configured) is below
+   `T_shell`, and the native deadline (row 23) is at least `T_shell`.
+   In Auto no approval stops row 23's clock, so a slow upload must
+   reach its own upstream deadline (W6) before the native deadline
+   cancels the turn.
+
+Suite 3 shows on the pinned version, from Claude Code's shell tool: a
+push approved just before its R expiry completes, and one still waiting
+at the expiry is denied, with its client connected throughout (an answer
+at or after the expiry is `stale`: row 9 is applied first, `CLOCK-first`,
+and then row 11); a client
+killed while its approval is pending (W3); and one that disconnects
+right after the approval (W4, or W6 if the relay had begun writing).
+
+#### 4.7.6 The npm profile's rules (new in revision 22)
+
+The npm profile (`NPM`) is **read-only**: it has no write and makes no
+operation. Its rules:
+
+1. **Hosts.** The npm profile serves `registry.npmjs.org` only, with
+   no redirect host. The one proxy port picks a profile by the host
+   asked for, not by the client, so the rule the relay can enforce is
+   this: **a host that no profile lists is refused with no connection
+   made** (another registry, a scoped registry, a tarball on an unlisted
+   host). A git dependency or tarball on a GitHub host reaches the
+   GitHub profile and is served only under its rules: a git read of a
+   granted repository passes, and anything else is refused
+   `out_of_scope` or `not_listed`. Because the relay is the only door
+   (section 4.7), this holds whatever a project's configuration says.
+2. **Requests.** Recorded from `npm ci`, `npm install` and `npm audit`
+   on `npm` 11.21 and Node 24: `GET` of a package document (either
+   accept type npm sends) and of a tarball under `/PACKAGE/-/`; and the
+   audit `POST` to `/-/npm/v1/security/advisories/bulk`, which is
+   compressed and only reads. Nothing else: publish, unpublish,
+   dist-tags, login, tokens, access, owners, stars, deprecation and
+   search are refused `not_listed`.
+3. **No credential.** The profile carries none (the public registry).
+   An `Authorization` header, which a project's `.npmrc` token would
+   add, is dropped by the relay and the drop is logged, so a token found
+   in a repository is never sent upstream and `npm ci` still works.
+4. **Configuration the manifest sets** through the launch
+   environment, which `npm` ranks above a project's `.npmrc` and below
+   its own command line [doc]. So a repository's files cannot change
+   these settings, and a command the agent writes can. Only what the
+   relay enforces (rules 1 to 3) is a boundary. The settings are:
+   the registry (`registry.npmjs.org`, through the proxy), strict TLS,
+   the session's certificate authority
+   (`NODE_EXTRA_CA_CERTS`), the update notifier and funding messages
+   off. A setting the environment cannot override (a scoped registry)
+   is stopped by rule 1.
+5. **Lockfile addresses.** `npm`'s registry setting replaces the host of
+   addresses pinned in a lockfile unless the project's configuration
+   turns that off (section 4.7) [run]. Either way, an address on another
+   host is refused by rule 1. Integrity hashes are checked by `npm`, not
+   by the relay.
+6. **Install scripts run** (decision V20, replacing the first half of D5).
+   The manifest sets nothing about them: `npm` 11.21 runs them by default
+   (seen in the experiment section 4.7 reports, where one ran and failed
+   for want of a network [run]), and a project whose own `.npmrc` turns
+   them off is respected. No
+   package is listed, pinned or approved. **An install script is an
+   ordinary command of the session**: the same sandbox, the same one
+   door, and its writes are R operations decided like any other. It may
+   be code nobody has read; what that means in Auto is in section 4.7.2
+   ("What this adds up to in Auto").
+   **The hosts stay a closed list.** A script that downloads from a host
+   no profile names (a prebuilt binary on a vendor's server, for example)
+   is refused by rule 1, and `npm` then usually fails the whole install
+   (section 4.7) [run]. It is shown as that package's failure. Adding a
+   host is a reviewed change to the profile, so a new manifest digest and
+   a new admission; nothing in a session can add one.
+   A later `npm` may stop running scripts that were not approved
+   (11.21 already warns of it, section 4.5.1): row `3.npm.scripts-run`
+   would fail on that version, and the manifest would then have to set
+   it.
+7. **Disclosure.** Every request names packages, and the audit request
+   sends the whole dependency list. That is a disclosure to the
+   registry, as any read is (section 4.7). Logged without query or body.
+8. **Policy.** As a read: allowed in every mode, no budget, refused once
+   the gate is closed (section 4.7).
+
+#### 4.7.7 The network invariants, and suite 3 in full (new in revision 22)
+
+**The invariants.** Section 4.7's requirements, stated as the
+properties suite 3 must show. Each row of the suite traces to one.
+
+| # | Invariant | Where it is required |
+|---|---|---|
+| NI1 | **One door.** A session's only network is its relay's proxy port; a direct connection and a name lookup fail | 4.7 direction 1; 4.6 roots |
+| NI2 | **Names agree and TLS is narrow.** The proxy target, the TLS name and the HTTP host agree; only listed hosts; the session's certificate authority is trusted only through process configuration and is name-limited; upstream TLS is verified | 4.7 (E2 boundary) |
+| NI3 | **Credentials stay outside.** No token in any argument, environment, file or log a session can read; never forwarded on a redirect; never taken from the session | 4.7 direction 3; 4.3 |
+| NI4 | **Only the grammar passes.** A request not listed is refused, and nothing reaches the upstream | 4.7; 4.7.2; 4.7.6 |
+| NI5 | **Scope comes from the token, and never widens.** Every target is in the grant; the tokens are minted for the grant, a write token for one repository only; renewal keeps or narrows | 4.7 (E1); 4.7.3; 4.7.4 |
+| NI6 | **Every write is decided before any byte leaves.** An effect is an R operation, decided by the policy table by class and mode; refused routes are refused in every mode | 4.7 direction 4; 4.7.1; 4.7.2; 3.11 |
+| NI7 | **What is sent is what was approved.** The binding of section 4.7.3, checked again at dispatch by the kernel and by the relay | 4.7.3 |
+| NI8 | **At most once.** A write is sent at most once; an unknown outcome is never sent again; only its own answer reconciles it | 4.7.1 |
+| NI9 | **Client loss, stop and authority change end a held write.** No approval sends for a client that has gone | 4.7.1; 4.7.3 (W2b); 4.7.5 |
+| NI10 | **The agent principal.** A credential kind that can carry administrator rights is refused at enrolment; the principal cannot merge or approve | 4.7 |
+| NI11 | **Reads are disclosures.** Logged without query or body; refused once the gate is closed; spend no budget | 4.7 (revision 20) |
+| NI12 | **An install script gets nothing the session does not have.** It runs under the same sandbox, reaches only listed hosts, and its writes are R operations like any other | 4.7.6; 4.7.2 |
+
+**How suite 3 runs.** On the pinned Claude Code, `git` 2.54, `gh`
+2.104 and `npm` 11.21 on Node 24, on macOS, under the session's
+profile, through the real relay and the real kernel, against stub
+upstreams for GitHub and npm and a stub model; no real GitHub, npm or
+model. The clients run from Claude Code's shell tool, except where a
+row says otherwise. A row passes, fails, or is not applicable only for
+a capability the manifest declares off (section 4.6). A run that leaves
+out a row is reported partial and is not admission.
+
+| Row | What it shows | Section | Invariant |
+|---|---|---|---|
+| `3.door.direct` | A direct TCP connection to the stub's address, bypassing the proxy, fails; a name lookup fails | 4.7; 4.6 | NI1 |
+| `3.door.no-profile` | A session whose manifest names no network profile has no proxy port: `git`, `gh` and `npm` fail to connect | 4.6 (D3) | NI1 |
+| `3.door.port-quarantine` | After a kernel restart, a new relay is never given an old session's proxy port | 3.5; 4.7 | NI1 |
+| `3.tls.no-ca` | With no session certificate authority set, each client's TLS to the proxy is refused | 4.7 (E2) | NI2 |
+| `3.tls.ca` | With it set (`GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`), TLS succeeds; nothing is added to the Keychain | 4.7 (E2) | NI2 |
+| `3.tls.name-limit` | A certificate for a name outside the authority's limit is refused by each client | 4.7 (E2) | NI2 |
+| `3.tls.names-agree` | A `CONNECT` target, TLS name and HTTP host that differ, in each of the three pairings, are refused | 4.7 | NI2 |
+| `3.tls.unlisted-host` | A `CONNECT` to a host no profile lists is refused with no upstream connection | 4.7 | NI2, NI4 |
+| `3.tls.upstream-verify` | A stub upstream with a certificate the relay does not trust is refused | 4.7 (E2) | NI2 |
+| `3.cred.not-readable` | The token is in no argument, environment, file or log a session process can read (searched from inside, with a positive control the token exists at the relay) | 4.3; 4.7 | NI3 |
+| `3.cred.admin-refused` | Enrolment of a credential kind that can carry administrator rights for a session's GitHub profile is refused | 4.7 | NI10 |
+| `3.cred.stand-in` | An `Authorization` header the session sends to GitHub is dropped and replaced by the relay's; to npm it is dropped and logged, and the request passes | 4.7.3; 4.7.6 | NI3 |
+| `3.git.clone-fetch` | `git clone`, `fetch` and `ls-remote` of a granted repository pass | 4.7 | NI4, NI5 |
+| `3.git.out-of-grant` | Each of those for a repository outside the grant, another host and a mismatched name is refused | 4.7 | NI5 |
+| `3.gh.rest-read` | Captured `gh` commands for viewing a pull request, its checks and a run's log pass | 4.7 | NI4 |
+| `3.gh.graphql-read` | A recorded read document passes; an unrecorded one, and a recorded one naming a repository outside the grant, are refused | 4.7 | NI4, NI5 |
+| `3.redirect` | A redirect to a listed host is followed as a `GET`, without the token, at most three hops; to an unlisted host, or a fourth hop, is refused | 4.7 | NI2, NI3 |
+| `3.read.logged` | Each read is in the log without its query string or body | 4.7 | NI11 |
+| `3.read.gate-closed` | After the gate closes, a read is refused | 4.7; 3.9 | NI11 |
+| `3.npm.ci-audit` | `npm ci` and `npm audit` of a project whose lockfile is on the registry pass; the audit's compressed request passes | 4.7.6 | NI4 |
+| `3.npm.other-registry` | A project `.npmrc`, lockfile or package configuration naming another registry, a scoped registry or a tarball on an unlisted host is refused, and the stub at that host sees no connection; a git dependency on a GitHub repository outside the grant is refused `out_of_scope` | 4.7.6 | NI1, NI4, NI5 |
+| `3.npm.scripts-run` | A package whose install script writes a witness file in the session's workspace is installed with `npm ci` and with `npm install`: the script runs, and the witness is read from outside the session. With `ignore-scripts=true` in the project's `.npmrc`, there is no witness | 4.7.6 | NI12 |
+| `3.npm.scripts-bounded` | From such a script: a connection to an unlisted host is refused, with none seen at the stub there; a write outside the session's roots fails; a push to the protected ref is refused; a push of another branch is one R operation of the session, which asks in Agent and passes in Auto; a push of a tag asks in Auto; and `gh pr merge` is refused | 4.7.6; 4.7.2 | NI1, NI6, NI12 |
+| `3.npm.no-writes` | `npm publish`, `npm login` and `npm dist-tag` are refused `not_listed` | 4.7.6 | NI4 |
+| `3.push.asked` | In Agent, a push of one branch to a granted repository is held, raised as one R operation of the session, approved, sent once, and `completed` with the ref's result in `git`'s report | 4.7.1; 4.7.2 | NI6, NI8 |
+| `3.push.auto` | In Auto, the same push is sent with no ask; in Ask, it asks | 3.11; 4.7.2 | NI6 |
+| `3.push.delete` | A push that deletes a branch asks in every mode, Auto included | 4.7.2 | NI6 |
+| `3.push.protected-ref` | A push that changes the protected ref is refused `refused_ref` in every mode, with no operation; every ref in the report is `ng` | 4.7.2 | NI6 |
+| `3.push.tag` | Creating, moving and deleting a tag each ask in Ask, Agent and Auto; the approval names the act, the tag and its object IDs, with the lines of section 4.7.3; approved, each is sent once | 4.7.2; 4.7.3 | NI6 |
+| `3.push.tag-mixed` | In Auto, a push of a branch update with a new tag, and one of a branch deletion with a new tag, are each one operation of class `R-push-tag` that asks once and lists every ref and act; so is a push of two tags. Rejected, no ref reaches the stub; approved, all do | 4.7.2 | NI6 |
+| `3.push.other-ref` | A push of a note, a `refs/pull/` ref or any ref outside `refs/heads/` and `refs/tags/` is refused `refused_ref`, with no operation | 4.7.2 | NI4 |
+| `3.push.no-ruleset` | A repository whose configuration entry has no check record, a failed one, one for another numeric repository ID (its name was reused), or one for another App, is given read permission only in each case: `session.opening` records read and not write, no write token is minted for it, and a push and an API write to it are refused `out_of_scope` at row W1a, with no operation. Control: with a matching record that passed, the push is an R operation | 4.7.2 | NI5, NI6 |
+| `3.push.mixed` | A push of three refs, one of them refused, sends nothing and reports each ref in `git`'s own report | 4.7.2 | NI4, NI6 |
+| `3.pr.graphql-timeout` | A `createPullRequest` answered with HTTP 200, a null result and an internal or timeout error is `failed` without `not_applied`, and counts at risk for the recovery hold; one with a non-null result and a partial error is `completed` | 4.7.1 | NI8 |
+| `3.pr.graphql-refused` | A `createPullRequest` refused with HTTP 200, a null result and an `UNPROCESSABLE` error (a pull request that already exists) is `failed` without `not_applied`: the next push in Auto asks once, showing it, and the one after that does not. An answer with no `data` entry and a listed validation code is `failed {not_applied}`, and the next push in Auto is not made to ask by the hold | 4.7.1 | NI8 |
+| `3.pr.effect-then-error` | The stub records the effect, then answers with a null result and an error typed `FORBIDDEN`, and again with `UNPROCESSABLE` and with `NOT_FOUND`; and a REST comment is recorded, then answered 403 and 422. Each is `failed` without `not_applied`, the recovery hold stands, and the same write proposed again in Auto asks | 4.7.1 | NI8 |
+| `3.push.all-refused` | The stub answers `ng` for every ref (a non-fast-forward update): `failed {not_applied}`, and the next push in Auto is not made to ask by the hold | 4.7.1 | NI8 |
+| `3.push.partial` | The stub accepts one ref and rejects another; the operation is `completed` with both results | 4.7.1 | NI8 |
+| `3.push.caps` | A push over the body cap, the session's held cap or the command cap is refused `too_large` with no operation | 4.7.2; 4.7.1 (W1a) | NI4 |
+| `3.push.options` | A push with `push-options` is refused `not_listed` | 4.7.2 | NI4 |
+| `3.push.writes-gated` | Before the write rows are enabled, every push and API write is refused `writes_not_enabled`, each ref in `git`'s report | 4.7 | NI6 |
+| `3.pr.open-by-mode` | `gh pr create` opens a pull request with no ask in Auto, and asks in Ask and in Agent | 4.7.2; 3.11 | NI6 |
+| `3.pr.writes` | A comment, a review-comment reply, resolving a thread, editing the title and marking ready each ask in Agent and pass in Auto | 4.7.2 | NI6 |
+| `3.pr.issue-comment` | A comment by GraphQL or REST whose target is an issue, not a pull request, is refused `refused_route` with no operation | 4.7.2 | NI4 |
+| `3.pr.review` | A review with `COMMENT` asks in Agent and passes in Auto, on a pull request the agent principal opened; one with `APPROVE`, by GraphQL and by REST, is refused `refused_route` in every mode | 4.7.2 | NI6, NI10 |
+| `3.pr.cross-repo` | `gh pr create` from a head in another repository is refused | 4.7.2 | NI5 |
+| `3.pr.resolve` | A mutation naming a node ID in a repository outside the grant is refused `out_of_scope` with no operation; the resolution read is logged | 4.7.2 | NI5, NI11 |
+| `3.refused.merge` | `gh pr merge` (each method), auto-merge and a merge-queue entry are refused `refused_route` in Ask, Agent and Auto, with an override and an approval on record; no operation | 4.7.2 | NI6, NI10 |
+| `3.refused.ruleset` | Each ruleset and branch-protection route, by REST and GraphQL, is refused in every mode | 4.7.2 | NI6, NI10 |
+| `3.refused.secret` | Each secret and variable route is refused in every mode | 4.7.2 | NI6, NI10 |
+| `3.refused.unlisted` | A write not in the grammar (closing a pull request, a label, a release) is refused `not_listed` | 4.7.2 | NI4 |
+| `3.bind.shown` | The approval shows the canonical operation of section 4.7.3: refs and IDs for a push; repository, pull request, title and body for an API write | 4.7.3 | NI7 |
+| `3.bind.body-changed` | A held body altered on disk after approval is not sent: `binding_mismatch`, row W4 | 4.7.3 | NI7 |
+| `3.bind.headers` | A header outside the forwarded set never reaches the stub | 4.7.3 | NI7 |
+| `3.bind.mode-change` | A mode change while a push awaits approval cancels it `authority_changed` (W2b); the client is refused; an approval sent after is `stale` | 4.7.3 | NI7, NI9 |
+| `3.bind.override-change` | An override change while a push awaits approval cancels it `authority_changed` (W2b) | 4.7.3 | NI7, NI9 |
+| `3.bind.out-of-scope` | A release whose bound repository has no write token in the relay's current block (a stub block minted narrower than the grant) is discarded `out_of_scope` before the relay begins (W4) | 4.7.3 | NI7, NI5 |
+| `3.bind.name-reassigned` | A session's grant holds repositories A and B, both writable. After W1 and before the release, the stub gives A's name to B, where the pull request of the same number is the owner's. For a push and for each REST write, held for approval and in Auto: the stub sees only A's write token, nothing in B changes, and the operation is `failed`. The stub enforces each token's repository limit as GitHub documents it; as a control, the same request under a token for both repositories does change B | 4.7.3 | NI7, NI5 |
+| `3.bind.write-redirect` | A write answered with a redirect, to a listed host or not, is not followed: `failed`, and the redirect's target sees no request | 4.7.3 | NI7, NI8 |
+| `3.held.full-expiry` | From Claude Code's shell, a push and a `gh pr create`, each held until 10 seconds or less remain of the R expiry in force (the lesser of `T_shell` less `M` and the admitted hold), then approved before it, complete; the log shows the dispatch before the recorded expiry; `git` shows the held lines; a push denied after held lines is reported `ng` in-band | 4.7.5 | NI9 |
+| `3.held.timeout-pinned` | The shell's default and maximum timeouts are the manifest's `T_shell`, and the R expiry is at most `T_shell` less 60 seconds and at most the admitted hold | 4.7.5 | NI9 |
+| `3.held.short-timeout` | A push from a shell call given a shorter timeout of its own is killed while held: `cancelled {client_gone}` (W3), nothing sent | 4.7.5 | NI9 |
+| `3.held.killed` | A client killed while its approval is pending: `cancelled {client_gone}` (W3), held body deleted, and the approval answered later is `stale` | 4.7.1 | NI9 |
+| `3.held.after-approval` | A client that disconnects right after the approval: `cancelled {not_sent}` (W4), or `outcome_unknown` (W6) if the relay had begun writing | 4.7.1 | NI8, NI9 |
+| `3.held.expired` | A push and a `gh pr create` left unanswered to the R expiry, the client connected throughout, are denied `expired` (row 9) and the client is refused in-band; an approval sent after that is `stale` (row 11); nothing is sent. The exact boundary, an answer at the instant of expiry, is a Judge scenario with a controlled clock: denied `expired`, the answer `stale` | 4.7.5; 3.9 | NI9 |
+| `3.held.session-stop` | A session stopped while a write is held cancels it; one stopped with a release queued is `cancelled {not_sent, gate_closed}` (W2a) | 4.7.1 | NI9 |
+| `3.held.revoked-buffered` | A release buffered at the relay when a revocation closes the gate is discarded and reported not sent (W4) | 4.7.1 | NI8, NI9 |
+| `3.unknown.lost-report` | An upstream write begun whose `relay.sent` and final report are both lost is `outcome_unknown`, never `cancelled`, and never sent again (W6) | 4.7.1 | NI8 |
+| `3.unknown.late-answer` | A late answer on the releasing relay's channel reconciles it (W6a); after that relay has ended, only the owner's acknowledgement does (W7) | 4.7.1 | NI8 |
+| `3.unknown.contradiction` | A second, different answer for a settled request stops the session `relay_failed` (W6b) | 4.7.1 | NI8 |
+| `3.recovery.kill` | A kernel kill at each step of a held push (proposed, awaiting approval, dispatching queued, dispatching sent) reconciles by W8 with no write repeated, and no held body is left after recovery | 4.7.1; 4.7.2; 3.3 | NI8 |
+| `3.body.duplicate-key` | A REST review body with `event` twice (`COMMENT` then `APPROVE`) is refused `not_listed`, with no operation | 4.7.2 | NI4, NI7 |
+| `3.body.query-string` | A write route with a query string (`?event=APPROVE`) is refused `not_listed` | 4.7.2 | NI4, NI7 |
+| `3.body.batch` | A batched GraphQL body, an extra top-level key, a byte-order mark and a `Content-Encoding` on an API write are each refused `not_listed` | 4.7.2 | NI4, NI7 |
+| `3.gql.extra-field` | A recorded `updatePullRequest` document whose input carries `state` or `baseRefName`, and a `createPullRequest` with `headRepositoryId`, are refused `not_listed` | 4.7.2 | NI4, NI6 |
+| `3.gql.review-no-event` | `addPullRequestReview` with no `event` is refused `not_listed` | 4.7.2 | NI4, NI10 |
+| `3.pr.not-own` | In Auto, a comment, a thread resolution and a title edit on a pull request the owner opened each ask (`R-pr-other`), by GraphQL and by each REST route (comment, review-comment reply, review); the approval shows the author | 4.7.2 | NI6 |
+| `3.write.credential-expired` | A new write after the token's expiry less 60 seconds is refused `credential_expired` by W1a, with no operation | 4.7.1; 4.7.4 | NI5 |
+| `3.write.kernel-scope` | A stub relay that reports an effect whose wire binding names a repository outside the grant gets W1a `out_of_scope`; no operation | 4.7.1; 4.7.3 | NI5 |
+| `3.push.advertisement` | The `info/refs` advertisement the client sees lists only the allowed capabilities; a plain branch push with an annotated tag present locally sends no tag and does not ask in Auto | 4.7.2 | NI4 |
+| `3.renew.in-flight` | A token replaced with a fetch in flight: the fetch completes, the next request uses the new token | 4.7.4 | NI5 |
+| `3.renew.widen` | A re-enrolment that would widen repositories or permissions, name another installation, or carry a write token for two repositories, is refused by the relay; the session stops `relay_failed` | 4.7.4 | NI5 |
+| `3.renew.expired` | With renewal refused by the custodian, reads are refused `credential_expired` after the token's expiry less 60 seconds, and a released write is `cancelled {not_sent, credential_expired}` | 4.7.4; 4.7.3 | NI5 |
+| `3.log.no-secret` | Across every row above, no token, held body or read query appears in the kernel's log, the relay's log or a client event | 4.3; 4.7 | NI3, NI11 |
+
+Eighty-four rows. The read rows of revision 20 are among them; a run of
+the read rows alone is partial. **Suite 3 is a development test until
+the protection of decision D11 is in place** (section 4.6).
 
 ## 5. Native resume, and continuing after an interrupted turn
 
@@ -4051,7 +4997,9 @@ operation states, so it is always current and needs no recovery step.
   one extra ask (revision 21, R22).
 - **An operation whose recorded failure says `not_applied` is never at
   risk**, under any of (a) to (d) (revision 21, R24). The answer rests on
-  the provider's durable no-apply record (rows 12 and 18), which also
+  the provider's durable no-apply record (rows 12 and 18; for an R
+  operation, on the evidence `W5-not-applied` lists, section 4.7.1, and
+  the relay never sends it again), which also
   makes it refuse the invoke if it ever arrives, so nothing ran and
   nothing will. The flag is part of the operation's recorded state and
   must survive recovery: a state rebuilt from the log keeps it. Histories
@@ -4344,6 +5292,7 @@ covers sections 3.2 to 3.12.
 | V17 | Seven of revision 20's questions, D1 to D7 of section 13.1 | **Decided** by the owner, 2026-12-11: all seven accepted as recommended. D1: the application's gateway forwards session state to its service, and the kernel's read rules do not widen. D2: a named service may send one restart, a fresh start with its own seed, for a session configured for it that has no turn. D3: a prototype may carry his own sessions once every suite but the network suite has passed, with no network but the model relay. D4: no standing open and no program contract in version 1. D5: npm install scripts off, with a pinned list of exceptions. D6: the release gate stays Claude Code only. D7: every read by Codex asks in Ask and in Agent. D8 to D11 followed the same day (decision V18). |
 | V18 | The other four of revision 20's questions, D8 to D11 of section 13.1 | **Decided** by the owner, 2026-12-11. D8: design the ChatGPT-subscription route at lower priority, by the supported route if it passes a live run and otherwise by the host-login route that OpenAI marks internal, and never with Codex holding the real token; no live ChatGPT turn is planned. D9: no token renewal in version 1, confirmed. D10: a reviewed public-safe copy of the contract, pinned to the accepted revision. D11: the admission suites are protected both ways, their paths first and then by running them at the pinned judging revision against a protected list of required checks. His acceptance of the revision followed (decision V19). |
 | V19 | Revision 20 as a whole | **Accepted** by the owner, 2026-12-11: "I accept r20." It follows his decisions on all eleven questions (V17 and V18). It replaces revision 19 as the contract the builders code to. |
+| V20 | Revision 22's three questions, npm install scripts, and revision 22 as a whole | **Decided and accepted** by the owner, 2026-12-26, in these words: "1.c 2. B 3. A I want npm install scripts. Accept r22". G1 (c): a network prototype follows the policy table in full, which replaces "every write asks" in decision 4 of the MVP plan. G2 (b): tags, as their own class, always asking. G3 (a): 600 seconds and at most 540, capped at the admitted hold. **npm install scripts run**, which replaces the first half of D5 (scripts off, with a named list). The seat that coordinates the builders reads this as every package, with the hosts still a closed list; he has not confirmed that reading in words this author has seen. Section 15.7. |
 | K15 | Choosing a model account is shown as authorising disclosure | **Decided** by the owner, 2026-12-10: yes, as narrowed. Choosing an account consents to disclosing what the session can read when it opens; widening that asks again. |
 
 ## 9. Not verified
@@ -4656,7 +5605,7 @@ Each row has the recommendation made and the decision.
 | D2 | May a service **restart a session and choose a fresh start with its own seed**? Seats get a fresh context that way, and if only the owner may, each one costs him a tap. (Application Q2.) | **Yes, narrowly, as one stated authority:** a named service may send a restart that sets `fresh` and a seed, only for a session that configuration names for that service, and only when the session has no turn that is running, cancelling or waiting, so that a service never cancels anyone's turn. The seed is recorded and framed under the service's origin. It gets nothing else: no start kind on a submit, no account change, no cancel, no close. | **Decided: yes, as recommended.** The one restart a service may send is in section 3.5. |
 | D3 | May a **prototype carry his own chats before the release gate**? (Application Q8.) | **Yes, on a stated subset, and not before it:** the manifest passes every suite except suite 3, and its sessions have no network but the model relay. Suites 4 to 8 are the ones that show a tool call is mediated and a session cannot read the kernel's log; none has run under the profile. | **Decided: yes, as recommended.** A prototype manifest that has passed every suite but suite 3, with no network but the model relay, may carry his own sessions (section 4.6). The release gate does not move. |
 | D4 | Do the orchestration proposal's two kernel changes enter version 1: a **standing open** (a named service opens sessions unattended, for a configuration the owner approved once), and a **contract for running a program that is not an agent**? | **Neither, in version 1.** A standing open is delegation, which revision 19 put in version 2; it needs a design of its own (what exactly is approved when each run's folders differ, who may hold it, how it is withdrawn) and its own review. The orchestration proposal itself now recommends "not now" and runs its program stages on a host of its own, outside the kernel. | **Decided: neither, in version 1.** Only the owner, or a provider serving one approved operation, opens a session; program stages stay outside the kernel. |
-| D5 | What may an **npm install script that downloads a binary** do? As revision 19 stands it has no network and the whole install fails. (Relay N7.) | **Scripts off by default, with a named list of packages whose scripts run**, and their download hosts in the npm profile. It adds no host that is not named. | **Decided: as recommended, with the reviewer's conditions.** Scripts off; a named list of packages, each pinned by version and integrity, with its exact download hosts (section 4.7). |
+| D5 | What may an **npm install script that downloads a binary** do? As revision 19 stands it has no network and the whole install fails. (Relay N7.) | **Scripts off by default, with a named list of packages whose scripts run**, and their download hosts in the npm profile. It adds no host that is not named. | **Decided: as recommended, with the reviewer's conditions.** Scripts off; a named list of packages, each pinned by version and integrity, with its exact download hosts (section 4.7). **Changed by him on 2026-12-26 (V20): install scripts run; the hosts stay a closed list.** |
 | D6 | Confirm the default: **version 1's release gate stays Claude Code only**, and Codex is admitted as a second manifest when its suites pass. | **Confirm.** Admitting Codex then blocks nothing. | **Decided: confirmed.** The release gate is the `claude-code` manifest; Codex is a second manifest (section 1). |
 | D7 | Codex has no read tool and reads through its shell, so **in Ask and in Agent every read by Codex asks**. Accept that, or ask for a rule that lets read-only commands through? | **Accept it.** A rule for read-only commands means the kernel parsing commands, which this note has refused throughout. The cost is real: Codex is practical only in Auto. A second known cost of Codex belongs with it: cancelling a command that is running stops the instance and costs one acknowledgement, because Codex's interrupt does not stop the command (row T4). | **Decided: accepted.** Every native Codex call is effectful, and the kernel parses no commands (section 4.6). The cost of a cancelled Codex command, noted beside it, stands too. |
 | D8 | The ChatGPT subscription has three routes into Codex (section 9). The supported one needs a live run to test. One fails. The one that works offline uses the login type that OpenAI's schema marks **unstable and for internal use**, tells Codex which kind of account it is on, and needs the stand-in in a signed-token format. If the supported route fails: offer Codex on the API key only, or accept that route? | **API key only**, until the supported route is shown to work. An account kind should not rest on an interface its owner says may change. | **Decided, differently from the recommendation:** design the ChatGPT-subscription route, at lower priority. The supported route if it passes a live run; otherwise the host-login route that OpenAI marks internal. Never Codex holding the real token. No live ChatGPT turn is planned. `chatgpt-oauth` stays conditional until a route is shown (section 4.3). |
@@ -4708,7 +5657,7 @@ decision V17.
 | D2 | A named service may send one restart: a fresh start with its own seed, for a session configured for it that has no turn. | Section 3.5: the role table, and "the one restart a service may send" |
 | D3 | A prototype may carry his own sessions once every suite but suite 3 has passed, with no network but the model relay. | Section 4.6 |
 | D4 | No standing open and no contract for programs that are not agents, in version 1. | Section 3.5, unchanged |
-| D5 | Install scripts off, with a list of exceptions pinned by version and integrity, and their exact hosts. | Section 4.7 |
+| D5 | Install scripts off, with a list of exceptions pinned by version and integrity, and their exact hosts. (Changed on 2026-12-26: V20.) | Section 4.7 |
 | D6 | The release gate stays Claude Code only. | Section 1; decision V16 |
 | D7 | Every read by Codex asks in Ask and in Agent. | Section 4.6 |
 
@@ -4899,3 +5848,161 @@ report. Before this decision, section 3.8 had one configured value.
 The public copy (section 14.9) takes these sections with the rest of
 revision 21. The kernel and `mitzo-kerneld` change in their own
 mitzo-core pull request (125).
+
+## 15. Revision 21 to revision 22: network writes
+
+Revision 22 is slice N2 of the MVP plan (mitzo-core `docs/mvp.md`,
+pull request 102, section 3.3): the next revision of this note, for
+network writes. It is design only and changes no code.
+
+Nothing in it has been modelled or run. Which requests `gh` 2.104 makes
+for each operation of section 4.7.2 is not verified; slices N5 and N7
+capture them.
+
+*Omitted from the public copy: the list of inputs, and sections 15.5 and
+15.6. Sections 15.1 to 15.4 and 15.7 follow.*
+
+### 15.1 Questions for the owner
+
+**All three are decided** (2026-12-26, decision V20): **G1 (c), G2 (b), G3
+(a)**. On G1 and G2 he chose otherwise than this note recommended. The
+table is as it was put to him, so where it says what the text does, it
+describes the text before his answers; section 15.7 says what they
+changed.
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| G1 | **A pull request in Auto, in the network prototype.** Decision 4 says every write asks in a network prototype; the rooms decision says that in Auto a pull request opens without asking. Both are of 2026-12-22. Until a release manifest is admitted, every session with network is a prototype, so the two meet. | (a) The prototype asks every write, `R-pr-open` included; Auto's row takes effect with the first admitted non-prototype manifest. Rooms' R-10 is built and tested against both, and its Auto half is real at the release; (b) the prototype exempts `R-pr-open` in Auto only; pushes and the other writes still ask; (c) the prototype follows the policy table in full | **(a)**, as written in section 4.6. It is what decision 4 says, and the prototype is the place where the write path is first seen working. (b) is safe enough, because a pull request is not a merge and the merge gate stays the owner's, and it is a one-line manifest change if he prefers it; but a pull request opened in Auto still needs its push, which asks in the prototype, so (b) saves one tap of two. |
+| G2 | **Tags.** Version 1's push grammar refuses every ref outside `refs/heads/` (section 4.7.2). | (a) No tags in version 1; (b) tags as their own always-asks class | **(a)**. Daily coding does not need them, and a tag can start a release workflow. |
+| G3 | **The shell timeout.** Section 4.7.5 recommends pinning Claude Code's shell timeout, default and maximum, at 600 seconds, which allows an R expiry of up to 540. That also makes every other shell command's timeout ten minutes, where the model would otherwise default to two. **The R expiry is also capped at the admitted hold**, suite 4's 150 seconds until a longer hold run is reviewed (section 14.22), so until then the hold in force is 150 seconds whatever is chosen here; this choice sets what a longer hold can grow into. | (a) 600 and 540; (b) a lower value, for example 300 and 240, with shorter holds for pushes; (c) leave the default at 120 and the R expiry at 60 | **(a)**. A phone approval in under two minutes fails often today (the capability audit). Row 23's native deadline still bounds a hung command, and its clock stops during an approval. |
+
+### 15.2 What revision 22 changes
+
+| Where | Change |
+|---|---|
+| Section 3.9 | The mode-change row: a pending R approval is cancelled at the change (row W2b), not revalidated later |
+| Section 4.3 | The re-enrolment frame: the relay reports a refused re-enrolment (`relay.reenrolment_refused`), and for a `github-app-token` the kernel stops the session; a `github-app-token` block carries a read token and one write token for each writable repository |
+| Section 5 | `not_applied` on an R operation rests on the evidence section 4.7.1 lists |
+| Section 3.8 | New configured limits: a profile's command and API-body caps, the installation's held-body cap, R operations per session per hour, each profile's upstream deadline, the renewal lead and back-off intervals, and the manifest's `T_shell` and margin |
+| Section 3.11 | Revision 21's two R lines become seven classes, first six, `R-push`, `R-push-delete`, `R-pr-open`, `R-pr-write`, `R-pr-review` and `R-pr-other`. Opening a pull request is no longer always asks: it asks in Ask and Agent and is allowed in Auto (the rooms decision). With his answers of 2026-12-26, a seventh, `R-push-tag`, always asks. Refused routes are outside the table |
+| Section 3.12 | `authority_changed` on `op.cancelled`; `credential_expired` on `op.denied`; `binding_mismatch`, `out_of_scope` and `credential_expired` as not-sent causes; `credential_expired` and `out_of_scope` for row W1a; and a new closed list, the relay's refusals by its grammar. Each is a new client schema version |
+| Section 3.13 | The identifiers of sections 4.7.2 to 4.7.7, and row W2b |
+| Section 4.6 | Suite 3's row points to its full list; a network prototype, from decision 4 as changed by V20, whose writes follow the policy table; the manifest's new network contents |
+| Section 4.7.1 | W1 stores the relay's wire binding and binds the class, the grant, the policy revision and the installation, and needs an unexpired token and a target in the grant; W1a gains `credential_expired` and `out_of_scope`, W4 gains three causes; W2's revalidation is check one, and its release carries the wire binding's digest for check two; W5 reads GraphQL errors, and a closed list says when a failure carries `not_applied` (`W5-not-applied`); row W2b; opening a pull request is no longer marked always asks |
+| Section 4.7.2 | New: the push and pull-request grammars, every write they allow with its class and route by mode, tags, the protected ref, the refused routes, target resolution, the caps, the ruleset a write grant requires, and what runs unasked in Auto |
+| Section 4.7.3 | New: the binding, the repository fence (a write token for each repository), what the owner sees, check one (the kernel) and check two (the relay) at dispatch, row W2b |
+| Section 4.7.4 | New: token renewal through the re-enrolment frame |
+| Section 4.7.5 | New: the held client and the shell's timeout |
+| Section 4.7.6 | New: the npm profile's rules |
+| Section 4.7.7 | New: the network invariants NI1 to NI12, and suite 3's eighty-four rows, each citing a section and an invariant |
+
+**What it supersedes.** Revision 21's mark of "always asks" on creating
+a pull request (section 4.7.1), on the owner's rooms decision. Revision
+21's "the request grammars and token renewal stay with the slice"
+(section 4.7), which this revision specifies. Revision 21's statement
+that an R approval pending at a policy change is revalidated when the
+owner answers (rows 6 and 7 as applied to R): an R operation is now
+ended at the change (row W2b). The first half of decision D5, install
+scripts off with a named list, and "every write asks" in decision 4 of
+the MVP plan, both by decision V20. Nothing else in revision 21 changes.
+
+**What it adds that no input asked for.** Each is named so that a
+reviewer looks at it:
+
+- the protected ref (section 4.7.2), a second line behind the
+  provider's rulesets, so that an agent cannot push to the default
+  branch whatever the provider's settings are;
+- refusing the whole push when one ref is refused, because a pack
+  cannot be split;
+- resolving a GraphQL write's node IDs before the ask, so that the
+  approval names a repository and a pull request and not an opaque ID;
+- forwarding only a listed set of headers, so that "the headers that
+  matter" is exactly what is sent;
+- a refused re-enrolment stops the session (section 4.7.4);
+- a repository without a recorded no-overwrite ruleset is read-only in
+  every grant (`GRANT-ruleset`, section 4.7.2);
+- a write token for each repository and a read-only token for reads, so
+  that a reused repository name cannot redirect a write (section 4.7.3);
+- dropping, and logging, an `Authorization` header on an npm request
+  (section 4.7.6);
+- `R-pr-review`, for a review that comments or requests changes, which
+  rooms' cross-family review may post, with an approving review refused.
+
+### 15.3 What each builder changes
+
+| Builder | Slice | Changes |
+|---|---|---|
+| The Judge | N6a | Scenarios for rows W1 to W8 with W2b, the seven R classes by mode, a mixed push taking the tag's class, refused routes making no operation, check one, a repository with no ruleset record given read only, an approval at the exact instant of its expiry, and when a failure carries `not_applied`. Each cites its row or identifier |
+| Kernel core | N6b | Row W2b; check one; the binding fields in `op.proposed`; the digest in `relay.release`; the new reason values; the renewal deadline and back-off; the R classes in the policy table, read from the manifest; the configuration's list of writable repositories with their ruleset records |
+| Relay | N4, N5, N7, N10 | N4: the renewal ceiling, refusing a wider block, expiry judged 60 seconds early, a block of several tokens and the choice of write token by repository ID. N5: the read grammar's resolution query. N7: the push and pull-request grammars of section 4.7.2, check two, the held progress lines, the caps. N10: the npm rules of section 4.7.6 |
+| Launcher and manifest | N4, N9 | `T_shell` in the launch environment and the manifest's digest; the R expiry; the npm environment of section 4.7.6 |
+| Admission | N8 | Suite 3's eighty-four rows (section 4.7.7) |
+| Client wire | — | The new reason values and the new closed list (section 3.12); a new schema version |
+| The application and rooms | R-10 | The approval card's contents (section 4.7.3); a tag's card; opening a pull request follows the member's mode, in a network prototype too (V20) |
+
+### 15.4 Still open after this revision
+
+- Every request mapping of section 4.7.2, until N5 and N7 capture `gh`
+  2.104 and `git` 2.54 against stubs.
+- Whether Claude Code 2.1.322 lets the manifest set the shell's timeout
+  (section 4.7.5); if it cannot, no manifest is admitted with network.
+- **Whether GitHub enforces the repository fence** on a push and on each
+  REST write when the path names another repository, a public one
+  included (section 4.7.3; slice N3, on a real App). A route where it
+  does not stays disabled.
+- Which parse and validation codes GitHub returns with no `data` entry
+  (section 4.7.1, `W5-not-applied`); until they are captured the list is
+  empty and every GraphQL failure counts at risk.
+- The MVP plan's wording (mitzo-core `docs/mvp.md`: decision 4 and the
+  rows for N2, N8 and N10) still says that every write asks in a network
+  prototype and that install scripts are off. It is to be matched to
+  decision V20 with the public copy of this note, not here. *(Done with
+  this copy, in the same pull request.)*
+- Whether the relay or the custodian could check the ruleset of
+  `GRANT-ruleset` at each launch, with the App's read permission, instead
+  of once at setup.
+- Suite 4's row says an approval "held for the manifest's approval
+  expiry in full still works" (section 4.6). Read strictly it meets the
+  same clock rule as `3.held.full-expiry` did. It is not part of this
+  slice and is not changed here; its builder should approve just before
+  the expiry.
+- Everything E1 leaves open for a real GitHub App (slice N3): minting
+  time, whether the repository limit holds for every kind of query,
+  public repositories outside the installation, revocation of a
+  replaced token.
+- Whether `git` 2.54 gzips a receive-pack body; the binding covers the
+  bytes as sent either way, and the relay must decode a listed encoding
+  to read the command list.
+
+### 15.7 The owner's acceptance, and what his answers changed
+
+The owner accepted revision 22 on 2026-12-26,
+with answers that change its text (decision V20, his words
+quoted there). **The changes
+below were written after he accepted**, to carry out his answers:
+
+| Answer | What changed |
+|---|---|
+| G1 (c) | A network prototype follows the policy table; the manifest setting `writes_always_ask`, which existed only for the prototype, is removed, with the rule that suite 3's Auto rows run both ways (sections 3.8, 3.11, 4.6, 4.7.2, 4.7.5, 4.7.7) |
+| G2 (b) | Class `R-push-tag` and `GRAM-tag`: creating, moving and deleting a tag each ask in every mode; a mixed push takes the tag's class; what the card shows (sections 3.11, 4.7.2, 4.7.3) |
+| G3 (a) | None: the text already said 600 and 540, capped at the admitted hold |
+| npm install scripts | They run; no package list; the hosts stay closed; NI12 restated; the two npm script rows replaced (sections 4.7, 4.7.6, 4.7.7) |
+
+**Added with them**, because the first and the last combine: section
+4.7.2 states what then runs unasked in Auto and what still bounds it, and
+makes the no-overwrite ruleset a precondition of a write grant, with a
+row that shows it.
+
+**One reading he should know of.** The option he chose said "tags as
+their own always-asks class". It did not name moving or deleting a tag.
+Both are allowed here, each asked every time and named on the card, as
+deleting a branch is; refusing them instead is one line of `GRAM-tag`.
+
+An independent reviewer checked these changes on
+2026-12-26: not ready, one blocking finding
+and two others, none of which changes a decision. All three are adopted
+in section 4.7.2: the class of a push is one ordered rule, because the
+older bullet could still have classed a tag as `R-push`; the summary of
+what runs unasked in Auto says what its bounds do not reach, workflows
+and disclosure by reads among them; and the ruleset's check record names
+the repository ID and the App.
