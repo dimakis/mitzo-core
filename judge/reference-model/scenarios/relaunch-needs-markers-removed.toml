@@ -1,0 +1,59 @@
+format = 1
+id = "relaunch-needs-markers-removed"
+row = "S8"
+title = "A relaunch first retries an outstanding marker removal, and is refused while it fails"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced", cleanup_fails = 2 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.quiesced s1"]] }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "markers" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "quiesced" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t3" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.cleanup s1"],
+  ["session.opening s1 instance=2", "turn.waiting t3 origin=owner"],
+] }

@@ -1,0 +1,29 @@
+format = 1
+id = "steer-unqueued-ends-instance"
+row = "T10"
+title = "A left-over steer never reported queued does not become a turn; the instance is ended"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.stopping s1 cause=steer_unresolved", "steer.discarded st1", "turn.ended t1 reason=completed"]] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "st1" }
+expect = { state = "none" }
