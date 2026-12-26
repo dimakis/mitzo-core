@@ -700,16 +700,33 @@ mod pg_tests {
         .expect("a clean slate");
     }
 
+    /// Provisions both halves in the order an administrator does: the
+    /// gateway's role must exist before the services' grants name it.
+    async fn provision(c: &tokio_postgres::Client) {
+        c.batch_execute(include_str!("../../gateway/migrations/provision.sql"))
+            .await
+            .expect("provisions the gateway's half");
+        c.batch_execute(include_str!("../migrations/provision.sql"))
+            .await
+            .expect("provisions the services' half");
+    }
+
+    /// Refused for want of a right, and not for any other reason.
+    fn assert_no_right(e: &tokio_postgres::Error) {
+        assert_eq!(
+            e.code(),
+            Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE),
+            "{e}"
+        );
+    }
+
     #[tokio::test]
     #[ignore = "needs PostgreSQL: set MITZO_SERVICES_TEST_DATABASE"]
     async fn the_store_migrates_roundtrips_and_refuses_unknown_versions() {
         let _one = serial().lock().await;
         let admin = connect(&url()).await;
         teardown(&admin).await;
-        admin
-            .batch_execute(include_str!("../migrations/provision.sql"))
-            .await
-            .expect("provisions");
+        provision(&admin).await;
         // The store migrates as its own role, exactly as the process does.
         let store = Store::postgres(as_role("mitzo_services"), Arc::new(|_| {}));
         store.migrate().await.expect("migrates");
@@ -748,24 +765,17 @@ mod pg_tests {
         let _one = serial().lock().await;
         let admin = connect(&url()).await;
         teardown(&admin).await;
-        // The gateway's half of the split: its role, its schema, one table.
-        // The real thing lives in apps/gateway; here only the boundary
-        // matters.
+        provision(&admin).await;
+        // One table of the gateway's own. Its real tables live in
+        // apps/gateway; here only the boundary matters.
         admin
             .batch_execute(
-                "CREATE ROLE mitzo_gateway LOGIN; \
-                 CREATE SCHEMA gateway AUTHORIZATION mitzo_gateway; \
-                 SET ROLE mitzo_gateway; \
+                "SET ROLE mitzo_gateway; \
                  CREATE TABLE gateway.logins (id int); \
                  RESET ROLE;",
             )
             .await
-            .expect("the gateway's half");
-        // Our half: the role, the schema, and the gateway's read grant.
-        admin
-            .batch_execute(include_str!("../migrations/provision.sql"))
-            .await
-            .expect("provisions");
+            .expect("the gateway's table");
         let store = Store::postgres(as_role("mitzo_services"), Arc::new(|_| {}));
         store.migrate().await.expect("migrates as its own role");
 
@@ -775,9 +785,11 @@ mod pg_tests {
         ours.query_opt("SELECT * FROM services.feed_cursors", &[])
             .await
             .expect("its own schema answers");
-        ours.query_opt("SELECT * FROM gateway.logins", &[])
+        let refused = ours
+            .query_opt("SELECT * FROM gateway.logins", &[])
             .await
             .expect_err("no right at all on the gateway's schema");
+        assert_no_right(&refused);
 
         // The gateway's role: reads the services' schema, cannot write it.
         let theirs = connect(&as_role("mitzo_gateway")).await;
@@ -785,13 +797,14 @@ mod pg_tests {
             .query_opt("SELECT * FROM services.feed_cursors", &[])
             .await
             .expect("the gateway's role reads the services' schema");
-        theirs
+        let refused = theirs
             .execute(
                 "INSERT INTO services.feed_cursors (service, cursor) VALUES ('x', 'start')",
                 &[],
             )
             .await
             .expect_err("the gateway's role cannot write the services' schema");
+        assert_no_right(&refused);
         // And the services' role can write its own.
         ours.execute(
             "INSERT INTO services.feed_cursors (service, cursor) VALUES ('y', 'start')",
