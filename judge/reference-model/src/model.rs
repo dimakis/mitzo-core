@@ -909,6 +909,21 @@ impl Model {
         (self.turns.get(t)?.state != TurnState::Ended).then(|| t.clone())
     }
 
+    /// Section 3.6, step 6, for a cancel and a steer: stale when the session
+    /// has a current turn (`waiting`, `running` or `cancelling`) and it is
+    /// not the one named. With no current turn nothing named is stale.
+    fn names_another_turn(&self, s: &str, t: &str) -> bool {
+        match self.live_turn(s) {
+            Some(current) => current != t,
+            None => {
+                self.has(Fault::EndedTurnStillCurrent)
+                    && self
+                        .session(s)
+                        .is_some_and(|x| x.turn.as_deref() != Some(t))
+            }
+        }
+    }
+
     fn session_ops(&self, s: &str) -> Vec<usize> {
         (0..self.ops.len())
             .filter(|&i| self.ops[i].session == s)
@@ -1334,12 +1349,28 @@ impl Model {
             if *caller != Caller::Owner && !choice.is_empty() {
                 return Some("forbidden".to_owned());
             }
+            // Step 2 again, for the owner only, so that no other role learns
+            // what is pending: a patch that leaves a seed beside `resume`
+            // (R1). It is `invalid` before anything can be stale.
+            if m.patch_invalid(s, choice) {
+                return Some("invalid".to_owned());
+            }
             let origin = match m.authorise_input(s, caller, for_call) {
                 Ok(origin) => origin,
                 Err(code) => return Some(code.to_owned()),
             };
             Some(m.submit_inner(s, t, &origin, revision, choice))
         })
+    }
+
+    /// Whether an owner's patch would leave a seed beside anything but a
+    /// `fresh` start: `invalid`, decided at step 2 (section 3.5, the code
+    /// table, R1).
+    fn patch_invalid(&self, s: &str, choice: &StartChoice) -> bool {
+        !self.has(Fault::StaleBeforeInvalidPatch)
+            && self
+                .session(s)
+                .is_some_and(|x| x.pending.patched(choice, "owner").is_err())
     }
 
     /// Rows T1 and S8 once the caller is authorised. The step-7 codes come
@@ -1367,6 +1398,13 @@ impl Model {
             return "busy".to_owned();
         }
         let quiesced = sess.state == SessionState::Quiesced;
+        // A start kind or a seed to a session where the submit causes no
+        // launch is `invalid`, decided at step 7 (R2). The code table has it
+        // above every other step-7 code.
+        let no_launch = !quiesced && !choice.is_empty();
+        if no_launch && !self.has(Fault::OutcomeUnknownBeforeInvalid) {
+            return "invalid".to_owned();
+        }
         if quiesced && sess.close_requested {
             return "closed".to_owned();
         }
@@ -1377,10 +1415,7 @@ impl Model {
         {
             return "outcome_unknown".to_owned();
         }
-        // A start kind or a seed to a session where the submit causes no
-        // launch is `invalid`, decided at step 7 (R2); so is a patch that
-        // leaves a seed beside anything but `fresh`.
-        if !quiesced && !choice.is_empty() {
+        if no_launch {
             return "invalid".to_owned();
         }
         let launch = match sess.pending.patched(choice, origin) {
@@ -1458,9 +1493,12 @@ impl Model {
     /// `turn.cancel` (rows T4, T4a and T8).
     pub fn cancel(&mut self, s: &str, t: &str) -> Effect {
         self.call(|m| {
-            let sess = m.session(s).expect("the adapter names known sessions");
-            if sess.turn.as_deref() != Some(t) {
+            if m.names_another_turn(s, t) {
                 return Some("stale".to_owned());
+            }
+            if m.live_turn(s).is_none() {
+                // No current turn: `no_effect`, whatever turn is named.
+                return Some("no_effect".to_owned());
             }
             match m.turns[t].state {
                 TurnState::Running => {
@@ -1502,8 +1540,7 @@ impl Model {
             // Step 6: the turn and the instance it names.
             let old_instance = instance.is_some_and(|n| n != sess.instance)
                 && !m.has(Fault::StaleInstanceAccepted);
-            if old_instance || (sess.state == SessionState::Open && sess.turn.as_deref() != Some(t))
-            {
+            if old_instance || m.names_another_turn(s, t) {
                 return Some("stale".to_owned());
             }
             // Step 7, in the code table's order, then the limit (step 9).
@@ -1721,7 +1758,12 @@ impl Model {
         self.call(|m| {
             // Step 2: `resume` with a seed; and a restart that sets
             // something names the session revision, never an instance.
-            if choice.invalid() || (instance.is_some() && !choice.is_empty()) {
+            // A patch that leaves a seed beside `resume` is `invalid` here
+            // too (R1).
+            if choice.invalid()
+                || (instance.is_some() && !choice.is_empty())
+                || m.patch_invalid(s, choice)
+            {
                 return Some("invalid".to_owned());
             }
             let sess = m.session(s).expect("the adapter names known sessions");

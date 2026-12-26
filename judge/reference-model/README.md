@@ -238,7 +238,15 @@ revision 19. The model follows revision 21 (with its amendment of
   dispatched to it, and a provider's or a service's goes only where its
   name holds `deliver`; anything else from those roles is `forbidden`.
 - **`stale`** also covers a steer, or a restart that only stops, naming an
-  instance that is not the newest.
+  instance that is not the newest. A cancel or a steer that names another
+  turn is `stale` only while a turn is current (`waiting`, `running` or
+  `cancelling`); with none, a cancel is `no_effect` and a steer
+  `no_running_turn` (`cmd-cancel-with-no-current-turn`,
+  `cmd-steer-with-no-current-turn`).
+- **`invalid` for a start choice** is decided at step 2, before `stale`, when
+  a patch leaves a seed beside `resume` (R1), and at step 7, before the other
+  step-7 codes, when the submit causes no launch (R2)
+  (`cmd-invalid-start-before-other-codes`).
 
 Where the text still leaves a choice, the model takes the reading below, and
 the question is with the Mitzo Core seat for the note's next revision.

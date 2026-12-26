@@ -199,4 +199,14 @@ faults! {
     /// The start kind: the pending launch configuration is not emptied by
     /// the launch, so a later launch starts fresh again.
     PendingStartNotEmptied,
+    /// Section 3.6, step 6: a turn that has ended still counts as current,
+    /// so a cancel or a steer that names another turn is `stale`.
+    EndedTurnStillCurrent,
+    /// The code table: a submit that causes no launch and names a start
+    /// kind gets `outcome_unknown`, which is lower in the table than
+    /// `invalid`.
+    OutcomeUnknownBeforeInvalid,
+    /// The code table: a patch that puts a seed onto a pending `resume` is
+    /// checked after step 6, so a stale command is not `invalid`.
+    StaleBeforeInvalidPatch,
 }
