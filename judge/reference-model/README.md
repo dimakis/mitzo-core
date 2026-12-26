@@ -8,6 +8,7 @@ it, and the planted bugs they must catch.
 | Path | Contents |
 |---|---|
 | `src/model.rs` | The model: a pure state machine with no I/O, no threads and no clock of its own |
+| `src/model/rotation.rs` | Rotating the log (section 3.10), and the part of the day's budget a rotation carries |
 | `src/adapter.rs` | `ModelAdapter`, which drives the model through the runner's `Adapter` trait |
 | `src/config.rs` | The manifest's tool table and the limits of section 3.8, with defaults |
 | `src/reserve.rs` | The storage reserve (section 3.10): what each admitted thing may still write, and the space it holds |
@@ -72,7 +73,8 @@ milliseconds: `approval_expiry`, `provider_deadline`, `native_deadline`,
 `max_pending_approvals`, `max_in_flight`, `steers_per_turn`, `query_answers`,
 `containment_retries`, `result_bound` and `content_limit` (in units of
 content), `relay_profiles` (how many profiles a session's relay serves),
-`paid_starts` (the further kernel starts kept paid for), `providers` (the configured names, which act as providers and as services),
+`paid_starts` (the further kernel starts kept paid for), `count_every` (N
+of section 4.3: a budget count is written every N requests), `providers` (the configured names, which act as providers and as services),
 and `interrupt_stops_tools` (the manifest's capability, rows T4 and 30; on
 by default here so that most scenarios see the ordinary row T4, though the
 note's manifests declare it off until an admission shows otherwise).
@@ -86,7 +88,8 @@ seed}`, `turn.steer {turn, steer, caller, for_call, instance}`,
 seed}`, `grant.revoke`, `session.mode {mode}`, `session.overrides {tools}`,
 `session.budget {value}`, `session.retry`, `session.abandon`,
 `approval.approve {call, other_approval}`, `approval.reject {call}`,
-`op.acknowledge {call}`. Every command takes `caller`: `owner` (the
+`op.acknowledge {call}`, `budget.cap {value}` (the installation's daily cap;
+no `value` removes it). Every command takes `caller`: `owner` (the
 default), `provider:<name>` or `service:<name>`, a configured name. Only a
 submit, a steer and a provider's open may come from a provider or a
 service; anything else from them is refused `forbidden` (the role table).
@@ -102,7 +105,16 @@ only stops ends. `start` (`resume` or `fresh`) and `seed` (a label that
 stands for the seed's digest) patch the pending launch configuration
 (section 3.5, the start kind). Session and steer labels are the judge's
 handles: an owner's command naming a session no step opened, or a steer
-label already used, is a malformed scenario, not a refusal.
+label already used, is a malformed scenario, not a refusal. The same holds
+for a label left behind in an earlier generation of the store: it names what
+it named, and nothing new.
+
+`store.rotate` is the rotation command (section 3.10). It is daemon-local,
+so it takes no `caller`. Every command names the store generation it is for;
+a scenario's names the current one unless it says `old_generation = true`,
+which names the one before. That is how a command first sent before a
+rotation looks when it is sent again, and it is refused `stale` even when
+its session was left behind.
 
 **The scripted harness.** `harness.report {call, tool, via, args, instance}`,
 `harness.result {call, error, digest, size}` (`size` is the result's full
@@ -122,7 +134,12 @@ rows 12 and 18),
 `provider.violation {call}`, `provider.disconnect`, `provider.connect`,
 `provider.reading {reading}`, `provider.query_answer {call, answer}`.
 
-**Seams the judge owns** (section 7.1). `clock.advance {ms}`,
+**The session's relay.** `relay.ask {session}`: the relay asks to forward one
+model request (row B1). The reply is `yes`, or `no` and the reason, for
+example `no daily_cap`.
+
+**Seams the judge owns** (section 7.1). `clock.advance {ms}` (the clock
+starts at a midnight in the installation's time zone),
 `launch.ready`, `launch.failed`,
 `containment.report {result, reason, cleanup_fails}`, `relay.fail`.
 `cleanup_fails` makes that many marker removals fail, starting with this
@@ -177,14 +194,18 @@ one sorted list, for checks that should not depend on how records are
 grouped into steps; recovery's steps R0 to R6 are checked this way, since
 the note does not say how they are grouped. The judge reads its storage
 device's bytes, so both observations work while the kernel is down.
-Both leave out receipts, which `observe.receipts` returns as
+Both leave out the day's count (`budget.day_count`, kernel-internal) and
+receipts, which `observe.receipts` returns as
 `{ receipts = [...] }`: for each receipt written since the last call, the
 command and the other records of the receipt's durable step, sorted, for
 example `turn.cancel with turn.cancelling t1 cause=owner`. `observe.op {call}`, `observe.session`,
 `observe.turn {turn}`, `observe.steer {steer}` and `observe.hold` (the at-risk operations no release
-covers) return state; `observe.counter {name}` returns something the note
+covers) return state. A closed session a rotation left behind is `none`.
+`observe.session_id` returns `{ new = true }` if no earlier session of the
+installation had the ID the kernel gave this one. `observe.counter {name}` returns something the note
 says is counted and not recorded (for example `steer_completed_unqueued`,
-row T9a, and `steer_refusal_dropped`, row T9b). `observe.notices` returns
+row T9a, `steer_refusal_dropped`, row T9b, and `earlier_generation`, a
+message about an operation from before a rotation). `observe.notices` returns
 `{ notices = [...] }`: what connected clients were told from memory since
 the last `observe.notices`, which is not an event and has no cursor
 (section 3.12). The only notice is `kernel.failing reason=storage`, sent
@@ -209,6 +230,16 @@ and is left unwritten. `session.restart_requested` carries the whole
 pending configuration after its patch. A result over the bound is recorded
 with `truncated=true length=<full length> digest=<digest>`, and a turn's
 content as `turn.content t1 size=<units recorded>`.
+
+A rotation's records name things a scenario cannot know, so the adapter
+compares them and writes what it found:
+
+| Record | Fields |
+|---|---|
+| `store.rotated generation=2 previous=last` | Generations count from 1, the one the scenario starts in. `previous=last`: the digest is that of the old generation's last record; `other` if not |
+| `store.carried_epoch epoch=1 next_session_id=unused` | `unused`: no session has had that ID or a later one; `used` if one has |
+| `store.carried_budget cap=50 day=0 count=2` | `day` counts the midnights since the scenario started; `none` where there is no cap or no accounting day |
+| `store.carried_abandoned s2 markers=same boot=same port=same` | Each field is `same` if it is the one the session's last launch recorded; `none` if it is missing |
 
 **What a scenario may rely on about space.** Only what the note fixes: the
 reserve's formula, and that a record takes no more than its maximum size. A
@@ -358,8 +389,37 @@ the question is with the Mitzo Core seat for the note's next revision.
     `op.reconciled` holds the late result. No scenario gives one a size.
 17. **What the model does not size yet.** Prompts, seeds and a steer's
     content (R16) have no size, so nothing here covers them; they belong to
-    `LIM-content`. The daily cap's command, an all-sessions grant and a
-    budget count have their own rows in the reserve's table and come with
-    `B1` to `B5` and `GRANT-ALL`. An abandoned session's last record waits
-    for row S10.
+    `LIM-content`. An all-sessions grant has its own row in the reserve's
+    table and comes with `GRANT-ALL`; until then no scenario shows that a
+    live one makes a rotation `busy`. An abandoned session's last record
+    waits for row S10.
+18. **What the model has of the budget.** The installation's half, because a
+    rotation carries it: the cap, the accounting day and its count, asked
+    about with `relay.ask`. A session's own budget and count, and the
+    records of a refusal, come with `B1` to `B5`.
+19. **A rotation that fails.** Section 3.10 does not say what the kernel does
+    when the new generation cannot be written. The model reads it as a
+    durable write like any other: the caller is told `storage_failed`, the
+    kernel goes fail-stop, and the next start finds whichever generation is
+    in force (`rot-crash-before-the-rename`, `rot-lost-answer-then-retry`).
+20. **The bound after a rotation.** The bound is the length of the log file
+    and generations are files side by side, but the note also says that a
+    rotation is never needed to get out of a full store. It does not say
+    whether an old generation still counts against the bound. The model
+    keeps counting it, and counts nothing for the few records a rotation
+    writes, since a rotation works at the bound. No scenario depends on
+    either.
+21. **Nothing to carry for the budget.** The note does not say whether
+    `store.carried_budget` is written when there is no cap and no request
+    has been charged. The model writes it with `none`. No scenario reads it
+    in that case.
+22. **A carried session's revision.** The closed list does not carry an
+    abandoned session's revision, and commands about it name one. The model
+    keeps it. No scenario depends on it: a command that names the revision
+    from before the rotation also names the old generation, which is
+    `stale` by itself.
+23. **An invalid message about an old operation.** Section 3.10 drops and
+    counts a message about an operation that was not carried. For a message
+    that also breaks the protocol, the model applies section 3.7: the
+    connection is dropped, and no operation changes. No scenario encodes it.
 

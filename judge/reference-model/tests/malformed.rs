@@ -64,3 +64,79 @@ fn storage_and_content_steps_are_checked() {
         "there is none",
     );
 }
+
+/// Labels of an earlier generation: what a scenario may not reuse, and that
+/// nothing about a session left behind by a rotation panics.
+#[test]
+fn a_rotation_leaves_labels_behind() {
+    let mut adapter = ModelAdapter::new();
+    for (action, input) in [
+        ("start", ""),
+        (
+            "harness.report",
+            "call = \"c1\"\ntool = \"mitzo.search\"\nvia = \"inband\"",
+        ),
+        ("provider.result", "call = \"c1\""),
+        ("harness.turn_result", ""),
+        ("session.close", ""),
+        ("containment.report", "result = \"quiesced\""),
+        ("store.rotate", ""),
+    ] {
+        step(&mut adapter, action, input).expect(action);
+    }
+    for (action, input, why) in [
+        ("start", "turn = \"t2\"", "'s1' is already in use"),
+        ("session.open", "", "'s1' is already in use"),
+        ("start", "session = \"s2\"", "'t1' is already in use"),
+        ("session.close", "", "which this generation does not have"),
+        ("observe.session_id", "", "has no session 's1'"),
+        ("store.rotate", "caller = \"provider:mitzo\"", "client wire"),
+        (
+            "relay.ask",
+            "old_generation = true",
+            "only an owner's command",
+        ),
+        (
+            "turn.submit",
+            "caller = \"provider:mitzo\"\nold_generation = true",
+            "only an owner's command",
+        ),
+        (
+            "session.restart",
+            "start = \"resume\"\nold_generation = true",
+            "does not go with 'start'",
+        ),
+        (
+            "harness.report",
+            "call = \"c1\"\ntool = \"Read\"",
+            "an earlier generation's operation",
+        ),
+    ] {
+        refused(step(&mut adapter, action, input), why);
+    }
+    for (action, input) in [
+        ("harness.exit", ""),
+        ("harness.violation", ""),
+        ("harness.turn_result", ""),
+        ("harness.result", "call = \"c1\""),
+        ("harness.withdraw", "call = \"c1\""),
+        ("harness.input", "input = \"t1\"\nevent = \"queued\""),
+        ("harness.announce", "input = \"t1\""),
+        ("harness.reading", ""),
+        ("launch.ready", ""),
+        ("containment.report", "result = \"quiesced\""),
+        ("relay.fail", ""),
+        ("relay.ask", ""),
+        ("approval.approve", "call = \"c1\""),
+        ("op.acknowledge", "call = \"c1\""),
+        ("provider.violation", "call = \"c1\""),
+        ("provider.connect", ""),
+        ("clock.advance", "ms = 1000000"),
+        ("observe.turn", "turn = \"t1\""),
+        ("observe.op", "call = \"c1\""),
+        ("observe.hold", ""),
+        ("kernel.restart", ""),
+    ] {
+        step(&mut adapter, action, input).expect(action);
+    }
+}

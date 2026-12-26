@@ -1,0 +1,64 @@
+format = 1
+id = "rot-crash-before-the-rename"
+row = "ROT-carried"
+title = "A rotation that fails before its rename leaves the old generation the only authority"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+input = { session = "s1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "absent" }
+expect = {}
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "storage_failed" }
+
+# The temporary file is thrown away.
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2"] }
+
+# The old generation still has the session.
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+# It names the same generation as before, which is still current.
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "none" }
