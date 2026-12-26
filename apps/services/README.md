@@ -42,6 +42,8 @@ rotated past a service's cursor, `docs/app.md` section 3.4 has the gateway
 send each session's current state as of a new cursor. The gateway's feed
 does not do that yet, so a service in that place stops handing events over,
 keeps its cursor, and shows `feed_history_rotated` in health until it does.
+The same goes for a service that has no cursor yet, if the log has already
+been rotated when it first starts.
 
 Nothing here sends a command to the kernel, in any name: that begins with
 the inbox (slice 18) and the providers (slice 15). Stopping this process, or
