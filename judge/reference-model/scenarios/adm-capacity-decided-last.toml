@@ -1,0 +1,104 @@
+format = 1
+id = "adm-capacity-decided-last"
+row = "ADM-9-capacity"
+title = "Capacity is decided at step 9: no effect, a refusal by state, a revoked grant and a limit all come first"
+
+[[step]]
+action = "config"
+input = { steers_per_turn = 1 }
+expect = { ok = true }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+# The one steer t1 may have, taken.
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "queued" }
+expect = {}
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "completed" }
+expect = {}
+
+[[step]]
+action = "observe.steer"
+input = { steer = "st1" }
+expect = { state = "taken" }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "u1" }
+
+[[step]]
+action = "harness.turn_result"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "harness.exit"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { session = "s2", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "grant.revoke"
+input = { session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "u2" }
+expect = { reply = "revoked" }
+
+[[step]]
+action = "session.close"
+input = { session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "u3" }
+expect = { reply = "closed" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "busy" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st2" }
+expect = { reply = "limit" }
+
+# The mode in force: nothing would be written, so nothing is refused.
+[[step]]
+action = "session.mode"
+input = { mode = "agent" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "capacity" }

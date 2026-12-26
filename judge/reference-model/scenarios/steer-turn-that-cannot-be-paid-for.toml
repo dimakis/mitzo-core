@@ -1,0 +1,46 @@
+format = 1
+id = "steer-turn-that-cannot-be-paid-for"
+row = "T10"
+title = "A left-over steer whose turn cannot be paid for does not become one: the instance is ended"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "queued" }
+expect = {}
+
+# t1 uses most of its content, so what it gives back at its end cannot pay
+# for a whole turn's content.
+[[step]]
+action = "harness.content"
+input = { size = 900 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.stopping s1 cause=steer_unresolved", "steer.discarded st1 cause=left_over", "turn.ended t1 reason=completed"]] }
+
+[[step]]
+action = "observe.steer"
+input = { steer = "st1" }
+expect = { state = "discarded" }
