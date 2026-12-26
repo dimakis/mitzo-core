@@ -1,0 +1,40 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "hook_runs_after_live_edit": 0,
+    "hooks_found_live": 1,
+    "trust_status_after_live_edit": [
+      "trusted"
+    ]
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 7,
+      "stdout": 40
+    }
+  ],
+  "scenario": "Protection: hooks.json and its trust in config.toml written while the session is live; a command in a new turn",
+  "stderr": [
+    []
+  ]
+}

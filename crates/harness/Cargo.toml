@@ -11,7 +11,9 @@ publish.workspace = true
 workspace = true
 
 # serde and std only: no kernel, no codec, no launch plumbing. Every harness
-# adapter and the kernel depend on this crate, never the other way round.
+# adapter and the kernel depend on this crate, never the other way round. The
+# stdio driver (`driver`) is generic over each adapter's codec, so it needs
+# none here.
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
