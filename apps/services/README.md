@@ -27,7 +27,10 @@ on it.
   `GET /health`, `POST /services/<name>/start`, `POST /services/<name>/stop`.
   This is the process's own control surface for its operator, not one of the
   application's two authenticated callers, which arrive with the slices that
-  own them.
+  own them. It refuses a request that names no loopback host or carries an
+  `Origin`, so a web page open on this machine cannot use it; a program
+  running on this machine can. Health answers 503 while the store does not
+  answer.
 
 Nothing here sends a command to the kernel, in any name: that begins with
 the inbox (slice 18) and the providers (slice 15). Stopping this process, or
@@ -60,7 +63,8 @@ mitzo-services serve --config FILE
 loopback listener, the PostgreSQL connection (its role is `mitzo_services`),
 the gateway's feed socket, and each named service with its credential file
 (the credential the gateway's `service_feed` configuration names for it).
-Read the manual for the launchd definition.
+SIGTERM, which launchd sends, and SIGINT stop every named service and then
+the process.
 
 ## Tests
 
@@ -74,5 +78,4 @@ may create roles and schemas:
 cargo test -p mitzo-services --locked -- --ignored
 ```
 
-CI runs them against its PostgreSQL service once the branch is the default
-one's head.
+CI runs them against its PostgreSQL service on every build.

@@ -8,8 +8,9 @@
 //! state it follows arrives with the slice that owns it.
 //!
 //! Each one is started and stopped on its own, and each has its own
-//! connection, so a second named service starting or stopping touches
-//! nothing of the first (application spec, section 9, slice 1). A session
+//! connection and its own lock, so a second named service starting or
+//! stopping touches nothing of the first and never waits for it
+//! (application spec, section 9, slice 1). A session
 //! that fails — a feed that is down, or a refusal — is retried after
 //! `retry_delay`, from the stored cursor, and the failure is visible in
 //! health and in the diagnostics; a refusal that will not fix itself (the
@@ -23,7 +24,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mitzo_client_events::Name;
@@ -33,13 +35,18 @@ use crate::feed::{self, Follower, Status};
 use crate::store::Store;
 use crate::{Diagnostic, DiagnosticSink};
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// How long the calls of one feed session may take, and how the supervisor
 /// paces itself.
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
-    /// The bound on one connection and one call.
+    /// The bound on one call to the feed or to the store. A live
+    /// subscription is not a call: it may be quiet for longer.
     pub call_timeout: Duration,
-    /// How often a live subscription is checked for a stop.
+    /// How often a call and a live subscription are checked for a stop.
     pub recv_tick: Duration,
     /// The wait between two connection attempts.
     pub retry_delay: Duration,
@@ -57,12 +64,41 @@ impl Timing {
     }
 }
 
-/// One named service, apart from its thread.
+/// Why a named service could not be started, stopped or reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceError {
+    /// The configuration names no such service.
+    Unknown(Name),
+    /// Its thread could not be started.
+    Thread(Name, String),
+}
+
+impl std::fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ServiceError::Unknown(name) => write!(f, "no service named {name}"),
+            ServiceError::Thread(name, why) => write!(f, "start {name}'s thread: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ServiceError {}
+
+/// One run of a named service: its thread, and the flag that ends it. Each
+/// run has a flag of its own, so starting a service never revives a run
+/// that was told to stop.
+struct Run {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+/// One named service.
 struct Entry {
     follower: Follower,
     status: Arc<Mutex<Status>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    /// Held while this service starts or stops, and only then: its status
+    /// is read without it.
+    run: Mutex<Option<Run>>,
 }
 
 impl Entry {
@@ -70,8 +106,7 @@ impl Entry {
         Entry {
             follower,
             status: Arc::new(Mutex::new(Status::stopped())),
-            stop: Arc::new(AtomicBool::new(false)),
-            thread: None,
+            run: Mutex::new(None),
         }
     }
 }
@@ -144,98 +179,115 @@ impl Registry {
         }
     }
 
-    /// Starts every named service.
-    pub fn start_all(&mut self) {
-        let names: Vec<Name> = self.entries.keys().cloned().collect();
-        for name in names {
-            // Already running services are left alone.
-            let _ = self.start(&name);
+    fn entry(&self, name: &Name) -> Result<&Entry, ServiceError> {
+        self.entries
+            .get(name)
+            .ok_or_else(|| ServiceError::Unknown(name.clone()))
+    }
+
+    /// Starts every named service. One that cannot start is reported, and
+    /// the others start all the same.
+    pub fn start_all(&self) {
+        for name in self.entries.keys() {
+            if let Err(e) = self.start(name) {
+                (self.diag)(Diagnostic {
+                    stage: "service_start",
+                    code: "service_not_started",
+                    detail: e.to_string(),
+                });
+            }
         }
     }
 
     /// Starts one named service. A service that is already running is left
     /// as it is.
-    pub fn start(&mut self, name: &Name) -> Result<(), String> {
-        let entry = self
-            .entries
-            .get_mut(name)
-            .ok_or_else(|| format!("no service named {name}"))?;
-        if entry.thread.is_some() {
-            return Ok(());
+    pub fn start(&self, name: &Name) -> Result<(), ServiceError> {
+        let entry = self.entry(name)?;
+        let mut run = lock(&entry.run);
+        if let Some(r) = run.take() {
+            if !r.thread.is_finished() {
+                *run = Some(r);
+                return Ok(());
+            }
+            // Its thread ended without being told to: it panicked.
+            self.join(name, r);
         }
-        entry.stop.store(false, Ordering::Relaxed);
         // `running` is set here, before the thread is spawned, so a start
-        // answer reports it at once; the thread keeps it true until it
-        // ends.
-        entry
-            .status
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .running = true;
+        // answer reports it at once; the thread clears it when it ends.
+        lock(&entry.status).running = true;
+        let stop = Arc::new(AtomicBool::new(false));
         let follower = entry.follower.clone();
-        let status = Arc::clone(&entry.status);
-        let stop = Arc::clone(&entry.stop);
         let store = self.store.clone();
         let handle = self.handle.clone();
+        let stopping = Arc::clone(&stop);
+        let status = Arc::clone(&entry.status);
         let diag = Arc::clone(&self.diag);
-        entry.thread = Some(
-            std::thread::Builder::new()
-                .spawn(move || supervise(follower, store, handle, stop, status, diag))
-                .map_err(|e| format!("start {name}'s thread: {e}"))?,
-        );
+        let spawned = std::thread::Builder::new()
+            .name(format!("service-{name}"))
+            .spawn(move || supervise(follower, store, handle, stopping, status, diag));
+        match spawned {
+            Ok(thread) => {
+                *run = Some(Run { stop, thread });
+                Ok(())
+            }
+            Err(e) => {
+                lock(&entry.status).running = false;
+                Err(ServiceError::Thread(name.clone(), e.to_string()))
+            }
+        }
+    }
+
+    /// Stops one named service and waits for its thread to end: at most one
+    /// tick for a call to the feed, and one `call_timeout` for a write to
+    /// the store. It blocks, so an async caller runs it on a blocking
+    /// thread. A service that is not running is a no-op.
+    pub fn stop(&self, name: &Name) -> Result<(), ServiceError> {
+        let entry = self.entry(name)?;
+        let mut run = lock(&entry.run);
+        if let Some(r) = run.take() {
+            r.stop.store(true, Ordering::Relaxed);
+            self.join(name, r);
+        }
         Ok(())
     }
 
-    /// Stops one named service and waits for its thread to end. A service
-    /// that is not running is a no-op.
-    pub fn stop(&mut self, name: &Name) -> Result<(), String> {
-        let entry = self
-            .entries
-            .get_mut(name)
-            .ok_or_else(|| format!("no service named {name}"))?;
-        entry.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = entry.thread.take() {
-            let _ = t.join();
+    /// Waits for a run's thread, and reports one that panicked.
+    fn join(&self, name: &Name, run: Run) {
+        if run.thread.join().is_err() {
+            (self.diag)(Diagnostic {
+                stage: "service",
+                code: "service_panicked",
+                detail: format!("{name}'s thread panicked"),
+            });
         }
-        let mut s = entry.status.lock().unwrap_or_else(PoisonError::into_inner);
-        s.running = false;
-        Ok(())
     }
 
     /// Stops every named service.
-    pub fn stop_all(&mut self) {
-        let names: Vec<Name> = self.entries.keys().cloned().collect();
-        for name in names {
-            let _ = self.stop(&name);
+    pub fn stop_all(&self) {
+        // Told first and waited for second, so they stop together.
+        for entry in self.entries.values() {
+            if let Some(r) = lock(&entry.run).as_ref() {
+                r.stop.store(true, Ordering::Relaxed);
+            }
+        }
+        for (name, entry) in &self.entries {
+            let run = lock(&entry.run).take();
+            if let Some(r) = run {
+                self.join(name, r);
+            }
         }
     }
 
     /// One named service's status.
-    pub fn status(&self, name: &Name) -> Result<Status, String> {
-        let entry = self
-            .entries
-            .get(name)
-            .ok_or_else(|| format!("no service named {name}"))?;
-        Ok(entry
-            .status
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone())
+    pub fn status(&self, name: &Name) -> Result<Status, ServiceError> {
+        Ok(lock(&self.entry(name)?.status).clone())
     }
 
     /// Every named service's status, by name.
     pub fn statuses(&self) -> Vec<(Name, Status)> {
         self.entries
             .iter()
-            .map(|(name, e)| {
-                (
-                    name.clone(),
-                    e.status
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clone(),
-                )
-            })
+            .map(|(name, e)| (name.clone(), lock(&e.status).clone()))
             .collect()
     }
 }
@@ -253,6 +305,15 @@ impl Clone for Follower {
     }
 }
 
+/// Clears `running` when the service's thread ends, however it ends.
+struct Running(Arc<Mutex<Status>>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        lock(&self.0).running = false;
+    }
+}
+
 /// One named service's thread: run the feed session, and on failure report
 /// it, wait, and run it again, until the stop flag is set.
 fn supervise(
@@ -263,10 +324,7 @@ fn supervise(
     status: Arc<Mutex<Status>>,
     diag: DiagnosticSink,
 ) {
-    {
-        let mut s = status.lock().unwrap_or_else(PoisonError::into_inner);
-        s.running = true;
-    }
+    let _running = Running(Arc::clone(&status));
     // The last failure already reported, so a persistent one is not
     // repeated on every retry.
     let mut reported: Option<String> = None;
@@ -278,10 +336,7 @@ fn supervise(
                     break;
                 }
                 // Health shows the failure as long as it stands.
-                status
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .last_error = Some(format!("{}: {e}", e.code()));
+                lock(&status).last_error = Some(format!("{}: {e}", e.code()));
                 let detail = e.to_string();
                 if reported.as_deref() != Some(detail.as_str()) {
                     diag(Diagnostic {
@@ -300,6 +355,4 @@ fn supervise(
             }
         }
     }
-    let mut s = status.lock().unwrap_or_else(PoisonError::into_inner);
-    s.running = false;
 }

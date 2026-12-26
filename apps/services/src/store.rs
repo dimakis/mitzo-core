@@ -71,32 +71,23 @@ impl Store {
         Store::Memory(Arc::new(MemoryStore::default()))
     }
 
-    /// Applies every migration, then refuses to start if the store's
-    /// recorded versions hold one this build does not know.
+    /// Applies every migration, unless the store's recorded versions hold
+    /// one this build does not know: it then refuses, having written
+    /// nothing. The check and the migrations are one transaction under one
+    /// lock.
     pub async fn migrate(&self) -> Result<(), String> {
         let Store::Postgres(pg) = self else {
             return Ok(());
         };
         let c = pg.client().await?;
-        let all: String = MIGRATIONS
-            .iter()
-            .map(|(version, sql)| {
-                format!(
-                    "{sql}\nINSERT INTO services.applied_migrations (version) \
-                     VALUES ('{version}') ON CONFLICT DO NOTHING;\n"
-                )
-            })
-            .collect();
-        c.batch_execute(&format!(
+        c.batch_execute(
             "BEGIN; \
              SELECT pg_advisory_xact_lock(hashtext('mitzo-services')); \
              CREATE TABLE IF NOT EXISTS services.applied_migrations ( \
                  version    text        PRIMARY KEY, \
                  applied_at timestamptz NOT NULL DEFAULT now() \
-             ); \
-             {all} \
-             COMMIT;"
-        ))
+             );",
+        )
         .await
         .map_err(|e| format!("migrate: {e}"))?;
         let known: Vec<&str> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
@@ -109,12 +100,24 @@ impl Store {
             .map_err(|e| format!("migrate: {e}"))?;
         let unknown: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
         if !unknown.is_empty() {
+            // Closing the connection here rolls the transaction back.
             return Err(format!(
                 "the store's schema holds migration(s) this build does not know: {}",
                 unknown.join(", ")
             ));
         }
-        Ok(())
+        let all: String = MIGRATIONS
+            .iter()
+            .map(|(version, sql)| {
+                format!(
+                    "{sql}\nINSERT INTO services.applied_migrations (version) \
+                     VALUES ('{version}') ON CONFLICT DO NOTHING;\n"
+                )
+            })
+            .collect();
+        c.batch_execute(&format!("{all}COMMIT;"))
+            .await
+            .map_err(|e| format!("migrate: {e}"))
     }
 
     /// The named service's last applied cursor, if it has one.

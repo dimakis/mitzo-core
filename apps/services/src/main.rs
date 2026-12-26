@@ -15,13 +15,14 @@
 //! command to the kernel, in any name.
 
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use mitzo_services::config::{self, Config};
 use mitzo_services::http;
 use mitzo_services::service::Registry;
 use mitzo_services::stderr_diagnostics;
 use mitzo_services::store::Store;
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 const USAGE: &str = "usage: mitzo-services serve --config FILE";
 
@@ -37,43 +38,53 @@ fn config_path(args: &[String]) -> Result<std::path::PathBuf, String> {
 
 async fn serve(cfg: Config) -> Result<(), String> {
     let diag = stderr_diagnostics();
+    // Before anything starts, so a process that cannot be told to stop does
+    // not run: launchd sends SIGTERM, and a terminal SIGINT.
+    let mut terminate = stop_signal(SignalKind::terminate())?;
+    let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    // The address is taken before the store is touched or a service starts,
+    // so a second process started by mistake writes no cursor.
+    let listener = tokio::net::TcpListener::bind(cfg.listen)
+        .await
+        .map_err(|e| format!("bind {}: {e}", cfg.listen))?;
     let store = Store::postgres(cfg.database.clone(), diag.clone());
     // Refuses a store whose recorded versions this build does not know.
     store.migrate().await?;
-    let mut registry = Registry::new(
+    let registry = Arc::new(Registry::new(
         &cfg,
         cfg.timing(),
         store.clone(),
         tokio::runtime::Handle::current(),
-        diag.clone(),
-    );
+        diag,
+    ));
+    // One that does not start is reported as a diagnostic.
     registry.start_all();
-    for (name, _) in registry.statuses() {
-        eprintln!("mitzo-services: {name} started");
+    for (name, status) in registry.statuses() {
+        if status.running {
+            eprintln!("mitzo-services: {name} started");
+        }
     }
-    let registry = Arc::new(Mutex::new(registry));
     let app = http::router(Arc::clone(&registry), store).into_make_service();
-    let listener = tokio::net::TcpListener::bind(cfg.listen)
-        .await
-        .map_err(|e| format!("bind {}: {e}", cfg.listen))?;
     eprintln!("mitzo-services: listening on {}", cfg.listen);
-    let shutting_down = registry.clone();
     let served = axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+            }
         })
         .await;
     // Every named service is stopped cleanly and its thread joined, so a
     // stopped process leaves only stored cursors behind.
-    tokio::task::spawn_blocking(move || {
-        shutting_down
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .stop_all();
-    })
-    .await
-    .map_err(|e| format!("stop the named services: {e}"))?;
+    tokio::task::spawn_blocking(move || registry.stop_all())
+        .await
+        .map_err(|e| format!("stop the named services: {e}"))?;
     served.map_err(|e| format!("serve: {e}"))
+}
+
+/// Listens for one of the signals that stop this process.
+fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
+    signal(kind).map_err(|e| format!("listen for signal {}: {e}", kind.as_raw_value()))
 }
 
 fn main() -> ExitCode {

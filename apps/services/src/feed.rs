@@ -15,18 +15,27 @@
 //!   the feed names, as a device resumes; a closed connection is made
 //!   again from the stored cursor.
 //!
-//! No gap and no duplicate: every cursor written is one the feed itself
-//! returned, and every read starts after the last one written. Every call
-//! is bounded by a timeout; a failing or unreachable feed is returned as a
-//! failure for the caller to report and retry, never turned into an empty
-//! success. While the feed is down nothing is handed over and no turn is
-//! touched: this process sends no command at all.
+//! No gap: every cursor written is one the feed itself returned, and every
+//! read starts after the last one written. A stored cursor that cannot be
+//! read ends the session; it never starts the service over. Events are
+//! handed over before their cursor is written, so a process that dies
+//! between the two hands them over again: a slice that keeps what it
+//! learned writes it together with the cursor, or accepts the repeat.
+//!
+//! Every call is bounded by `call_timeout` and cut short by a stop, while a
+//! live subscription may stay silent for as long as the feed has nothing to
+//! say. A failing or unreachable feed is returned as a failure for the
+//! caller to report and retry, never turned into an empty success. While
+//! the feed is down nothing is handed over and no turn is touched: this
+//! process sends no command at all.
 
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::Instant;
 
 use mitzo_client_events::{After, Cursor, LoggedEvent, Name};
 use mitzo_client_transport::wire::{
@@ -99,6 +108,9 @@ pub enum FeedFailure {
     /// credential does not match); retrying will not fix it, but the
     /// service stays configured and the failure stays visible.
     Refused(String),
+    /// This process's own store could not be read or written, or the cursor
+    /// it holds does not parse. Try again from the stored cursor.
+    Store(String),
 }
 
 impl FeedFailure {
@@ -107,6 +119,17 @@ impl FeedFailure {
         match self {
             FeedFailure::Unavailable(_) => "feed_unavailable",
             FeedFailure::Refused(_) => "feed_refused",
+            FeedFailure::Store(_) => "store_unavailable",
+        }
+    }
+}
+
+impl std::fmt::Display for FeedFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FeedFailure::Unavailable(d) => write!(f, "the feed is unavailable: {d}"),
+            FeedFailure::Refused(d) => write!(f, "the feed refused this caller: {d}"),
+            FeedFailure::Store(d) => write!(f, "the store is unavailable: {d}"),
         }
     }
 }
@@ -134,48 +157,63 @@ impl Status {
     }
 }
 
-/// Records `cursor` in the store and the status. The cursor is written
-/// after the events before it are consumed, so a restart resumes exactly
-/// there; a store that fails to take it ends the session.
-fn apply(
-    store: &Store,
-    handle: &tokio::runtime::Handle,
-    name: &Name,
-    status: &Mutex<Status>,
-    cursor: Cursor,
-) -> Result<(), FeedFailure> {
-    handle
-        .block_on(store.apply(name, cursor))
-        .map_err(|e| FeedFailure::Unavailable(format!("apply the feed cursor: {e}")))?;
-    let mut s = status.lock().unwrap_or_else(PoisonError::into_inner);
-    s.cursor = Some(cursor);
-    s.last_error = None;
-    Ok(())
+/// One connection to the feed, with a bound on each call.
+///
+/// The bound is not a read timeout on the socket: the client reads its
+/// whole connection on one thread, so a socket that times out would end a
+/// live subscription whenever the feed is quiet for that long.
+struct Link<'a> {
+    client: Client,
+    /// The same connection, to cut it from another thread.
+    control: UnixStream,
+    timing: Timing,
+    stop: &'a AtomicBool,
 }
 
-/// Records a failure in the status, so health shows it.
-fn note_failure(status: &Mutex<Status>, failure: &FeedFailure) {
-    let mut s = status.lock().unwrap_or_else(PoisonError::into_inner);
-    s.last_error = Some(format!("{}: {}", failure.code(), failure));
-}
-
-impl std::fmt::Display for FeedFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            FeedFailure::Unavailable(d) => write!(f, "the feed is unavailable: {d}"),
-            FeedFailure::Refused(d) => write!(f, "the feed refused this caller: {d}"),
-        }
+impl<'a> Link<'a> {
+    /// Connects to the feed.
+    fn connect(follower: &Follower, stop: &'a AtomicBool) -> std::io::Result<Self> {
+        let stream = (follower.connect)()?;
+        let control = stream.try_clone()?;
+        Ok(Link {
+            client: Client::from_stream(stream)?,
+            control,
+            timing: follower.timing,
+            stop,
+        })
     }
-}
 
-/// Connects to the feed, bounded by `timeout`.
-fn connect(follower: &Follower, timeout: Duration) -> Result<Client, ClientError> {
-    let stream = (follower.connect)().map_err(ClientError::Io)?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .and_then(|()| stream.set_write_timeout(Some(timeout)))
-        .map_err(ClientError::Io)?;
-    Client::from_stream(stream).map_err(ClientError::Io)
+    /// Makes one call. The connection is cut if the call is not answered
+    /// within `call_timeout`, or once `stop` is set; the call then fails as
+    /// disconnected.
+    fn call<T>(
+        &self,
+        make: impl FnOnce(&Client) -> Result<T, ClientError>,
+    ) -> Result<T, ClientError> {
+        let (answered, answer) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("feed-call-bound".into())
+                .spawn_scoped(scope, move || self.bound(&answer))
+                .map_err(ClientError::Io)?;
+            let result = make(&self.client);
+            drop(answered);
+            result
+        })
+    }
+
+    /// Waits until the call is answered (its sender is dropped), and cuts
+    /// the connection if it is not.
+    fn bound(&self, answer: &Receiver<()>) {
+        let deadline = Instant::now() + self.timing.call_timeout;
+        while !self.stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+            if answer.recv_timeout(self.timing.recv_tick) != Err(RecvTimeoutError::Timeout) {
+                return;
+            }
+        }
+        // An error here means that the connection is closed already.
+        let _closed = self.control.shutdown(Shutdown::Both);
+    }
 }
 
 /// What a live subscription ended with.
@@ -188,16 +226,61 @@ enum Live {
     Failed(FeedFailure),
 }
 
-/// What a session's halves share: the connected client, the service it
-/// belongs to, its store and status, and the stop flag.
+/// What a session's halves share: the service it belongs to, its store and
+/// status, and the stop flag.
 struct Session<'a> {
-    client: &'a Client,
     follower: &'a Follower,
     store: &'a Store,
     handle: &'a tokio::runtime::Handle,
     stop: &'a AtomicBool,
     status: &'a Mutex<Status>,
     on_event: &'a dyn Fn(&[LoggedEvent]),
+}
+
+impl Session<'_> {
+    /// Runs one store operation, bounded by `call_timeout`.
+    fn stored<T>(
+        &self,
+        what: &str,
+        operation: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, FeedFailure> {
+        let limit = self.follower.timing.call_timeout;
+        self.handle
+            .block_on(async { tokio::time::timeout(limit, operation).await })
+            .unwrap_or_else(|_| Err(format!("no answer within {limit:?}")))
+            .map_err(|e| FeedFailure::Store(format!("{what}: {e}")))
+    }
+
+    /// The stored cursor as a place to read after: the start only for a
+    /// service that has none. A store that cannot be read, or a cursor that
+    /// does not parse, ends the session: starting over would hand every
+    /// event over again and move the stored cursor back.
+    fn load_cursor(&self) -> Result<After, FeedFailure> {
+        let read = self.store.cursor(&self.follower.name);
+        let cursor = self.stored("read the stored cursor", read)?;
+        Ok(cursor.map_or(After::Start, After::from))
+    }
+
+    /// Records `cursor` in the store and the status. The cursor is written
+    /// after the events before it are consumed, so a restart resumes exactly
+    /// there; a store that fails to take it ends the session.
+    fn apply(&self, cursor: Cursor) -> Result<(), FeedFailure> {
+        let write = self.store.apply(&self.follower.name, cursor);
+        self.stored("apply the feed cursor", write)?;
+        let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+        status.cursor = Some(cursor);
+        status.last_error = None;
+        Ok(())
+    }
+
+    /// The status's cursor, as the session's result.
+    fn last_cursor(&self) -> Cursor {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cursor
+            .unwrap_or(Cursor::Start)
+    }
 }
 
 /// One feed session: connected, authenticated, caught up and then live,
@@ -210,21 +293,7 @@ pub fn run_session(
     status: &Mutex<Status>,
     on_event: &dyn Fn(&[LoggedEvent]),
 ) -> Result<Cursor, FeedFailure> {
-    let client = connect(follower, follower.timing.call_timeout)
-        .map_err(|e| FeedFailure::Unavailable(format!("connect: {e}")))?;
-    client
-        .authenticate(
-            CallerName::Service(follower.name.clone()),
-            follower.credential.clone(),
-        )
-        .map_err(|e| match e {
-            ClientError::Caller(r) => {
-                FeedFailure::Refused(format!("authenticate: refused {:?}", r.code))
-            }
-            e => FeedFailure::Unavailable(format!("authenticate: {e}")),
-        })?;
     let session = Session {
-        client: &client,
         follower,
         store,
         handle,
@@ -232,63 +301,50 @@ pub fn run_session(
         status,
         on_event,
     };
-    let mut after = load_cursor(store, handle, &follower.name, status);
+    let mut after = session.load_cursor()?;
+    let link = Link::connect(follower, stop)
+        .map_err(|e| FeedFailure::Unavailable(format!("connect: {e}")))?;
+    link.call(|c| {
+        c.authenticate(
+            CallerName::Service(follower.name.clone()),
+            follower.credential.clone(),
+        )
+    })
+    .map_err(|e| match e {
+        ClientError::Caller(r) => {
+            FeedFailure::Refused(format!("authenticate: refused {:?}", r.code))
+        }
+        e => FeedFailure::Unavailable(format!("authenticate: {e}")),
+    })?;
     loop {
-        after = match catch_up(&session, after)? {
+        after = match catch_up(&session, &link, after)? {
             Some(next) => next,
-            None => return Ok(last_cursor(status)),
+            None => return Ok(session.last_cursor()),
         };
-        match live(&session, after) {
-            Live::Stopped => return Ok(last_cursor(status)),
+        match live(&session, &link, after) {
+            Live::Stopped => return Ok(session.last_cursor()),
             Live::Ended(resume) => after = resume,
             Live::Failed(e) => return Err(e),
         }
     }
 }
 
-/// The stored cursor as a place to read after. A store that cannot be read
-/// fails loudly (health carries the failure) and the session starts from
-/// the beginning: the cursor is only where to resume, and the feed's events
-/// are content-free, so nothing is lost by rebuilding.
-fn load_cursor(
-    store: &Store,
-    handle: &tokio::runtime::Handle,
-    name: &Name,
-    status: &Mutex<Status>,
-) -> After {
-    match handle.block_on(store.cursor(name)) {
-        Ok(Some(c)) => After::from(c),
-        Ok(None) => After::Start,
-        Err(e) => {
-            let failure = FeedFailure::Unavailable(format!("read the stored cursor: {e}"));
-            note_failure(status, &failure);
-            After::Start
-        }
-    }
-}
-
 /// Reads pages from `after` to the log's head, applying each page's cursor.
 /// Returns `None` when `stop` is set.
-fn catch_up(s: &Session<'_>, after: After) -> Result<Option<After>, FeedFailure> {
-    let Session {
-        client,
-        follower,
-        store,
-        handle,
-        stop,
-        status,
-        on_event,
-    } = s;
+fn catch_up(s: &Session<'_>, link: &Link<'_>, after: After) -> Result<Option<After>, FeedFailure> {
     let mut after = after;
     loop {
-        if stop.load(Ordering::Relaxed) {
+        if s.stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let ReadResult { events, next, head } = match client.read(&ReadParams {
-            after,
-            filter: None,
-            limit: Some(500),
-        }) {
+        let page = link.call(|c| {
+            c.read(&ReadParams {
+                after,
+                filter: None,
+                limit: Some(500),
+            })
+        });
+        let ReadResult { events, next, head } = match page {
             Ok(r) => r,
             Err(ClientError::Read(r)) if r.code == ReadRefusalCode::HistoryRotated => {
                 // The feed says where it can serve from; resume there, as a
@@ -299,7 +355,7 @@ fn catch_up(s: &Session<'_>, after: After) -> Result<Option<After>, FeedFailure>
                         "read: history_rotated without a first cursor".into(),
                     ));
                 };
-                apply(store, handle, &follower.name, status, Cursor::At(first))?;
+                s.apply(Cursor::At(first))?;
                 after = After::Cursor(first);
                 continue;
             }
@@ -308,8 +364,8 @@ fn catch_up(s: &Session<'_>, after: After) -> Result<Option<After>, FeedFailure>
             }
             Err(e) => return Err(FeedFailure::Unavailable(format!("read: {e}"))),
         };
-        on_event(&events);
-        apply(store, handle, &follower.name, status, next)?;
+        (s.on_event)(&events);
+        s.apply(next)?;
         after = After::from(next);
         if next == head {
             return Ok(Some(after));
@@ -319,21 +375,15 @@ fn catch_up(s: &Session<'_>, after: After) -> Result<Option<After>, FeedFailure>
 
 /// Follows the live subscription from `after` until it ends or `stop` is
 /// set.
-fn live(s: &Session<'_>, after: After) -> Live {
-    let Session {
-        client,
-        follower,
-        store,
-        handle,
-        stop,
-        status,
-        on_event,
-    } = s;
-    let subscription = match client.subscribe(&SubscribeParams {
-        after,
-        filter: None,
-    }) {
-        Ok(s) => s,
+fn live(s: &Session<'_>, link: &Link<'_>, after: After) -> Live {
+    let subscribed = link.call(|c| {
+        c.subscribe(&SubscribeParams {
+            after,
+            filter: None,
+        })
+    });
+    let subscription = match subscribed {
+        Ok(subscription) => subscription,
         Err(ClientError::Read(r)) => {
             return Live::Failed(FeedFailure::Refused(format!(
                 "subscribe: {}",
@@ -343,16 +393,16 @@ fn live(s: &Session<'_>, after: After) -> Live {
         Err(e) => return Live::Failed(FeedFailure::Unavailable(format!("subscribe: {e}"))),
     };
     loop {
-        if stop.load(Ordering::Relaxed) {
+        if s.stop.load(Ordering::Relaxed) {
             return Live::Stopped;
         }
-        match subscription.recv_timeout(follower.timing.recv_tick) {
+        match subscription.recv_timeout(s.follower.timing.recv_tick) {
             None => continue,
             Some(SubscriptionMessage::Batch(events)) => {
                 if let Some(last) = events.last() {
                     let cursor = Cursor::At(last.position);
-                    on_event(&events);
-                    if let Err(e) = apply(store, handle, &follower.name, status, cursor) {
+                    (s.on_event)(&events);
+                    if let Err(e) = s.apply(cursor) {
                         return Live::Failed(e);
                     }
                 }
@@ -360,7 +410,7 @@ fn live(s: &Session<'_>, after: After) -> Live {
             Some(SubscriptionMessage::End(end)) => {
                 // The feed ended it (rules changed, or the subscriber fell
                 // behind). Catch up by read from the cursor it names.
-                if let Err(e) = apply(store, handle, &follower.name, status, end.resume_after) {
+                if let Err(e) = s.apply(end.resume_after) {
                     return Live::Failed(e);
                 }
                 return Live::Ended(After::from(end.resume_after));
@@ -370,13 +420,4 @@ fn live(s: &Session<'_>, after: After) -> Live {
             }
         }
     }
-}
-
-/// The status's cursor, as the session's result.
-fn last_cursor(status: &Mutex<Status>) -> Cursor {
-    status
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .cursor
-        .unwrap_or(Cursor::Start)
 }

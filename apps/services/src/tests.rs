@@ -9,12 +9,13 @@
 //! split the two stores need a server: run with
 //! `MITZO_SERVICES_TEST_DATABASE` set to a connection string whose role may
 //! create roles and schemas: `cargo test -p mitzo-services -- --ignored`.
-//! CI runs them once its PostgreSQL step is on the default branch; the
+//! CI runs them on every build; the
 //! gateway's PostgreSQL tests share that server, and run before them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -280,7 +281,8 @@ mod rig {
     /// tests do), so no socket is bound: a path long enough for this
     /// repository's layout does not fit the kernel's address length.
     pub struct Rig {
-        pub source: Arc<FakeSource>,
+        source: Arc<FakeSource>,
+        hub: Hub,
         _server: Server,
     }
 
@@ -289,8 +291,8 @@ mod rig {
         /// already holding one event each.
         pub fn new() -> Self {
             let source = Arc::new(FakeSource::new(1, 1_000));
-            append_turn(&source, "7", 1);
-            append_turn(&source, "8", 2);
+            source.append(turn_ended("7", 1)).expect("append");
+            source.append(turn_ended("8", 2)).expect("append");
             let rules = ReadRules {
                 opened_by_self: false,
                 services: BTreeMap::from([
@@ -318,20 +320,23 @@ mod rig {
                         (Name::new("beta").expect("name"), BETA_SECRET.into()),
                     ]),
                 }),
-                hub,
+                hub.clone(),
                 ServerConfig::default(),
                 Arc::new(|_| {}),
             );
             Rig {
                 source,
+                hub,
                 _server: server,
             }
         }
 
-        /// Appends one more event for each service.
+        /// Appends one more event for each service and publishes it to the
+        /// live subscriptions, as the gateway does.
         pub fn append_more(&self) {
-            append_turn(&self.source, "7", 3);
-            append_turn(&self.source, "8", 4);
+            for step in [turn_ended("7", 3), turn_ended("8", 4)] {
+                self.source.commit(&self.hub, step).expect("commit");
+            }
         }
 
         /// A clone of the transport server, for making connections to it.
@@ -340,17 +345,27 @@ mod rig {
         }
     }
 
-    /// Appends a completed turn for `session` to the source.
-    fn append_turn(source: &FakeSource, session: &str, turn: u64) {
-        source
-            .append(vec![(
-                Some(EvSessionId::new(session).expect("id")),
-                Event::TurnEnded(TurnEnded {
-                    turn: mitzo_client_events::TurnId::from_bits(turn.into()),
-                    reason: TurnEndReason::Completed,
-                }),
-            )])
-            .expect("append");
+    /// One step: a completed turn of `session`.
+    fn turn_ended(session: &str, turn: u64) -> Vec<(Option<EvSessionId>, Event)> {
+        vec![(
+            Some(EvSessionId::new(session).expect("id")),
+            Event::TurnEnded(TurnEnded {
+                turn: mitzo_client_events::TurnId::from_bits(turn.into()),
+                reason: TurnEndReason::Completed,
+            }),
+        )]
+    }
+
+    /// Makes each session's connection to the rig's feed, and counts them in
+    /// `opened`.
+    pub fn connector(rig: &Rig, opened: Arc<AtomicUsize>) -> crate::feed::Connect {
+        let server = rig.server();
+        Arc::new(move || {
+            let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+            server.attach(theirs)?;
+            opened.fetch_add(1, Ordering::SeqCst);
+            Ok(ours)
+        })
     }
 
     /// A registry over a memory store and the rig's feed, with the given
@@ -360,19 +375,13 @@ mod rig {
         credentials: &[(&str, &str)],
         handle: &tokio::runtime::Handle,
     ) -> Registry {
-        let server = rig.server();
-        let connect: crate::feed::Connect = Arc::new(move || {
-            let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
-            server.attach(theirs)?;
-            Ok(ours)
-        });
         Registry::over_connectors(
             &test_config(Path::new("/nonexistent/feed.sock"), credentials),
             Timing::test(),
             Store::memory(),
             handle.clone(),
             Arc::new(|_| {}),
-            connect,
+            connector(rig, Arc::new(AtomicUsize::new(0))),
         )
     }
 }
@@ -389,7 +398,7 @@ fn a_second_named_service_starts_and_stops_without_touching_the_first() {
         .expect("runtime");
     let alpha = Name::new("alpha").expect("name");
     let beta = Name::new("beta").expect("name");
-    let mut registry = rig::registry(
+    let registry = rig::registry(
         &rig,
         &[("alpha", rig::ALPHA_SECRET), ("beta", rig::BETA_SECRET)],
         rt.handle(),
@@ -465,7 +474,7 @@ fn a_wrong_credential_is_refused_and_reported_without_touching_the_other() {
         .expect("runtime");
     let alpha = Name::new("alpha").expect("name");
     let beta = Name::new("beta").expect("name");
-    let mut registry = rig::registry(
+    let registry = rig::registry(
         &rig,
         &[("alpha", "wrong-secret"), ("beta", rig::BETA_SECRET)],
         rt.handle(),
@@ -504,7 +513,7 @@ fn an_unreachable_feed_is_reported_and_retried() {
         .enable_all()
         .build()
         .expect("runtime");
-    let mut registry = Registry::new(
+    let registry = Registry::new(
         &test_config(&socket, &[("alpha", "any-secret")]),
         Timing::test(),
         Store::memory(),
@@ -534,11 +543,11 @@ async fn the_control_surface_reports_and_controls() {
     use tower::util::ServiceExt;
 
     let rig = rig::Rig::new();
-    let registry = Arc::new(Mutex::new(rig::registry(
+    let registry = Arc::new(rig::registry(
         &rig,
         &[("alpha", rig::ALPHA_SECRET), ("beta", rig::BETA_SECRET)],
         &tokio::runtime::Handle::current(),
-    )));
+    ));
     let app = crate::http::router(registry.clone(), Store::memory());
 
     // Health: the store answers, and both named services are listed,
@@ -547,6 +556,7 @@ async fn the_control_surface_reports_and_controls() {
         .clone()
         .oneshot(
             axum::http::Request::builder()
+                .header("host", "127.0.0.1:8444")
                 .uri("/health")
                 .body(Body::empty())
                 .expect("request"),
@@ -580,6 +590,7 @@ async fn the_control_surface_reports_and_controls() {
             .clone()
             .oneshot(
                 axum::http::Request::builder()
+                    .header("host", "127.0.0.1:8444")
                     .method("POST")
                     .uri(path)
                     .body(Body::empty())
@@ -596,6 +607,7 @@ async fn the_control_surface_reports_and_controls() {
         .clone()
         .oneshot(
             axum::http::Request::builder()
+                .header("host", "127.0.0.1:8444")
                 .method("POST")
                 .uri("/services/alpha/start")
                 .body(Body::empty())
@@ -610,17 +622,16 @@ async fn the_control_surface_reports_and_controls() {
     let started: serde_json::Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(started["name"], serde_json::json!("alpha"));
     assert!(started["running"] == serde_json::json!(true));
-    {
-        let r = registry.lock().expect("lock");
-        assert!(
-            !r.status(&Name::new("beta").expect("name"))
-                .expect("beta")
-                .running
-        );
-    }
+    assert!(
+        !registry
+            .status(&Name::new("beta").expect("name"))
+            .expect("beta")
+            .running
+    );
     let res = app
         .oneshot(
             axum::http::Request::builder()
+                .header("host", "127.0.0.1:8444")
                 .method("POST")
                 .uri("/services/alpha/stop")
                 .body(Body::empty())
@@ -634,6 +645,265 @@ async fn the_control_surface_reports_and_controls() {
         .expect("body");
     let stopped: serde_json::Value = serde_json::from_slice(&body).expect("json");
     assert!(stopped["running"] == serde_json::json!(false));
+}
+
+/// One service, `alpha`, over `connect` and `store`.
+fn alpha_over(
+    timing: Timing,
+    store: Store,
+    handle: &tokio::runtime::Handle,
+    connect: crate::feed::Connect,
+) -> (Name, Registry) {
+    let registry = Registry::over_connectors(
+        &test_config(
+            Path::new("/nonexistent/feed.sock"),
+            &[("alpha", rig::ALPHA_SECRET)],
+        ),
+        timing,
+        store,
+        handle.clone(),
+        Arc::new(|_| {}),
+        connect,
+    );
+    (Name::new("alpha").expect("name"), registry)
+}
+
+/// A quiet feed is not a failed one: a live subscription outlasts
+/// `call_timeout` on the same connection, reports no error, and still
+/// delivers what comes next.
+#[test]
+fn a_quiet_live_subscription_outlasts_the_call_timeout() {
+    let rig = rig::Rig::new();
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let opened = Arc::new(AtomicUsize::new(0));
+    let timing = Timing {
+        call_timeout: Duration::from_millis(200),
+        ..Timing::test()
+    };
+    let connect = rig::connector(&rig, Arc::clone(&opened));
+    let (alpha, registry) = alpha_over(timing, Store::memory(), rt.handle(), connect);
+    registry.start(&alpha).expect("starts");
+    let cursor = || registry.status(&alpha).expect("status").cursor;
+    wait_until("alpha is caught up", || cursor().is_some());
+    let caught_up = cursor();
+
+    std::thread::sleep(timing.call_timeout * 4);
+    assert_eq!(registry.status(&alpha).expect("status").last_error, None);
+    rig.append_more();
+    wait_until("alpha follows the next event", || cursor() > caught_up);
+    assert_eq!(
+        opened.load(Ordering::SeqCst),
+        1,
+        "one connection throughout"
+    );
+    registry.stop_all();
+}
+
+/// A feed that connects but never answers: each call ends at
+/// `call_timeout` and is reported, and a stop does not wait for it.
+#[test]
+fn a_silent_feed_is_bounded_and_a_stop_does_not_wait_for_it() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    // The far ends are kept open, and nothing reads or writes them.
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let silent = |held: Arc<Mutex<Vec<_>>>| -> crate::feed::Connect {
+        Arc::new(move || {
+            let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+            held.lock().expect("lock").push(theirs);
+            Ok(ours)
+        })
+    };
+
+    let quick = Timing {
+        call_timeout: Duration::from_millis(50),
+        ..Timing::test()
+    };
+    let connect = silent(Arc::clone(&held));
+    let (alpha, registry) = alpha_over(quick, Store::memory(), rt.handle(), connect);
+    registry.start(&alpha).expect("starts");
+    wait_until("the silence is reported", || {
+        registry
+            .status(&alpha)
+            .expect("status")
+            .last_error
+            .is_some_and(|e| e.contains("feed_unavailable"))
+    });
+    registry.stop(&alpha).expect("stops");
+
+    let patient = Timing {
+        call_timeout: Duration::from_secs(60),
+        ..Timing::test()
+    };
+    held.lock().expect("lock").clear();
+    let connect = silent(Arc::clone(&held));
+    let (alpha, registry) = alpha_over(patient, Store::memory(), rt.handle(), connect);
+    registry.start(&alpha).expect("starts");
+    wait_until("the call is waiting", || {
+        !held.lock().expect("lock").is_empty()
+    });
+    let asked = Instant::now();
+    registry.stop(&alpha).expect("stops");
+    assert!(asked.elapsed() < Duration::from_secs(5), "a stop cuts it");
+    assert!(!registry.status(&alpha).expect("status").running);
+}
+
+/// A stored cursor that cannot be read is a failure to report and retry. It
+/// never starts the service over, which would move the cursor back.
+#[test]
+fn an_unreadable_stored_cursor_is_reported_and_kept() {
+    let rig = rig::Rig::new();
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let rows = Arc::new(crate::store::MemoryStore::default());
+    let stored = |v: &str| {
+        rows.rows
+            .lock()
+            .expect("lock")
+            .insert("alpha".into(), v.into())
+    };
+    stored("not a cursor");
+    let opened = Arc::new(AtomicUsize::new(0));
+    let (alpha, registry) = alpha_over(
+        Timing::test(),
+        Store::Memory(Arc::clone(&rows)),
+        rt.handle(),
+        rig::connector(&rig, Arc::clone(&opened)),
+    );
+    registry.start(&alpha).expect("starts");
+    wait_until("the unreadable cursor is reported", || {
+        registry
+            .status(&alpha)
+            .expect("status")
+            .last_error
+            .is_some_and(|e| e.contains("store_unavailable"))
+    });
+    assert_eq!(registry.status(&alpha).expect("status").cursor, None);
+    assert_eq!(opened.load(Ordering::SeqCst), 0, "the feed is not read");
+
+    // Once it can be read, the service goes on by itself. The row is still
+    // the one that was there.
+    assert_eq!(stored("start").as_deref(), Some("not a cursor"));
+    wait_until("alpha catches up", || {
+        let s = registry.status(&alpha).expect("status");
+        s.cursor.is_some() && s.last_error.is_none()
+    });
+    registry.stop_all();
+}
+
+/// A named service that stops and starts again is running, and an unknown
+/// one is named in the error.
+#[test]
+fn a_service_restarts_and_an_unknown_one_is_refused() {
+    let rig = rig::Rig::new();
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let connect = rig::connector(&rig, Arc::new(AtomicUsize::new(0)));
+    let (alpha, registry) = alpha_over(Timing::test(), Store::memory(), rt.handle(), connect);
+    for _ in 0..3 {
+        registry.start(&alpha).expect("starts");
+        registry.start(&alpha).expect("starting twice is a no-op");
+        assert!(registry.status(&alpha).expect("status").running);
+        registry.stop(&alpha).expect("stops");
+        registry.stop(&alpha).expect("stopping twice is a no-op");
+        assert!(!registry.status(&alpha).expect("status").running);
+    }
+    let gamma = Name::new("gamma").expect("name");
+    let unknown = crate::service::ServiceError::Unknown(gamma.clone());
+    assert_eq!(registry.start(&gamma), Err(unknown.clone()));
+    assert_eq!(registry.stop(&gamma), Err(unknown));
+}
+
+/// A web page cannot use the control surface: a request with an `Origin`,
+/// or one that does not name exactly one loopback host, is refused before
+/// it reaches a handler.
+#[tokio::test]
+async fn the_control_surface_refuses_a_web_page() {
+    use axum::http::StatusCode;
+    use tower::util::ServiceExt;
+
+    let rig = rig::Rig::new();
+    let registry = Arc::new(rig::registry(
+        &rig,
+        &[("alpha", rig::ALPHA_SECRET)],
+        &tokio::runtime::Handle::current(),
+    ));
+    let app = crate::http::router(Arc::clone(&registry), Store::memory());
+    let ask = async |method: &str, path: &str, headers: &[(&str, &str)]| {
+        let mut request = axum::http::Request::builder().method(method).uri(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request.body(axum::body::Body::empty()).expect("request");
+        app.clone()
+            .oneshot(request)
+            .await
+            .expect("answered")
+            .status()
+    };
+
+    let local = ("host", "127.0.0.1:8444");
+    for headers in [
+        // A page's own request, and one from a sandboxed frame.
+        &[local, ("origin", "https://example.com")][..],
+        &[local, ("origin", "null")],
+        &[local, ("origin", "http://127.0.0.1:8444")],
+        // A name rebound to this address, and names that only look local.
+        &[("host", "example.com:8444")],
+        &[("host", "localhost.example.com")],
+        &[("host", "127.0.0.1.example.com")],
+        &[("host", "192.168.1.2:8444")],
+        // No host, or two.
+        &[],
+        &[local, ("host", "example.com")],
+    ] {
+        for (method, path) in [("GET", "/health"), ("POST", "/services/alpha/start")] {
+            let status = ask(method, path, headers).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {headers:?}");
+        }
+    }
+    let alpha = Name::new("alpha").expect("name");
+    assert!(!registry.status(&alpha).expect("status").running);
+
+    for host in [
+        "127.0.0.1:8444",
+        "localhost:8444",
+        "LocalHost",
+        "[::1]:8444",
+    ] {
+        let status = ask("GET", "/health", &[("host", host)]).await;
+        assert_eq!(status, StatusCode::OK, "{host}");
+    }
+}
+
+/// Health answers 503, with the report, while the store does not answer.
+#[tokio::test]
+async fn health_is_unavailable_while_the_store_is() {
+    use tower::util::ServiceExt;
+
+    let rig = rig::Rig::new();
+    let registry = Arc::new(rig::registry(
+        &rig,
+        &[("alpha", rig::ALPHA_SECRET)],
+        &tokio::runtime::Handle::current(),
+    ));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let nowhere = format!("host={} user=nobody", dir.path().display());
+    let app = crate::http::router(registry, Store::postgres(nowhere, Arc::new(|_| {})));
+    let res = app
+        .oneshot(
+            axum::http::Request::builder()
+                .header("host", "127.0.0.1:8444")
+                .uri("/health")
+                .body(axum::body::Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("answered");
+    assert_eq!(res.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let report: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(report["ok"], serde_json::json!(false));
+    assert_eq!(report["services"][0]["name"], serde_json::json!("alpha"));
 }
 
 /// The PostgreSQL store and the role rights that split the two stores.
@@ -752,11 +1022,22 @@ mod pg_tests {
             )
             .await
             .expect("inserts the unknown version");
+        // The refusal comes before any write: a table this build would
+        // create is not created.
+        admin
+            .batch_execute("DROP TABLE services.feed_cursors")
+            .await
+            .expect("drops the table");
         let err = store
             .migrate()
             .await
             .expect_err("refuses the unknown version");
         assert!(err.contains("9999_newer"), "{err}");
+        let row = admin
+            .query_one("SELECT to_regclass('services.feed_cursors') IS NULL", &[])
+            .await
+            .expect("looks for the table");
+        assert!(row.get::<_, bool>(0), "the refused migration wrote nothing");
     }
 
     #[tokio::test]
