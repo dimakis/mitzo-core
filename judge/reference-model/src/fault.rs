@@ -209,4 +209,84 @@ faults! {
     /// The code table: a patch that puts a seed onto a pending `resume` is
     /// checked after step 6, so a stale command is not `invalid`.
     StaleBeforeInvalidPatch,
+    /// Row 1a and trace F7: a proposal is admitted though the store has no
+    /// room for its operation.
+    ProposalIgnoresCapacity,
+    /// Row 1a: `capacity` is given before `limit`.
+    CapacityBeforeLimit,
+    /// Section 3.10, the reserve: an operation is asked for more than the
+    /// formula, so the kernel answers `capacity` when there is room.
+    OperationOvercharged,
+    /// Section 3.10, the reserve: the configured number of query answers is
+    /// left out of an operation's allowance.
+    ReserveForgetsQueryAnswers,
+    /// Section 3.10, the reserve: a turn that waits for no launch is charged
+    /// a waiting record.
+    TurnAlwaysPaysWaiting,
+    /// Section 3.10, the reserve: a turn's content is not paid for when the
+    /// turn is admitted.
+    TurnContentUnpaid,
+    /// Section 3.10, the reserve: a launch is not paid for when the session
+    /// opens or reopens.
+    LaunchUnpaid,
+    /// Row T10: a left-over steer becomes a turn that cannot be paid for.
+    SteerTurnUnpaid,
+    /// Section 3.10, the reserve: a steer is admitted at the bound.
+    SteerUnpaid,
+    /// Section 3.6, step 9: a mode change, an override change, a restart or
+    /// a budget change is admitted at the bound, using space set aside for
+    /// admitted work.
+    CommandUsesReserve,
+    /// Trace F6: a cancel, a close, a revocation and the other commands that
+    /// create no work need free space.
+    ControlNeedsFreeSpace,
+    /// Row S7: retries of containment have no limit.
+    RetriesUnbounded,
+    /// Section 3.6: `capacity` (step 9) is decided before the session's
+    /// state (step 7).
+    CapacityBeforeState,
+    /// Section 3.6: `capacity` (step 9) is decided before the duplicate
+    /// check (step 4).
+    CapacityBeforeDuplicate,
+    /// Section 3.10: further starts are not paid for in advance.
+    StartsNotPaidFor,
+    /// Section 3.10: a start that cannot pay for its recovery pass goes on.
+    UnpaidStartGoesOn,
+    /// Section 3.10: a finished operation keeps its unused reservation.
+    OperationKeepsReserve,
+    /// Section 3.10: an ended turn keeps its unused reservation.
+    TurnKeepsReserve,
+    /// Section 3.10: a closed or abandoned session, and its launches, keep
+    /// their unused reservations.
+    SessionKeepsReserve,
+    /// Section 3.10: an abandoned session is still counted in every further
+    /// start's recovery pass.
+    AbandonedCountsInStarts,
+    /// Section 3.10: an operation's reservation is given back when its
+    /// outcome becomes unknown, which is not a terminal state.
+    UnknownReleasesReserve,
+    /// Section 3.10: the reserve does not count receipts (revision 19).
+    ReceiptsNotCounted,
+    /// Section 3.6, step 10: a command's receipt is written in a step of its
+    /// own.
+    ReceiptInOwnStep,
+    /// Section 3.6: a refused command stores a receipt.
+    RefusalStoresReceipt,
+    /// Section 3.10, bounded records: a result over the bound is stored
+    /// whole.
+    ResultNotCut,
+    /// Section 3.10, bounded records: the harness gets a cut result with no
+    /// truncation notice.
+    TruncationNotTold,
+    /// Section 3.10, bounded records: a turn's content has no limit.
+    ContentUnbounded,
+    /// Section 3.10, bounded records: a turn cancelled at its content limit
+    /// ends `cancelled` instead of `limit`.
+    LimitEndsCancelled,
+    /// Section 3.10, what can be written about a finished thing: a result
+    /// for an acknowledged operation is recorded.
+    AcknowledgedReconciled,
+    /// Step R1: the outstanding markers of a closed session's launch are not
+    /// removed.
+    ClosedMarkersForgotten,
 }
