@@ -332,8 +332,19 @@ fn a_turn_runs_end_to_end_by_the_kernels_identifier() {
             ..
         }
     ));
+    // A compaction reaches the kernel as compaction content, in the turn.
+    c.say(json!({"type": "system", "subtype": "compact_boundary",
+        "session_id": "fake-session", "uuid": "u-c",
+        "compact_metadata": {"trigger": "auto", "pre_tokens": 9}}));
+    assert!(matches!(
+        c.kernel.event(7),
+        HarnessEvent::Content {
+            kind: ContentKind::Compaction,
+            ..
+        }
+    ));
     c.say(lifecycle(&uuid, "completed"));
-    assert_eq!(c.kernel.event(7), HarnessEvent::InputCompleted { input: T });
+    assert_eq!(c.kernel.event(8), HarnessEvent::InputCompleted { input: T });
     c.say(
         json!({"type": "result", "subtype": "success", "is_error": true,
         "duration_ms": 1, "duration_api_ms": 1, "num_turns": 1, "stop_reason": null,
@@ -342,7 +353,7 @@ fn a_turn_runs_end_to_end_by_the_kernels_identifier() {
     );
     // The error flag, never the subtype.
     assert_eq!(
-        c.kernel.event(8),
+        c.kernel.event(9),
         HarnessEvent::TurnResult {
             input: T,
             is_error: true
@@ -351,7 +362,7 @@ fn a_turn_runs_end_to_end_by_the_kernels_identifier() {
 
     // The output closing is the instance's exit, and the worker ends.
     c.out = None;
-    assert_eq!(c.kernel.event(9), HarnessEvent::Exited);
+    assert_eq!(c.kernel.event(10), HarnessEvent::Exited);
     c.until_detached();
 }
 
