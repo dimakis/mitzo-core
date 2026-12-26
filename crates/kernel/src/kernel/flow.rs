@@ -2507,6 +2507,13 @@ impl<S: Storage> Kernel<S> {
                 let (gone_records, gone) = self.gone(&[op], CancelCause::ResultBeforeSend);
                 records.extend(gone_records);
                 self.commit(records, now)?;
+                // Section 3.7: a violation drops the connection. The invoke
+                // is taken back first and the gate pumped last, so nothing
+                // queued for the provider leaves on the dropped connection.
+                if let Some(g) = self.gates.get_mut(&sid) {
+                    g.take_back(op);
+                }
+                self.drop_provider(name, connection, now)?;
                 self.after_gone(sid, gone, None);
             }
             OpState::Dispatching => {

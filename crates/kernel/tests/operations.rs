@@ -15,7 +15,7 @@ use mitzo_kernel::op::{
 use mitzo_kernel::ports::{
     DenyCode, Dest, HarnessAction, HarnessEvent, ProviderAction, ProviderMsg,
 };
-use mitzo_kernel::record::Mode;
+use mitzo_kernel::record::{Mode, Record};
 use mitzo_kernel::state::SessionState;
 use mitzo_kernel::{Answer, Refusal};
 use serde_json::json;
@@ -1214,10 +1214,31 @@ fn row_29_a_result_before_its_action_was_sent_is_a_violation_by_its_sender() {
     })
     .unwrap();
     assert_eq!(rig.op_state(op), cancelled(CancelCause::ResultBeforeSend));
+    // One durable step holds the violation and the cancellation.
+    let steps = rig.events.steps();
+    let step: Vec<&Record> = steps
+        .iter()
+        .map(|(_, st)| &st.records)
+        .find(|r| {
+            r.iter()
+                .any(|r| matches!(r, Record::ProviderViolation { .. }))
+        })
+        .expect("a violation record")
+        .iter()
+        .collect();
     assert!(
-        rig.kinds()
-            .contains(&"provider.protocol_violation".to_owned())
+        step.iter().any(|r| matches!(
+            r,
+            Record::OpCancelled {
+                op: o,
+                not_sent: true,
+                ..
+            } if *o == op
+        )),
+        "{step:?}"
     );
+    // Section 3.7: its sender's connection is dropped.
+    assert_eq!(rig.transport.dropped(), vec![(provider(), common::CONN)]);
     // From the harness, it also stops the session.
     rig.full(Dest::Harness, true);
     rig.hook(s, "c1", "Bash");
@@ -1227,6 +1248,43 @@ fn row_29_a_result_before_its_action_was_sent_is_a_violation_by_its_sender() {
         cancelled(CancelCause::ResultBeforeSend)
     );
     assert_eq!(rig.session(s).state, SessionState::Stopping);
+}
+
+/// Row 29 and section 3.7: the drop is a lost connection for the provider's
+/// other queued invokes. None of them leaves on the connection being
+/// dropped, nor on the next one.
+#[test]
+fn row_29_a_result_before_send_takes_back_the_providers_other_queued_invokes() {
+    let (mut rig, s, _) = ready();
+    rig.full(Dest::Provider(provider()), true);
+    rig.inband(s, "k1", "post");
+    rig.inband(s, "k2", "post");
+    let (a, b) = (rig.op(s, "k1"), rig.op(s, "k2"));
+    // The destination has room again by the time the result is read.
+    rig.full(Dest::Provider(provider()), false);
+    rig.provider_msg(ProviderMsg::Result {
+        op: a,
+        ok: true,
+        content: "?".into(),
+        not_applied: false,
+    })
+    .unwrap();
+    assert_eq!(rig.op_state(a), cancelled(CancelCause::ResultBeforeSend));
+    assert_eq!(
+        rig.op_state(b),
+        cancelled(CancelCause::ProviderDisconnected)
+    );
+    rig.connect();
+    rig.kernel
+        .transport_ready(s, &Dest::Provider(provider()))
+        .unwrap();
+    assert_eq!(rig.invokes(), 0);
+    let not_run = rig
+        .harness_sent()
+        .iter()
+        .filter(|a| matches!(a, HarnessAction::InBandNotRun { .. }))
+        .count();
+    assert_eq!(not_run, 2, "both calls are answered: not run");
 }
 
 // ---- Turn rows -------------------------------------------------------------
