@@ -1,0 +1,71 @@
+//! The Mitzo application's services process (application spec, `docs/app.md`
+//! sections 3.1, 3.4 and 3.5; MVP 2 slice P1, the rest of section 9's slice 1).
+//!
+//! The application's server is two processes so that code handling an
+//! agent's input holds none of the owner's credentials (application spec,
+//! section 3.4). This is the second of them. The gateway holds the owner's
+//! kernel credential and his GitHub login; this process holds neither, and
+//! its configuration has no field for either, so it cannot load them.
+//!
+//! It does three things, and nothing else:
+//!
+//! - **Its own store.** One PostgreSQL schema, `services`, owned by its own
+//!   role, which has no right at all on the gateway's schema. The gateway's
+//!   role reads this schema and cannot write it ([`store`]). Migrations are
+//!   versioned and only go forward; the process refuses to start against a
+//!   store whose recorded versions it does not know.
+//! - **It hosts named services** ([`service`]): the tool providers of slice
+//!   15, the pull-request watch and the flow runner (decision F1) each
+//!   arrive as one. At P1 every named service follows the gateway's channel:
+//!   it reads the content-free session state the gateway forwards
+//!   (`apps/gateway/src/service_feed.rs`) as `service:<name>`, from its own
+//!   stored cursor, and persists that cursor. Each has its own connection,
+//!   so one starting or stopping does not touch another.
+//! - **It reports health and takes local control** ([`http`]): one loopback
+//!   listener, `GET /health` and a start and stop for each named service.
+//!   This is the process's own control surface for its operator, not one of
+//!   the two authenticated callers of the application spec (the gateway's
+//!   channel and the orchestrator's hand-over interface), which arrive with
+//!   the slices that own them.
+//!
+//! Nothing here sends a command to the kernel, in any name: that begins with
+//! the inbox (slice 18) and the providers (slice 15). Stopping this process,
+//! or any named service in it, stops no turn.
+
+pub mod config;
+pub mod feed;
+pub mod http;
+pub mod service;
+pub mod store;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+/// An unexpected failure, reported for the operator. Carries no credential
+/// and no event content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    /// The failing stage, for example `feed_connect`.
+    pub stage: &'static str,
+    /// A stable code, for example `feed_unreachable`.
+    pub code: &'static str,
+    /// What went wrong.
+    pub detail: String,
+}
+
+/// Where diagnostics go.
+pub type DiagnosticSink = Arc<dyn Fn(Diagnostic) + Send + Sync>;
+
+/// One diagnostic per line on standard error, as JSON.
+pub fn stderr_diagnostics() -> DiagnosticSink {
+    Arc::new(|d: Diagnostic| {
+        let line = serde_json::json!({
+            "stage": d.stage,
+            "code": d.code,
+            "detail": d.detail,
+        });
+        eprintln!("{line}");
+    })
+}

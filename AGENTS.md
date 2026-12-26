@@ -55,9 +55,10 @@ Each kernel crate lives in `crates/<name>/`, inherits `[workspace.package]` and
 new kernel crates automatically (`members = ["crates/*", …]`).
 
 The application built on the kernel lives in `apps/`: `apps/gateway`,
-`apps/maintenance` and `apps/flows` (Rust crates, each listed in `members` by name, and each
-excluded from the macOS job) and `apps/client` (the web client, not a
-crate; `apps/client/ios` is the same client as the Capacitor phone app,
+`apps/maintenance`, `apps/flows` and `apps/services` (Rust crates, each
+listed in `members` by name, and each excluded from the macOS job) and
+`apps/client` (the web client, not a crate; `apps/client/ios` is the same
+client as the Capacitor phone app,
 built by the owner in Xcode, not by CI). An application crate may depend on kernel crates; no kernel crate may
 depend on anything in `apps/`, in any kind of dependency.
 `apps/gateway/tests/dependency_direction.rs` enforces this.
