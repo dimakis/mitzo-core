@@ -476,6 +476,7 @@ mod tests {
             (Route::ModelsList, "models_list"),
             (Route::ModelGet, "model_get"),
             (Route::ChatCompletions, "chat_completions"),
+            (Route::Responses, "responses"),
         ] {
             let line = encode_relay(&RelayFrame::Ask(Ask::request(2, route)));
             assert!(line.contains(&format!("\"route\":\"{name}\"")), "{line}");

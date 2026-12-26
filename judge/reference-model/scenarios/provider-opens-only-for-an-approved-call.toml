@@ -1,0 +1,54 @@
+format = 1
+id = "provider-opens-only-for-an-approved-call"
+row = "OPEN-provider-only-for"
+title = "A provider's open naming no operation, another provider's operation or one no longer in flight is refused"
+
+[[step]]
+action = "config"
+input = { providers = ["mitzo", "other"] }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", args = { child = "s2", purpose = "review" } }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "review" } }
+expect = { reply = "refused" }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:other", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "refused" }
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = { sent = ["harness result c1"] }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "refused" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.completed c1"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s2" }
+expect = { state = "none" }

@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::adapter::{HarnessAdapter, Limits, Transport};
-use crate::kind::{HarnessDescriptor, HarnessIdentity, ToolFunction};
+use crate::kind::{HarnessDescriptor, HarnessIdentity, HarnessKind, ToolFunction};
 
 /// The session's model relay, as the harness must reach it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +22,87 @@ pub struct RelayEndpoint {
     pub base_url: String,
     /// The stand-in key the relay accepts. Never a real credential.
     pub stand_in: String,
+}
+
+/// How a harness's launch plan hands it the relay's address and the stand-in
+/// through its environment, in [`LoginMode::Key`]: the variable names, never
+/// the values. One harness's plan says this; no other component names a
+/// harness's variables. The relay's address and the stand-in are the values
+/// of a [`RelayEndpoint`], and [`RelayDelivery::env`] puts them under these
+/// names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayDelivery {
+    /// The variable that carries the relay's base URL. `None` when the
+    /// harness reads the address from a file its plan writes instead (Codex
+    /// reads it from the custom provider entry of its generated
+    /// configuration).
+    pub base_url_var: Option<String>,
+    /// The variable that carries the stand-in.
+    pub stand_in_var: String,
+}
+
+impl RelayDelivery {
+    /// Claude Code's: `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY`.
+    pub fn claude_code() -> RelayDelivery {
+        RelayDelivery {
+            base_url_var: Some("ANTHROPIC_BASE_URL".into()),
+            stand_in_var: "ANTHROPIC_API_KEY".into(),
+        }
+    }
+
+    /// The delivery a harness kind's plan uses unless its launcher says
+    /// otherwise ([`HarnessLauncher::relay_delivery`]). `None` for a kind
+    /// whose plan has not fixed its names yet (Codex: its stand-in variable
+    /// is chosen by its launch plan, slice C4), so nothing guesses them.
+    pub fn default_for(kind: HarnessKind) -> Option<RelayDelivery> {
+        match kind {
+            HarnessKind::ClaudeCode => Some(RelayDelivery::claude_code()),
+            HarnessKind::Codex => None,
+        }
+    }
+
+    /// The names this delivery sets, in the order [`RelayDelivery::env`]
+    /// sets them. A session must not set them any other way.
+    pub fn names(&self) -> Vec<&str> {
+        self.base_url_var
+            .iter()
+            .map(String::as_str)
+            .chain([self.stand_in_var.as_str()])
+            .collect()
+    }
+
+    /// The environment that delivers `relay`: the base URL first, when it is
+    /// delivered here, then the stand-in.
+    pub fn env(&self, relay: &RelayEndpoint) -> Vec<(String, String)> {
+        let mut env = Vec::with_capacity(2);
+        if let Some(name) = &self.base_url_var {
+            env.push((name.clone(), relay.base_url.clone()));
+        }
+        env.push((self.stand_in_var.clone(), relay.stand_in.clone()));
+        env
+    }
+
+    /// Each name is `[A-Za-z_][A-Za-z0-9_]*`, and the two differ.
+    pub fn validate(&self) -> Result<(), PlanError> {
+        for name in self.names() {
+            let mut chars = name.chars();
+            let first_ok = chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+            if !first_ok || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(PlanError::Invalid(format!(
+                    "relay variable {name:?} is not [A-Za-z_][A-Za-z0-9_]*"
+                )));
+            }
+        }
+        if self.base_url_var.as_deref() == Some(self.stand_in_var.as_str()) {
+            return Err(PlanError::Invalid(format!(
+                "the relay's address and the stand-in are both in {}",
+                self.stand_in_var
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// The session's own directories, already created and resolved.
@@ -218,6 +299,16 @@ impl std::error::Error for PlanError {}
 pub trait HarnessLauncher {
     fn identity(&self) -> &HarnessIdentity;
     fn descriptor(&self) -> &'static HarnessDescriptor;
+    /// The variables this launcher's plans deliver the relay's address and
+    /// the stand-in under ([`LoginMode::Key`]). A plan's environment sets
+    /// them to its inputs' [`RelayEndpoint`], and a session runner that
+    /// starts the relay itself sets them from this and reserves them. By
+    /// default, the descriptor's kind's ([`RelayDelivery::default_for`]); a
+    /// launcher whose plans use other names overrides it. `None`: this
+    /// launcher has not said.
+    fn relay_delivery(&self) -> Option<RelayDelivery> {
+        RelayDelivery::default_for(self.descriptor().kind)
+    }
     /// A fresh instance.
     fn plan(&self, inputs: &LaunchInputs) -> Result<LaunchPlan, PlanError>;
     /// An instance that continues `saved`. Needs
@@ -256,6 +347,122 @@ mod tests {
             contents: vec![],
         };
         assert!(built.validate().is_err());
+    }
+
+    #[test]
+    fn claude_codes_relay_delivery_is_its_two_anthropic_variables() {
+        let d = RelayDelivery::claude_code();
+        assert_eq!(d.names(), ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"]);
+        let relay = RelayEndpoint {
+            base_url: "http://127.0.0.1:9".into(),
+            stand_in: "s".into(),
+        };
+        assert_eq!(
+            d.env(&relay),
+            vec![
+                (
+                    "ANTHROPIC_BASE_URL".to_string(),
+                    "http://127.0.0.1:9".to_string()
+                ),
+                ("ANTHROPIC_API_KEY".to_string(), "s".to_string()),
+            ]
+        );
+        assert!(d.validate().is_ok());
+        assert_eq!(RelayDelivery::default_for(HarnessKind::ClaudeCode), Some(d));
+        assert_eq!(RelayDelivery::default_for(HarnessKind::Codex), None);
+    }
+
+    #[test]
+    fn a_delivery_may_leave_the_address_to_a_file() {
+        let d = RelayDelivery {
+            base_url_var: None,
+            stand_in_var: "MITZO_STAND_IN".into(),
+        };
+        let relay = RelayEndpoint {
+            base_url: "http://127.0.0.1:9".into(),
+            stand_in: "s".into(),
+        };
+        assert_eq!(d.names(), ["MITZO_STAND_IN"]);
+        assert_eq!(
+            d.env(&relay),
+            vec![("MITZO_STAND_IN".to_string(), "s".to_string())]
+        );
+        assert!(d.validate().is_ok());
+    }
+
+    #[test]
+    fn a_delivery_names_two_distinct_variables() {
+        let d = |base: Option<&str>, key: &str| RelayDelivery {
+            base_url_var: base.map(str::to_string),
+            stand_in_var: key.into(),
+        };
+        for bad in [
+            d(Some("K"), "K"),
+            d(None, ""),
+            d(None, "1KEY"),
+            d(None, "A=B"),
+            d(Some("A B"), "K"),
+            d(Some(""), "K"),
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        assert!(d(Some("_U"), "K_2").validate().is_ok());
+    }
+
+    #[test]
+    fn a_launcher_delivers_the_relay_as_its_kind_does_unless_it_says_otherwise() {
+        struct Fake(&'static HarnessDescriptor, HarnessIdentity);
+        impl HarnessLauncher for Fake {
+            fn identity(&self) -> &HarnessIdentity {
+                &self.1
+            }
+            fn descriptor(&self) -> &'static HarnessDescriptor {
+                self.0
+            }
+            fn plan(&self, _: &LaunchInputs) -> Result<LaunchPlan, PlanError> {
+                Err(PlanError::Invalid("fake".into()))
+            }
+            fn resume_plan(
+                &self,
+                _: &LaunchInputs,
+                _: &SavedState,
+            ) -> Result<LaunchPlan, PlanError> {
+                Err(PlanError::Invalid("fake".into()))
+            }
+            fn open(&self, _: &LaunchPlan, _: Transport, _: Limits) -> Box<dyn HarnessAdapter> {
+                unreachable!("never opened")
+            }
+        }
+        static CLAUDE: HarnessDescriptor = HarnessDescriptor {
+            kind: HarnessKind::ClaudeCode,
+            version: "1",
+            model_api: crate::ModelApi::AnthropicMessages,
+            capabilities: crate::Capabilities {
+                steer: false,
+                steer_answered: false,
+                native_resume: false,
+                resume_across_accounts: false,
+                sub_agents: false,
+                in_band_tools: false,
+                interrupt_stops_tools: false,
+                gate_hook: true,
+                gate_permission: false,
+                reports_usage: false,
+                reports_compaction: false,
+            },
+        };
+        static CODEX: HarnessDescriptor = HarnessDescriptor {
+            kind: HarnessKind::Codex,
+            model_api: crate::ModelApi::OpenAiResponses,
+            ..CLAUDE
+        };
+        let id = |kind| {
+            HarnessIdentity::new(kind, "1".into(), format!("sha256:{}", "0".repeat(64))).unwrap()
+        };
+        let claude = Fake(&CLAUDE, id(HarnessKind::ClaudeCode));
+        assert_eq!(claude.relay_delivery(), Some(RelayDelivery::claude_code()));
+        let codex = Fake(&CODEX, id(HarnessKind::Codex));
+        assert_eq!(codex.relay_delivery(), None);
     }
 
     #[test]

@@ -1,0 +1,23 @@
+format = 1
+id = "open-session-tool-always-asks"
+row = "OPEN-always-asks"
+title = "The tool that opens a session asks the owner even in Auto, and no override can name it"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", args = { child = "s2", purpose = "review" } }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.open_session"] }
+expect = { reply = "invalid" }

@@ -1,0 +1,29 @@
+format = 1
+id = "cmd-retry-by-state"
+row = "CMD-retry"
+title = "Retrying containment has no effect unless the session is unavailable"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "session.retry"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "session.retry"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable" }
+expect = {}
+
+[[step]]
+action = "session.retry"
+expect = { reply = "ok" }

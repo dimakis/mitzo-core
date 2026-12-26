@@ -49,6 +49,28 @@ impl Via {
     }
 }
 
+/// Who sent a command (section 3.6, step 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    /// The owner's client.
+    Owner,
+    /// A provider, by its configured name.
+    Provider(String),
+}
+
+impl Caller {
+    /// Parse a scenario's `caller`: `owner` or `provider:<name>`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "owner" => Some(Self::Owner),
+            _ => text
+                .strip_prefix("provider:")
+                .filter(|p| !p.is_empty())
+                .map(|p| Self::Provider(p.to_owned())),
+        }
+    }
+}
+
 /// A permission mode (section 3.11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -199,8 +221,53 @@ enum ActionKind {
     Cancel,
     /// A Mitzo tool's result returned on its in-band call.
     Result,
+    /// A steer written to the instance (row T9).
+    Steer(String),
     /// Anything else: a deny, an interrupt, a prompt, a query.
     Plain,
+}
+
+/// A steer's state (section 3.5, "Steering").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteerState {
+    /// `accepted`: recorded, not yet written.
+    Accepted,
+    /// `written`.
+    Written,
+    /// `taken`.
+    Taken,
+    /// `became_turn`.
+    BecameTurn,
+    /// `discarded`.
+    Discarded,
+    /// `not_delivered`.
+    NotDelivered,
+    /// `delivery_unknown`: the kernel restarted between its two records.
+    DeliveryUnknown,
+}
+
+impl SteerState {
+    /// The state's name in the note.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Written => "written",
+            Self::Taken => "taken",
+            Self::BecameTurn => "became_turn",
+            Self::Discarded => "discarded",
+            Self::NotDelivered => "not_delivered",
+            Self::DeliveryUnknown => "delivery_unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Steer {
+    turn: String,
+    origin: String,
+    state: SteerState,
+    /// The adapter reported it queued (rows T9a and T10).
+    queued: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -261,6 +328,12 @@ struct Turn {
     origin: String,
     cancel_due: u64,
     end_pos: usize,
+    /// The identifier of the input that started it: its own ID, or the
+    /// steer's for a turn begun by row T10.
+    input: String,
+    /// For a turn begun by row T10: when its start must have been reported
+    /// (row T10a). Cleared when the adapter reports the steer started.
+    start_due: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -280,6 +353,13 @@ struct Session {
     violation_instance: Option<u32>,
     release_pos: Option<usize>,
     launch_due: u64,
+    markers_removed: bool,
+    /// How many more marker removals the backend will fail (a seam).
+    cleanup_fails: u64,
+    /// The operation this session was opened for, if a provider opened it.
+    opened_for: Option<usize>,
+    /// The digest (canonical arguments) of the configuration it opened with.
+    config: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -313,12 +393,64 @@ pub struct Model {
     sessions: BTreeMap<String, Session>,
     ops: Vec<Op>,
     turns: BTreeMap<String, Turn>,
+    steers: BTreeMap<String, Steer>,
     providers: BTreeMap<String, Provider>,
     log: Vec<Vec<String>>,
     log_read: usize,
     sent: Vec<String>,
     counters: BTreeMap<String, u64>,
     next_approval: u32,
+    storage: Storage,
+    /// The state that survives a crash: as of the last settle point after a
+    /// durable step (section 3.3: "recovery follows the valid records that
+    /// survived").
+    durable: Option<Box<Model>>,
+}
+
+/// What a failed write left on disk (section 3.10, "A durable write that
+/// fails").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteFault {
+    /// It failed before anything was written.
+    Absent,
+    /// It was torn: a tail recovery discards.
+    Torn,
+    /// It was written and the flush reported an error.
+    Kept,
+    /// It was written and flushed, and the acknowledgement was lost.
+    AckLost,
+}
+
+impl WriteFault {
+    /// Parse a scenario's fault kind.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "absent" => Some(Self::Absent),
+            "torn" => Some(Self::Torn),
+            "kept" => Some(Self::Kept),
+            "ack_lost" => Some(Self::AckLost),
+            _ => None,
+        }
+    }
+
+    fn reached_disk(self) -> bool {
+        matches!(self, Self::Kept | Self::AckLost)
+    }
+}
+
+/// The judge's storage device and the kernel's fail-stop latch.
+#[derive(Debug, Clone, Default)]
+struct Storage {
+    /// A fault for a later write: how many writes succeed first, and what
+    /// the failing one leaves on disk.
+    armed: Option<(u32, WriteFault)>,
+    /// Set by a failed write; nothing is admitted or sent until a restart.
+    latched: bool,
+    /// The failed step reached the disk, so the next settle point captures
+    /// it as durable.
+    capture_pending: bool,
+    /// A record other than the tail cannot be read: the log is not trusted.
+    untrusted: bool,
 }
 
 /// Records written in one durable step.
@@ -348,12 +480,15 @@ impl Model {
             sessions: BTreeMap::new(),
             ops: Vec::new(),
             turns: BTreeMap::new(),
+            steers: BTreeMap::new(),
             providers,
             log: vec![vec!["kernel.started epoch=1".to_owned()]],
             log_read: 1,
             sent: Vec::new(),
             counters: BTreeMap::new(),
             next_approval: 1,
+            storage: Storage::default(),
+            durable: None,
         }
     }
 
@@ -363,24 +498,105 @@ impl Model {
 
     // ----- bookkeeping -------------------------------------------------
 
-    /// Append one durable step. Returns its position in the log.
+    /// Append one durable step. Returns its position in the log. After the
+    /// fail-stop latch nothing is written.
     fn commit(&mut self, step: Step) -> usize {
-        if step.is_empty() {
+        if step.is_empty() || self.storage.latched {
             return self.log.len().saturating_sub(1);
+        }
+        if let Some((pass, fault)) = self.storage.armed {
+            if pass > 0 {
+                self.storage.armed = Some((pass - 1, fault));
+            } else {
+                self.storage.armed = None;
+                self.fail_write(fault, step);
+                return self.log.len().saturating_sub(1);
+            }
         }
         self.log.push(step);
         self.log.len() - 1
+    }
+
+    /// Section 3.10, "A durable write that fails", at the time: set the
+    /// latch, close every gate (what was queued is dropped and the failed
+    /// row's own action is never queued), and end every session's processes,
+    /// recording nothing.
+    fn fail_write(&mut self, fault: WriteFault, step: Step) {
+        if fault == WriteFault::Torn {
+            self.count("torn_tail");
+        }
+        if fault.reached_disk() {
+            self.log.push(step);
+            self.storage.capture_pending = !self.has(Fault::RecoveryFollowsReply);
+        }
+        if self.has(Fault::NoFailStopLatch) {
+            return;
+        }
+        self.storage.latched = true;
+        if self.has(Fault::FailedWriteStillSends) {
+            return;
+        }
+        for sess in self.sessions.values_mut() {
+            sess.gate_open = false;
+            sess.queues.clear();
+        }
+        self.sent.clear();
+    }
+
+    /// A settle point: every durable step so far is fully applied, so the
+    /// state is what a restart would recover from. After the latch only a
+    /// failed step that reached the disk is captured.
+    fn settle(&mut self) {
+        if self.storage.latched && !self.storage.capture_pending {
+            return;
+        }
+        self.storage.capture_pending = false;
+        let mut snapshot = self.clone();
+        snapshot.durable = None;
+        snapshot.sent.clear();
+        self.durable = Some(Box::new(snapshot));
     }
 
     fn count(&mut self, what: &str) {
         *self.counters.entry(what.to_owned()).or_default() += 1;
     }
 
-    /// Run `f` as one call: collect what left the gate while it ran.
+    /// Run `f` as one call: collect what left the gate while it ran. A
+    /// kernel that has gone fail-stop answers nothing; a call whose write
+    /// failed is told `storage_failed`, never success.
     fn call(&mut self, f: impl FnOnce(&mut Self) -> Option<String>) -> Effect {
         self.sent.clear();
-        let reply = f(self);
+        if self.storage.untrusted {
+            return Effect {
+                reply: Some("log_untrusted".to_owned()),
+                sent: Vec::new(),
+            };
+        }
+        if self.storage.latched {
+            return Effect {
+                reply: Some("kernel_down".to_owned()),
+                sent: Vec::new(),
+            };
+        }
+        let mut reply = f(self);
+        if self.storage.latched {
+            self.settle();
+            if self.has(Fault::FailedWriteStillSends) {
+                self.flush();
+            } else {
+                self.sent.clear();
+            }
+            return Effect {
+                reply: Some("storage_failed".to_owned()),
+                sent: std::mem::take(&mut self.sent),
+            };
+        }
+        self.settle();
         self.flush();
+        self.settle();
+        if self.storage.latched {
+            reply = Some("storage_failed".to_owned());
+        }
         Effect {
             reply,
             sent: std::mem::take(&mut self.sent),
@@ -476,10 +692,36 @@ impl Model {
                 ActionKind::Allow(_) | ActionKind::Invoke => self.ops[op].sent = true,
                 ActionKind::Cancel => self.ops[op].cancel_sent = true,
                 ActionKind::Result => self.ops[op].delivered = Some(true),
-                ActionKind::Plain => {}
+                ActionKind::Steer(_) | ActionKind::Plain => {}
             }
         }
         self.sent.push(action.text);
+        if let ActionKind::Steer(label) = action.kind {
+            // Row T9: the steer is recorded written once it has left.
+            self.steers.get_mut(&label).expect("steer").state = SteerState::Written;
+            self.commit(vec![format!("steer.written {label}")]);
+            self.settle();
+        }
+    }
+
+    /// Take back every steer of `s` still queued at the gate: the step that
+    /// does so records it `not_delivered` (row T9).
+    fn take_back_steers(&mut self, s: &str, step: &mut Step) {
+        let Some(queue) = self.sess(s).queues.get_mut(&Dest::Harness) else {
+            return;
+        };
+        let mut taken = Vec::new();
+        queue.retain(|a| match &a.kind {
+            ActionKind::Steer(label) => {
+                taken.push(label.clone());
+                false
+            }
+            _ => true,
+        });
+        for label in taken {
+            step.push(format!("steer.not_delivered {label}"));
+            self.steers.get_mut(&label).expect("steer").state = SteerState::NotDelivered;
+        }
     }
 
     /// Take back every queued action for `op`, if any is still queued.
@@ -639,9 +881,95 @@ impl Model {
 
     // ----- sessions and turns ------------------------------------------
 
-    /// `session.open` from the owner (row S1).
-    pub fn open(&mut self, s: &str, mode: Mode, overrides: &[String]) -> Effect {
+    /// The origin of a submit or a steer (section 3.5, "Every turn input has
+    /// an origin"): from the authenticated caller, never from the payload.
+    fn origin(&self, caller: &Caller, for_call: Option<&str>) -> String {
+        match caller {
+            Caller::Owner => "owner".to_owned(),
+            Caller::Provider(p) => {
+                let served = for_call.and_then(|c| self.find_op(c)).filter(|&op| {
+                    let o = &self.ops[op];
+                    o.provider == *p
+                        && o.dispatched
+                        && matches!(o.state, OpState::Dispatching | OpState::Completed)
+                });
+                match served {
+                    Some(op) => format!("agent:{}", self.ops[op].session),
+                    None => format!("service:{p}"),
+                }
+            }
+        }
+    }
+
+    /// The rules for opening a session from inside another (section 3.5).
+    /// `Ok(op)` admits a new child for `op`. `Err("same_child")` is a repeat
+    /// of an open already made, which returns the same child and writes
+    /// nothing; any other error refuses the open.
+    fn check_opened_for(
+        &self,
+        provider: &str,
+        call: Option<&str>,
+        config: &str,
+    ) -> Result<usize, &'static str> {
+        // Rule 4: a provider opens a session in no other way.
+        let call = call.ok_or("refused")?;
+        let op = self.find_op(call).ok_or("refused")?;
+        let o = &self.ops[op];
+        let opens = self.cfg.tools.get(&o.tool).is_some_and(|t| t.opens_session);
+        // Rule 4 before rule 3: only the provider serving an operation that
+        // opens a session may open, or repeat the open of, its child.
+        if !opens || (o.provider != provider && !self.has(Fault::RepeatOpenByOtherProvider)) {
+            return Err("refused");
+        }
+        if self.has(Fault::RepeatOpenByOtherProvider) && o.provider != provider {
+            let child = self.sessions.values().find(|x| x.opened_for == Some(op));
+            return if child.is_some_and(|c| c.config == config) {
+                Err("same_child")
+            } else {
+                Err("refused")
+            };
+        }
+        if let Some(child) = self.sessions.values().find(|x| x.opened_for == Some(op)) {
+            // Rule 3: a repeat with the same configuration returns the same
+            // child; anything else is a second open, refused.
+            return if child.config == config && !self.has(Fault::SecondChildForOneApproval) {
+                Err("same_child")
+            } else if self.has(Fault::SecondChildForOneApproval) {
+                Ok(op)
+            } else {
+                Err("refused")
+            };
+        }
+        let approved = o.approval != 0;
+        let in_flight = o.state == OpState::Dispatching;
+        let same_config = o.args == config || self.has(Fault::OpenConfigUnchecked);
+        if approved && in_flight && same_config {
+            Ok(op)
+        } else {
+            Err("refused")
+        }
+    }
+
+    /// `session.open` (row S1), by the owner or, for an approved operation
+    /// that opens a session, by the provider serving it.
+    pub fn open(
+        &mut self,
+        s: &str,
+        mode: Mode,
+        overrides: &[String],
+        caller: &Caller,
+        opened_for: Option<&str>,
+        config: &str,
+    ) -> Effect {
         self.call(|m| {
+            let parent = match caller {
+                Caller::Owner => None,
+                Caller::Provider(p) => match m.check_opened_for(p, opened_for, config) {
+                    Ok(op) => Some(op),
+                    Err("same_child") => return Some("ok".to_owned()),
+                    Err(code) => return Some(code.to_owned()),
+                },
+            };
             if m.sessions.contains_key(s) {
                 return Some("duplicate".to_owned());
             }
@@ -666,12 +994,17 @@ impl Model {
                     violation_instance: None,
                     release_pos: None,
                     launch_due: m.now + m.cfg.launch_deadline,
+                    markers_removed: false,
+                    cleanup_fails: 0,
+                    opened_for: parent,
+                    config: config.to_owned(),
                 },
             );
-            m.commit(vec![format!(
-                "session.opening {s} instance=1 mode={}",
-                mode.name()
-            )]);
+            let mut record = format!("session.opening {s} instance=1 mode={}", mode.name());
+            if let Some(op) = parent {
+                record.push_str(&format!(" opened_for={}", m.ops[op].call));
+            }
+            m.commit(vec![record]);
             Some("ok".to_owned())
         })
     }
@@ -717,14 +1050,28 @@ impl Model {
     }
 
     /// `turn.submit` (rows T1 and S8).
-    pub fn submit(&mut self, s: &str, t: &str, origin: &str, revision: Option<u64>) -> Effect {
-        self.call(|m| Some(m.submit_inner(s, t, origin, revision)))
+    pub fn submit(
+        &mut self,
+        s: &str,
+        t: &str,
+        caller: &Caller,
+        for_call: Option<&str>,
+        revision: Option<u64>,
+    ) -> Effect {
+        self.call(|m| {
+            let origin = m.origin(caller, for_call);
+            Some(m.submit_inner(s, t, &origin, revision))
+        })
     }
 
     fn submit_inner(&mut self, s: &str, t: &str, origin: &str, revision: Option<u64>) -> String {
         let Some(sess) = self.session(s) else {
             return "unknown_session".to_owned();
         };
+        // INPUT-ID: a turn's ID is never one an earlier turn or steer used.
+        if self.turns.contains_key(t) || self.steers.contains_key(t) {
+            return "duplicate".to_owned();
+        }
         match sess.state {
             SessionState::Opening | SessionState::Stopping => return "busy".to_owned(),
             SessionState::Unavailable => return "unavailable".to_owned(),
@@ -746,11 +1093,25 @@ impl Model {
         }
         let quiesced = sess.state == SessionState::Quiesced;
         if quiesced {
+            // Row S8's guard.
             if sess.revoked {
                 return "revoked".to_owned();
             }
             if sess.close_requested {
                 return "closed".to_owned();
+            }
+            if !sess.markers_removed && !self.has(Fault::LaunchBesideMarkers) {
+                // The removal still outstanding is tried again first.
+                if sess.cleanup_fails > 0 {
+                    self.sess(s).cleanup_fails -= 1;
+                    return "markers".to_owned();
+                }
+                self.sess(s).markers_removed = true;
+                self.commit(vec![format!("session.cleanup {s}")]);
+                self.settle();
+                if self.storage.latched {
+                    return "storage_failed".to_owned();
+                }
             }
         }
         self.turns.insert(
@@ -767,6 +1128,8 @@ impl Model {
                 origin: origin.to_owned(),
                 cancel_due: 0,
                 end_pos: 0,
+                input: t.to_owned(),
+                start_due: None,
             },
         );
         let now = self.now;
@@ -818,6 +1181,58 @@ impl Model {
         })
     }
 
+    /// `turn.steer` (row T9).
+    pub fn steer(
+        &mut self,
+        s: &str,
+        t: &str,
+        label: &str,
+        caller: &Caller,
+        for_call: Option<&str>,
+    ) -> Effect {
+        self.call(|m| {
+            let Some(sess) = m.session(s) else {
+                return Some("unknown_session".to_owned());
+            };
+            if sess.state == SessionState::Open && sess.turn.as_deref() != Some(t) {
+                return Some("stale".to_owned());
+            }
+            if m.running_turn(s).as_deref() != Some(t) {
+                return Some("no_running_turn".to_owned());
+            }
+            let count = m.steers.values().filter(|x| x.turn == t).count();
+            if count >= m.cfg.steers_per_turn {
+                return Some("limit".to_owned());
+            }
+            // INPUT-ID: a steer's ID becomes a turn's ID under row T10, so it
+            // may name neither an earlier steer nor an earlier turn.
+            if m.steers.contains_key(label)
+                || (m.turns.contains_key(label) && !m.has(Fault::SteerReusesTurnId))
+            {
+                return Some("duplicate".to_owned());
+            }
+            let origin = m.origin(caller, for_call);
+            m.steers.insert(
+                label.to_owned(),
+                Steer {
+                    turn: t.to_owned(),
+                    origin: origin.clone(),
+                    state: SteerState::Accepted,
+                    queued: false,
+                },
+            );
+            m.commit(vec![format!("turn.steer {label} turn={t} origin={origin}")]);
+            m.enqueue(
+                s,
+                Dest::Harness,
+                format!("harness steer {label}"),
+                None,
+                ActionKind::Steer(label.to_owned()),
+            );
+            Some("ok".to_owned())
+        })
+    }
+
     /// Row T4: the turn goes to `cancelling`. `first` holds records of the
     /// cause that belong in the same step (a close request, for instance).
     fn begin_cancel(&mut self, s: &str, t: &str, cause: &str, first: Step) {
@@ -852,6 +1267,9 @@ impl Model {
                 OpState::Dispatching if self.ops[op].kind == Kind::K => cancels.push(op),
                 _ => {}
             }
+        }
+        if !self.has(Fault::QueuedSteerLeavesAfterCancel) {
+            self.take_back_steers(s, &mut step);
         }
         let due = self.now + self.cfg.cancel_deadline;
         {
@@ -954,6 +1372,10 @@ impl Model {
                     m.bump(s);
                     m.commit(vec![request, format!("session.closed {s}")]);
                 }
+                SessionState::Unavailable if m.has(Fault::CloseWithoutQuiescence) => {
+                    m.sess(s).state = SessionState::Closed;
+                    m.commit(vec![request, format!("session.closed {s}")]);
+                }
                 _ => {
                     m.commit(vec![request]);
                 }
@@ -1006,7 +1428,12 @@ impl Model {
             let Some(sess) = m.session(s) else {
                 return Some("unknown_session".to_owned());
             };
-            if sess.revoked {
+            // The command table: no effect once revoked, and no effect on a
+            // closed or abandoned session, whose grant ended with it.
+            if sess.revoked
+                || (matches!(sess.state, SessionState::Closed | SessionState::Abandoned)
+                    && !m.has(Fault::RevokeRecordedWhenClosed))
+            {
                 return Some("no_effect".to_owned());
             }
             let state = sess.state;
@@ -1119,7 +1546,22 @@ impl Model {
                 _ => {}
             }
         }
-        // Close the gate: everything still queued is taken back.
+        // Close the gate: everything still queued is taken back. A steer
+        // still queued is not delivered; one written and never taken is left
+        // over in an instance that is being ended, so it is discarded.
+        self.take_back_steers(s, step);
+        let turns: BTreeSet<String> = self
+            .turns
+            .iter()
+            .filter(|(_, x)| x.session == s)
+            .map(|(t, _)| t.clone())
+            .collect();
+        for (label, steer) in &mut self.steers {
+            if turns.contains(&steer.turn) && steer.state == SteerState::Written {
+                steer.state = SteerState::Discarded;
+                step.push(format!("steer.discarded {label}"));
+            }
+        }
         let sess = self.sess(s);
         sess.gate_open = false;
         sess.queues.clear();
@@ -1177,18 +1619,37 @@ impl Model {
     }
 
     /// The containment seam: quiesced (row S5) or unavailable (row S6).
-    pub fn containment(&mut self, s: &str, quiesced: bool, reason: &str) -> Effect {
+    /// `cleanup_fails` makes that many marker removals fail, starting with
+    /// this one (row S5: the session is still `quiesced`).
+    pub fn containment(
+        &mut self,
+        s: &str,
+        quiesced: bool,
+        reason: &str,
+        cleanup_fails: u64,
+    ) -> Effect {
         self.call(|m| {
             if m.session(s).map(|x| x.state) != Some(SessionState::Stopping) {
                 return Some("not_stopping".to_owned());
             }
             if quiesced {
                 m.sess(s).state = SessionState::Quiesced;
+                m.sess(s).markers_removed = false;
+                m.sess(s).restart_requested = false;
                 m.bump(s);
                 m.commit(vec![format!("session.quiesced {s}")]);
-                m.commit(vec![format!("session.cleanup {s}")]);
-                m.sess(s).restart_requested = false;
-                if m.sessions[s].close_requested {
+                m.settle();
+                if m.storage.latched {
+                    return None;
+                }
+                if cleanup_fails == 0 {
+                    m.sess(s).markers_removed = true;
+                    m.commit(vec![format!("session.cleanup {s}")]);
+                    m.settle();
+                } else {
+                    m.sess(s).cleanup_fails = cleanup_fails - 1;
+                }
+                if m.sessions[s].close_requested && !m.storage.latched {
                     m.sess(s).state = SessionState::Closed;
                     m.bump(s);
                     m.commit(vec![format!("session.closed {s}")]);
@@ -1199,6 +1660,59 @@ impl Model {
                 m.commit(vec![format!("session.unavailable {s} reason={reason}")]);
             }
             None
+        })
+    }
+
+    /// The owner retries containment (row S7).
+    pub fn retry(&mut self, s: &str) -> Effect {
+        self.call(|m| {
+            match m.session(s).map(|x| x.state) {
+                None => return Some("unknown_session".to_owned()),
+                Some(SessionState::Unavailable) => {}
+                Some(_) => return Some("no_effect".to_owned()),
+            }
+            m.sess(s).state = SessionState::Stopping;
+            m.bump(s);
+            m.commit(vec![format!("session.stopping {s} cause=retry")]);
+            Some("ok".to_owned())
+        })
+    }
+
+    /// The owner abandons a session that could not be shown quiesced (row
+    /// S11).
+    pub fn abandon(&mut self, s: &str) -> Effect {
+        self.call(|m| {
+            match m.session(s).map(|x| x.state) {
+                None => return Some("unknown_session".to_owned()),
+                Some(SessionState::Unavailable) => {}
+                Some(SessionState::Closed | SessionState::Abandoned) => {
+                    return Some("no_effect".to_owned());
+                }
+                Some(_) => return Some("refused".to_owned()),
+            }
+            m.sess(s).state = SessionState::Abandoned;
+            m.bump(s);
+            m.commit(vec![format!(
+                "session.abandoned {s} processes=may_be_running"
+            )]);
+            Some("ok".to_owned())
+        })
+    }
+
+    /// A change to the session's budget (row B5; command table).
+    pub fn set_budget(&mut self, s: &str, value: u64) -> Effect {
+        self.call(|m| {
+            match m.session(s).map(|x| x.state) {
+                None => return Some("unknown_session".to_owned()),
+                Some(SessionState::Closed | SessionState::Abandoned) => {
+                    return Some("closed".to_owned());
+                }
+                Some(_) => {}
+            }
+            m.commit(vec![format!(
+                "budget.session {s} value={value} unit=requests"
+            )]);
+            Some("ok".to_owned())
         })
     }
 
@@ -1346,6 +1860,11 @@ impl Model {
         }
         let pos = self.commit(vec![format!("op.proposed {call} tool={tool}")]);
         self.ops[op].pos = pos;
+        // A crash here leaves the operation `proposed` (step R2).
+        self.settle();
+        if self.storage.latched {
+            return;
+        }
         self.decide(op);
     }
 
@@ -1694,7 +2213,8 @@ impl Model {
     }
 
     /// The instance reports the turn's result (rows 17, T2, T3 and T5).
-    pub fn turn_result(&mut self, s: &str, error: bool) -> Effect {
+    /// `input` is the input the result names; by default the running turn's.
+    pub fn turn_result(&mut self, s: &str, error: bool, input: Option<&str>) -> Effect {
         self.call(|m| {
             if m.attached(s, None).is_none() {
                 return Some("detached".to_owned());
@@ -1703,6 +2223,16 @@ impl Model {
                 m.harness_violation_inner(s);
                 return None;
             };
+            if input.is_some_and(|i| i != m.turns[&t].input)
+                && !m.has(Fault::UnmatchedInputAccepted)
+            {
+                // Row T10a: a result for another input.
+                m.harness_violation_inner(s);
+                return None;
+            }
+            if m.has(Fault::CancelStopsSession) && m.turns[&t].state == TurnState::Cancelling {
+                m.sess(s).restart_requested = true;
+            }
             m.end_turn(s, &t, error);
             None
         })
@@ -1784,7 +2314,56 @@ impl Model {
                 None
             }
         };
-        if let Some(cause) = pending_stop {
+        // Steers (section 3.5, decision V14): a steer still queued at the
+        // gate was never delivered; one written and not taken is left over.
+        self.take_back_steers(s, &mut step);
+        let leftover: Vec<String> = self
+            .steers
+            .iter()
+            .filter(|(_, x)| x.turn == t && x.state == SteerState::Written)
+            .map(|(label, _)| label.clone())
+            .collect();
+        let mut stop_cause = pending_stop;
+        if !leftover.is_empty() && stop_cause.is_none() {
+            let positive = leftover.len() == 1
+                && (self.steers[&leftover[0]].queued || self.has(Fault::SteerTurnWithoutEvidence));
+            let normal_end = !cancelling || self.has(Fault::SteerTurnAfterCancel);
+            let t1_guards = !self
+                .session_ops(s)
+                .iter()
+                .any(|&i| self.ops[i].state == OpState::Unknown);
+            if positive && normal_end && t1_guards {
+                // Row T10, in the same durable step as the old turn's end.
+                let label = leftover[0].clone();
+                let origin = self.steers[&label].origin.clone();
+                step.push(format!(
+                    "turn.started {label} origin={origin} input={label}"
+                ));
+                step.push(format!("steer.became_turn {label} turn={label}"));
+                self.steers.get_mut(&label).expect("steer").state = SteerState::BecameTurn;
+                let start_due = (!self.has(Fault::NoSteerStartDeadline))
+                    .then_some(self.now + self.cfg.steer_deadline);
+                self.turns.insert(
+                    label.clone(),
+                    Turn {
+                        session: s.to_owned(),
+                        state: TurnState::Running,
+                        reason: String::new(),
+                        cause: String::new(),
+                        origin,
+                        cancel_due: 0,
+                        end_pos: 0,
+                        input: label.clone(),
+                        start_due,
+                    },
+                );
+                self.sess(s).turn = Some(label);
+                self.bump(s);
+            } else {
+                stop_cause = Some("steer_unresolved");
+            }
+        }
+        if let Some(cause) = stop_cause {
             self.stop(s, cause, "session_stopped", &mut step);
         }
         let pos = self.commit(step);
@@ -1793,6 +2372,61 @@ impl Model {
         for op in refused {
             self.answer_refused(op, "cancelled");
         }
+    }
+
+    /// The adapter reports what became of an input (section 3.5: "An input
+    /// was queued, started, completed or cancelled"). Rows T9a and T10a.
+    pub fn input_event(&mut self, s: &str, input: &str, event: &str) -> Effect {
+        self.call(|m| {
+            if m.attached(s, None).is_none() {
+                return Some("detached".to_owned());
+            }
+            if let Some(steer) = m.steers.get(input).cloned() {
+                let turn_live = m
+                    .turns
+                    .get(&steer.turn)
+                    .is_some_and(|x| matches!(x.state, TurnState::Running | TurnState::Cancelling));
+                match event {
+                    "queued" => m.steers.get_mut(input).expect("steer").queued = true,
+                    "completed"
+                        if turn_live
+                            && steer.state == SteerState::Written
+                            && (steer.queued || m.has(Fault::SteerTakenWithoutQueued)) =>
+                    {
+                        // Row T9a.
+                        m.steers.get_mut(input).expect("steer").state = SteerState::Taken;
+                        m.commit(vec![format!("steer.taken {input}")]);
+                    }
+                    "started" if steer.state == SteerState::BecameTurn => {
+                        if let Some(turn) = m.turns.get_mut(input) {
+                            turn.start_due = None;
+                        }
+                    }
+                    _ => m.count("input_event_ignored"),
+                }
+                return None;
+            }
+            m.count("input_event_ignored");
+            None
+        })
+    }
+
+    /// The instance announces a turn for an input (section 3.5: "A turn was
+    /// announced"). Row T10a when it is not the running turn's input.
+    pub fn announce(&mut self, s: &str, input: &str) -> Effect {
+        self.call(|m| {
+            if m.attached(s, None).is_none() {
+                return Some("detached".to_owned());
+            }
+            let matches = m
+                .running_turn(s)
+                .is_some_and(|t| m.turns[&t].input == input);
+            if !matches && !m.has(Fault::UnmatchedInputAccepted) {
+                // Row T10a.
+                m.harness_violation_inner(s);
+            }
+            None
+        })
     }
 
     // ----- approvals and acknowledgements --------------------------------
@@ -2091,6 +2725,7 @@ impl Model {
             )]);
             self.set_state(op, OpState::Cancelled, pos);
             self.answer_refused(op, "cancelled");
+            self.settle();
         }
         // Queued requests to cancel for this provider are dropped with the
         // connection.
@@ -2113,6 +2748,13 @@ impl Model {
             // number.
             let limit = m.cfg.query_answers;
             let unbounded = m.has(Fault::QueryAnswersUnbounded);
+            // After a restart nothing is re-executed (step R4): a query,
+            // never a second invoke.
+            let verb = if m.has(Fault::RecoveryReinvokes) {
+                "invoke"
+            } else {
+                "query"
+            };
             let queries: Vec<String> = m
                 .ops
                 .iter()
@@ -2122,7 +2764,7 @@ impl Model {
                         && (o.state == OpState::Dispatching
                             || (o.state == OpState::Unknown && (o.queries < limit || unbounded)))
                 })
-                .map(|o| format!("{provider} query {}", o.call))
+                .map(|o| format!("{provider} {verb} {}", o.call))
                 .collect();
             m.providers
                 .get_mut(provider)
@@ -2171,6 +2813,204 @@ impl Model {
         })
     }
 
+    // ----- storage and recovery (sections 3.3 and 3.10) -----------------
+
+    /// Arm the judge's storage device: after `pass` more writes succeed, the
+    /// next one fails and leaves `fault` on disk.
+    pub fn arm_write_fault(&mut self, pass: u32, fault: WriteFault) -> Effect {
+        self.storage.armed = Some((pass, fault));
+        Effect::default()
+    }
+
+    /// The kernel restarts from what survived on disk and runs recovery,
+    /// steps R0 to R6, before admitting anything. `unavailable` names the
+    /// sessions whose containment the judge reports cannot be shown
+    /// quiesced; `self_test` is the start-up self-test's result; `corrupt`
+    /// makes a record other than the tail unreadable.
+    pub fn kernel_restart(
+        &mut self,
+        unavailable: &[String],
+        self_test: bool,
+        corrupt: bool,
+    ) -> Effect {
+        let armed = self.storage.armed;
+        // An unreadable record stays on the device, so a log found
+        // untrusted is still untrusted at every later start (step R0).
+        let untrusted = self.storage.untrusted && !self.has(Fault::UntrustedForgottenAtRestart);
+        let now = self.now;
+        let log_read = self.log_read;
+        let base = match self.durable.take() {
+            Some(base) => *base,
+            None => self.clone(),
+        };
+        // What survived stays the durable state until this start writes
+        // something, so a start that fails recovers from the same base.
+        *self = base.clone();
+        self.durable = Some(Box::new(base));
+        self.now = now;
+        self.storage = Storage {
+            armed,
+            ..Storage::default()
+        };
+        self.counters.clear();
+        self.sent.clear();
+        self.log_read = log_read.min(self.log.len());
+        if corrupt || untrusted {
+            // Step R0: any record other than a torn tail that cannot be read
+            // means the log cannot be trusted; the kernel admits nothing.
+            self.storage.untrusted = true;
+            return Effect {
+                reply: Some("log_untrusted".to_owned()),
+                sent: Vec::new(),
+            };
+        }
+        for prov in self.providers.values_mut() {
+            prov.connected = false;
+            prov.stalled = false;
+            prov.queries.clear();
+        }
+        for sess in self.sessions.values_mut() {
+            sess.gate_open = false;
+            sess.queues.clear();
+            sess.harness_stalled = false;
+        }
+        // R0: a new epoch, higher than any in the log.
+        self.epoch = if self.has(Fault::EpochReused) {
+            2
+        } else {
+            self.epoch + 1
+        };
+        self.commit(vec![format!("kernel.started epoch={}", self.epoch)]);
+        self.settle();
+        if self.storage.latched {
+            // Section 3.10: if the epoch write fails, nothing is admitted.
+            return Effect {
+                reply: Some("storage_failed".to_owned()),
+                sent: Vec::new(),
+            };
+        }
+        // R1: containment, for every launch not recorded quiesced, and the
+        // markers of launches recorded quiesced and not yet removed.
+        let names: Vec<String> = self.sessions.keys().cloned().collect();
+        let mut step = Vec::new();
+        let mut shown_quiesced = Vec::new();
+        for s in &names {
+            let state = self.sessions[s].state;
+            match state {
+                SessionState::Opening
+                | SessionState::Open
+                | SessionState::Stopping
+                | SessionState::Unavailable => {
+                    if !self_test {
+                        step.push(format!("session.unavailable {s} reason=self_test"));
+                        self.sess(s).state = SessionState::Unavailable;
+                    } else if unavailable.contains(s) {
+                        step.push(format!("session.unavailable {s} reason=scan_failed"));
+                        self.sess(s).state = SessionState::Unavailable;
+                    } else {
+                        step.push(format!("session.quiesced {s}"));
+                        step.push(format!("session.cleanup {s}"));
+                        let sess = self.sess(s);
+                        sess.markers_removed = true;
+                        shown_quiesced.push(s.clone());
+                    }
+                }
+                SessionState::Quiesced if !self.sessions[s].markers_removed => {
+                    step.push(format!("session.cleanup {s}"));
+                    self.sess(s).markers_removed = true;
+                }
+                _ => {}
+            }
+        }
+        self.recovery_step(step);
+        // R2 to R4: operations.
+        let mut step = Vec::new();
+        let before: Vec<OpState> = self.ops.iter().map(|o| o.state).collect();
+        for op in 0..self.ops.len() {
+            let call = self.ops[op].call.clone();
+            match (self.ops[op].state, self.ops[op].kind) {
+                (OpState::Proposed | OpState::Awaiting, _) => {
+                    step.push(format!("op.denied {call} reason=kernel_restart"));
+                    self.ops[op].state = OpState::Denied;
+                }
+                (OpState::Dispatching, Kind::N) if self.has(Fault::RecoveryDeniesDispatched) => {
+                    step.push(format!("op.denied {call} reason=kernel_restart"));
+                    self.ops[op].state = OpState::Denied;
+                }
+                (OpState::Dispatching, Kind::N) => {
+                    step.push(format!(
+                        "op.outcome_unknown {call} reason=kernel_restart scope=local"
+                    ));
+                    self.ops[op].state = OpState::Unknown;
+                }
+                (OpState::Dispatching, Kind::K) => {
+                    step.push(format!(
+                        "op.outcome_unknown {call} reason=kernel_restart scope=external"
+                    ));
+                    self.ops[op].state = OpState::Unknown;
+                    // The invoke may have been sent: the provider is asked.
+                    self.ops[op].sent = true;
+                }
+                _ => {}
+            }
+        }
+        let pos = self.recovery_step(step);
+        for (op, state) in before.into_iter().enumerate() {
+            if self.ops[op].state != state {
+                self.ops[op].pos = pos;
+            }
+        }
+        // R5: open turns end, and steers whose delivery is not recorded.
+        let mut step = Vec::new();
+        if !self.has(Fault::RecoveryLeavesTurnRunning) {
+            for (t, turn) in &mut self.turns {
+                if turn.state != TurnState::Ended {
+                    step.push(format!("turn.ended {t} reason=kernel_restart"));
+                    turn.state = TurnState::Ended;
+                    turn.reason = "kernel_restart".to_owned();
+                    turn.start_due = None;
+                }
+            }
+        }
+        for (label, steer) in &mut self.steers {
+            if steer.state == SteerState::Accepted {
+                step.push(format!("steer.delivery_unknown {label}"));
+                steer.state = SteerState::DeliveryUnknown;
+            }
+        }
+        let pos = self.recovery_step(step);
+        for turn in self.turns.values_mut() {
+            if turn.reason == "kernel_restart" && turn.end_pos == 0 {
+                turn.end_pos = pos;
+            }
+        }
+        // R5a: sessions R1 showed quiesced are quiesced, and close if a close
+        // was requested.
+        let mut step = Vec::new();
+        for s in shown_quiesced {
+            let sess = self.sess(&s);
+            sess.state = SessionState::Quiesced;
+            sess.restart_requested = false;
+            sess.revision += 1;
+            if sess.close_requested {
+                sess.state = SessionState::Closed;
+                step.push(format!("session.closed {s}"));
+            }
+        }
+        self.recovery_step(step);
+        Effect {
+            reply: Some("ok".to_owned()),
+            sent: Vec::new(),
+        }
+    }
+
+    fn recovery_step(&mut self, mut step: Step) -> usize {
+        step.sort();
+        let pos = self.commit(step);
+        self.settle();
+        pos
+    }
+
     // ----- the clock -----------------------------------------------------
 
     /// Advance the judge's clock by `ms`, firing every deadline that passes,
@@ -2182,7 +3022,13 @@ impl Model {
                 m.tick_native(due - m.now);
                 m.now = due;
                 m.fire(timer);
+                m.settle();
+                if m.storage.latched {
+                    // The kernel is fail-stop: its clock no longer acts.
+                    return None;
+                }
                 m.flush();
+                m.settle();
             }
             m.tick_native(target - m.now);
             m.now = target;
@@ -2241,6 +3087,9 @@ impl Model {
         for (t, turn) in &self.turns {
             if turn.state == TurnState::Cancelling {
                 consider(turn.cancel_due, Timer::Cancel(t.clone()));
+            }
+            if let (TurnState::Running, Some(due)) = (turn.state, turn.start_due) {
+                consider(due, Timer::SteerStart(turn.session.clone()));
             }
         }
         for (s, sess) in &self.sessions {
@@ -2306,6 +3155,10 @@ impl Model {
                     m.stop(&s, "launch_deadline", "session_stopped", step)
                 });
             }
+            Timer::SteerStart(s) => {
+                // Row T10a: a turn begun by row T10 was not reported started.
+                self.harness_violation_inner(&s);
+            }
         }
     }
 
@@ -2348,6 +3201,11 @@ impl Model {
         self.turns.get(t).map(|x| (x.state, x.reason.clone()))
     }
 
+    /// A steer's state.
+    pub fn steer_state(&self, label: &str) -> Option<SteerState> {
+        self.steers.get(label).map(|x| x.state)
+    }
+
     /// Whether the session has a recovery hold (section 5), and the calls of
     /// the operations it shows.
     pub fn hold(&self, s: &str) -> Vec<String> {
@@ -2388,4 +3246,5 @@ enum Timer {
     Native(usize),
     Cancel(String),
     Launch(String),
+    SteerStart(String),
 }

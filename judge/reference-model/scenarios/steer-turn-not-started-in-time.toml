@@ -1,0 +1,50 @@
+format = 1
+id = "steer-turn-not-started-in-time"
+row = "T10a"
+title = "A turn begun from a steer that is not reported started within the steer deadline ends the instance"
+
+[[step]]
+action = "config"
+input = { steer_deadline = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "queued" }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 999 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["protocol_violation sender=harness:s1#1", "session.stopping s1 cause=protocol_violation", "turn.ended st1 reason=failed"]] }

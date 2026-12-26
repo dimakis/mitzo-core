@@ -1,0 +1,32 @@
+format = 1
+id = "torn-step-is-discarded-whole"
+row = "STO-step-unit"
+title = "A torn step is discarded whole: a revocation torn with its stop leaves neither the revocation nor the stop"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "torn" }
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleanup s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }

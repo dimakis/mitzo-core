@@ -1,0 +1,50 @@
+format = 1
+id = "f4-quiesced-write-kept"
+row = "F4"
+title = "Quiescence recorded though the flush failed stands; the next start removes the markers"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "kept" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["session.quiesced s1"] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleanup s1"] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "quiesced" }
