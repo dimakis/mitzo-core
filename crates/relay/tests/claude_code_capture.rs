@@ -1,11 +1,11 @@
 //! Capture what a Claude Code version sends, and prove its widening profile.
 //!
-//! Ignored by default: it needs a Claude Code binary, which CI does not have
-//! (installing one is a workflow change, a protected path, plus a download on
-//! every run). `tests/claude_code_profile.rs` is the equivalent that runs on
-//! every test run: it checks the profile against this test's phase 1 output,
-//! recorded in `tests/fixtures/claude-code-2.1.322.json`. This test fails if
-//! the binary sends anything that file does not record. Run it with
+//! Ignored by default: it needs a Claude Code binary. The Admission workflow,
+//! which installs the pinned one, runs it. `tests/claude_code_profile.rs` is
+//! the equivalent that runs on every test run: it checks the profile against
+//! this test's phase 1 output, recorded in
+//! `tests/fixtures/claude-code-2.1.322.json`. This test fails if the binary
+//! sends anything that file does not record. Run it with
 //!
 //! ```text
 //! MITZO_RELAY_CLAUDE_BIN=/path/to/claude MITZO_RELAY_CAPTURE_OUT=/some/dir \
