@@ -42,7 +42,7 @@ use serde_json::Value;
 use crate::ids::{OpId, SessionId};
 use crate::rpc::{self, BadRequest, Request, RequestId};
 use crate::state;
-use crate::wire::method;
+use crate::wire::{LABEL_MAX, method};
 
 /// Cancels and queries waiting on one connection before the link is full.
 pub const LINK_QUEUE: usize = 256;
@@ -110,7 +110,10 @@ impl ProviderRequest {
             _ => return None,
         };
         Some(match decoded {
-            Ok(Self::Invoke(i)) if i.tool.is_empty() => Err(format!("{m}: a tool has a name")),
+            // In characters, as JSON Schema counts them.
+            Ok(Self::Invoke(i)) if !(1..=LABEL_MAX).contains(&i.tool.chars().count()) => {
+                Err(format!("{m}: a tool's name is 1 to {LABEL_MAX} characters"))
+            }
             Ok(r) => Ok(r),
             Err(e) => Err(format!("{m}: {e}")),
         })
@@ -477,6 +480,21 @@ mod tests {
             assert_eq!(ProviderRequest::decode(m, params), Some(Ok(r)));
         }
         assert_eq!(ProviderRequest::decode("event.batch", json!({})), None);
+    }
+
+    /// The schema's `tool_name`: 1 to 256 characters, not bytes.
+    #[test]
+    fn an_invokes_tool_name_is_bounded_in_characters() {
+        let accepted = |tool: String| {
+            let params = json!({"op": "g1.2", "session": "7", "tool": tool,
+                                "args": {}, "deadline": 9});
+            ProviderRequest::decode("provider.invoke", params)
+                .unwrap()
+                .is_ok()
+        };
+        assert!(accepted("\u{4e2d}".repeat(256)));
+        assert!(!accepted("a".repeat(257)));
+        assert!(!accepted(String::new()));
     }
 
     /// Section 3.7: a violation is tied to the operation it names where that
