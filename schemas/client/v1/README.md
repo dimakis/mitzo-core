@@ -1,9 +1,11 @@
 # Client wire, version 1: events and commands
 
 What a client of the Mitzo kernel reads and sends: the events, the methods
-that read and subscribe to them, how a connection says who is calling, and the
-commands. The source is the kernel design note, revision 20, accepted:
-section 3.12 for events, and sections 3.5 and 3.6 for callers and commands.
+that read and subscribe to them, how a connection says who is calling, the
+commands, and what the kernel and a tool provider say to each other. The
+source is the kernel design note, revision 20, accepted: section 3.12 for
+events, and sections 3.5 and 3.6 for callers and commands. For providers it is
+revision 21, sections 3.2, 3.7, 3.9 and 3.10.
 Three kinds of client use it: the Mitzo application, Symposium rooms, and
 background services (timers, pull-request triggers, pipelines).
 
@@ -15,7 +17,8 @@ background services (timers, pull-request triggers, pipelines).
 | `caller.schema.json` | `caller.authenticate`, the first request on a connection: params, result, and the caller refusal |
 | `state-methods.schema.json` | The current-state reads `session.state`, `sessions.list`, `installation.state`, `accounts.list` and `manifests.list`: params, results and the views they carry |
 | `command.schema.json` | `command`: the envelope and the closed list of seventeen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
-| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`) and of read refusals (`read-refusals.json`), each refused one with its reason |
+| `provider-methods.schema.json` | What a provider's connection carries besides commands: the notifications `provider.invoke`, `provider.cancel` and `provider.query`, and the requests `provider.result` and `provider.query_answer` |
+| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`), of read refusals (`read-refusals.json`) and of the provider methods (`provider.json`), each refused one with its reason |
 
 **What implements this, and what checks it.** The Rust crate
 `crates/client-events` implements the event half; its `tests/schema.rs`
@@ -24,10 +27,11 @@ identifier form against these files (#70). The transport crate
 (`crates/client-transport`, #67) implements the methods, and its
 `tests/schema.rs` checks the codes and members against them.
 `examples/` holds accepted and refused samples of every command, of
-caller authentication and of read refusals, each refused one with its
-reason. They were validated against these schemas with a draft 2020-12
-validator when they were written, and the transport crate's tests decode
-every one.
+caller authentication, of read refusals and of the provider methods, each
+refused one with its reason. They were validated against these schemas with a
+draft 2020-12 validator when they were written, and the transport crate's
+tests decode every one, except `provider.json`: the provider methods are not
+implemented yet, and the change that implements them decodes it.
 
 ## An event
 
@@ -246,18 +250,23 @@ with no cursor. After the kernel restarts, clients read from their cursors.
 - **Client requests:** `caller.authenticate`, `command`, `event.read`,
   `event.subscribe`, `event.unsubscribe`, and the current-state reads
   `session.state`, `sessions.list`, `installation.state`, `accounts.list`
-  and `manifests.list` (below). **Kernel notifications:**
-  `event.batch`, `event.end` and `kernel.failing`. Nothing else.
+  and `manifests.list` (above). A provider also sends `provider.result` and
+  `provider.query_answer`. **Kernel notifications:** `event.batch`,
+  `event.end` and `kernel.failing`, and to a provider `provider.invoke`,
+  `provider.cancel` and `provider.query`. Nothing else.
 - **Refusals.** A refusal is a JSON-RPC error with code `-32000` and the
   refusal object as `data`: the caller refusal for `caller.authenticate` and
   for anything sent before it succeeds; the command refusal for `command`;
   the read refusal for the event methods. An unknown method from an
   authenticated caller is refused as a command, `invalid`. A line that is not
   JSON gets error `-32700` with a null `id` and no `data`, and the connection
-  stays open (section 3.7: the command is refused, nothing else changes).
+  stays open (section 3.7: the command is refused, nothing else changes). On
+  a provider's connection an unknown method, a line that is not JSON and a
+  line over the bound are instead protocol violations ("Providers", below).
 - **Going away changes nothing.** A connection that closes ends its
   subscriptions and nothing else: no session, turn or operation changes
-  (sections 3.6 and 3.12). A command whose answer was lost is sent again with
+  (sections 3.6 and 3.12). A provider's is the exception: a tool call still
+  waiting to be sent to it is cancelled (row 29). A command whose answer was lost is sent again with
   the same ID: if it was admitted, the duplicate gets the original receipt;
   if it was refused or had no effect, nothing was written, and it is decided
   again.
@@ -334,6 +343,79 @@ closed list of seventeen, each with its own members:
 - **Content.** `prompt`, `seed` and `text` are content (section 3.12). One
   larger than the content limit is refused `limit` (section 3.8), so the
   schema does not bound them.
+
+## Providers
+
+A provider runs Mitzo tools. It connects to the same socket and authenticates
+as `provider:<name>`, a name the kernel's configuration lists. It can send
+commands, as section 3.5's role table allows, and it reads nothing.
+
+| Method | From | Kind | Rows |
+|---|---|---|---|
+| `provider.invoke {op, session, tool, args, deadline}` | the kernel | notification | 4, 6 |
+| `provider.cancel {op}` | the kernel | notification | 14 |
+| `provider.query {op}` | the kernel | notification | section 3.2, 28 |
+| `provider.result {op, ok, content, not_applied?}` | the provider | request, answered `{}` | 12, 18, 20, 20a, 27, 29 |
+| `provider.query_answer {op, answer}` | the provider | request, answered `{}` | 28 |
+
+- **An invoke has no reply of its own.** The answer to `provider.invoke` is a
+  later `provider.result`, tied to it by `op`, on any connection of the same
+  provider. So a provider that reconnects, or restarts, can still answer.
+- **`op` is the idempotency key.** The kernel sends one operation at most
+  once, and does not send it again after a restart: it asks
+  (`provider.query`). `session` is the session that made the call, as the
+  kernel knows it.
+- **`tool` is the manifest's name** for the tool, exactly as in the launch
+  manifest's tool table. It is the name overrides and approval expiries use
+  too. A harness's own spelling of it never reaches a provider.
+- **`deadline` is an absolute time**, not time remaining: milliseconds since
+  the Unix epoch on the kernel's clock, the same value as in
+  `op.dispatching`. After it the outcome is unknown (row 13), and a result
+  still counts (row 18).
+- **`{}` means the kernel has finished with the message.** It answers
+  `provider.result` only when any record the result calls for is durable, so
+  a provider keeps its copy until then. An identical repeat gets the same
+  `{}` (row 20). If the record cannot be written there is no answer: the
+  kernel stops (section 3.10), and the provider sends the result again when
+  it reconnects. `{}` does not say the result changed anything: one that
+  arrives after the owner acknowledged the unknown outcome (row 27), or that
+  names an operation of an earlier store generation, is dropped, counted and
+  answered `{}`.
+- **`not_applied`** says the provider never applied the operation, and holds a
+  durable record, written before it answered, that makes it refuse the invoke
+  if it ever arrives (rows 12 and 18). It is only for a failure. A provider
+  that merely finds no trace of the operation answers `not_found`, and the
+  outcome stays unknown.
+- **Size.** `content` over the kernel's result bound is cut: the record keeps
+  the first part, the full length, a digest of all of it and `truncated`, and
+  the model is given the same cut text with a notice (section 3.10). That is
+  not an error. The line bound above still holds, so a provider keeps the
+  whole message under it.
+- **When the kernel asks.** `provider.query` comes when the connection has
+  authenticated, for each operation that was sent and has no result, and for
+  each whose outcome is unknown, until that operation has had the configured
+  number of recorded answers. It is never sent on a timer. A provider that
+  answered `still_running` sends its result when it has one.
+- **More than one connection.** The kernel sends to the one that
+  authenticated last.
+- **Content.** `args` and `content` are content (above). A provider is sent
+  them for its own operations only.
+
+**Protocol violations** (section 3.7). The kernel closes the connection
+without an answer, and records `provider.protocol_violation` at most once for
+a provider in an epoch.
+
+| What the provider sent | What happens to operations |
+|---|---|
+| An unknown or malformed message that names one of its operations | That one, if it was sent and has no result, becomes `outcome_unknown {provider_protocol}` (row 13) |
+| One that cannot be tied to an operation: not JSON, over the line bound, or with an unreadable `op` | Every operation sent on that connection that has no result becomes `outcome_unknown {provider_protocol}` |
+| A result for an operation still waiting to be sent | It is cancelled, `not_sent`, cause `result_before_send` (row 29) |
+| A result for an operation that is not this provider's, or that was never sent (row 20a) | None |
+| A result that contradicts the recorded one (row 20) | None |
+
+A malformed `command`, or a read, from a provider is not one of these: it gets
+that method's own refusal. `provider.result` or `provider.query_answer` from
+the owner or a service is refused as a command, `forbidden`.
 
 ## Where the lists come from
 
@@ -419,3 +501,9 @@ commands above: the accepted contract adds them to version 1's own closed
 lists, and this repository's
 readers (the crate and the client's list of known types) follow in the same
 change.
+
+The provider methods are part of version 1 too. The accepted contract already
+had these messages, but this directory did not give their form. They travel
+only on a provider's connection, and no build has yet run a tool call over
+one, so no reader of version 1 meets a member or method it did not know. From
+here on the rule above covers them.
