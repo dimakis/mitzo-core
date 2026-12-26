@@ -1,0 +1,65 @@
+format = 1
+id = "sto-bounded-content"
+row = "STO-bounded-records"
+title = "A turn that reaches its content limit is cancelled and ends limit; output past the limit is dropped and counted"
+
+[[step]]
+action = "config"
+input = { content_limit = 100 }
+expect = { ok = true }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.content"
+input = { size = 99 }
+expect = {}
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+[[step]]
+action = "harness.content"
+input = { size = 1 }
+expect = { sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "cancelling" }
+
+[[step]]
+action = "harness.content"
+input = { size = 5 }
+expect = {}
+
+[[step]]
+action = "observe.counter"
+input = { name = "content_dropped" }
+expect = { count = 1 }
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "observe.records"
+expect = { records = ["turn.cancelling t1 cause=content_limit", "turn.content t1 size=1", "turn.content t1 size=99", "turn.ended t1 reason=limit"] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "ended", reason = "limit" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }

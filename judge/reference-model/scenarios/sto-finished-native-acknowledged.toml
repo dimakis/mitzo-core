@@ -1,0 +1,44 @@
+format = 1
+id = "sto-finished-native-acknowledged"
+row = "STO-finished"
+title = "A native result that arrives after its unknown outcome was acknowledged is not recorded"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "unknown_acknowledged" }
