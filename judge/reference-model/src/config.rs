@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 use toml::{Table, Value};
 
+use crate::reserve::Sizes;
+
 /// Who runs a tool (section 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -78,6 +80,26 @@ pub struct Config {
     pub steers_per_turn: usize,
     /// Query answers recorded per operation (row 28).
     pub query_answers: usize,
+    /// Containment retries per session (row S7).
+    pub containment_retries: u64,
+    /// The result bound, in units (section 3.10, bounded records).
+    pub result_bound: u64,
+    /// Content per turn, in units (section 3.10).
+    pub content_limit: u64,
+    /// The profiles each session's relay serves (section 4.3): one
+    /// credential record each in a launch's allowance.
+    pub relay_profiles: u64,
+    /// How many further kernel starts are kept paid for (section 3.10).
+    pub paid_starts: u64,
+    /// The maximum sizes of a record and a receipt. Not a scenario's to
+    /// set: no scenario may depend on them.
+    pub sizes: Sizes,
+    /// The manifest's `interrupt_stops_tools` capability (section 4.6; rows
+    /// T4, T7, 30 and S4): whether the harness's interrupt stops a tool that
+    /// is already running. On by default here, so that most scenarios see
+    /// the ordinary row T4; the note's manifests declare it off until an
+    /// admission shows otherwise, and a scenario sets it off to test that.
+    pub interrupt_stops_tools: bool,
 }
 
 impl Default for Config {
@@ -120,6 +142,13 @@ impl Default for Config {
             max_in_flight: 16,
             steers_per_turn: 4,
             query_answers: 3,
+            containment_retries: 3,
+            result_bound: 100,
+            content_limit: 1_000,
+            relay_profiles: 1,
+            paid_starts: 2,
+            sizes: Sizes::default(),
+            interrupt_stops_tools: true,
         }
     }
 }
@@ -140,6 +169,16 @@ impl Config {
                 "max_in_flight" => self.max_in_flight = size(key, value)?,
                 "steers_per_turn" => self.steers_per_turn = size(key, value)?,
                 "query_answers" => self.query_answers = size(key, value)?,
+                "containment_retries" => self.containment_retries = int(key, value)?,
+                "result_bound" => self.result_bound = int(key, value)?,
+                "content_limit" => self.content_limit = int(key, value)?,
+                "relay_profiles" => self.relay_profiles = int(key, value)?,
+                "paid_starts" => self.paid_starts = int(key, value)?,
+                "interrupt_stops_tools" => {
+                    self.interrupt_stops_tools = value
+                        .as_bool()
+                        .ok_or("config key 'interrupt_stops_tools' needs true or false")?;
+                }
                 "providers" => {
                     let names = value
                         .as_array()

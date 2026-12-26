@@ -1,7 +1,7 @@
 {
   "about": "What Claude Code 2.1.322 sent to a stub Messages API, recorded by tests/claude_code_capture.rs (phase 1). Names and fixed values only; no prompt or body content. Re-record with that test when the profile changes.",
   "claude_code_version": "2.1.322",
-  "recorded": "2026-12-09",
+  "recorded": "2026-12-26",
   "scenarios": [
     "ApiKey/plain",
     "ApiKey/tool",
@@ -14,11 +14,14 @@
     "BearerToken/compact",
     "BearerToken/sdk",
     "subagent",
-    "model",
+    "claude-opus-5-5/tool",
+    "claude-opus-5-5/compact",
+    "claude-sonnet-5-5/tool",
+    "claude-sonnet-5-5/compact",
     "image",
     "autocompact"
   ],
-  "requests": 26,
+  "requests": 32,
   "routes": [
     "POST /v1/messages?beta=true"
   ],
@@ -60,6 +63,7 @@
     "claude-code-20250219",
     "context-management-2025-06-27",
     "effort-2025-11-24",
+    "fallback-credit-2026-06-01",
     "interleaved-thinking-2025-05-14",
     "mid-conversation-tool-changes-2026-07-01",
     "per-turn-control-2026-07-01",
@@ -80,6 +84,7 @@
   ],
   "models": [
     "claude-haiku-5-5",
+    "claude-opus-5-5",
     "claude-sonnet-5-5"
   ],
   "tool_types": [

@@ -1,0 +1,51 @@
+format = 1
+id = "sto-bounded-mitzo-result"
+row = "STO-bounded-records"
+title = "A Mitzo tool's result over the bound is stored cut, with its full length and digest, and the harness gets the same cut content with a notice"
+
+[[step]]
+action = "config"
+input = { result_bound = 100 }
+expect = { ok = true }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c2"] }
+
+[[step]]
+action = "observe.log"
+
+# At the bound, a result is whole.
+[[step]]
+action = "provider.result"
+input = { call = "c1", size = 100, digest = "d1" }
+expect = { sent = ["harness result c1"] }
+
+[[step]]
+action = "provider.result"
+input = { call = "c2", size = 101, digest = "d2" }
+expect = { sent = ["harness result c2 truncated"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.completed c1"], ["op.completed c2 truncated=true length=101 digest=d2"]] }
+
+# The digest is the full content's, so an identical repeat is known (row 20).
+[[step]]
+action = "provider.result"
+input = { call = "c2", size = 101, digest = "d2" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

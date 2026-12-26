@@ -24,7 +24,10 @@ use mitzo_claude_protocol::control::{
 };
 use mitzo_claude_protocol::input::UserInput;
 use mitzo_claude_protocol::output::{ResultMessage, SystemMessage, UserBody, UserRole};
-use mitzo_claude_protocol::{Extra, InputMessage, OutputMessage, PermissionMode, ResultSubtype};
+use mitzo_claude_protocol::{
+    DecodeError, Extra, InputMessage, OutputMessage, PermissionMode, ResultSubtype,
+};
+use mitzo_harness::driver::{self, SendFault};
 use serde_json::{Map, Value};
 
 use crate::events::{
@@ -32,6 +35,7 @@ use crate::events::{
     TurnOrigin, TurnOutcome, UncertainCause, UserContent, Violation,
 };
 use crate::process::ProcessExit;
+use crate::wire::ClaudeCodec;
 
 /// The text Claude Code 2.1.322 puts in the result of a call that was
 /// stopped while running.
@@ -637,6 +641,12 @@ impl Protocol {
                 let turn = self.current_turn(events);
                 events.push_back(Event::ApiRetry { turn, retry });
             }
+            OutputMessage::System(SystemMessage::CompactBoundary(boundary)) => {
+                events.push_back(Event::Compacted {
+                    turn: self.turn.as_ref().map(|t| t.id),
+                    boundary: Box::new(boundary),
+                });
+            }
             OutputMessage::System(SystemMessage::Unknown(map)) => {
                 let mode = match (map.get("subtype"), map.get("permissionMode")) {
                     (Some(Value::String(s)), Some(Value::String(m))) if s == "status" => {
@@ -965,6 +975,64 @@ impl Protocol {
     }
 }
 
+/// The Claude protocol state as the shared stdio driver drives it. Each
+/// method is the inherent one of the same name; a driver's violation is
+/// recorded as this crate's [`Violation`].
+impl driver::Protocol for Protocol {
+    type Codec = ClaudeCodec;
+    type Command = Command;
+    type Event = Event;
+    type Receipt = Option<TurnId>;
+    type Error = CommandError;
+
+    fn prepare(&self, cmd: &Command) -> Result<InputMessage, CommandError> {
+        Protocol::prepare(self, cmd)
+    }
+
+    fn commit(&mut self, cmd: Command, events: &mut VecDeque<Event>) -> Option<TurnId> {
+        Protocol::commit(self, cmd, events)
+    }
+
+    fn on_output(&mut self, msg: OutputMessage, events: &mut VecDeque<Event>) {
+        Protocol::on_output(self, msg, events);
+    }
+
+    fn on_violation(
+        &mut self,
+        violation: driver::Violation<DecodeError>,
+        events: &mut VecDeque<Event>,
+    ) {
+        self.violate(violation.into(), events);
+    }
+
+    fn input_closed(&mut self) {
+        Protocol::input_closed(self);
+    }
+
+    fn output_closed(&mut self, events: &mut VecDeque<Event>) {
+        Protocol::output_closed(self, events);
+    }
+
+    fn exited(&mut self, exit: ProcessExit, events: &mut VecDeque<Event>) {
+        Protocol::exited(self, exit, events);
+    }
+
+    fn stopped(&mut self, exit: Option<ProcessExit>) {
+        Protocol::stopped(self, exit);
+    }
+}
+
+impl From<SendFault> for CommandError {
+    fn from(f: SendFault) -> Self {
+        match f {
+            SendFault::Unencodable(e) => CommandError::Unencodable(e),
+            SendFault::WriteFailed(e) => CommandError::WriteFailed(e),
+            SendFault::WriteUncertain(e) => CommandError::WriteUncertain(e),
+            SendFault::WriterBusy => CommandError::WriterBusy,
+        }
+    }
+}
+
 /// The kind of a request the caller may send, or why it may not.
 fn host_kind(body: &ControlRequestBody) -> Result<HostRequestKind, CommandError> {
     match body {
@@ -1238,6 +1306,44 @@ mod tests {
             violations(&ev)[..],
             [Violation::TooMany { limit: 1, .. }]
         ));
+    }
+
+    #[test]
+    fn a_compaction_is_reported_in_its_turn_and_never_starts_one() {
+        let boundary = r#"{"type":"system","subtype":"compact_boundary","session_id":"s","uuid":"c","compact_metadata":{"trigger":"auto","pre_tokens":9}}"#;
+        let mut p = ready(Limits::default());
+        // Between turns: reported with no turn, and no turn starts.
+        let ev = feed(&mut p, boundary);
+        let [
+            Event::Compacted {
+                turn: None,
+                boundary: b,
+            },
+        ] = &ev[..]
+        else {
+            panic!("{ev:?}")
+        };
+        assert_eq!(
+            b.compact_metadata
+                .as_ref()
+                .and_then(|m| m.trigger.as_deref()),
+            Some("auto")
+        );
+        // Inside a turn: reported in it, and the session goes on.
+        let ev = feed(
+            &mut p,
+            r#"{"type":"assistant","message":{"id":"m","model":"x","role":"assistant","stop_reason":null,"content":[{"type":"text","text":"hi"}]},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}"#,
+        );
+        let Some(Event::TurnStarted { turn, .. }) = ev.first() else {
+            panic!("{ev:?}")
+        };
+        let turn = *turn;
+        let ev = feed(&mut p, boundary);
+        assert!(
+            matches!(ev[..], [Event::Compacted { turn: Some(t), .. }] if t == turn),
+            "{ev:?}"
+        );
+        assert_eq!(p.status().lifecycle(), Lifecycle::TurnRunning(turn));
     }
 
     #[test]

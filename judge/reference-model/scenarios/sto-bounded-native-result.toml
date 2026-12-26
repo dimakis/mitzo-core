@@ -1,0 +1,40 @@
+format = 1
+id = "sto-bounded-native-result"
+row = "STO-bounded-records"
+title = "The report of a native tool's result over the bound is stored cut the same way"
+
+[[step]]
+action = "config"
+input = { result_bound = 100 }
+expect = { ok = true }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Read" }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", size = 5000, digest = "d1" }
+expect = {}
+
+[[step]]
+action = "harness.result"
+input = { call = "c2", size = 200, digest = "d2", error = true }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.completed c1 truncated=true length=5000 digest=d1"], ["op.failed c2 truncated=true length=200 digest=d2"]] }

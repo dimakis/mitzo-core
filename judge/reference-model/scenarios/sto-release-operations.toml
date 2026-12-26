@@ -1,0 +1,60 @@
+format = 1
+id = "sto-release-operations"
+row = "STO-release"
+title = "An operation's unused reservation is given back when it reaches a terminal state"
+
+[[step]]
+action = "config"
+input = { query_answers = 3, result_bound = 10 }
+expect = { ok = true }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+# Room for three operations.
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 36, receipts = 6, results = 3 } }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Read" }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Read" }
+expect = { sent = ["harness allow c3 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "Read" }
+expect = { sent = ["harness deny c4 hook capacity"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "harness.result"
+input = { call = "c2" }
+expect = {}
+
+[[step]]
+action = "harness.result"
+input = { call = "c3", error = true }
+expect = {}
+
+# What the three did not use pays for another.
+[[step]]
+action = "harness.report"
+input = { call = "c5", tool = "Read" }
+expect = { sent = ["harness allow c5 hook"] }

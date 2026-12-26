@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use mitzo_judge_model::{Fault, ModelAdapter};
+use mitzo_judge_model::{Fault, ModelAdapter, Sizes};
 use mitzo_judge_runner::{
     Coverage, PlantedBug, RowIds, Scenario, Verdict, check_planted, load_dir, run_suite,
 };
@@ -17,64 +17,12 @@ use mitzo_judge_runner::{
 /// covers. The test fails if a row listed here is covered (remove it) or a
 /// row not listed here is uncovered (cover it, or list it with a reason).
 const PENDING: &[&str] = &[
-    // 3.3 Recovery.
-    "R0",
-    "R1",
-    "R2",
-    "R3",
-    "R4",
-    "R5",
-    "R5a",
-    "R6",
-    // 3.5 Turns, sessions, commands and their rules.
-    "T1",
-    "T2",
-    "T3",
-    "T4",
-    "T4a",
-    "T5",
-    "T6",
-    "T7",
-    "T8",
-    "T9",
-    "T9a",
-    "T9b",
-    "T10",
-    "T10a",
-    "S1",
-    "S2",
-    "S3",
-    "S4",
-    "S5",
-    "S6",
-    "S7",
-    "S8",
-    "S9",
-    "S11",
-    "CMD-submit",
-    "CMD-cancel",
-    "CMD-steer",
-    "CMD-close",
-    "CMD-revoke",
-    "CMD-restart",
-    "CMD-policy",
-    "CMD-budget",
-    "CMD-retry",
-    "CMD-abandon",
-    "CMD-approval",
-    "CMD-acknowledge",
-    "CMD-codes",
-    "ROLE-send",
-    "OPEN-config",
-    "OPEN-always-asks",
-    "OPEN-one-child",
-    "OPEN-provider-only-for",
-    "OPEN-grant",
-    "ORIGIN",
-    "INPUT-ID",
-    "STEER-outcome",
-    "STEER-one",
-    "START-kind",
+    // 3.5 Rules revision 21 added: per-session grants (`session.serve`, the
+    // three-valued powers and their sources) and the time-boxed grant
+    // across all sessions. The model has only the `serves` list on an open,
+    // as setup for ROLE-send.
+    "SERVE",
+    "GRANT-ALL",
     // 3.6 Admission.
     "ADM-1-authenticate",
     "ADM-2-validate",
@@ -84,7 +32,6 @@ const PENDING: &[&str] = &[
     "ADM-6-stale",
     "ADM-7-state",
     "ADM-8-authority",
-    "ADM-9-capacity",
     "ADM-10-admit",
     "ADM-grant-not-login",
     "ADM-scope",
@@ -102,6 +49,8 @@ const PENDING: &[&str] = &[
     "LIM-queries",
     "LIM-content",
     "LIM-native-pause",
+    // Revision 21 with its 2026-12-17 amendment: per-tool approval expiry.
+    "LIM-approval-expiry",
     // 3.9 The send gate and mode changes.
     "GATE-order",
     "GATE-per-destination",
@@ -112,27 +61,14 @@ const PENDING: &[&str] = &[
     "MODE-change",
     "CLOCK-first",
     "GATE-query",
-    // 3.10 Storage.
-    "STO-bounded-records",
-    "STO-reserve",
-    "STO-release",
-    "STO-finished",
-    "STO-step-unit",
-    "STO-fail-stop",
-    "STO-receipt",
-    "F1",
-    "F2",
-    "F3",
-    "F4",
-    "F5",
-    "F6",
-    "F7",
+    // 3.10 Rotation.
     "ROT-allowed",
     "ROT-carried",
     "ROT-cap-history",
     "ROT-epoch-history",
     "ROT-not-carried",
-    // 3.12 Events.
+    "ROT-command",
+    // 3.12 Events, and the current-state reads (revision 21).
     "EV-read",
     "EV-subscribe",
     "EV-slow-subscriber",
@@ -144,7 +80,8 @@ const PENDING: &[&str] = &[
     "EV-needs-owner",
     "EV-content",
     "EV-command-id",
-    // 4.3 Budget.
+    "READ-state",
+    // 4.3 Budget, and the enrolment interface (revision 21).
     "B1",
     "B2",
     "B3",
@@ -152,12 +89,27 @@ const PENDING: &[&str] = &[
     "B5",
     "B-two-crashes",
     "B-two-asks",
+    "ENROL",
     // 5 The recovery hold.
     "HOLD-at-risk",
     "HOLD-every-proposal",
     "HOLD-subagent",
     "HOLD-release",
     "HOLD-late-result",
+    // 4.7.1 The relay's write rows (revision 21): operations of kind R. The
+    // model has no relay yet.
+    "W1",
+    "W1a",
+    "W2",
+    "W2a",
+    "W3",
+    "W4",
+    "W5",
+    "W6",
+    "W6a",
+    "W6b",
+    "W7",
+    "W8",
 ];
 
 fn model_dir() -> PathBuf {
@@ -182,6 +134,24 @@ fn every_scenario_passes_on_the_reference_model() {
         "\n{}",
         report.render()
     );
+}
+
+/// A scenario states free space as so many records, receipts, results and
+/// contents, so its answers hold whatever a record's and a receipt's maximum
+/// sizes are. A kernel's are its own.
+#[test]
+fn no_scenario_depends_on_the_record_sizes() {
+    let scenarios = scenarios();
+    for (record, receipt) in [(1, 1), (3, 40), (4_096, 512)] {
+        let mut adapter = ModelAdapter::with_sizes(Sizes { record, receipt });
+        let report = run_suite(&scenarios, &mut adapter);
+        assert_eq!(
+            report.verdict(),
+            Verdict::Conformant,
+            "\n{}",
+            report.render()
+        );
+    }
 }
 
 #[test]

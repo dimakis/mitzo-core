@@ -1,0 +1,24 @@
+format = 1
+id = "launch-deadline"
+row = "S3"
+title = "A launch that does not answer within the launch deadline stops the session"
+
+[[step]]
+action = "config"
+input = { launch_deadline = 1000 }
+
+[[step]]
+action = "session.open"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.stopping s1 cause=launch_deadline"]] }
