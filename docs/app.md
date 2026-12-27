@@ -802,17 +802,19 @@ Mitzo's own tools, not the harness's shell and file tools.
 
 1. **A name is an area and an action**, such as `work_search` or
    `work_update`, with no ID or hash in it. The name is all an agent sees of
-   a tool that is not loaded, so it has to say what the tool is for. A tool
-   another design names in one word, such as the rooms' `mention`, takes
-   this form in the table (`room_mention`).
+   a tool that is not loaded, so it has to say what the tool is for. A name in
+   another design takes this form in the table: the rooms design's
+   `room.post` (`docs/rooms.md`, section 3.4) is `room_post`.
 2. **Few tools, each built around a whole task**, not one for each call of
    the service behind it.
 3. **A description starts with what the tool does and when to use it**, in
    a sentence or two. A rule the kernel already enforces (approval, mode,
    scope) is not repeated in it.
-4. **About five tools are loaded up front.** The agent finds the rest by
-   search, where the harness has a tool search. Each entry of the table says
-   which it is.
+4. **About five tools are loaded up front**, and the agent finds the rest
+   by search. Slice 15 marks each entry of the table with which it is. The
+   mark does nothing alone: the kernel's launch plan has to act on it, which
+   is an ask of the kernel (section 10). Until it does, and on a harness
+   with no tool search, every tool is loaded, so none is out of reach.
 5. **Results are short, and long output goes to a file** that the agent
    reads in parts. For something already stored, such as an artifact, that
    is the tool's own ranged read (section 3.6). For output stored nowhere,
@@ -831,8 +833,8 @@ no model, and fails if:
 |---|---|
 | 1 | A name is not `<area>_<action>` in lower-case letters and `_`, with its area and its action each on a short list kept beside the table |
 | 3 | A description is empty or over 300 characters |
-| 4 | An entry does not say whether it is loaded up front, or more than five of the tools one session can have are |
-| 5 | An entry has no result limit, or one over 8,000 characters; or its handler, given more than that to return, exceeds its limit or does not say how to read the rest |
+| 4 | An entry does not say whether it is loaded up front, or more than five in the whole table are. It counts the table, not a session's tools, which depend on the session's grant |
+| 5 | An entry has no result limit in bytes, or one over 8,000 or over the kernel's configured result bound (kernel section 3.10); or its handler, given more than that to return, exceeds its limit with the line that says how to read the rest counted in, or leaves that line out |
 
 The test also prints the table's size, loaded up front and in full, so that
 a change to it shows in review. The numbers are this document's starting
@@ -2093,6 +2095,7 @@ decisions, recorded in that revision.
 | An approval held for its whole policy time, checked on the pinned harness | Section 4.3 recommends a day | Answered: the admission suite holds an approval for a stated time, and a manifest's approval expiry may be set no longer than the hold its admission showed to work. So a day's expiry needs a day's hold at admission, and a first admission on a shorter hold caps the expiry at that. |
 | A statement of whether the owner's own chats may run before the release gate | Section 8.1 | Decided by the owner: yes, for a prototype manifest that has passed every suite but the network one, with no network but the model relay. The release gate does not move. |
 | A way to learn whether a command was admitted without sending it again | Section 5.1: a row left "delivery unknown" | Adopted: every event that a command's step wrote carries the command's ID |
+| The manifest's tool table carries each Mitzo tool's "loaded up front" mark, and the launch plan loads the others on demand where the harness can | Rule 4 of section 3.11 | Not there. Claude Code 2.1.322 loads tools on demand once its own `ToolSearch` tool is in the launch plan's tool list, which today's plan leaves out (seen against a stub). The relay's allowlist also has no entry for the `tool_reference` blocks a search returns. Not yet looked at for Codex. |
 | One owner command that stops every session | Sections 3.8 and 4.5 | No single command; one that fenced new work as well would need its own decision. A restart that only stops names the instance it ends in place of the session revision, so a busy session cannot outrun it. "Stop all agents" is a batch of those, one for each session, each with its own answer: best effort, and not a fence (section 4.5). |
 
 **Of the orchestrator.** Its commands and events reachable by the gateway;
@@ -2206,9 +2209,16 @@ says where this document follows it.
 
 ## 13. Not decided here, and not verified
 
-- **Nothing in this document has been run.** It was written from the kernel
-  design note, the orchestration proposal, the three studies and this
-  repository.
+- **Nothing this document designs has been run.** It was written from the
+  kernel design note, the orchestration proposal, the three studies and this
+  repository. The two statements about what Claude Code 2.1.322 does with
+  tools (section 3.11 and its row in section 10) are from runs against a
+  local stub, with no model call.
+- **Open in the rules for tools (section 3.11).** How a provider puts output
+  that is stored nowhere into a file the session can read is not designed.
+  The numbers its test uses (300 characters, 8,000 bytes, five tools) are
+  starting points, not measurements. Whether an agent finds the tools that
+  are not loaded has not been tried with a model.
 - **This document follows revision 20 of the kernel design note**, accepted
   by the owner on 2026-12-11, at commit 2e4f6ef0. Its author read revision
   19's sections on what version 1 is, turns and sessions, admitting a
@@ -2329,7 +2339,8 @@ says where this document follows it.
   counters for them.
 - **The phone study's mockups were not opened**, and the study itself says
   they were not checked visually. Its descriptions of them were used.
-- **The rooms design was not read.** Section 5.4 restates the boundary its
+- **The rooms design was not read**, but for its tool names (its section
+  3.4), which section 3.11 cites. Section 5.4 restates the boundary its
   author sent.
 - **An approval held for hours has not been tested on the pinned harness.**
   Section 4.3's recommendation depends on it, and a manifest's expiry can
