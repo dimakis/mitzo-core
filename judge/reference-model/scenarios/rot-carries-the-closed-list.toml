@@ -1,0 +1,138 @@
+format = 1
+id = "rot-carries-the-closed-list"
+row = "ROT-carried"
+title = "The new generation begins with store.rotated and the carried records, in one durable step, and nothing else"
+
+[[step]]
+action = "budget.cap"
+input = { value = 50 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "start"
+input = { session = "s1", turn = "t1" }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2" }
+
+[[step]]
+action = "start"
+input = { session = "s3", turn = "t3" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s1" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s1" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "harness.turn_result"
+input = { session = "s1" }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+input = { session = "s3" }
+expect = {}
+
+# A closed session is not carried.
+[[step]]
+action = "session.close"
+input = { session = "s1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+# An abandoned one is: its markers, its boot identity and its relay's port are still owed.
+[[step]]
+action = "session.restart"
+input = { session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s2", result = "unavailable" }
+expect = {}
+
+[[step]]
+action = "session.abandon"
+input = { session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.restart"
+input = { session = "s3" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s3", result = "unavailable" }
+expect = {}
+
+[[step]]
+action = "session.abandon"
+input = { session = "s3" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["store.carried_abandoned s2 markers=same boot=same port=same", "store.carried_abandoned s3 markers=same boot=same port=same", "store.carried_budget cap=50 day=0 count=2", "store.carried_epoch epoch=1 next_session_id=unused", "store.rotated generation=2 previous=last"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "none" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s2" }
+expect = { state = "abandoned" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s3" }
+expect = { state = "abandoned" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+# Recovery reads the carried records, and leaves an abandoned session as it is.
+[[step]]
+action = "observe.session"
+input = { session = "s2" }
+expect = { state = "abandoned" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2"] }
+
+[[step]]
+action = "session.close"
+input = { session = "s2" }
+expect = { reply = "no_effect" }

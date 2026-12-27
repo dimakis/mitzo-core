@@ -1,0 +1,30 @@
+format = 1
+id = "rot-next-start-takes-a-higher-epoch"
+row = "ROT-epoch-history"
+title = "The first start after a rotation takes an epoch higher than the one the rotation happened in"
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=4"] }

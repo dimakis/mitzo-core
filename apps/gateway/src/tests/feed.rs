@@ -4,8 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use mitzo_client_events::event::{InputContent, TurnStarted};
-use mitzo_client_events::{After, Event, Filter, Name, Origin, TurnId};
+use mitzo_client_events::{After, Event, Filter, Group, LoggedEvent, Name};
 use mitzo_client_transport::wire::{
     CommandRefusalCode, EndReason, ReadParams, ReadRefusalCode, SubscribeParams,
 };
@@ -17,37 +16,18 @@ use crate::service_feed::{self, FeedConfig, FeedService};
 
 const FEED_SECRET: &str = "feed-secret";
 
-fn connected(rig: &Rig) {
+fn connected<R: TestRig>(rig: &R) {
     let until = Instant::now() + WAIT;
-    while !matches!(*rig.app.kernel.status().borrow(), Status::Connected { .. }) {
+    while !matches!(
+        *rig.app().kernel.status().borrow(),
+        Status::Connected { .. }
+    ) {
         assert!(
             Instant::now() < until,
             "the gateway never reached the kernel"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-}
-
-fn started(rig: &Rig, s: &str, prompt: &str) {
-    let sid = EvSessionId::new(s).unwrap();
-    rig.source
-        .commit(
-            &rig.hub,
-            vec![(
-                Some(sid),
-                Event::TurnStarted(TurnStarted {
-                    turn: TurnId::from_bits(7),
-                    origin: Origin::Owner,
-                    from_steer: None,
-                    input_digest: digest(3),
-                    content: Some(InputContent {
-                        prompt: prompt.into(),
-                        seed: None,
-                    }),
-                }),
-            )],
-        )
-        .unwrap();
 }
 
 struct Feed {
@@ -63,7 +43,8 @@ impl Drop for Feed {
     }
 }
 
-fn feed(rig: &Rig) -> Feed {
+/// The feed, serving `session` to the service "maintenance".
+fn feed<R: TestRig>(rig: &R, session: &str) -> Feed {
     connected(rig);
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("feed.sock");
@@ -73,11 +54,11 @@ fn feed(rig: &Rig) -> Feed {
             Name::new("maintenance").unwrap(),
             FeedService {
                 credential: FEED_SECRET.into(),
-                sessions: BTreeSet::from([EvSessionId::new("7").unwrap()]),
+                sessions: BTreeSet::from([EvSessionId::new(session).unwrap()]),
             },
         )]),
     };
-    let feed = service_feed::start(&config, rig.app.kernel.clone(), Arc::new(|_| {})).unwrap();
+    let feed = service_feed::start(&config, rig.app().kernel.clone(), Arc::new(|_| {})).unwrap();
     Feed {
         _dir: dir,
         socket,
@@ -103,74 +84,95 @@ fn read(c: &Client, session: Option<&str>) -> Result<Vec<LoggedEvent>, ClientErr
     .events)
 }
 
-use mitzo_client_events::LoggedEvent;
+both!(a_service_reads_its_sessions_state_without_content);
+async fn a_service_reads_its_sessions_state_without_content<R: TestRig>() {
+    let rig = R::start(Setup::default());
+    let seven = rig.open_session().await;
+    let eight = rig.open_session().await;
+    rig.turn(&seven, "private prompt seven").await;
+    rig.turn(&eight, "private prompt eight").await;
+    // What the service may read: the session's events but content.
+    let log = rig.log();
+    let expected: Vec<&LoggedEvent> = in_session(&log, &seven)
+        .into_iter()
+        .filter(|e| e.event.group() != Group::Content)
+        .collect();
+    let started = *expected.last().unwrap();
+    assert!(
+        matches!(started.event, Event::TurnStarted(_)),
+        "{started:?}"
+    );
+    let f = feed(&rig, &seven);
+    let (events, all) = tokio::task::block_in_place(|| {
+        let c = service(&f.socket, "maintenance", FEED_SECRET).unwrap();
+        (read(&c, Some(&seven)).unwrap(), read(&c, None).unwrap())
+    });
 
-#[test]
-fn a_service_reads_its_sessions_state_without_content() {
-    let rig = Rig::new();
-    rig.open_session("7");
-    rig.open_session("8");
-    started(&rig, "7", "private prompt seven");
-    started(&rig, "8", "private prompt eight");
-    let f = feed(&rig);
-    let c = service(&f.socket, "maintenance", FEED_SECRET).unwrap();
-
-    let events = read(&c, Some("7")).unwrap();
-    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(
+        cursors(&events),
+        cursors(expected.iter().copied()),
+        "{events:?}"
+    );
     assert!(
         events
             .iter()
-            .all(|e| e.session.as_ref().map(EvSessionId::as_str) == Some("7"))
+            .all(|e| e.session.as_ref().map(EvSessionId::as_str) == Some(seven.as_str()))
     );
-    let Event::TurnStarted(t) = &events[2].event else {
-        panic!("{:?}", events[2]);
+    let last = events.last().unwrap();
+    let Event::TurnStarted(t) = &last.event else {
+        panic!("{last:?}");
     };
     assert_eq!(t.content, None, "content is never forwarded");
-    assert_eq!(events[2].session_revision, Some(2));
+    assert!(started.session_revision.is_some());
+    assert_eq!(last.session_revision, started.session_revision);
 
     // Without a filter: still only its own session's events.
-    let all = read(&c, None).unwrap();
-    assert_eq!(all.len(), 3);
+    assert_eq!(cursors(&all), cursors(expected.iter().copied()));
     let text = serde_json::to_string(&all).unwrap();
     assert!(!text.contains("private prompt"), "{text}");
 }
 
-#[test]
-fn another_session_is_refused() {
-    let rig = Rig::new();
-    rig.open_session("7");
-    rig.open_session("8");
-    let f = feed(&rig);
-    let c = service(&f.socket, "maintenance", FEED_SECRET).unwrap();
-    match read(&c, Some("8")) {
+both!(another_session_is_refused);
+async fn another_session_is_refused<R: TestRig>() {
+    let rig = R::start(Setup::default());
+    let seven = rig.open_session().await;
+    let eight = rig.open_session().await;
+    let f = feed(&rig, &seven);
+    let got = tokio::task::block_in_place(|| {
+        let c = service(&f.socket, "maintenance", FEED_SECRET).unwrap();
+        read(&c, Some(&eight))
+    });
+    match got {
         Err(ClientError::Read(r)) => assert_eq!(r.code, ReadRefusalCode::Forbidden),
         other => panic!("{other:?}"),
     }
 }
 
-#[test]
-fn only_configured_services_with_their_credential_get_in() {
-    let rig = Rig::new();
-    let f = feed(&rig);
-    assert!(matches!(
-        service(&f.socket, "maintenance", "wrong"),
-        Err(ClientError::Caller(_))
-    ));
-    assert!(matches!(
-        service(&f.socket, "other", FEED_SECRET),
-        Err(ClientError::Caller(_))
-    ));
-    let owner = Client::connect(&f.socket).unwrap();
-    assert!(matches!(
-        owner.authenticate(CallerName::Owner, OWNER_SECRET),
-        Err(ClientError::Caller(_))
-    ));
+both!(only_configured_services_with_their_credential_get_in);
+async fn only_configured_services_with_their_credential_get_in<R: TestRig>() {
+    let rig = R::start(Setup::default());
+    let f = feed(&rig, "1");
+    tokio::task::block_in_place(|| {
+        assert!(matches!(
+            service(&f.socket, "maintenance", "wrong"),
+            Err(ClientError::Caller(_))
+        ));
+        assert!(matches!(
+            service(&f.socket, "other", FEED_SECRET),
+            Err(ClientError::Caller(_))
+        ));
+        let owner = Client::connect(&f.socket).unwrap();
+        assert!(matches!(
+            owner.authenticate(CallerName::Owner, OWNER_SECRET),
+            Err(ClientError::Caller(_))
+        ));
+    });
 }
 
 #[test]
 fn the_feed_refuses_every_command_and_forwards_none() {
     let rig = Rig::new();
-    let f = feed(&rig);
+    let f = feed(&rig, "7");
     let c = service(&f.socket, "maintenance", FEED_SECRET).unwrap();
     match c.command(&close_cmd("c1", 1)) {
         Err(ClientError::Command(r)) => assert_eq!(r.code, CommandRefusalCode::Forbidden),
@@ -191,9 +193,9 @@ fn stop(f: service_feed::Feed) {
     f.server.shutdown(Duration::from_millis(100));
 }
 
-#[test]
-fn a_stale_socket_nobody_answers_is_replaced() {
-    let rig = Rig::new();
+both!(a_stale_socket_nobody_answers_is_replaced);
+async fn a_stale_socket_nobody_answers_is_replaced<R: TestRig>() {
+    let rig = R::start(Setup::default());
     connected(&rig);
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("feed.sock");
@@ -202,7 +204,7 @@ fn a_stale_socket_nobody_answers_is_replaced() {
     assert!(socket.exists());
     let f = service_feed::start(
         &bare(socket.clone()),
-        rig.app.kernel.clone(),
+        rig.app().kernel.clone(),
         Arc::new(|_| {}),
     )
     .expect("the stale socket is replaced");
@@ -213,25 +215,26 @@ fn a_stale_socket_nobody_answers_is_replaced() {
     stop(f);
 }
 
-#[test]
-fn a_socket_still_served_is_never_replaced() {
-    let rig = Rig::new();
-    let f = feed(&rig);
+both!(a_socket_still_served_is_never_replaced);
+async fn a_socket_still_served_is_never_replaced<R: TestRig>() {
+    let rig = R::start(Setup::default());
+    let f = feed(&rig, "1");
     let second = service_feed::start(
         &bare(f.socket.clone()),
-        rig.app.kernel.clone(),
+        rig.app().kernel.clone(),
         Arc::new(|_| {}),
     );
     let Err(why) = second else {
         panic!("a second feed took over a live socket");
     };
     assert!(why.contains("another process"), "{why}");
-    service(&f.socket, "maintenance", FEED_SECRET).expect("the first feed still serves");
+    tokio::task::block_in_place(|| service(&f.socket, "maintenance", FEED_SECRET))
+        .expect("the first feed still serves");
 }
 
-#[test]
-fn any_other_file_is_left_alone() {
-    let rig = Rig::new();
+both!(any_other_file_is_left_alone);
+async fn any_other_file_is_left_alone<R: TestRig>() {
+    let rig = R::start(Setup::default());
     connected(&rig);
     let dir = tempfile::tempdir().unwrap();
     let plain = dir.path().join("plain");
@@ -239,7 +242,7 @@ fn any_other_file_is_left_alone() {
     assert!(
         service_feed::start(
             &bare(plain.clone()),
-            rig.app.kernel.clone(),
+            rig.app().kernel.clone(),
             Arc::new(|_| {})
         )
         .is_err()
@@ -262,24 +265,25 @@ fn subscribe(c: &Client, session: &str) -> mitzo_client_transport::ClientSubscri
 ///
 /// The pump sends `Resubscribed` each time it subscribes, and the bridge
 /// answers it by ending every service subscription (`rules_changed`), as it
-/// must: a service may have missed events. `Rig::new` starts the pump before
-/// a test can take a receiver, so a receiver taken then may or may not see
+/// must: a service may have missed events. A rig starts the pump before a
+/// test can take a receiver, so a receiver taken then may or may not see
 /// that first `Resubscribed`, and a bridge given it may end a subscription
 /// the test has just made. Here the pump is first seen subscribed at the
 /// kernel's hub; then a step is made, and the receiver is read until that
 /// step's batch. The pump sends its `Resubscribed` before any batch of the
 /// same subscription, so none is left for the bridge.
-async fn live_after_the_pump_subscribed(rig: &Rig) -> tokio::sync::broadcast::Receiver<Live> {
+async fn live_after_the_pump_subscribed<R: TestRig>(
+    rig: &R,
+) -> tokio::sync::broadcast::Receiver<Live> {
     use tokio::sync::broadcast::error::RecvError;
-    let mut live = rig.app.kernel.live();
+    let mut live = rig.app().kernel.live();
     let until = Instant::now() + WAIT;
-    while rig.hub.subscriber_count() == 0 {
+    while !rig.pump_subscribed() {
         assert!(Instant::now() < until, "the pump never subscribed");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     // A session the feed does not serve, so the step is only a marker.
-    rig.open_session("6");
-    let marker = EvSessionId::new("6").unwrap();
+    let marker = EvSessionId::new(rig.open_session().await).unwrap();
     loop {
         let msg = tokio::time::timeout(WAIT, live.recv())
             .await
@@ -296,16 +300,16 @@ async fn live_after_the_pump_subscribed(rig: &Rig) -> tokio::sync::broadcast::Re
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_service_subscription_sees_live_state_without_content() {
-    let rig = Rig::new();
-    rig.open_session("7");
-    let f = feed(&rig);
+both!(a_service_subscription_sees_live_state_without_content);
+async fn a_service_subscription_sees_live_state_without_content<R: TestRig>() {
+    let rig = R::start(Setup::default());
+    let seven = rig.open_session().await;
+    let f = feed(&rig, &seven);
     let live = live_after_the_pump_subscribed(&rig).await;
     tokio::spawn(service_feed::bridge(f.feed.hub.clone(), live));
-    let c = service(&f.socket, "maintenance", FEED_SECRET).unwrap();
-    let sub = subscribe(&c, "7");
-    started(&rig, "7", "a live private prompt");
+    let c = tokio::task::block_in_place(|| service(&f.socket, "maintenance", FEED_SECRET)).unwrap();
+    let sub = tokio::task::block_in_place(|| subscribe(&c, &seven));
+    rig.turn(&seven, "a live private prompt").await;
     let until = Instant::now() + WAIT;
     loop {
         assert!(Instant::now() < until, "the live event never arrived");
@@ -331,15 +335,15 @@ async fn a_service_subscription_sees_live_state_without_content() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_possible_gap_ends_service_subscriptions_so_they_read_on() {
-    let rig = Rig::new();
-    rig.open_session("7");
-    let f = feed(&rig);
+both!(a_possible_gap_ends_service_subscriptions_so_they_read_on);
+async fn a_possible_gap_ends_service_subscriptions_so_they_read_on<R: TestRig>() {
+    let rig = R::start(Setup::default());
+    let seven = rig.open_session().await;
+    let f = feed(&rig, &seven);
     let (tx, rx) = tokio::sync::broadcast::channel(4);
     let bridge = tokio::spawn(service_feed::bridge(f.feed.hub.clone(), rx));
-    let c = service(&f.socket, "maintenance", FEED_SECRET).unwrap();
-    let sub = subscribe(&c, "7");
+    let c = tokio::task::block_in_place(|| service(&f.socket, "maintenance", FEED_SECRET)).unwrap();
+    let sub = tokio::task::block_in_place(|| subscribe(&c, &seven));
     tx.send(Live::Resubscribed).unwrap();
     let until = Instant::now() + WAIT;
     loop {

@@ -30,10 +30,10 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 21 (pull requests 58 and 126). A
-citation here by section number is to that copy: the two revisions
-number their sections alike, and where revision 21 changed a rule the
-copy marks it "revision 21" and governs (section 13). Where this document
+`docs/kernel.md`, now of revision 22, which adds the network writes. A
+citation here by section number is to that copy: the revisions
+number their sections alike, and where revision 21 or 22 changed a rule the
+copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
 existing application: a capability audit, a survival map of its server, and
@@ -944,6 +944,15 @@ application adds no timer and holds no pending card in memory.
 | **Twenty-four hours, set as the kernel's policy value (recommended)** | A card raised at night is live in the morning; a forgotten session still ends its wait | A turn can sit waiting for a day, and says so in the chat list. The kernel's admission would have to hold an approval for as long, so admitting a manifest takes a day (section 10). |
 | No limit while the session is open | Never expires | A forgotten approval holds a turn for ever |
 
+**What the kernel allows of this** (kernel 3.8 and 4.7.5, revision 22). The
+configured value is for the tools of the manifest's table, native and
+Mitzo, and is capped at the hold the manifest's admission showed to work:
+150 seconds until a longer run is reviewed. **A network write is
+different**: a push or a pull-request write waits only as long as the
+manifest says, whatever is configured. That is at most nine minutes, because
+the client waits inside a shell command that ends at ten, and is under the
+same cap. The card shows the expiry the kernel recorded for its operation.
+
 **A question** is a tool call that does not wait. The agent calls it, gets
 "asked" at once and goes on or ends its turn. The question is an owned row:
 it never expires, it sits in the second group of Needs you, and asking the
@@ -1311,7 +1320,7 @@ exists only on the web.
 
 | Problem in today's app | What removes it here | Rests on |
 |---|---|---|
-| Approvals expire after two minutes and vanish; the worker stalls unseen | An approval is the kernel's, lasts a day, and when it expires stays listed with "Ask again" (4.3) | Durable approvals; expiry as a policy value; expired ones still listable |
+| Approvals expire after two minutes and vanish; the worker stalls unseen | An approval is the kernel's and lasts as long as policy and the manifest's admitted hold allow: a day is the aim for a tool's approval, and a network write's is at most nine minutes. When it expires it stays listed with "Ask again" (4.3) | Durable approvals; expiry as a policy value; expired ones still listable |
 | A stuck delivery shows no cause and no way out | Every message is in one named state, a waiting one shows the operation it waits behind, and it can be taken back or the turn stopped (4.5) | The steer outcomes; operation events; one order of inputs for each session |
 | Needs you is incomplete | One list from four sources, each of which says when it could not be read; questions are a tool, not prose (4.2, 4.3) | The kernel's table of what needs the owner |
 | A worker's status is hidden, and "waiting for you" looks busy | The seat card counts workers by the kernel's state; nothing is folded (4.6) | Session, turn and usage events |
@@ -2050,7 +2059,7 @@ No application slice asks for a change to the judge.
 | 5 | **Kernel client and fixture player**: typed commands and events from the kernel's schemas; read and subscribe from a cursor | Cut the connection at every event of a recorded session: the client resumes with no gap and no duplicate. An event of an unknown type is shown as unknown and reported, and nothing crashes. Every refusal code and reason in the schemas has display text. |
 | 6 | **The gateway's relay of kernel commands and events** | The same command ID sent twice has one effect at the player. When a login expires, the sessions and the pending approval in the fixture are unchanged, and after a new sign-in the approval can be answered. Rule 5's test: with the services' store filled with forged rows (an owner's message, an answer, a device), the gateway sends nothing, and every owner command the player receives is one that a signed-in device made. Each of the four feeds resumes from its own cursor. The gateway forwards every session's state events to services, with no content in them. Cut the forwarding at every event, and restart services and the gateway in turn: services resume from the cursor they stored, with no gap and no duplicate; with that cursor no longer readable, they get each session's current state and continue; nothing is handed over until they have caught up; and no row is left undelivered, or "delivery unknown" after its fence has passed. |
 | 7 | **Needs you, kernel rows** | One fixture for each row of the kernel's table of what needs the owner gives exactly one item, with the command that resolves it. The count equals the list. A source that fails shows "couldn't check" with its name. Dropping the derived index and rebuilding gives the same list. With the sources at different cursors, each item shows each source as of its own cursor, and two devices that have caught up on every feed show the same list. |
-| 8 | **Approval cards** | An approval answered after thirty minutes works. Answered on one device, it leaves a second on the next event. An expired approval stays listed; "Ask again" submits one standard turn. A late answer shows the kernel's receipt. "Switch to Auto" sends a mode change and the waiting approval resolves by the kernel's rule. The gateway restarting with an approval pending changes nothing. |
+| 8 | **Approval cards** | A tool's approval answered after thirty minutes works, under a manifest whose admitted hold is at least that long. A network write's card shows its own, shorter expiry, and an answer after it gets the kernel's receipt. Answered on one device, it leaves a second on the next event. An expired approval stays listed; "Ask again" submits one standard turn. A late answer shows the kernel's receipt. "Switch to Auto" sends a mode change and the waiting approval resolves by the kernel's rule. The gateway restarting with an approval pending changes nothing. |
 | 9 | **Chat transcript** | A recorded session renders to a stable result. A long chat opens at its end and pages backwards. Content is rendered and never interpreted: a fixture whose content imitates an approval card produces no card. |
 | 10 | **Writing, steering and stopping** | Each steer outcome shows its sentence and its action. A message sent offline is delivered once on return. A second message sent while a steer is pending is held, and is sent when that steer has an outcome (read, discarded or not delivered) or the turn ends; at no point are two of the owner's steers pending in one turn. A held message can be taken back. A steer the kernel records as not delivered goes as the next turn with the same text; one recorded as discarded or unknown is not sent again without the owner. A cancel naming a turn that has ended says so and cancels nothing. A waiting message names the operation in flight. A stopped chat says that processes may still be running; "Stop everything" restarts the instance and shows "stopping" until containment reports. With services down, Stop still cancels the turn, "Stop everything" and "Stop all agents" still restart after the configured wait, and the stop shows "stop incomplete" with that reason until services confirm the hold. With services up, no cancel or restart reaches the kernel before services have confirmed the hold. A plain Stop is shown complete when the turn has ended and the hold is confirmed, with the instance still open. A seat edit or a row's cancelling made while services are down is shown as pending, and takes effect when they return; it is never shown as failed. A session quiesced with a handed-over, unanswered command at its current revision shows "quiesced, stop unconfirmed". A stop whose restart is refused as stale, or whose gateway stops part-way, shows "stop incomplete" for that session, keeps its hold, and sends nothing more until a device completes it. A session whose restart was admitted shows "stopping" until the kernel records it quiesced, including while its turn is still cancelling, and "could not be shown stopped" if the kernel records that. A restart that has no effect, because the session already had no instance, shows "stopped" from the session's state and not from a receipt. A command handed over before a stop and admitted after it makes the stop incomplete again. "Stop all agents" with one session opening, one that cannot be shown stopped and one refused for capacity lists those three as not stopped, each with its reason. |
 | 11 | **Chat list and names** | No row in any fixture is untitled. Chats that need the owner sort first. Each kernel session state has its own wording, and "waiting for you" is never shown as working. A chat opened by another is nested under it. |
@@ -2275,8 +2284,8 @@ says where this document follows it.
      by the owner on 2026-12-11: a public document cites the note as text,
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
-     58, `docs/kernel.md`), and since pull request 126 it is the copy
-     of revision 21, which this document cites by section.
+     58, `docs/kernel.md`), and it is now the copy
+     of revision 22, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2316,8 +2325,9 @@ says where this document follows it.
   each step takes is not measured.
 - **Revision 21 of the kernel design note has landed, and so has its
   public copy.** It merged in the owner's private workspace at commit
-  9c485aec, was amended on 2026-12-17, and supersedes revision 20;
-  `docs/kernel.md` is its reviewed copy (pull request 126). The decision
+  9c485aec, was amended on 2026-12-17, and supersedes revision 20.
+  Revision 22, accepted on 2026-12-26, adds the network writes, and
+  `docs/kernel.md` is now its reviewed copy. The decision
   on the knowledge store's upkeep (section 12.2) is one of its options.
   This document was written against revision 20. Its citations by
   section number still find the same sections, and where revision 21
@@ -2325,7 +2335,7 @@ says where this document follows it.
   a service's sessions are now named by the owner's recorded grants
   (kernel section 3.5), not by configuration, and approval expiry is set
   per tool (kernel section 3.8). A pass over this document against
-  revision 21 has not been made.
+  revisions 21 and 22 has not been made.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.

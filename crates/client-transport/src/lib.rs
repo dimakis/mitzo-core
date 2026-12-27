@@ -9,7 +9,8 @@
 //! - `command`, which admits one of the closed list of commands and answers
 //!   with a receipt once its record is durable, or `no_effect`, or a refusal;
 //! - `event.read`, `event.subscribe` and `event.unsubscribe`, with the
-//!   notifications `event.batch`, `event.end` and `kernel.failing`.
+//!   notifications `event.batch`, `event.end` and `kernel.failing`;
+//! - on a provider's connection, the tool calls it runs and their results.
 //!
 //! The framing is JSON-RPC 2.0, one message per line. Every refusal is
 //! error [`rpc::REFUSED`] with the refusal as its `data`.
@@ -20,6 +21,7 @@
 //!   daemon implements and the [`Hub`](mitzo_client_events::Hub) of
 //!   `mitzo-client-events`.
 //! - [`client`]: the client library.
+//! - [`provider`]: what a provider's connection carries besides commands.
 //!
 //! # Going away changes nothing
 //!
@@ -30,14 +32,20 @@
 //! the same command, with the same command ID, on a new connection: if it
 //! was admitted, the kernel returns the original receipt; if it was refused
 //! or had no effect, nothing was written, and it is decided again.
+//!
+//! A provider's connection is the exception: a tool call still waiting to be
+//! sent on it is cancelled (row 29).
 
 pub mod client;
 pub mod frame;
 pub mod ids;
+pub mod provider;
 pub mod rpc;
 pub mod server;
 pub mod state;
 pub mod wire;
 
-pub use client::{Client, ClientError, ClientSubscription, SubscriptionMessage};
+pub use client::{
+    Client, ClientError, ClientSubscription, ProviderInbound, ProviderRequests, SubscriptionMessage,
+};
 pub use server::{Authenticated, CredentialKey, Diagnostic, Server, ServerConfig, Service};

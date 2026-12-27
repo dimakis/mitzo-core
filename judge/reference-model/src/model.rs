@@ -13,6 +13,8 @@
 //! kernel's records and the scripted harness's and provider's receipts into
 //! the same vocabulary.
 
+mod rotation;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::config::{Class, Config, Kind};
@@ -477,6 +479,10 @@ struct Session {
     opened_for: Option<usize>,
     /// The digest (canonical arguments) of the configuration it opened with.
     config: String,
+    /// No earlier session of the installation had its ID (section 3.10).
+    id_new: bool,
+    /// An earlier rotation carried it into this generation.
+    carried: bool,
     /// Names the owner granted `deliver` at the open (`serves`; section
     /// 3.5, "What a name may do in a session").
     serves: BTreeSet<String>,
@@ -515,6 +521,16 @@ pub struct Model {
     faults: BTreeSet<Fault>,
     now: u64,
     epoch: u64,
+    /// The highest epoch in the current generation of the log.
+    epoch_in_log: u64,
+    /// The store's generation, 1 for the one the scenario starts in.
+    generation: u64,
+    /// The next session ID, and every ID given so far.
+    next_session_id: u64,
+    session_ids: BTreeSet<u64>,
+    /// What earlier generations hold, by the judge's labels.
+    earlier: rotation::Earlier,
+    day_budget: rotation::DayBudget,
     sessions: BTreeMap<String, Session>,
     ops: Vec<Op>,
     turns: BTreeMap<String, Turn>,
@@ -637,6 +653,12 @@ impl Model {
             faults,
             now: 0,
             epoch: 1,
+            epoch_in_log: 1,
+            generation: 1,
+            next_session_id: 1,
+            session_ids: BTreeSet::new(),
+            earlier: rotation::Earlier::default(),
+            day_budget: rotation::DayBudget::default(),
             sessions: BTreeMap::new(),
             ops: Vec::new(),
             turns: BTreeMap::new(),
@@ -688,6 +710,11 @@ impl Model {
     /// and a command's receipt is one more record of the step.
     fn write(&mut self, step: Step, receipt: Option<(&'static str, Owner, &'static str)>) {
         for record in &step {
+            // A rotation works at the bound (section 3.10), so its records
+            // need no space of the store's.
+            if record.starts_with("store.") {
+                continue;
+            }
             let (payers, size, count) = self.payers(record);
             self.ledger.charge(record, &payers, size, count, &self.cfg);
         }
@@ -782,7 +809,9 @@ impl Model {
             "grant.revoked" => one(session, "revocation"),
             "provider.protocol_violation" => one(Owner::Start, "provider violations"),
             "kernel.started" => one(Owner::Start, "epoch"),
-            // A policy change, a restart or a budget change.
+            "budget.day_count" => one(Owner::Count, "count"),
+            "budget.day" => one(Owner::Count, "day"),
+            // A policy change, a restart, or a change to a budget or the cap.
             _ => one(Owner::Command, "command"),
         }
     }
@@ -814,7 +843,7 @@ impl Model {
             Owner::Session(s) => self.session(s).is_none_or(|x| {
                 x.state == SessionState::Closed && !self.has(Fault::SessionKeepsReserve)
             }),
-            Owner::Command => true,
+            Owner::Command | Owner::Count => true,
             Owner::Start => false,
         }
     }
@@ -1476,7 +1505,9 @@ impl Model {
     /// kernel never gives an input an ID the session has used (INPUT-ID), so
     /// a scenario that reuses one is malformed.
     pub fn knows_input(&self, label: &str) -> bool {
-        self.steers.contains_key(label) || self.turns.contains_key(label)
+        self.steers.contains_key(label)
+            || self.turns.contains_key(label)
+            || self.earlier_input(label)
     }
 
     /// Whether an open by `caller` is the same open as one already made, for
@@ -1577,6 +1608,7 @@ impl Model {
             m.ledger.pay(Owner::Session(s.to_owned()), session);
             m.ledger.pay(Owner::Launch(s.to_owned(), 1), launch);
             m.admit("session.open", Owner::Session(s.to_owned()), "open receipt");
+            let id_new = m.draw_session_id();
             m.sessions.insert(
                 s.to_owned(),
                 Session {
@@ -1600,6 +1632,8 @@ impl Model {
                     cleanup_fails: 0,
                     opened_for: parent,
                     config: config.to_owned(),
+                    id_new,
+                    carried: false,
                     serves: serves.iter().cloned().collect(),
                     pending: Pending::default(),
                     launch_seed: None,
@@ -3455,6 +3489,9 @@ impl Model {
         size: u64,
     ) -> Effect {
         self.call(|m| {
+            if m.drop_earlier(call) {
+                return None;
+            }
             // A result that names no operation of this provider: one that
             // does not exist, or one dispatched to another provider. A
             // violation; the connection is dropped and no operation changes
@@ -3589,6 +3626,12 @@ impl Model {
     /// operation the message was for, if it can be tied to one.
     pub fn provider_violation(&mut self, provider: &str, call: Option<&str>) -> Effect {
         self.call(|m| {
+            // Tied to an operation of an earlier generation, which is
+            // finished: no operation changes state.
+            if call.is_some_and(|c| m.earlier_call(c)) {
+                m.provider_drop(provider);
+                return None;
+            }
             // Only an operation of this provider can be tied to its message;
             // otherwise the message applies to all its operations (3.7).
             let op = call
@@ -3746,6 +3789,9 @@ impl Model {
     /// A provider's answer to `provider.query` (row 28).
     pub fn query_answer(&mut self, call: &str, answer: &str) -> Effect {
         self.call(|m| {
+            if m.drop_earlier(call) {
+                return None;
+            }
             let Some(op) = m.find_op(call) else {
                 return Some("unknown_operation".to_owned());
             };
@@ -3855,8 +3901,9 @@ impl Model {
         self.epoch = if self.has(Fault::EpochReused) {
             2
         } else {
-            self.epoch + 1
+            self.epoch_in_log + 1
         };
+        self.epoch_in_log = self.epoch;
         self.commit(vec![format!("kernel.started epoch={}", self.epoch)]);
         self.settle();
         if self.storage.latched {
@@ -3908,6 +3955,7 @@ impl Model {
             }
         }
         self.recovery_step(step);
+        self.resume_day_count();
         // R2 to R4: operations.
         let mut step = Vec::new();
         let before: Vec<OpState> = self.ops.iter().map(|o| o.state).collect();
@@ -4184,9 +4232,12 @@ impl Model {
             .iter()
             .map(|step| {
                 let mut step = step.clone();
+                // Kernel-internal (section 3.12), like a receipt.
+                step.retain(|record| !record.starts_with("budget.day_count"));
                 step.sort();
                 step
             })
+            .filter(|step| !step.is_empty())
             .collect();
         self.log_read = self.log.len();
         out
