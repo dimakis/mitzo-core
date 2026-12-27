@@ -864,15 +864,17 @@ no model call, showed this:
 
 Slice 15 turns it on, and no earlier change does, under these conditions:
 
-- One change covers the launch plan's tool list, the kernel's tool table and
-  gate, and the marks of rule 4. The launch plan is in `crates/admission`,
-  which is protected, so that pull request needs the owner's approval.
-- The relay already lets a search's result through.
-- Rule 6's evaluation has been run on that change before it is switched on.
-  A smaller request is not enough evidence: a search costs one more request,
-  and the agent may miss a tool.
-- The manifest's digest changes, so admission is recorded again on that
-  commit, after line 2.5 of `mvp.md` has been recorded.
+- The relay lets a search's result through first.
+- The marks of rule 4 and the kernel's tool table and gate land next. They
+  switch nothing on, because the launch plan does not offer `ToolSearch` yet.
+- The launch plan's tool list changes last, and that is the switch. It is in
+  `crates/admission`, a protected path, so it goes in its own pull request,
+  with nothing else in it, and waits for the owner's approval.
+- Before that pull request merges, rule 6's evaluation has been run on its
+  branch, which has all the parts. A smaller request is not enough evidence:
+  a search costs one more request, and the agent may miss a tool.
+- The manifest's digest changes, so admission is recorded again on the
+  commit that switches it on, after line 2.5 of `mvp.md` has been recorded.
 
 ## 4. Surfaces
 
