@@ -98,7 +98,7 @@ network but the model relay, and it is marked a prototype.
 | 3.6 | Changing Ask, Agent and Auto from the chat's header | merged: kernel side (#62), and the header's control (#148) | |
 | 3.7 | Closing a chat | merged: kernel side, "Close the chat" on a Needs-you item that needs it (#109), and closing from the chat screen (#149) | |
 | 3.8 | A long chat opens at its end and pages backwards (slice 9's acceptance) | merged (#151) | |
-| 3.9 | **Recovery the owner can act on** (section 4.5 of `app.md`; slice 12): after a daemon restart, the restart line and its Acknowledge; an unknown outcome shown with its operation and acknowledged, never resent silently; every client disconnected in the middle of a turn and caught up on return; a login that expires in the middle of a turn affects nothing but the device, and its pending approval can be answered after a new sign-in | partly. The Needs-you list carries the unknown-outcome, recovery-hold and unavailable rows with Acknowledge, Restart and Close (#106, #109), and the chat screen offers the same controls (#152, merged). Slice 12 in part (#168, merged): the kernel note's two tests, every client disconnected mid-turn and a login expiring mid-turn, run against the real kernel. Slice 12's first criterion, slices 5 to 11's tests against the real kernel, is slice 12b, not merged | The slice 12b worker |
+| 3.9 | **Recovery the owner can act on** (section 4.5 of `app.md`; slice 12): after a daemon restart, the restart line and its Acknowledge; an unknown outcome shown with its operation and acknowledged, never resent silently; every client disconnected in the middle of a turn and caught up on return; a login that expires in the middle of a turn affects nothing but the device, and its pending approval can be answered after a new sign-in | partly. The Needs-you list carries the unknown-outcome, recovery-hold and unavailable rows (#106, #109), and offers what the kernel note's section 3.12 gives each: Acknowledge for an unknown outcome; Retry and Abandon for a chat that could not be shown stopped; no command for a recovery hold, which is cleared by answering the chat's next approval. The chat screen offers the same (#152, merged). Slice 12 in part (#168, merged): the kernel note's two tests, every client disconnected mid-turn and a login expiring mid-turn, run against the real kernel. Slice 12's first criterion, slices 5 to 11's tests against the real kernel, is slice 12b: not merged at the snapshot, and merged since as #169, which completes slice 12 | The slice 12b worker, done |
 
 ### 2.4 Needs you, approvals, notifications
 
@@ -140,7 +140,7 @@ At the snapshot, these lines are not on `main`, or only partly:
 - the one-hour hold run (2.7): the landing worker, then the owner;
 - a chat following its repository's instructions (3.3c, decision 12) and
   the Pipelines tab's first cut (6.1a): a worker;
-- the rest of slice 12 (3.9): the slice 12b worker;
+- the rest of slice 12 (3.9): merged since the snapshot, as #169;
 - the work-item route in today's app (5.2, decision 10): its seat.
 
 Lines 5.3 and 6.1b left MVP 1 by decision 1.
