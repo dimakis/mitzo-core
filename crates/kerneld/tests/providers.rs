@@ -688,8 +688,10 @@ fn a_providers_violation_drops_its_connection_and_no_session() {
     };
     let r = c.provider_result(&done(stray));
     assert!(matches!(r, Err(ClientError::Disconnected)), "{r:?}");
-    assert_eq!(rig.diagnosed("protocol_violation"), 1);
     assert!(rig.turn_runs(sid));
+    // The connection closes before the violation is reported. The kernel's
+    // thread has finished with both once it has answered the line above.
+    assert_eq!(rig.diagnosed("protocol_violation"), 1);
 
     let (c, requests) = rig.provider();
     assert_eq!(next(&requests), ProviderRequest::Query(i.op));
