@@ -1,7 +1,7 @@
 {
   "about": "What Claude Code 2.1.322 sent to a stub Messages API, recorded by tests/claude_code_capture.rs (phase 1). Names and fixed values only; no prompt or body content. Re-record with that test when the profile changes.",
   "claude_code_version": "2.1.322",
-  "recorded": "2026-12-26",
+  "recorded": "2026-12-27",
   "scenarios": [
     "ApiKey/plain",
     "ApiKey/tool",
@@ -19,9 +19,10 @@
     "claude-sonnet-5-5/tool",
     "claude-sonnet-5-5/compact",
     "image",
-    "autocompact"
+    "autocompact",
+    "tool-search"
   ],
-  "requests": 32,
+  "requests": 36,
   "routes": [
     "POST /v1/messages?beta=true"
   ],
@@ -93,6 +94,7 @@
   "block_types": [
     "image",
     "text",
+    "tool_reference",
     "tool_result",
     "tool_use"
   ],
