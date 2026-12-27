@@ -266,7 +266,8 @@ lacks is read at the snapshot:
 
 The chain with the most serial steps is N2, N6a, N6b, N7, N8 and N9: a
 kernel design revision, then its rows in the Judge and the kernel, then the
-push grammar, then the suite. Since #141, only N8 needs the owner's merge.
+push grammar, then the suite. Since #141, only N8 in that chain needs the
+owner's merge.
 No slice is estimated, so this is the order to start in, not a date.
 Start N2 first.
 
@@ -275,8 +276,10 @@ Start N2 first.
 Each fits one working session and ends with tests that pass in CI with no
 model call, as in section 9, except these: G1 and G2 are settings checked
 against GitHub; N2 is a design revision the owner accepts, and may take
-more than one session; N3 runs against real GitHub; and N9, C3 and the MVP
-2 acceptance run on the owner's Mac against a real model.
+more than one session; N3 runs against real GitHub; N9, C3 and the MVP
+2 acceptance run on the owner's Mac against a real model; and the last part
+of slice 15, turning loading on demand on, needs an evaluation with a real
+model (section 3.11 of `app.md`).
 
 Two columns give dependencies, not progress, so they stay true as slices
 land. **Build** says what a slice needs before it can be written: "Free"
@@ -292,7 +295,8 @@ kept where a slice is already there.
 and the files they rely on, `judge/waivers/`, `judge/JUDGING_REVISION`,
 `.github/`; `.github/CODEOWNERS` has the exact list) goes in its own pull
 request and waits for the owner's merge, as `AGENTS.md` requires. Of the
-slices below, those are N8 and the flows design's record schemas (F-1b).
+slices below, those are N8, the flows design's record schemas (F-1b) and the
+last part of slice 15, which changes the launch plan in `crates/admission/`.
 Other `judge/` changes (N6a) go in a pull request of their own, and merge
 after the normal gate.
 
@@ -300,7 +304,8 @@ after the normal gate.
 configuration) and `crates/kerneld/src/session.rs` (launch and providers)
 are changed by P2 and N4, and the relay's network module by N4, N5, N7 and
 N10. Each lands in that order, one at a time, and the next is updated from
-`main` before it is reviewed.
+`main` before it is reviewed. Slice 15 also changes `session.rs`, after P2,
+for loading tools on demand.
 
 **Track G: the agents' GitHub principal**
 

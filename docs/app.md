@@ -1996,7 +1996,8 @@ correct (section 13).
 ## 9. Build slices
 
 Each slice fits one working session and ends with tests that pass in CI with
-no model call. The waves are set by what the kernel build delivers. The
+no model call. The last part of slice 15 also needs an evaluation with a real
+model (section 3.11). The waves are set by what the kernel build delivers. The
 first wave needs nothing from it. The second needs its schemas and its
 fixtures, and no running kernel.
 
