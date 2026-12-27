@@ -855,47 +855,76 @@ fn a_result_for_a_call_still_at_the_gate_drops_the_connection() {
     assert!(rig.turn_runs(sid));
 }
 
+/// What became of `MANY` calls, each once in `sent` or in `cancelled`.
+struct Late {
+    /// The operation of each invoke the provider read.
+    sent: Vec<Value>,
+    /// The operation of each `provider.cancel` it read.
+    withdrawn: Vec<Value>,
+    /// The data of each `op.cancelled`.
+    cancelled: Vec<Value>,
+}
+
 /// Section 3.9: what is due goes before anything else. `MANY` calls are
 /// dispatched to a provider that does not read, `ms` pass, and the provider
-/// reads again before the kernel has ticked. Returns the cancel of each call
-/// that was still at the gate; none of them was sent.
-fn cancelled_when_read_after(rig: &Rig, mut slow: Slow, sid: SessionId, ms: u64) -> Vec<Value> {
+/// reads again before the kernel has ticked. Some calls were still at the
+/// gate then, and none of those is sent. `withdrawn`: whether the provider is
+/// to be told to cancel each call it was sent.
+fn read_again_after(rig: &Rig, mut slow: Slow, sid: SessionId, ms: u64, withdrawn: bool) -> Late {
     many(rig, sid);
     rig.time.ahead.fetch_add(ms, Ordering::SeqCst);
+    let stream = slow.stream.try_clone().unwrap();
     let (tx, rx) = mpsc::channel();
-    // It ends with the connection.
-    std::thread::spawn(move || {
+    let reader = std::thread::spawn(move || {
         while let Some(v) = slow.recv() {
-            assert_eq!(v["method"], json!("provider.invoke"), "{v}");
-            if tx.send(v["params"]["op"].clone()).is_err() {
-                return;
-            }
+            tx.send(v).expect("heard until the connection ends");
         }
     });
 
+    let mut late = Late {
+        sent: Vec::new(),
+        withdrawn: Vec::new(),
+        cancelled: Vec::new(),
+    };
+    let hear = |late: &mut Late| {
+        for v in rx.try_iter() {
+            match v["method"].as_str() {
+                Some("provider.invoke") => late.sent.push(v["params"]["op"].clone()),
+                Some("provider.cancel") => late.withdrawn.push(v["params"]["op"].clone()),
+                _ => panic!("neither an invoke nor a cancel: {v}"),
+            }
+        }
+    };
     let deadline = Instant::now() + WAIT;
-    let mut sent = Vec::new();
-    let cancelled = loop {
-        sent.extend(rx.try_iter());
-        let events = rig.op_events().into_iter();
-        let cancelled: Vec<Value> = events
+    loop {
+        hear(&mut late);
+        assert!(late.sent.len() < MANY, "every call was sent, however late");
+        late.cancelled = rig
+            .op_events()
+            .into_iter()
             .filter(|(k, _)| k == "op.cancelled")
             .map(|(_, d)| d)
             .collect();
-        if sent.len() + cancelled.len() >= MANY {
-            break cancelled;
+        let expected = if withdrawn { late.sent.len() } else { 0 };
+        if late.sent.len() + late.cancelled.len() >= MANY && late.withdrawn.len() >= expected {
+            break;
         }
-        assert!(Instant::now() < deadline, "{} sent", sent.len());
+        let (sent, told) = (late.sent.len(), late.withdrawn.len());
+        assert!(!reader.is_finished(), "the connection ended");
+        assert!(Instant::now() < deadline, "{sent} sent, {told} withdrawn");
         std::thread::sleep(Duration::from_millis(5));
-    };
-    assert!(!cancelled.is_empty(), "every call was sent, however late");
-    std::thread::sleep(QUIET);
-    sent.extend(rx.try_iter());
-    assert_eq!(sent.len() + cancelled.len(), MANY);
-    for c in &cancelled {
-        assert!(!sent.contains(&c["op"]), "sent and cancelled: {c}");
     }
-    cancelled
+    // Nothing more comes.
+    std::thread::sleep(QUIET);
+    hear(&mut late);
+    stream.shutdown(std::net::Shutdown::Both).unwrap();
+    reader.join().expect("the provider read whole messages");
+
+    assert_eq!(late.sent.len() + late.cancelled.len(), MANY);
+    for c in &late.cancelled {
+        assert!(!late.sent.contains(&c["op"]), "sent and cancelled: {c}");
+    }
+    late
 }
 
 /// A tick that no test waits for.
@@ -908,24 +937,30 @@ fn a_call_past_its_deadline_is_not_sent_when_the_provider_reads_again() {
     let rig = Rig::ticking(NO_TICK);
     let slow = Slow::connect(&rig);
     let sid = rig.session("a");
-    for c in cancelled_when_read_after(&rig, slow, sid, PROVIDER_DEADLINE_MS) {
+    let late = read_again_after(&rig, slow, sid, PROVIDER_DEADLINE_MS, false);
+    for c in late.cancelled {
         let expected = json!({"op": c["op"], "not_sent": true, "cause": "deadline"});
         assert_eq!(c, expected);
     }
+    // Row 13: a call that was sent is not withdrawn, its outcome is unknown.
+    assert_eq!(late.withdrawn, Vec::<Value>::new());
     assert!(rig.turn_runs(sid));
 }
 
-/// Rows 24 and 29: the same for a call whose session's grant has expired,
-/// well before the call's own deadline.
+/// Rows 14, 24 and 29: the same for a call whose session's grant has expired,
+/// well before the call's own deadline. The provider is told to cancel
+/// exactly the calls it was sent.
 #[test]
 fn a_call_under_an_expired_grant_is_not_sent_when_the_provider_reads_again() {
     let rig = Rig::ticking(NO_TICK);
     let slow = Slow::connect(&rig);
     let lasts = PROVIDER_DEADLINE_MS / 2;
     let sid = rig.session_until("a", Some(rig.time.now() + lasts));
-    for c in cancelled_when_read_after(&rig, slow, sid, lasts) {
+    let late = read_again_after(&rig, slow, sid, lasts, true);
+    for c in late.cancelled {
         let expected = json!({"op": c["op"], "not_sent": true, "cause": "gate_closed"});
         assert_eq!(c, expected);
     }
+    assert_eq!(late.withdrawn, late.sent);
     assert!(!rig.turn_runs(sid));
 }
