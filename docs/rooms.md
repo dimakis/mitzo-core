@@ -506,10 +506,13 @@ credential and adds no card of its own. It requires one thing of the
 relay's policy: **creating a pull request asks the owner in Ask and Agent
 mode, and is allowed without asking in Auto mode** (section 5.4; decision
 1, as amended on 2026-12-22). Until the relay slice provides that, this
-stop does not exist. The kernel does not ask before a push in Auto (kernel
-4), so a branch can be pushed without a tap. In Ask and Agent the pull
-request is the stop; in Auto the merge gate is, and merging stays the
-owner's act.
+stop does not exist. In Auto the kernel's policy does not ask before a push
+that only creates or updates branches (`R-push`, kernel 3.11 and 4.7.2), so
+a branch can be pushed without a tap. A push that deletes a branch or
+touches a tag asks in every mode, one that changes the protected ref is
+refused, and a recovery rule can still make any push ask (kernel 3.11). In
+Ask and Agent the push and the pull request each ask. Merging stays the
+owner's act, through the merge gate, in every mode.
 
 ### 4.4 What an agent cannot do
 

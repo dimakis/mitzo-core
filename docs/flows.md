@@ -166,12 +166,16 @@ retire_at_context = 0.6        # section 4.6
 
 **What "read only" means for a consultant.** The kernel has one sandbox
 profile for every mode; Ask mode is not a read-only sandbox. A consultant
-in Ask mode can read its working copy without asking, and every operation
-with an effect (a write, a push, a network call, opening a session) asks
-the owner. So the bound on a consultant is **that nothing it does takes
-effect without the owner's approval**, plus its grant. It is not a promise
-that it cannot try. A definition that gives a consultant Agent or Auto
-mode is marked as a widening change (section 5).
+in Ask mode can read its working copy without asking, and the relay
+forwards the network reads its profile lists without an ask of their own
+(kernel 4.7). Every shell command, file edit, push and session it opens
+asks the owner. A Mitzo tool that its grant names, such as `flow_report`,
+does not (kernel 3.11). So the bound on a consultant is **that no operation
+with an effect that is reported to the kernel runs without the owner's
+approval or his grant**. It is not a promise that it cannot try, nor one
+about anything the harness does not report, which only the sandbox limits
+(kernel 4). A definition that gives a consultant Agent or Auto mode is
+marked as a widening change (section 5).
 
 **Routes are not chosen at run time.** A run uses the routes of its
 version. There is no fallback to another account or model; a route that
