@@ -1,0 +1,87 @@
+format = 1
+id = "rot-old-commands-are-stale"
+row = "ROT-not-carried"
+title = "A command first sent before a rotation names the old generation and is refused stale, so nothing is replayed"
+
+[[step]]
+action = "budget.cap"
+input = { value = 5 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+input = { session = "s1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "budget.cap"
+input = { value = 9 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2" }
+
+[[step]]
+action = "harness.turn_result"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "observe.receipts"
+
+# The first command again, with its receipt left behind in the old generation.
+[[step]]
+action = "budget.cap"
+input = { value = 5, old_generation = true }
+expect = { reply = "stale" }
+
+# Its session is not in the new generation at all.
+[[step]]
+action = "session.close"
+input = { old_generation = true }
+expect = { reply = "stale" }
+
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "t3", old_generation = true }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = [] }
+
+# Naming the current generation, it is admitted.
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "t3" }
+expect = { reply = "ok", sent = ["harness prompt t3"] }

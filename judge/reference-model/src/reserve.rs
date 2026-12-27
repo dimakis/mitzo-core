@@ -225,9 +225,17 @@ impl Allowance {
     }
 
     /// A command paid for from free space when it is admitted: a policy
-    /// change, a restart, or a change to a session's budget.
+    /// change, a restart, or a change to the daily cap or a session's budget.
     pub fn command() -> Self {
         Self::default().record("command").receipt("command receipt")
+    }
+
+    /// A budget count that is due, and the record of a new accounting day
+    /// (section 4.3), each paid for when it is written.
+    pub fn count(due: bool, new_day: bool) -> Self {
+        Self::default()
+            .slot("count", Size::Record, u64::from(due))
+            .slot("day", Size::Record, u64::from(new_day))
     }
 
     /// One kernel start with `live` sessions neither closed nor abandoned:
@@ -274,6 +282,8 @@ pub enum Owner {
     Session(String),
     /// A command paid for when it is admitted.
     Command,
+    /// A budget count that is due.
+    Count,
     /// This kernel start.
     Start,
 }

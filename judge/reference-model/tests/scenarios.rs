@@ -61,13 +61,6 @@ const PENDING: &[&str] = &[
     "MODE-change",
     "CLOCK-first",
     "GATE-query",
-    // 3.10 Rotation.
-    "ROT-allowed",
-    "ROT-carried",
-    "ROT-cap-history",
-    "ROT-epoch-history",
-    "ROT-not-carried",
-    "ROT-command",
     // 3.12 Events, and the current-state reads (revision 21).
     "EV-read",
     "EV-subscribe",
