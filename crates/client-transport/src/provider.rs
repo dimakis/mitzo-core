@@ -47,6 +47,17 @@ use crate::wire::{LABEL_MAX, method};
 /// Cancels and queries waiting on one connection before the link is full.
 pub const LINK_QUEUE: usize = 256;
 
+/// The kernel's requests waiting in the client library for a provider to
+/// take them. One more ends the connection.
+///
+/// It must hold what a healthy provider can be sent at once: at a connection
+/// the kernel asks about every operation it has no result for, up to
+/// [`LINK_QUEUE`] of them, and a bound under that would end each new
+/// connection the same way. Past that, a provider with this many waiting is
+/// not taking its requests, whose deadlines are running. An invoke is bounded
+/// by the kernel's record, so what waits here stays small.
+pub const PROVIDER_QUEUE: usize = 4 * LINK_QUEUE;
+
 /// `provider.invoke`: run a tool (rows 4 and 6).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

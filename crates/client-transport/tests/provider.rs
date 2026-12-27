@@ -8,20 +8,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mitzo_client_events::fake::FakeSource;
-use mitzo_client_events::{Hub, HubConfig, Name, ReadRules};
+use mitzo_client_events::{After, Hub, HubConfig, Name, ReadRules};
 use mitzo_client_transport::ids::{OpId, SessionId};
 use mitzo_client_transport::provider::{
-    Invoke, NotApplied, ProviderLink, ProviderMessage, ProviderQueryAnswer, ProviderRequest,
-    ProviderResult, ProviderService, QueryAnswer,
+    Invoke, NotApplied, PROVIDER_QUEUE, ProviderLink, ProviderMessage, ProviderQueryAnswer,
+    ProviderRequest, ProviderResult, ProviderService, QueryAnswer,
 };
 use mitzo_client_transport::state::{StateRequest, StateResult};
 use mitzo_client_transport::wire::{
     CallerName, CommandParams, CommandRefusal, CommandRefusalCode, CommandResult, ReadRefusal,
-    ReadRefusalCode,
+    ReadRefusalCode, SubscribeParams,
 };
 use mitzo_client_transport::{
-    Authenticated, Client, ClientError, CredentialKey, Diagnostic, ProviderInbound, Server,
-    ServerConfig, Service,
+    Authenticated, Client, ClientError, ClientSubscription, CredentialKey, Diagnostic,
+    ProviderInbound, ProviderRequests, Server, ServerConfig, Service, SubscriptionMessage,
 };
 use serde_json::{Value, json};
 
@@ -456,4 +456,151 @@ fn a_provider_that_stops_reading_never_blocks_the_service() {
     assert_eq!(rig.service.heard(), ["connected gate", "ready gate"]);
     assert!(link.try_send(invoke(2, "x".into())));
     assert_eq!(raw.recv()["params"]["op"], json!("g1.2"));
+}
+
+/// The kernel's end of one connection, by hand: it writes what it likes, in
+/// the order the client reads it.
+struct Peer {
+    stream: UnixStream,
+    reader: BufReader<UnixStream>,
+}
+
+impl Peer {
+    /// Answers the client's next request.
+    fn answer(&mut self, method: &str, result: &Value) {
+        let mut line = String::new();
+        self.reader.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["method"], json!(method));
+        self.write(&json!({"jsonrpc": "2.0", "id": v["id"], "result": result}));
+    }
+
+    fn write(&mut self, v: &Value) {
+        writeln!(self.stream, "{v}").unwrap();
+    }
+
+    fn notify(&mut self, method: &str, params: &Value) {
+        self.write(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    fn queries(&mut self, n: usize) {
+        for _ in 0..n {
+            self.notify("provider.query", &json!({"op": "g1.1"}));
+        }
+    }
+
+    fn kernel_failing(&mut self) {
+        self.notify("kernel.failing", &json!({"reason": "storage"}));
+    }
+
+    /// The client closed the connection, though nobody has dropped it.
+    fn sees_the_end(&mut self) {
+        let mut line = String::new();
+        assert_eq!(self.reader.read_line(&mut line).unwrap(), 0, "{line}");
+    }
+}
+
+/// One connection that is a provider and has a subscription with room for
+/// one message.
+fn provider_that_subscribes() -> (Peer, Client, ProviderRequests, ClientSubscription) {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    theirs.set_read_timeout(Some(WAIT)).unwrap();
+    let mut peer = Peer {
+        reader: BufReader::new(theirs.try_clone().unwrap()),
+        stream: theirs,
+    };
+    let kernel = std::thread::spawn(move || {
+        let ok = json!({"caller": "provider:gate", "owner": "o", "generation": 1});
+        peer.answer("caller.authenticate", &ok);
+        let ok = json!({"subscription": "s1", "head": "start"});
+        peer.answer("event.subscribe", &ok);
+        peer
+    });
+    let c = Client::from_stream(ours).unwrap();
+    let (_, requests) = c.authenticate_provider(gate(), SECRET).unwrap();
+    let params = SubscribeParams {
+        after: After::Start,
+        filter: None,
+    };
+    let sub = c.subscribe_bounded(&params, 1).unwrap();
+    (kernel.join().unwrap(), c, requests, sub)
+}
+
+/// How many requests wait, and what comes after them.
+fn drain(requests: &ProviderRequests) -> (usize, Option<ProviderInbound>) {
+    let mut n = 0;
+    loop {
+        match requests.recv_timeout(WAIT) {
+            Some(ProviderInbound::Request(_)) => n += 1,
+            other => return (n, other),
+        }
+    }
+}
+
+/// A subscription with no room ends the connection, and the provider on it
+/// is still told that the kernel is failing.
+#[test]
+fn a_full_subscription_does_not_hide_a_failing_kernel_from_the_provider() {
+    let (mut peer, c, requests, sub) = provider_that_subscribes();
+    let event = json!({"cursor": "c1.1.0", "epoch": 1, "at": 0, "session": "7",
+                       "session_revision": 1, "type": "session.closed", "data": {}});
+    peer.notify(
+        "event.batch",
+        &json!({"subscription": "s1", "events": [event]}),
+    );
+    peer.kernel_failing();
+
+    assert_eq!(
+        requests.recv_timeout(WAIT),
+        Some(ProviderInbound::KernelFailing)
+    );
+    assert_eq!(
+        requests.recv_timeout(WAIT),
+        Some(ProviderInbound::Disconnected)
+    );
+    assert!(!requests.fell_behind());
+    peer.sees_the_end();
+    assert!(sub.fell_behind(), "the subscription was full");
+    assert!(c.close_cause().unwrap().contains("subscriber"));
+}
+
+/// The other way round: a provider with no room does not hide it from the
+/// subscription.
+#[test]
+fn a_full_provider_does_not_hide_a_failing_kernel_from_a_subscription() {
+    let (mut peer, _c, requests, sub) = provider_that_subscribes();
+    peer.queries(PROVIDER_QUEUE);
+    peer.kernel_failing();
+    assert_eq!(
+        sub.recv_timeout(WAIT),
+        Some(SubscriptionMessage::KernelFailing)
+    );
+    peer.sees_the_end();
+    assert!(requests.fell_behind());
+    let all = (PROVIDER_QUEUE, Some(ProviderInbound::Disconnected));
+    assert_eq!(drain(&requests), all);
+}
+
+/// A provider that takes nothing holds no more than the bound. One request
+/// past it ends the connection, which the kernel sees at once, and those
+/// that waited are still delivered.
+#[test]
+fn a_provider_that_takes_nothing_ends_at_its_bound() {
+    let (mut peer, c, requests, _sub) = provider_that_subscribes();
+    peer.queries(PROVIDER_QUEUE + 1);
+    peer.sees_the_end();
+    assert!(requests.fell_behind());
+    let all = (PROVIDER_QUEUE, Some(ProviderInbound::Disconnected));
+    assert_eq!(drain(&requests), all);
+    assert!(c.close_cause().unwrap().contains("provider"));
+}
+
+/// A request that no one is left to take ends the connection, so that the
+/// kernel does not wait for it.
+#[test]
+fn a_request_after_the_provider_stopped_taking_them_ends_the_connection() {
+    let (mut peer, _c, requests, _sub) = provider_that_subscribes();
+    drop(requests);
+    peer.queries(1);
+    peer.sees_the_end();
 }
