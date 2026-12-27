@@ -211,6 +211,7 @@ const OWNER_ONLY: &[&str] = &[
     "session.budget",
     "session.retry",
     "session.abandon",
+    "budget.cap",
     "approval.approve",
     "approval.reject",
     "op.acknowledge",
@@ -233,6 +234,41 @@ const NAMES_SESSION: &[&str] = &[
     "session.retry",
     "session.abandon",
 ];
+
+/// Whether the command names a generation of the store before the current
+/// one, as a command first sent before a rotation does (section 3.6, step 6).
+/// Only the owner's, and with nothing that step 2 could refuse first.
+fn old_generation(step: &Step, who: &Caller) -> Result<bool, AdapterError> {
+    if !flag(step, "old_generation", false)? {
+        return Ok(false);
+    }
+    let action = step.action.as_str();
+    let command = OWNER_ONLY.contains(&action)
+        || matches!(
+            action,
+            "session.open" | "turn.submit" | "turn.steer" | "store.rotate"
+        );
+    if !command || *who != Caller::Owner {
+        return Err(bad(step, "only an owner's command takes 'old_generation'"));
+    }
+    if let Some(key) = [
+        "opened_for",
+        "overrides",
+        "serves",
+        "tools",
+        "start",
+        "seed",
+    ]
+    .iter()
+    .find(|key| step.input.contains_key(**key))
+    {
+        return Err(bad(
+            step,
+            &format!("'old_generation' does not go with '{key}'"),
+        ));
+    }
+    Ok(true)
+}
 
 fn strings(items: Vec<String>) -> Value {
     Value::Array(items.into_iter().map(Value::String).collect())
@@ -293,19 +329,26 @@ impl Adapter for ModelAdapter {
         {
             return Err(bad(step, "the caller is not a configured name"));
         }
-        if OWNER_ONLY.contains(&action) || NAMES_SESSION.contains(&action) {
-            if !self.model().may_send(&who, action) {
-                return Ok(effect(self.model().forbidden()));
-            }
-            if who == Caller::Owner
-                && NAMES_SESSION.contains(&action)
-                && !self.model().knows_session(&s)
-            {
-                return Err(bad(
-                    step,
-                    &format!("names session '{s}', which was never opened"),
-                ));
-            }
+        let old = old_generation(step, &who)?;
+        if (OWNER_ONLY.contains(&action) || NAMES_SESSION.contains(&action))
+            && !self.model().may_send(&who, action)
+        {
+            return Ok(effect(self.model().forbidden()));
+        }
+        if old
+            && action != "store.rotate"
+            && let Some(stale) = self.model().old_generation()
+        {
+            return Ok(effect(stale));
+        }
+        if NAMES_SESSION.contains(&action)
+            && who == Caller::Owner
+            && !self.model().knows_session(&s)
+        {
+            return Err(bad(
+                step,
+                &format!("names session '{s}', which this generation does not have"),
+            ));
         }
         let e = match action {
             "config" => {
@@ -330,7 +373,7 @@ impl Adapter for ModelAdapter {
                 // Session labels are the judge's handles for the sessions
                 // the kernel creates; a label already in use names another
                 // session, except in rule 3's repeat, which opens nothing.
-                if m.knows_session(&s) && !m.is_repeat_open(&caller, opened_for.as_deref(), &config)
+                if m.used_session(&s) && !m.is_repeat_open(&caller, opened_for.as_deref(), &config)
                 {
                     return Err(bad(step, &format!("session label '{s}' is already in use")));
                 }
@@ -352,7 +395,7 @@ impl Adapter for ModelAdapter {
                 let serves = list(step, "serves")?;
                 let turn = text(step, "turn", Some("t1"))?.to_owned();
                 let m = self.model();
-                if m.knows_session(&s) {
+                if m.used_session(&s) {
                     return Err(bad(step, &format!("session label '{s}' is already in use")));
                 }
                 if m.knows_input(&turn) {
@@ -419,6 +462,21 @@ impl Adapter for ModelAdapter {
                 let value = number(step, "value")?;
                 self.model().set_budget(&s, value)
             }
+            "budget.cap" => {
+                let cap = match step.input.get("value") {
+                    None => None,
+                    Some(_) => Some(number(step, "value")?),
+                };
+                self.model().set_cap(cap)
+            }
+            "store.rotate" => {
+                // Daemon-local: no client role reaches it.
+                if who != Caller::Owner {
+                    return Err(bad(step, "the rotation command is not on the client wire"));
+                }
+                self.model().rotate(old)
+            }
+            "relay.ask" => self.model().relay_ask(&s),
             "turn.cancel" => {
                 let turn = text(step, "turn", None)?.to_owned();
                 self.model().cancel(&s, &turn)
@@ -507,6 +565,12 @@ impl Adapter for ModelAdapter {
                 let via = Via::parse(text(step, "via", Some("hook"))?)
                     .ok_or_else(|| bad(step, "via is hook, permission or inband"))?;
                 let instance = opt_number(step, "instance")?;
+                if self.model().earlier_call(&call) {
+                    return Err(bad(
+                        step,
+                        &format!("call label '{call}' names an earlier generation's operation"),
+                    ));
+                }
                 let args = args(step)?;
                 // A file edit is outside the write roots when its arguments
                 // say so with the boolean `outside = true`.
@@ -620,6 +684,13 @@ impl Adapter for ModelAdapter {
             "observe.session" => {
                 let state = self.model().session_state(&s).map_or("none", |x| x.name());
                 return Ok(one("state", Value::String(state.to_owned())));
+            }
+            "observe.session_id" => {
+                let new = self
+                    .model()
+                    .session_id_new(&s)
+                    .ok_or_else(|| bad(step, &format!("this generation has no session '{s}'")))?;
+                return Ok(one("new", Value::Boolean(new)));
             }
             "observe.turn" => {
                 let turn = text(step, "turn", None)?.to_owned();
